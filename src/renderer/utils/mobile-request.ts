@@ -12,6 +12,7 @@ export interface MobileRequestOptions {
   signal?: AbortSignal
   connectTimeoutMs?: number
   readTimeoutMs?: number
+  disableRedirects?: boolean
 }
 
 function createAbortError(signal: AbortSignal): DOMException {
@@ -132,6 +133,7 @@ export async function handleMobileRequest(
       headers: headerObj,
       data: body,
       responseType: 'text',
+      ...(options.disableRedirects ? { disableRedirects: true } : {}),
       connectTimeout: timeouts.connectTimeoutMs,
       readTimeout: timeouts.readTimeoutMs,
     }),

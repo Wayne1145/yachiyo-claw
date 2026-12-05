@@ -10,6 +10,7 @@ import { useTranslation } from 'react-i18next'
 import { AdaptiveSelect } from '@/components/AdaptiveSelect'
 import { languageNameMap, languages } from '@/i18n/locales'
 import platform from '@/platform'
+import { flushAndroidDiagnostics, usesAndroidDiagnostics, yachiyoDiagnosticsNative } from '@/platform/native/yachiyo_diagnostics'
 import storage, { StorageKey } from '@/storage'
 import { getMetaStorage, recoverSessionList } from '@/stores/chatStore'
 import { migrateOnData } from '@/stores/migration'
@@ -424,6 +425,12 @@ const ExportLogsSection = () => {
     setIsExporting(true)
     setExportResult(null)
     try {
+      if (usesAndroidDiagnostics()) {
+        await flushAndroidDiagnostics()
+        await yachiyoDiagnosticsNative.share()
+        setExportResult({ success: true })
+        return
+      }
       const logs = await platform.exportLogs()
       if (!logs || logs.trim() === '') {
         setExportResult({ success: true })
@@ -432,7 +439,7 @@ const ExportLogsSection = () => {
 
       const date = new Date()
       const dateStr = dayjs(date).format('YYYY-M-D_H-m')
-      await platform.exporter.exportTextFile(`chatbox-logs-${dateStr}.txt`, logs)
+      await platform.exporter.exportTextFile(`yachiyo-logs-${dateStr}.txt`, logs)
       setExportResult({ success: true })
     } catch (error) {
       console.error('Failed to export logs:', error)
@@ -442,22 +449,15 @@ const ExportLogsSection = () => {
     }
   }
 
-  const handleClearLogs = async () => {
-    try {
-      await platform.clearLogs()
-      setExportResult({ success: true })
-    } catch (error) {
-      console.error('Failed to clear logs:', error)
-    }
-  }
-
   return (
     <Stack gap="md">
       <Stack gap="xxs">
         <Title order={5}>{t('Diagnostic Logs')}</Title>
         <Text c="chatbox-tertiary">
           {t(
-            'Export application logs for troubleshooting. These logs may be requested by support to help diagnose issues.'
+            usesAndroidDiagnostics()
+              ? 'Android 诊断日志最多保留三天，导出时会排除密钥、消息和请求数据。'
+              : 'Export application logs for troubleshooting. These logs may be requested by support to help diagnose issues.'
           )}
         </Text>
       </Stack>
@@ -465,9 +465,6 @@ const ExportLogsSection = () => {
         <Button variant="primary" onClick={handleExportLogs} disabled={isExporting} loading={isExporting}>
           {isExporting ? t('Exporting...') : t('Export Logs')}
         </Button>
-        {/* <Button variant="subtle" color="red" onClick={handleClearLogs} disabled={isExporting}>
-          {t('Clear Logs')}
-        </Button> */}
       </Flex>
       {exportResult && !exportResult.success && (
         <Alert className="self-start" variant="light" color="red" title={t('Export failed')} icon={<IconInfoCircle />}>

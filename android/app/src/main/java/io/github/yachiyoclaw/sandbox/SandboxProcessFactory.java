@@ -49,6 +49,10 @@ final class SandboxProcessFactory {
         if (!temp.isDirectory() && !temp.mkdirs()) throw new IllegalStateException("sandbox_temp_unavailable");
 
         List<String> arguments = new ArrayList<>();
+        // Give each PRoot invocation its own host process group so a timeout can stop
+        // the guest shell and its children together without signalling other jobs.
+        arguments.add("/system/bin/toybox");
+        arguments.add("setsid");
         arguments.add(proot.getAbsolutePath());
         arguments.add("--link2symlink");
         arguments.add("-0");

@@ -7,6 +7,7 @@ export enum ModelProviderEnum {
   ChatboxAI = 'chatbox-ai',
   OpenAI = 'openai',
   OpenAIResponses = 'openai-responses',
+  ChatGPTAccount = 'chatgpt-account',
   Azure = 'azure',
   ChatGLM6B = 'chatglm-6b',
   Claude = 'claude',

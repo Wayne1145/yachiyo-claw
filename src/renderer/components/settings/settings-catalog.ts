@@ -13,6 +13,7 @@ import {
   IconTestPipe,
   IconChartBar,
   IconPhone,
+  IconUserCircle,
 } from '@tabler/icons-react'
 
 export interface SettingsEntry {
@@ -78,6 +79,15 @@ export const CORE_SETTINGS: SettingsEntry[] = [
     icon: IconRobot,
     group: 'model',
     order: 300,
+  },
+  {
+    route: '/settings/platform-accounts',
+    label: '平台账号',
+    detail: 'ChatGPT 登录与模型平台连接',
+    icon: IconUserCircle,
+    group: 'model',
+    order: 250,
+    keywords: 'oauth sign in ChatGPT Claude Grok OpenAI 登录',
   },
   {
     route: '/settings/document-parser',

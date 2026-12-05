@@ -1,5 +1,7 @@
 import { Directory, Encoding, Filesystem } from '@capacitor/filesystem'
 import dayjs from 'dayjs'
+import { Capacitor } from '@capacitor/core'
+import { flushAndroidDiagnostics, recordRendererLog, yachiyoDiagnosticsNative } from './native/yachiyo_diagnostics'
 
 const LOG_FILE_NAME = 'chatbox-app.log'
 const LOG_DIRECTORY = Directory.Data
@@ -30,6 +32,15 @@ export class MobileLogger {
    * 检查日志文件大小，必要时进行轮转
    */
   public async init(): Promise<void> {
+    if (Capacitor.getPlatform() === 'android') {
+      if (!this.isInitialized) {
+        this.isInitialized = true
+        document.addEventListener('visibilitychange', () => {
+          if (document.visibilityState === 'hidden') void flushAndroidDiagnostics()
+        })
+      }
+      return
+    }
     if (this.isInitialized) return
 
     try {
@@ -124,6 +135,10 @@ export class MobileLogger {
    * @param message 日志消息
    */
   public log(level: string, message: string): void {
+    if (Capacitor.getPlatform() === 'android') {
+      recordRendererLog('renderer', level, [])
+      return
+    }
     const timestamp = dayjs().format('YYYY-MM-DD HH:mm:ss.SSS')
     const logEntry = `[${timestamp}] [${level.toUpperCase()}] ${message}\n`
 
@@ -199,6 +214,10 @@ export class MobileLogger {
    * @returns 日志文件内容
    */
   public async exportLogs(): Promise<string> {
+    if (Capacitor.getPlatform() === 'android') {
+      await flushAndroidDiagnostics()
+      return (await yachiyoDiagnosticsNative.read()).text
+    }
     // 确保所有缓冲内容已写入
     await this.flushNow()
 
@@ -219,6 +238,11 @@ export class MobileLogger {
    * 清空日志
    */
   public async clearLogs(): Promise<void> {
+    if (Capacitor.getPlatform() === 'android') {
+      await flushAndroidDiagnostics()
+      await yachiyoDiagnosticsNative.clear()
+      return
+    }
     this.logBuffer = []
     if (this.flushTimer) {
       clearTimeout(this.flushTimer)
@@ -239,6 +263,7 @@ export class MobileLogger {
    * 获取日志文件路径（用于调试）
    */
   public async getLogFilePath(): Promise<string> {
+    if (Capacitor.getPlatform() === 'android') return ''
     try {
       const result = await Filesystem.getUri({
         path: LOG_FILE_NAME,

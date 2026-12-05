@@ -1,0 +1,14 @@
+# Bootstrap the private runtime configuration; never copy user credentials here.
+language_backend: LSP
+gui_log_window: false
+web_dashboard: false
+web_dashboard_open_on_launch: false
+trace_lsp_communication: false
+log_level: 20
+tool_timeout: 240
+token_count_estimator: CHAR_COUNT
+base_modes: [interactive]
+default_modes: []
+fixed_tools: [search_for_pattern, get_symbols_overview, find_symbol, find_referencing_symbols, find_implementations, find_declaration, get_diagnostics_for_file, read_memory, list_memories, get_current_config, initial_instructions]
+trusted_project_path_patterns: ['D:/yachiyochat']
+projects: ['D:/yachiyochat']

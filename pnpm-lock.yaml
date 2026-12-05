@@ -34,7 +34,7 @@ patchedDependencies:
     hash: 604c41bb7b5683aa1e4d9b204f2d76cbbdcc9e6a1a9ec3db094a775b0bbe10b0
     path: patches/@capacitor-community__sqlite@7.0.3.patch
   capacitor-stream-http@0.1.0:
-    hash: 050d668b5868279600a785e9f1fc7eb704b0fa52fa7995bcc7a2af96a965e818
+    hash: c87c0c22414e1e984855faf695248cb74c02a4615001f131513fe2da8e378336
     path: patches/capacitor-stream-http@0.1.0.patch
   mdast-util-gfm-autolink-literal@2.0.1:
     hash: 934e31b0ea322d46e1ed0b965746902ff8d2260983709b5a81337f6cc26e4b09
@@ -383,7 +383,7 @@ importers:
         version: 4.0.3(@capacitor/core@7.4.5)
       capacitor-stream-http:
         specifier: ^0.1.0
-        version: 0.1.0(patch_hash=050d668b5868279600a785e9f1fc7eb704b0fa52fa7995bcc7a2af96a965e818)(@capacitor/core@7.4.5)
+        version: 0.1.0(patch_hash=c87c0c22414e1e984855faf695248cb74c02a4615001f131513fe2da8e378336)(@capacitor/core@7.4.5)
       chalk:
         specifier: ^4.1.2
         version: 4.1.2
@@ -20934,7 +20934,7 @@ snapshots:
     dependencies:
       '@capacitor/core': 7.4.5
 
-  capacitor-stream-http@0.1.0(patch_hash=050d668b5868279600a785e9f1fc7eb704b0fa52fa7995bcc7a2af96a965e818)(@capacitor/core@7.4.5):
+  capacitor-stream-http@0.1.0(patch_hash=c87c0c22414e1e984855faf695248cb74c02a4615001f131513fe2da8e378336)(@capacitor/core@7.4.5):
     dependencies:
       '@capacitor/core': 7.4.5
 

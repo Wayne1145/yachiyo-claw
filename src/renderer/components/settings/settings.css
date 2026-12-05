@@ -9,6 +9,25 @@
   background: var(--settings-field, rgba(118, 135, 155, 0.075));
   overflow-wrap: anywhere;
 }
+.settings-oauth-exchange {
+  padding-top: 15px;
+  border-top: 1px solid var(--settings-line);
+}
+.settings-oauth-url {
+  font-family: ui-monospace, Consolas, monospace;
+}
+.settings-account-quota {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  padding-block: 14px;
+  border-block: 1px solid var(--settings-line);
+  overflow-wrap: anywhere;
+}
+.settings-account-window {
+  display: grid;
+  gap: 4px;
+}
 .settings-surface {
   --settings-text: var(--chatbox-tint-primary, #17202c);
   --settings-muted: var(--chatbox-tint-secondary, #606c7a);

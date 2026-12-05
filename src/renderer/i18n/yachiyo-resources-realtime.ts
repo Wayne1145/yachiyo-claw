@@ -78,6 +78,13 @@ export const yachiyoRealtimeEnglish: Record<string, string> = {
   '仅向所选 API 的原地址查询，不上传到其他服务。':
     'Queries only the configured API host. Nothing is sent to another service.',
   'sub2api 倍率与余额': 'sub2api multiplier and balance',
+  分组与额度: 'Group and quotas',
+  'Key 所属分组': 'API key group',
+  '已用 {{used}} / 上限 {{limit}}': '{{used}} used / {{limit}} limit',
+  每日套餐额度: 'Daily subscription quota',
+  每周套餐额度: 'Weekly subscription quota',
+  每月套餐额度: 'Monthly subscription quota',
+  套餐到期时间: 'Subscription expiration',
   刷新账单: 'Refresh billing',
   有效倍率: 'Effective multiplier',
   未提供: 'Not provided',

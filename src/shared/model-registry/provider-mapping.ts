@@ -9,6 +9,7 @@
 export const PROVIDER_ID_MAP: Record<string, string> = {
   openai: 'openai',
   'openai-responses': 'openai',
+  'chatgpt-account': 'openai',
   claude: 'anthropic',
   gemini: 'google',
   xAI: 'xai',

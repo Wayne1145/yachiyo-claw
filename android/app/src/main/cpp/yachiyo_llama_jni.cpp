@@ -179,7 +179,8 @@ void refresh_gpu_info() {
     g_gpu_total_bytes = 0;
     for (size_t index = 0; index < ggml_backend_dev_count(); ++index) {
         ggml_backend_dev_t device = ggml_backend_dev_get(index);
-        if (ggml_backend_dev_type(device) != GGML_BACKEND_DEVICE_TYPE_GPU) continue;
+        const auto type = ggml_backend_dev_type(device);
+        if (type != GGML_BACKEND_DEVICE_TYPE_GPU && type != GGML_BACKEND_DEVICE_TYPE_IGPU) continue;
         g_gpu_device = ggml_backend_dev_description(device);
         ggml_backend_dev_memory(device, &g_gpu_free_bytes, &g_gpu_total_bytes);
         break;

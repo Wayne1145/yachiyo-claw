@@ -37,6 +37,7 @@ describe('Android in-app update native contract', () => {
     expect(cachePaths).toEqual([
       { name: 'workspace_exports', path: 'workspace-exports/' },
       { name: 'workspace_artifacts', path: 'workspace-artifacts/' },
+      { name: 'diagnostic_exports', path: 'diagnostic-exports/' },
     ])
     expect(paths['files-path']).toEqual({ name: 'verified_updates', path: 'verified-updates/' })
     const updater = readFileSync('android/app/src/main/java/io/github/yachiyoclaw/update/YachiyoUpdatePlugin.java', 'utf8')

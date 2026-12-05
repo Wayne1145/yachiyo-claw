@@ -25,6 +25,7 @@ const CORE_ANDROID_SETTINGS_ROUTES = [
   '/settings/default-models',
   '/settings/downloads',
   '/settings/usage',
+  '/settings/platform-accounts',
   '/settings/realtime',
   '/settings/themes',
   '/settings/features',

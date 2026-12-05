@@ -223,3 +223,7 @@ tmp-*.md
 *.gguf
 *.litertlm
 *.task
+
+# Local Serena symbol caches; curated memories and configuration remain trackable.
+/.serena/cache/
+/.serena/logs/

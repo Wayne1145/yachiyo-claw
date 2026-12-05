@@ -7,8 +7,37 @@ import { yachiyoRealtimeEnglish } from './yachiyo-resources-realtime'
 import { yachiyoUtilityEnglish, yachiyoUtilityTraditionalChinese } from './yachiyo-resources-utility'
 import { workspaceUiEnglish, workspaceUiTraditionalChinese } from './yachiyo-resources-workspace-ui'
 import { scheduleUiEnglish, scheduleUiTraditionalChinese } from './yachiyo-resources-schedule-ui'
+import { platformAccountsEnglish, platformAccountsTraditionalChinese } from './yachiyo-resources-platform-accounts'
 
 const english: Record<string, string> = {
+  ...platformAccountsEnglish,
+  平台账号: 'Platform accounts',
+  'ChatGPT 登录与模型平台连接': 'ChatGPT sign-in and provider connections',
+  '在同一处管理平台登录与 API 接入。': 'Manage platform accounts and API connections.',
+  'Claude 的 API 接入使用 Anthropic API Key。': 'Connect to Claude with an Anthropic API key.',
+  'Grok 的公开 API 接入使用 xAI API Key。': 'Connect to the public Grok API with an xAI API key.',
+  '配置 Claude API': 'Set up Claude API',
+  '配置 xAI API': 'Set up xAI API',
+  '配置 OpenAI API': 'Set up OpenAI API',
+  '使用 OpenAI 授权连接账号。可用模型与额度由上游账户决定。': 'Connect with OpenAI. Model access and limits depend on your account.',
+  'ChatGPT 账号登录需要 Android 客户端。': 'ChatGPT sign-in is available in the Android app.',
+  当前账号: 'Active account',
+  'ChatGPT 账号': 'ChatGPT account',
+  '添加 ChatGPT 账号': 'Add ChatGPT account',
+  '登录 ChatGPT': 'Sign in with ChatGPT',
+  退出账号: 'Sign out',
+  '请在系统浏览器中完成授权，然后返回应用。': 'Complete sign-in in your browser, then return to the app.',
+  '账号授权未完成，请重试': 'Authorization did not complete. Try again.',
+  '账号操作未完成，请重试': 'Account action did not complete. Try again.',
+  无法读取账号状态: 'Could not read account status',
+  '已登录，但无法读取此账号的模型列表': 'Signed in, but could not load the models for this account.',
+  '已退出本机，平台撤销状态未确认': 'Signed out on this device. Remote revocation could not be confirmed.',
+  刷新模型列表: 'Refresh models',
+  测试模型调用: 'Test model request',
+  模型调用已通过: 'Model request succeeded',
+  '模型调用未通过，请检查 ChatGPT 账户授权与额度': 'Model request failed. Check your ChatGPT permissions and allowance.',
+  'Android 诊断日志最多保留三天，导出时会排除密钥、消息和请求数据。':
+    'Android diagnostic logs are kept for up to three days. Exports omit keys, messages, and request data.',
   ...workspaceUiEnglish,
   ...scheduleUiEnglish,
   ...yachiyoRealtimeEnglish,
@@ -423,10 +452,20 @@ const english: Record<string, string> = {
 const simplifiedChinese = Object.fromEntries(Object.keys(english).map((key) => [key, key]))
 
 const traditionalChinese: Record<string, string> = {
+  'Android 诊断日志最多保留三天，导出时会排除密钥、消息和请求数据。':
+    'Android 診斷日誌最多保留三天，匯出時會排除金鑰、訊息和請求資料。',
   ...simplifiedChinese,
   ...yachiyoUtilityTraditionalChinese,
   ...workspaceUiTraditionalChinese,
   ...scheduleUiTraditionalChinese,
+  ...platformAccountsTraditionalChinese,
+  平台账号: '平台帳號',
+  'ChatGPT 登录与模型平台连接': 'ChatGPT 登入與模型平台連線',
+  '在同一处管理平台登录与 API 接入。': '管理平台登入與 API 連線。',
+  '登录 ChatGPT': '登入 ChatGPT',
+  退出账号: '登出帳號',
+  当前账号: '目前帳號',
+  '添加 ChatGPT 账号': '新增 ChatGPT 帳號',
   设置: '設定',
   聊天: '聊天',
   交互式: '互動式',

@@ -44,6 +44,7 @@ export function RouteComponent() {
     const systemProviders = SystemProviders().filter(
       (p) =>
         p.id !== 'chatbox-ai' &&
+        p.id !== 'chatgpt-account' &&
         !(isExceeded && p.name.toLocaleLowerCase().match(/openai|claude|gemini/i)) &&
         !(inAndroidAppShell && p.id === 'yachiyo')
     )

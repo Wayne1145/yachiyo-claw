@@ -10,6 +10,7 @@ export const aiProviderNameHash: Record<ModelProviderEnum, string> = {
   [ModelProviderEnum.Local]: '本地模型',
   [ModelProviderEnum.OpenAI]: 'OpenAI API',
   [ModelProviderEnum.OpenAIResponses]: 'OpenAI Responses API',
+  [ModelProviderEnum.ChatGPTAccount]: 'ChatGPT',
   [ModelProviderEnum.Azure]: 'Azure OpenAI API',
   [ModelProviderEnum.ChatGLM6B]: 'ChatGLM API',
   [ModelProviderEnum.ChatboxAI]: 'Chatbox AI',

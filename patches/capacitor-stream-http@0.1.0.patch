@@ -38,7 +38,7 @@ index 19a911c5cd31293a177b4c5593c616c741c3d130..aa3206647d8028bcc2f970207a434414
      private final ExecutorService executor = Executors.newCachedThreadPool();
  
      @PluginMethod
-@@ -40,177 +49,223 @@ public class StreamHttpPlugin extends Plugin {
+@@ -40,177 +49,225 @@ public class StreamHttpPlugin extends Plugin {
              call.reject("URL is required");
              return;
          }
@@ -133,6 +133,8 @@ index 19a911c5cd31293a177b4c5593c616c741c3d130..aa3206647d8028bcc2f970207a434414
 -                Log.d(TAG, "Response code: " + responseCode);
 +            URL url = new URL(urlString);
 +            connection = (HttpURLConnection) url.openConnection();
++            // Account-scoped OpenAI credentials must stay on the official response endpoint.
++            if ("api.openai.com".equalsIgnoreCase(url.getHost())) connection.setInstanceFollowRedirects(false);
 +            activeConnections.put(streamId, connection);
 +            if (isCancelled(streamId)) {
 +                return;

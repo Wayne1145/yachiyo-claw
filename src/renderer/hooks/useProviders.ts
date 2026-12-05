@@ -35,7 +35,8 @@ export const useProviders = () => {
                 (p.id === ModelProviderEnum.Bedrock && providerSettings?.accessKey && providerSettings?.secretKey))) ||
             ((p.isCustom || p.id === ModelProviderEnum.Ollama || p.id === ModelProviderEnum.LMStudio) &&
               providerSettings?.models?.length) ||
-            (p.id === ModelProviderEnum.Local && providerSettings?.models?.length)
+            (p.id === ModelProviderEnum.Local && providerSettings?.models?.length) ||
+            (p.id === ModelProviderEnum.ChatGPTAccount && platform.type === 'mobile' && providerSettings?.models?.length)
           ) {
             const baseModels = providerSettings?.models || p.defaultSettings?.models || []
             return {

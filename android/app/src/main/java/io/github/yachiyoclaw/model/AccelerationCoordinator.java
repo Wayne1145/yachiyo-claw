@@ -13,7 +13,8 @@ import org.json.JSONObject;
 
 /** Builds safe runtime profiles and isolated benchmark requests for explicit optimization. */
 final class AccelerationCoordinator {
-    private static final String CALIBRATION_VERSION = "two-stage-v2";
+    // Profiles created before the Vulkan initialization fix may have rejected a working GPU.
+    private static final String CALIBRATION_VERSION = "two-stage-v3";
     interface BenchmarkRunner { JSONObject run(JSONObject request) throws Exception; }
 
     private final Context context;

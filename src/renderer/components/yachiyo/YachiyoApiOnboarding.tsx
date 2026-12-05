@@ -1,11 +1,13 @@
 import { Button, PasswordInput, Stack, Text, Title } from '@mantine/core'
-import { IconArrowRight, IconKey, IconLock, IconServer } from '@tabler/icons-react'
+import { IconArrowRight, IconExternalLink, IconKey, IconLock, IconServer } from '@tabler/icons-react'
 import { type FormEvent, useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { YACHIYO_API_BASE_URL } from '@/mobile/android-app-shell'
+import platform from '@/platform'
 import { YachiyoMark } from './YachiyoMark'
 
 type OnboardingError = 'missing-key' | 'persist-failed'
+const YACHIYO_REGISTRATION_URL = new URL('/register', YACHIYO_API_BASE_URL).href
 
 export function YachiyoApiOnboarding({
   onSubmit,
@@ -87,6 +89,14 @@ export function YachiyoApiOnboarding({
                 error={errorMessage}
                 size="md"
               />
+              <Button
+                type="button"
+                variant="light"
+                rightSection={<IconExternalLink size={16} aria-hidden="true" />}
+                onClick={() => void platform.openLink(YACHIYO_REGISTRATION_URL)}
+              >
+                {t('注册账号领取免费额度')}
+              </Button>
               <Button
                 type="submit"
                 size="md"

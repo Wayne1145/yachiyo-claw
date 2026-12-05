@@ -3,6 +3,7 @@ import dayjs from 'dayjs'
 import { getDefaultStore } from 'jotai'
 import { twMerge } from 'tailwind-merge'
 import platform from '@/platform'
+import { recordRendererLog, usesAndroidDiagnostics } from '@/platform/native/yachiyo_diagnostics'
 import { initLogAtom } from '@/stores/atoms/utilAtoms'
 
 // Re-export from shared layer for backward compatibility
@@ -21,6 +22,10 @@ export function getLogger(logId: string) {
       const store = getDefaultStore()
       const now = dayjs().format('HH:mm:ss.SSS')
       store.set(initLogAtom, [...store.get(initLogAtom), `[${now}][${logId}] ${args.join(' ')}`])
+      if (usesAndroidDiagnostics()) {
+        recordRendererLog(logId, level, args)
+        return
+      }
       platform.appLog(level, args.join(' ')).catch((e) => {
         console.error('Failed to send log to main process', e)
       })
@@ -35,6 +40,10 @@ export function getLogger(logId: string) {
       this.log('error', ...args)
     },
     debug(...args: any[]) {
+      if (usesAndroidDiagnostics()) {
+        recordRendererLog(logId, 'debug', args)
+        return
+      }
       console.debug('debug', ...args)
     },
   }

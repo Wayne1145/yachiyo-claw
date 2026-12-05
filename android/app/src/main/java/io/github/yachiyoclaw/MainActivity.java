@@ -20,6 +20,9 @@ import io.github.yachiyoclaw.download.YachiyoDownloadSettingsPlugin;
 import io.github.yachiyoclaw.plugin.YachiyoPluginNetworkPlugin;
 import io.github.yachiyoclaw.appearance.YachiyoAppearancePlugin;
 import io.github.yachiyoclaw.artifact.YachiyoArtifactPlugin;
+import io.github.yachiyoclaw.auth.YachiyoChatGptOAuthPlugin;
+import io.github.yachiyoclaw.diagnostics.Diagnostics;
+import io.github.yachiyoclaw.diagnostics.YachiyoDiagnosticsPlugin;
 
 public class MainActivity extends BridgeActivity {
 
@@ -27,6 +30,7 @@ public class MainActivity extends BridgeActivity {
     protected void onCreate(Bundle savedInstanceState) {
         registerPlugin(YachiyoNavigationGuardPlugin.class);
         registerPlugin(YachiyoSecureStoragePlugin.class);
+        registerPlugin(YachiyoChatGptOAuthPlugin.class);
         registerPlugin(YachiyoAgentPlugin.class);
         registerPlugin(YachiyoDeviceAccessPlugin.class);
         registerPlugin(YachiyoVoicePlugin.class);
@@ -42,8 +46,19 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(YachiyoPluginNetworkPlugin.class);
         registerPlugin(YachiyoAppearancePlugin.class);
         registerPlugin(YachiyoArtifactPlugin.class);
+        registerPlugin(YachiyoDiagnosticsPlugin.class);
         super.onCreate(savedInstanceState);
         handleNavigationIntent(getIntent());
+    }
+
+    @Override public void onStart() {
+        super.onStart();
+        Diagnostics.record(this, "activity_start", "info");
+    }
+
+    @Override public void onStop() {
+        super.onStop();
+        Diagnostics.record(this, "activity_stop", "info");
     }
 
     @Override

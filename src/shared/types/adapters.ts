@@ -57,6 +57,8 @@ export interface ModelDependencies {
   sentry: SentryAdapter
   getRemoteConfig(): any
   oauth?: OAuthAdapter
+  /** Official ChatGPT account transport, available only in the Android app. */
+  chatGptAccount?: { fetch: typeof globalThis.fetch }
   /** Current platform type, used for OAuth auth resolution */
   platformType?: 'desktop' | 'web' | 'mobile'
   /** Native LiteRT-LM/llama.cpp adapter; absent for ordinary cloud providers. */

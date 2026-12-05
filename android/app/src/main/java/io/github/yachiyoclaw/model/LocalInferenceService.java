@@ -34,6 +34,7 @@ public final class LocalInferenceService extends Service {
     private static final int NOTIFICATION_ID = 4816;
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private final ScheduledExecutorService monitorExecutor = Executors.newSingleThreadScheduledExecutor();
+    private final android.os.Handler mainHandler = new android.os.Handler(android.os.Looper.getMainLooper());
     private volatile String activeRuntime = "";
     private volatile boolean ggufBridgeReady = false;
     private volatile String loadedRuntime = "";
@@ -48,10 +49,12 @@ public final class LocalInferenceService extends Service {
         super.onCreate();
         NotificationManager manager = getSystemService(NotificationManager.class);
         manager.createNotificationChannel(new NotificationChannel(CHANNEL_ID, "本地模型运行", NotificationManager.IMPORTANCE_LOW));
-        startForeground(NOTIFICATION_ID, notification("本地模型运行时正在准备"));
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
+        // Each startForegroundService call must be acknowledged, even after a previous request stopped.
+        startForeground(NOTIFICATION_ID, notification(loadedModelPath.isEmpty()
+            ? "本地模型运行时正在准备" : "本地模型已就绪"));
         if (intent != null && ACTION_CANCEL.equals(intent.getAction())) {
             if ("litert-lm".equals(activeRuntime)) {
                 // LiteRT-LM has no cooperative cancellation API; killing only this disposable process is safe.
@@ -59,6 +62,7 @@ public final class LocalInferenceService extends Service {
                 return START_NOT_STICKY;
             }
             GgufRunner.cancel(intent.getStringExtra(EXTRA_REQUEST_ID));
+            if (activeRuntime.isEmpty() && loadedModelPath.isEmpty()) stopWhenIdle(startId);
             return START_NOT_STICKY;
         }
         if (intent != null && ACTION_UNLOAD.equals(intent.getAction())) {
@@ -78,14 +82,21 @@ public final class LocalInferenceService extends Service {
                 loadedResidentBytes = 0L;
                 loadedDurationMs = 0L;
                 loadedAcceleration = new JSONObject();
-                stopForeground(STOP_FOREGROUND_REMOVE);
-                stopSelf(startId);
+                stopWhenIdle(startId);
             });
             return START_NOT_STICKY;
         }
         String request = intent == null ? null : intent.getStringExtra(EXTRA_REQUEST);
         if (request != null) executor.execute(() -> run(new File(request), startId));
+        else if (activeRuntime.isEmpty() && loadedModelPath.isEmpty()) stopWhenIdle(startId);
         return START_NOT_STICKY;
+    }
+
+    private void stopWhenIdle(int startId) {
+        // Serialize notification removal with onStartCommand and keep newer starts in foreground.
+        mainHandler.post(() -> {
+            if (stopSelfResult(startId)) stopForeground(STOP_FOREGROUND_REMOVE);
+        });
     }
 
     @Override public IBinder onBind(Intent intent) { return null; }
@@ -226,13 +237,16 @@ public final class LocalInferenceService extends Service {
                 int maxTokens = request.optInt("maxTokens", 2048);
                 boolean retainedEagerLoad = loadedModelPath.equals(modelPath) && loadedEager;
                 JSONArray events;
+                JSONObject liteRtResult = null;
                 if (modelPath.toLowerCase().endsWith(".litertlm")) {
                     activeRuntime = "litert-lm";
                     stage.set(loadedModelPath.equals(modelPath) ? "generating" : "loading");
-                    events = LiteRtLmRunner.infer(
+                    liteRtResult = LiteRtLmRunner.infer(
                         this, modelPath, messages, tools, requestId, maxTokens,
-                        selectedBackend, declaredNpuCompatible, cpuThreads);
+                        selectedBackend, declaredNpuCompatible, cpuThreads, streamFile.getAbsolutePath());
+                    events = liteRtResult.getJSONArray("events");
                     loadedRuntime = "litert-lm";
+                    retainedEagerLoad = true;
                 } else if (LocalModelFormat.isRunnableGgufPath(modelPath)) {
                     prepareGgufRuntime();
                     stage.set(loadedModelPath.equals(modelPath) ? "generating" : "loading");
@@ -250,6 +264,11 @@ public final class LocalInferenceService extends Service {
                 loadedModelBytes = new File(modelPath).length();
                 loadedResidentBytes = processResidentBytes();
                 loadedAcceleration = accelerationResult(configuration);
+                if (liteRtResult != null) {
+                    loadedAcceleration.put("firstTokenMs", liteRtResult.optLong("firstTokenMs"))
+                        .put("firstTextMs", liteRtResult.optLong("firstTextMs"))
+                        .put("reusedConversation", liteRtResult.optBoolean("reusedConversation"));
+                }
                 stage.set("ready");
                 updateNotification(loadedEager ? "本地模型已完整加载到内存" : "本地模型已就绪（按需映射）");
                 result = new JSONObject().put("events", events)
@@ -275,8 +294,7 @@ public final class LocalInferenceService extends Service {
             streamFile.delete();
             requestFile.delete();
             if (loadedModelPath.isEmpty()) {
-                stopForeground(STOP_FOREGROUND_REMOVE);
-                stopSelf(startId);
+                stopWhenIdle(startId);
             }
         }
     }

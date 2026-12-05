@@ -8,12 +8,12 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.os.IBinder;
+import android.os.SystemClock;
 import androidx.core.app.NotificationCompat;
 import io.github.yachiyoclaw.MainActivity;
 import io.github.yachiyoclaw.R;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -97,14 +97,15 @@ public final class YachiyoSandboxService extends Service {
             if (claim == null || !SandboxJobStore.STATE_RUNNING.equals(claim.state)) return;
             process = builder.start();
             active.put(id, process);
-            long pid = processId(process);
+            long pid = SandboxProcessControl.pid(process);
             SandboxJobStore.Job started = store.update(id, SandboxJobStore.STATE_RUNNING, pid, null, System.currentTimeMillis());
             if (started == null || !SandboxJobStore.STATE_RUNNING.equals(started.state)) return;
             boolean completed = false;
             boolean outputLimitExceeded = false;
-            long deadline = System.currentTimeMillis() + job.timeoutMs;
-            while (System.currentTimeMillis() < deadline) {
-                if (process.waitFor(Math.min(500L, Math.max(1L, deadline - System.currentTimeMillis())), TimeUnit.MILLISECONDS)) {
+            long deadline = SystemClock.elapsedRealtime() + job.timeoutMs;
+            long remaining;
+            while ((remaining = deadline - SystemClock.elapsedRealtime()) > 0L) {
+                if (process.waitFor(Math.min(500L, remaining), TimeUnit.MILLISECONDS)) {
                     completed = true;
                     break;
                 }
@@ -117,9 +118,8 @@ public final class YachiyoSandboxService extends Service {
                 }
             }
             if (!completed) {
-                killTree(pid, ConcurrentHashMap.newKeySet());
-                process.destroy();
-                process.destroyForcibly();
+                SandboxProcessControl.terminate(process);
+                process.waitFor(2, TimeUnit.SECONDS);
             }
             int exitCode = completed ? process.exitValue() : outputLimitExceeded ? 125 : 124;
             if (outputLimitExceeded) appendError(id, "sandbox_output_limit_exceeded");
@@ -129,8 +129,7 @@ public final class YachiyoSandboxService extends Service {
             try { store.update(id, SandboxJobStore.STATE_FAILED, 0L, 1, System.currentTimeMillis()); } catch (Exception ignored) {}
         } finally {
             if (process != null && process.isAlive()) {
-                killTree(processId(process), ConcurrentHashMap.newKeySet());
-                process.destroyForcibly();
+                SandboxProcessControl.terminate(process);
             }
             // Release only after the terminal registry write. A poll between child exit and that write sees a live owner.
             if (lease != null) try { lease.close(); } catch (java.io.IOException ignored) {}
@@ -199,13 +198,9 @@ public final class YachiyoSandboxService extends Service {
 
     private void stopJob(String id) {
         Process process = active.remove(id);
-        long pid = process == null ? 0L : processId(process);
+        long pid = process == null ? 0L : SandboxProcessControl.pid(process);
         try { store.update(id, SandboxJobStore.STATE_CANCELLED, pid, 130, System.currentTimeMillis()); } catch (Exception ignored) {}
-        if (process != null && process.isAlive()) {
-            killTree(pid, ConcurrentHashMap.newKeySet());
-            process.destroy();
-            process.destroyForcibly();
-        }
+        if (process != null) SandboxProcessControl.terminate(process);
         stopIfIdle();
     }
 
@@ -230,25 +225,6 @@ public final class YachiyoSandboxService extends Service {
     private static String safeError(Exception error) {
         String message = error.getMessage();
         return message != null && message.matches("[A-Za-z0-9._-]{1,120}") ? message : "sandbox_background_job_failed";
-    }
-
-    private static void killTree(long pid, Set<Long> visited) {
-        if (pid <= 0 || !visited.add(pid)) return;
-        try {
-            String children = new String(Files.readAllBytes(new File("/proc/" + pid + "/task/" + pid + "/children").toPath()), StandardCharsets.US_ASCII).trim();
-            if (!children.isEmpty()) for (String child : children.split("\\s+")) killTree(Long.parseLong(child), visited);
-        } catch (Exception ignored) {}
-        android.os.Process.killProcess((int) pid);
-    }
-
-    private static long processId(Process process) {
-        try {
-            java.lang.reflect.Field field = process.getClass().getDeclaredField("pid");
-            field.setAccessible(true);
-            return field.getLong(process);
-        } catch (Exception ignored) {
-            return 0L;
-        }
     }
 
     private void createChannel() {

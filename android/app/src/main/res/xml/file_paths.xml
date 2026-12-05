@@ -4,4 +4,5 @@
     <files-path name="verified_updates" path="verified-updates/" />
     <cache-path name="workspace_exports" path="workspace-exports/" />
     <cache-path name="workspace_artifacts" path="workspace-artifacts/" />
+    <cache-path name="diagnostic_exports" path="diagnostic-exports/" />
 </paths>

@@ -1,22 +1,27 @@
 package io.github.yachiyoclaw.model
 
 import android.content.Context
+import android.os.SystemClock
 import com.google.ai.edge.litertlm.Backend
 import com.google.ai.edge.litertlm.BenchmarkInfo
 import com.google.ai.edge.litertlm.Contents
 import com.google.ai.edge.litertlm.Content
+import com.google.ai.edge.litertlm.Conversation
 import com.google.ai.edge.litertlm.ConversationConfig
 import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.EngineConfig
 import com.google.ai.edge.litertlm.ExperimentalApi
 import com.google.ai.edge.litertlm.Message
+import com.google.ai.edge.litertlm.MessageCallback
 import com.google.ai.edge.litertlm.OpenApiTool
+import com.google.ai.edge.litertlm.Role
 import com.google.ai.edge.litertlm.SamplerConfig
 import com.google.ai.edge.litertlm.ToolCall
 import com.google.ai.edge.litertlm.ToolProvider
 import com.google.ai.edge.litertlm.benchmark as runBenchmark
 import com.google.ai.edge.litertlm.tool
 import java.io.File
+import java.util.concurrent.CountDownLatch
 import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
@@ -30,7 +35,15 @@ object LiteRtLmRunner {
     val maxNumTokens: Int,
     val engine: Engine,
     val backend: String,
+    val requestedBackend: String,
+    val cpuThreads: Int,
     val fallbackReason: String?,
+  )
+  private data class TextTurn(val role: Role, val parts: List<String>)
+  private data class CachedConversation(
+    val conversation: Conversation,
+    val systemInstruction: String,
+    val turns: List<TextTurn>,
   )
   private class InertOpenApiTool(private val descriptor: String) : OpenApiTool {
     override fun getToolDescriptionJsonString(): String = descriptor
@@ -41,6 +54,7 @@ object LiteRtLmRunner {
   }
 
   private var loaded: LoadedEngine? = null
+  private var cachedConversation: CachedConversation? = null
 
   @JvmStatic
   @Synchronized
@@ -67,7 +81,9 @@ object LiteRtLmRunner {
     requestedBackend: String,
     declaredNpuCompatible: Boolean,
     cpuThreads: Int,
-  ): JSONArray {
+    streamPath: String,
+  ): JSONObject {
+    val startedAt = SystemClock.elapsedRealtime()
     require(File(modelPath).isFile) { "local_model_file_missing" }
     val engine = ensureEngine(
       context,
@@ -101,7 +117,16 @@ object LiteRtLmRunner {
     val prompt = if (turns.isEmpty()) Message.user("Continue.") else turns.removeAt(turns.lastIndex)
     systemInstruction = LocalToolProtocol.compactLiteRtSystemInstruction(systemInstruction)
 
-    val conversation =
+    val textHistory = if (toolDefinitions.length() == 0) {
+      turns.mapNotNull(::textTurn).takeIf { it.size == turns.size }
+    } else null
+    val textPrompt = textTurn(prompt)
+    val reusable = textHistory != null && textPrompt?.role == Role.USER
+    val previous = cachedConversation
+    val reused = reusable && previous != null && previous.systemInstruction == systemInstruction &&
+      previous.turns == textHistory
+    if (!reused) closeCachedConversation()
+    val conversation = if (reused) checkNotNull(previous).conversation else
       engine.createConversation(
         ConversationConfig(
           samplerConfig = SamplerConfig(topK = 40, topP = 0.95, temperature = 0.7),
@@ -112,17 +137,77 @@ object LiteRtLmRunner {
           automaticToolCalling = false,
         )
       )
-    return try {
-      val response = conversation.sendMessage(prompt)
-      responseEvents(response, toolDefinitions, requestId)
+    // The SDK sends chunks on its native callback thread. Wait on the model worker, and
+    // forward only visible text; tool calls still go through the broker after generation.
+    val complete = CountDownLatch(1)
+    val text = StringBuilder()
+    val toolCalls = mutableListOf<ToolCall>()
+    var firstTokenMs: Long? = null
+    var firstTextMs: Long? = null
+    var error: Throwable? = null
+    cachedConversation = null
+    try {
+      File(streamPath).outputStream().buffered().use { output ->
+        conversation.sendMessageAsync(prompt, object : MessageCallback {
+          override fun onMessage(message: Message) {
+            val elapsed = SystemClock.elapsedRealtime() - startedAt
+            if (firstTokenMs == null) firstTokenMs = elapsed
+            val chunk = message.contents.contents.filterIsInstance<Content.Text>().joinToString("") { it.text }
+            if (chunk.isNotEmpty()) {
+              if (firstTextMs == null) firstTextMs = elapsed
+              text.append(chunk)
+              runCatching {
+                output.write(chunk.toByteArray(Charsets.UTF_8))
+                output.flush()
+              }
+            }
+            toolCalls += message.toolCalls.take(4 - toolCalls.size)
+          }
+
+          override fun onDone() = complete.countDown()
+
+          override fun onError(throwable: Throwable) {
+            error = throwable
+            complete.countDown()
+          }
+        })
+        complete.await()
+      }
+      error?.let { throw it }
+      val answer = text.toString()
+      if (reusable && toolCalls.isEmpty() && answer.isNotEmpty()) {
+        cachedConversation = CachedConversation(
+          conversation, systemInstruction,
+          checkNotNull(textHistory) + checkNotNull(textPrompt) + TextTurn(Role.MODEL, listOf(answer)),
+        )
+      }
+      return JSONObject()
+        .put("events", responseEvents(answer, toolCalls, toolDefinitions, requestId))
+        .put("firstTokenMs", firstTokenMs ?: 0L)
+        .put("firstTextMs", firstTextMs ?: 0L)
+        .put("reusedConversation", reused)
     } finally {
-      conversation.close()
+      if (cachedConversation?.conversation !== conversation) conversation.close()
     }
+  }
+
+  private fun textTurn(message: Message): TextTurn? {
+    if (message.toolCalls.isNotEmpty() || message.role !in listOf(Role.USER, Role.MODEL)) return null
+    val parts = message.contents.contents.filterIsInstance<Content.Text>()
+    if (parts.isEmpty() || parts.size != message.contents.contents.size) return null
+    return TextTurn(message.role, parts.map { it.text })
+  }
+
+  private fun closeCachedConversation() {
+    val previous = cachedConversation
+    cachedConversation = null
+    previous?.conversation?.close()
   }
 
   @JvmStatic
   @Synchronized
   fun unload() {
+    closeCachedConversation()
     loaded?.engine?.close()
     loaded = null
   }
@@ -192,7 +277,8 @@ object LiteRtLmRunner {
       else -> 8192
     }
     loaded?.takeIf {
-      it.path == path && it.maxNumTokens >= engineMaxTokens && it.backend.lowercase() == normalizedBackend
+      it.path == path && it.maxNumTokens >= engineMaxTokens && it.requestedBackend == normalizedBackend &&
+        it.cpuThreads == cpuThreads
     }?.let { return it.engine }
     unload()
     val candidates = mutableListOf(normalizedBackend)
@@ -224,6 +310,8 @@ object LiteRtLmRunner {
           engineMaxTokens,
           engine,
           candidate.uppercase(),
+          normalizedBackend,
+          cpuThreads,
           failures.takeIf { it.isNotEmpty() }?.joinToString(","),
         )
         return engine
@@ -305,12 +393,11 @@ object LiteRtLmRunner {
     return providers
   }
 
-  private fun responseEvents(response: Message, allowedTools: JSONObject, requestId: String): JSONArray {
+  private fun responseEvents(text: String, toolCalls: List<ToolCall>, allowedTools: JSONObject, requestId: String): JSONArray {
     val events = JSONArray()
-    val text = response.contents.contents.filterIsInstance<Content.Text>().joinToString("") { it.text }
     if (text.isNotEmpty()) events.put(JSONObject().put("type", "text").put("text", text))
     val safeRequestId = requestId.takeIf { it.matches(Regex("[A-Za-z0-9._:-]{1,100}")) } ?: "local"
-    response.toolCalls.take(4).forEachIndexed { index, call ->
+    toolCalls.forEachIndexed { index, call ->
       if (!allowedTools.has(call.name)) return@forEachIndexed
       events.put(
         JSONObject()

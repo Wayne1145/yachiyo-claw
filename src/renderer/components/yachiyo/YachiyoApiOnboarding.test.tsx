@@ -6,6 +6,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import i18n from '@/i18n'
 import { yachiyoInteractiveEnglish } from '@/i18n/yachiyo-resources-interactive'
+import platform from '@/platform'
 import { YachiyoApiOnboarding } from './YachiyoApiOnboarding'
 
 beforeAll(() => {
@@ -91,6 +92,18 @@ describe('YachiyoApiOnboarding', () => {
     expect(onOpenProviders).toHaveBeenCalledOnce()
   })
 
+  it('opens the fixed registration URL and preserves the unsaved key', () => {
+    const openLink = vi.spyOn(platform, 'openLink').mockResolvedValue(undefined)
+    const { onSubmit } = renderOnboarding()
+    const input = screen.getByLabelText('API Key') as HTMLInputElement
+    fireEvent.change(input, { target: { value: 'sk-keep-this' } })
+    fireEvent.click(screen.getByRole('button', { name: '注册账号领取免费额度' }))
+    expect(openLink).toHaveBeenCalledWith('https://api.yachiyo8000.cn/register')
+    expect(onSubmit).not.toHaveBeenCalled()
+    expect(input.value).toBe('sk-keep-this')
+    openLink.mockRestore()
+  })
+
   it('updates the complete onboarding surface when English is selected', async () => {
     renderOnboarding()
 
@@ -103,6 +116,7 @@ describe('YachiyoApiOnboarding', () => {
     expect(screen.getByText('Service')).toBeTruthy()
     expect(screen.getByText('Model')).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Save and continue' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Sign up for free credits' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Use another API service' })).toBeTruthy()
 
     fireEvent.click(screen.getByRole('button', { name: 'Save and continue' }))

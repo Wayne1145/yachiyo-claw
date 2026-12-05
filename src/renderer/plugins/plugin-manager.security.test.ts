@@ -50,7 +50,10 @@ const mocks = vi.hoisted(() => ({
   networkCancel: vi.fn(async () => undefined),
 }))
 
-vi.mock('@capacitor/core', () => ({ Capacitor: { isNativePlatform: () => true } }))
+vi.mock('@capacitor/core', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@capacitor/core')>()
+  return { ...actual, Capacitor: { ...actual.Capacitor, isNativePlatform: () => true, getPlatform: () => 'web' } }
+})
 vi.mock('@/platform', () => ({ default: { getVersion: async () => '0.0.11' } }))
 vi.mock('@/mobile/agent-session-config', () => ({ getAgentSessionConfig: () => mocks.sessionConfig }))
 vi.mock('@/mobile/agent-approval', () => ({

@@ -1,4 +1,5 @@
 import platform from '@/platform'
+import { recordAndroidDiagnostic, usesAndroidDiagnostics } from '@/platform/native/yachiyo_diagnostics'
 import { ApiError, BaseError, NetworkError } from '../../shared/models/errors'
 import { isLocalHost } from '../../shared/utils/network_utils'
 import { handleMobileRequest } from './mobile-request'
@@ -83,7 +84,36 @@ async function doRequest(url: string, options: RequestOptions): Promise<Response
     return response
   }
 
-  return retryRequest(makeRequest, retry, requestUrl)
+  if (!usesAndroidDiagnostics()) return retryRequest(makeRequest, retry, requestUrl)
+  const startedAt = performance.now()
+  try {
+    const result = await retryRequest(makeRequest, retry, requestUrl)
+    recordAndroidDiagnostic({
+      source: 'network',
+      event: 'request',
+      level: 'info',
+      httpStatus: result.status,
+      durationMs: Math.round(performance.now() - startedAt),
+    })
+    return result
+  } catch (error) {
+    recordAndroidDiagnostic({
+      source: 'network',
+      event: 'request',
+      level: isAbortError(error) ? 'debug' : 'warn',
+      kind:
+        error instanceof ApiError
+          ? 'ApiError'
+          : error instanceof NetworkError
+            ? 'NetworkError'
+            : error instanceof Error
+              ? error.name
+              : 'UnknownError',
+      httpStatus: error instanceof ApiError ? error.statusCode : undefined,
+      durationMs: Math.round(performance.now() - startedAt),
+    })
+    throw error
+  }
 }
 
 export const apiRequest = {

@@ -13,6 +13,8 @@ import { settingsStore } from '@/stores/settingsStore'
 import { apiRequest } from '@/utils/request'
 import { RendererSentryAdapter } from './sentry'
 import { NativeLocalInferenceAdapter } from '@/platform/native/yachiyo_model_manager'
+import { fetchChatGptAccount } from '@/mobile/chatgpt-account'
+import { hasChatGptAccountBridge } from '@/platform/native/yachiyo_chatgpt_account'
 
 export async function createModelDependencies(): Promise<ModelDependencies> {
   // 获取平台信息
@@ -72,6 +74,7 @@ export async function createModelDependencies(): Promise<ModelDependencies> {
     getRemoteConfig: settingActions.getRemoteConfig,
     // Provider OAuth ran in the Electron main process; there is no refresh path without it.
     oauth: undefined,
+    chatGptAccount: hasChatGptAccountBridge() ? { fetch: fetchChatGptAccount } : undefined,
     platformType: platform.type,
     localInference: platform.type === 'mobile' ? new NativeLocalInferenceAdapter() : undefined,
   }
