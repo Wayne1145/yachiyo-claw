@@ -122,4 +122,14 @@ describe('YachiyoApiOnboarding', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save and continue' }))
     expect(screen.getByText('Enter an API Key')).toBeTruthy()
   })
+
+  it('keeps the PasswordInput visibility toggle at least 44x44px for touch accessibility', () => {
+    renderOnboarding()
+    const toggle = document.querySelector('.mantine-PasswordInput-visibilityToggle') as HTMLButtonElement | null
+    expect(toggle).not.toBeNull()
+    expect(toggle?.style.width).toBe('44px')
+    expect(toggle?.style.height).toBe('44px')
+    expect(toggle?.style.minWidth).toBe('44px')
+    expect(toggle?.style.minHeight).toBe('44px')
+  })
 })

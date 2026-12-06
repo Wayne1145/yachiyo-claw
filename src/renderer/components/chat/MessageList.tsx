@@ -322,10 +322,10 @@ const MessageList = forwardRef<MessageListRef, MessageListProps>((props, ref) =>
   useEffect(() => {
     const wasGenerating = prevGeneratingRef.current
     prevGeneratingRef.current = hasGeneratingMessage
-    if ((wasGenerating && !hasGeneratingMessage) || (isNewMessage && !hasGeneratingMessage && atBottom)) {
+    if (wasGenerating && !hasGeneratingMessage) {
       setIsNewMessage(false)
     }
-  }, [hasGeneratingMessage, isNewMessage, atBottom])
+  }, [hasGeneratingMessage])
 
   const [showScrollToPrev, setShowScrollToPrev] = useState(false)
   const lastScrollTop = useRef<number>()
@@ -453,7 +453,11 @@ const MessageList = forwardRef<MessageListRef, MessageListProps>((props, ref) =>
         prevFooterClearanceRef.current > 0 &&
         atBottomRef.current
       ) {
-        virtuoso.current?.scrollTo({ top: Infinity, behavior: 'auto' })
+        if (bottomScrollFrameRef.current !== undefined) cancelAnimationFrame(bottomScrollFrameRef.current)
+        bottomScrollFrameRef.current = requestAnimationFrame(() => {
+          bottomScrollFrameRef.current = undefined
+          virtuoso.current?.scrollTo({ top: Infinity, behavior: 'auto' })
+        })
       }
       prevFooterClearanceRef.current = nextFooterClearance
     }
@@ -490,13 +494,21 @@ const MessageList = forwardRef<MessageListRef, MessageListProps>((props, ref) =>
   }, [inAndroidAppShell])
 
   const platformType = useAtomValue(platformTypeAtom)
+  const {
+    id: sessionId,
+    name: sessionName,
+    type: sessionType,
+    assistantAvatarKey,
+    picUrl: sessionPicUrl,
+    messageForksHash,
+  } = currentSession
 
   const renderMessageBlock = useCallback(
     (msg: SessionMessage, options: { isFirstItem: boolean; isLastItem: boolean }) => {
       return (
         <Stack key={msg.id} gap={0} pt={msg.role === 'user' ? 4 : 0}>
           {currentThreadHash[msg.id] && (
-            <ThreadLabel thread={currentThreadHash[msg.id]} sessionId={currentSession.id} />
+            <ThreadLabel thread={currentThreadHash[msg.id]} sessionId={sessionId} />
           )}
           <ErrorBoundary name={`message-item`}>
             {msg.isSummary ? (
@@ -504,33 +516,42 @@ const MessageList = forwardRef<MessageListRef, MessageListProps>((props, ref) =>
                 msg={msg}
                 className={options.isFirstItem ? 'pt-4' : options.isLastItem ? '!pb-4' : ''}
                 isLatestSummary={msg.id === latestSummaryMessageId}
-                onDelete={() => removeMessage(currentSession.id, msg.id)}
-                sessionId={currentSession.id}
+                onDelete={() => removeMessage(sessionId, msg.id)}
+                sessionId={sessionId}
               />
             ) : (
               <Message
                 id={msg.id}
                 msg={msg}
-                sessionId={currentSession.id}
-                sessionName={currentSession.name}
-                sessionType={currentSession.type || 'chat'}
+                sessionId={sessionId}
+                sessionName={sessionName}
+                sessionType={sessionType || 'chat'}
                 className={options.isFirstItem ? 'pt-4' : options.isLastItem ? '!pb-4' : ''}
                 collapseThreshold={msg.role === 'system' ? 1 : undefined}
                 buttonGroup={options.isLastItem && msg.role === 'assistant' ? 'always' : 'auto'}
-                assistantAvatarKey={currentSession.assistantAvatarKey}
-                sessionPicUrl={currentSession.picUrl}
+                assistantAvatarKey={assistantAvatarKey}
+                sessionPicUrl={sessionPicUrl}
               />
             )}
           </ErrorBoundary>
-          {currentSession.messageForksHash?.[msg.id] && currentSession.messageForksHash[msg.id].lists.length > 1 && (
+          {messageForksHash?.[msg.id] && messageForksHash[msg.id].lists.length > 1 && (
             <Flex justify="flex-end" pr="md" mr="md" className="self-end">
-              <ForkNav sessionId={currentSession.id} msgId={msg.id} forks={currentSession.messageForksHash[msg.id]} />
+              <ForkNav sessionId={sessionId} msgId={msg.id} forks={messageForksHash[msg.id]} />
             </Flex>
           )}
         </Stack>
       )
     },
-    [currentSession, currentThreadHash, latestSummaryMessageId]
+    [
+      sessionId,
+      sessionName,
+      sessionType,
+      assistantAvatarKey,
+      sessionPicUrl,
+      messageForksHash,
+      currentThreadHash,
+      latestSummaryMessageId,
+    ]
   )
 
   const renderItemContent = useCallback(
@@ -543,7 +564,7 @@ const MessageList = forwardRef<MessageListRef, MessageListProps>((props, ref) =>
         return (
           <div className={itemClassName}>
             <div
-              className="flex flex-col pt-5"
+              className={cn('flex flex-col', !isFirstItem && 'pt-5')}
               style={
                 messageViewportHeight > 0 && isNewMessage
                   ? {
@@ -833,17 +854,17 @@ const ThreadLabel: FC<ThreadLabelProps> = memo(({ thread, sessionId }) => {
           },
         ]}
       >
-        <span
-          className="cursor-pointer font-bold border-solid border rounded-xxl py-2 px-3 border-slate-400/25"
+        <button
+          type="button"
+          className="inline-flex min-h-[44px] max-w-full cursor-pointer items-center justify-center rounded-full border border-solid border-slate-400/25 bg-transparent px-4 py-2 font-bold text-inherit outline-none transition-colors active:bg-chatbox-background-secondary [-webkit-tap-highlight-color:transparent]"
           onDoubleClick={handleOpenHistoryDrawer}
-          // onClick={onClick}
         >
           <span className="pr-1 opacity-60">#</span>
-          <span className="truncate inline-block align-bottom max-w-[calc(50%-4rem)] md:max-w-[calc(30%-4rem)]">
+          <span className="inline-block max-w-[calc(50vw-4rem)] truncate md:max-w-[calc(30vw-4rem)]">
             {thread.name || t('New Thread')}
           </span>
           {thread.createdAtLabel && <span className="pl-1 opacity-60 text-xs">{thread.createdAtLabel}</span>}
-        </span>
+        </button>
       </ActionMenu>
     </div>
   )

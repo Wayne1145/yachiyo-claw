@@ -147,15 +147,22 @@ export function resolveLiquidGlassQualityDecision(
   if (capabilities.forcedColors) return { quality: 'reduced', reason: 'forced-colors' }
   if (capabilities.prefersHighContrast) return { quality: 'reduced', reason: 'high-contrast' }
   if (preference === 'reduced') return { quality: 'reduced', reason: 'none' }
-  if (preference === 'balanced') return { quality: 'balanced', reason: 'none' }
+  // Native OS power-saver forces the Android AGSL/RenderEffect overlay off regardless of preference;
+  // align WebView quality to 'reduced' so flow-glass CSS immediately leaves ultra-thin AGSL fill.
+  if (capabilities.nativePowerSaveMode) return { quality: 'reduced', reason: 'power-saver' }
+  if (preference === 'balanced') {
+    return capabilities.nativeThermalThrottled
+      ? { quality: 'balanced', reason: 'thermal-throttled' }
+      : { quality: 'balanced', reason: 'none' }
+  }
   if (preference === 'full') {
+    if (capabilities.nativeThermalThrottled) return { quality: 'balanced', reason: 'thermal-throttled' }
     return capabilities.supportsSvgDisplacement || capabilities.nativeSupportsAgsl
       ? { quality: 'full', reason: 'none' }
       : { quality: 'balanced', reason: 'missing-svg-displacement' }
   }
 
   if (capabilities.saveData) return { quality: 'reduced', reason: 'save-data' }
-  if (capabilities.nativePowerSaveMode) return { quality: 'reduced', reason: 'power-saver' }
   if (capabilities.deviceMemoryGb !== undefined && capabilities.deviceMemoryGb <= 2)
     return { quality: 'reduced', reason: 'device-memory' }
   if (capabilities.hardwareConcurrency !== undefined && capabilities.hardwareConcurrency < 4)
@@ -284,8 +291,8 @@ export function applyLiquidGlassQuality(
     const hardwareAttr = hardwareTierToDataAttribute(hardwareTier)
     if (hardwareAttr) document.documentElement.dataset.yachiyoLiquidGlassHardware = hardwareAttr
     else delete document.documentElement.dataset.yachiyoLiquidGlassHardware
-    if (thermalThrottled) document.documentElement.dataset.yachiyoLiquidGlassThermal = 'throttled'
-    else delete document.documentElement.dataset.yachiyoLiquidGlassThermal
+    // Note: `data-yachiyo-liquid-glass-thermal` is owned exclusively by `liquid-glass-regions.ts`
+    // (driven by live native `stateChanged` events) to prevent dual-writer races in power-save mode.
   }
 
   try {

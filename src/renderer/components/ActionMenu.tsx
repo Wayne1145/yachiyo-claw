@@ -131,12 +131,22 @@ const MobileActionMenu: FC<ActionMenuProps> = ({ children, items, title, opened,
           data-yachiyo-tab-swipe="block"
         >
           <Drawer.Handle className="yachiyo-adaptive-handle" />
-          <div className="yachiyo-adaptive-scroll overflow-y-auto px-2 pb-[calc(14px+var(--mobile-safe-area-inset-bottom,0px))]">
-            {title && (
+          <div className="yachiyo-adaptive-scroll overflow-y-auto">
+            {Drawer.Title ? (
+              <Drawer.Title
+                className={
+                  title
+                    ? 'yachiyo-adaptive-title text-center mb-2 text-base font-semibold text-chatbox-tint-tertiary'
+                    : 'sr-only'
+                }
+              >
+                {title || t('Actions')}
+              </Drawer.Title>
+            ) : title ? (
               <Text c="chatbox-tertiary" size="md" fw={650} className="yachiyo-adaptive-title text-center mb-2">
                 {title}
               </Text>
-            )}
+            ) : null}
             <Stack gap={2}>
               {items.map((item, index) =>
                 item.divider ? (
@@ -243,7 +253,7 @@ const MobileDoubleCheckMenuItem: FC<{
       className={
         armed
           ? 'flex min-h-[48px] w-full cursor-pointer items-center justify-center rounded-xl border border-solid border-chatbox-border-error bg-chatbox-background-error-secondary px-4 py-3 outline-none transition-colors disabled:opacity-50 [-webkit-tap-highlight-color:transparent]'
-          : 'flex min-h-[48px] w-full cursor-pointer items-center justify-center rounded-xl border-0 bg-transparent px-4 py-3 outline-none transition-colors active:bg-chatbox-background-secondary disabled:opacity-50 [-webkit-tap-highlight-color:transparent]'
+          : 'flex min-h-[48px] w-full cursor-pointer items-center justify-center rounded-xl border border-solid border-transparent bg-transparent px-4 py-3 outline-none transition-colors active:bg-chatbox-background-secondary disabled:opacity-50 [-webkit-tap-highlight-color:transparent]'
       }
     >
       {armed ? (

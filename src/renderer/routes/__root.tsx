@@ -44,7 +44,7 @@ import CssBaseline from '@mui/material/CssBaseline'
 import { ThemeProvider } from '@mui/material/styles'
 import { useQuery } from '@tanstack/react-query'
 import { createRootRoute, Outlet, useLocation } from '@tanstack/react-router'
-import { useEffect, useMemo, useRef } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef } from 'react'
 import { shouldUseAndroidAppShell } from '@/mobile/android-app-shell'
 import SettingsModal, { navigateToSettings } from '@/modals/Settings'
 import { prefetchModelRegistry } from '@/packages/model-registry'
@@ -52,7 +52,6 @@ import PictureDialog from '@/pages/PictureDialog'
 import SearchDialog from '@/pages/SearchDialog'
 import platform from '@/platform'
 import { router } from '@/router'
-import Sidebar from '@/Sidebar'
 import storage from '@/storage'
 import { getSessionQueryOptions } from '@/stores/chatStore'
 import { initOnboardingStore, onboardingStore } from '@/stores/onboardingStore'
@@ -60,6 +59,8 @@ import { initSettingsStore, settingsStore, useLanguage, useSettingsStore } from 
 import { useUIStore } from '@/stores/uiStore'
 import { CHATBOX_BUILD_PLATFORM } from '@/variables'
 import { blobToDataUrl } from './image-creator/-components/constants'
+
+const DesktopSidebar = lazy(() => import('@/Sidebar'))
 
 function BackgroundImageOverlay() {
   const location = useLocation()
@@ -185,7 +186,11 @@ function Root() {
       if (!dispatched) {
         initialized.current = false
       }
-      if (idleHandle !== undefined && typeof window !== 'undefined' && typeof window.cancelIdleCallback === 'function') {
+      if (
+        idleHandle !== undefined &&
+        typeof window !== 'undefined' &&
+        typeof window.cancelIdleCallback === 'function'
+      ) {
         window.cancelIdleCallback(idleHandle)
       }
       if (timeoutHandle !== undefined) {
@@ -275,7 +280,9 @@ function Root() {
         </AndroidAppShell>
       ) : (
         <Grid container className="h-full relative z-[1]">
-          <Sidebar />
+          <Suspense fallback={null}>
+            <DesktopSidebar />
+          </Suspense>
           <Box
             className="h-full w-full"
             sx={{

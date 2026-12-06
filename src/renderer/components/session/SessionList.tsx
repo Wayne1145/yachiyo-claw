@@ -26,7 +26,7 @@ import { type CSSProperties, type MutableRefObject, useCallback, useMemo, useSta
 import { useTranslation } from 'react-i18next'
 import { Virtuoso } from 'react-virtuoso'
 import { useSessionList } from '@/stores/chatStore'
-import { reorderSessions } from '@/stores/sessionActions'
+import { reorderSessions } from '@/stores/session/crud'
 import { useUIStore } from '@/stores/uiStore'
 import SessionItem from './SessionItem'
 

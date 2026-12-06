@@ -88,4 +88,17 @@ $$
       expect(result).toBe(expected)
     })
   })
+
+  describe('streaming unclosed fenced code blocks', () => {
+    it('preserves $1/$2 shell positional variables inside an unclosed streaming code fence', () => {
+      const streamingBash = 'Here is a script:\n```bash\necho "$1" "$2"\nawk \'{print $1, $2}\''
+      expect(processLaTeX(streamingBash)).toBe(streamingBash)
+    })
+
+    it('preserves \\[ and \\( brackets inside an unclosed streaming code fence while still escaping currency outside', () => {
+      const input = 'Costs $50.\n```tex\n\\[x + y\\]\n\\(a + b\\)\necho $1'
+      const expected = 'Costs \\$50.\n```tex\n\\[x + y\\]\n\\(a + b\\)\necho $1'
+      expect(processLaTeX(input)).toBe(expected)
+    })
+  })
 })

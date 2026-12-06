@@ -896,6 +896,8 @@ export async function executeRootShell(
   }
 
   const callId = context.callId || context.toolCallId || createAgentId('call')
+  const shizukuExecutionId =
+    backend === 'shizuku' ? `shizuku-${callId.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 110)}` : undefined
   try {
     const result = await executeAgentAction({
       featureId: 'android-device',
@@ -910,13 +912,18 @@ export async function executeRootShell(
       deadline: context.deadline || Date.now() + timeout,
       abortSignal: context.abortSignal,
       approvalDecision: context.approvalDecision,
-      onAbort: backend === 'root' ? async () => void (await yachiyoAgentNative.kill()) : undefined,
+      onAbort:
+        backend === 'root'
+          ? async () => void (await yachiyoAgentNative.kill())
+          : backend === 'shizuku'
+            ? async () => void (await yachiyoDeviceAccessNative.cancelShizukuExecution(shizukuExecutionId))
+            : undefined,
       sideEffect: context.sideEffect ?? true,
       failureState: context.sideEffect === false ? 'not_started' : 'unknown',
       isSuccess: (value) => value.exitCode === 0,
       execute: () =>
         backend === 'shizuku'
-          ? yachiyoDeviceAccessNative.execShizuku(command, timeout)
+          ? yachiyoDeviceAccessNative.execShizuku(command, timeout, { executionId: shizukuExecutionId })
           : yachiyoAgentNative.execRoot(command, timeout),
     })
     return result

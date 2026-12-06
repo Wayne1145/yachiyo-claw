@@ -7,7 +7,7 @@ import {
   IconShieldCheck,
   IconWorld,
 } from '@tabler/icons-react'
-import { type CSSProperties, useEffect } from 'react'
+import { type CSSProperties, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
@@ -23,6 +23,7 @@ import {
   formatUpdateSpeed,
   getUpdateDialogCopy,
   openUpdateInstallPermissionSettings,
+  parseUntrustedHttpsHref,
   pauseUpdateDownload,
   refreshUpdateDownloadSource,
   requestInstallUpdate,
@@ -79,9 +80,14 @@ export function MobileUpdateDialog() {
   const dismiss = useUpdateStore((state) => state.dismiss)
   const visibleStatus = ['available', 'downloading', 'downloaded', 'permission-required', 'error'].includes(status)
   const opened = platform.type === 'mobile' && Boolean(version) && dismissedVersion !== version && visibleStatus
+  const [pendingExternalLink, setPendingExternalLink] = useState<{ url: string; host: string } | null>(null)
 
   useEffect(() => {
-    if (opened) void refreshUpdateDownloadSource()
+    if (opened) {
+      void refreshUpdateDownloadSource()
+    } else {
+      setPendingExternalLink(null)
+    }
   }, [opened])
 
   const copy = getUpdateDialogCopy(i18n.language)
@@ -330,21 +336,42 @@ export function MobileUpdateDialog() {
                       {children}
                     </td>
                   ),
-                  // Release notes only allow safe https:// links, opened in the system browser.
+                  // Allowlisted official repo HTTPS links open directly; other HTTPS links require explicit
+                  // full-host confirmation; non-HTTPS schemes (intent:, javascript:, file:, http:) render plain text.
                   a: ({ href, children }) => {
-                    const safeHref = sanitizeUpdateExternalHref(href)
-                    if (!safeHref) return <span>{children}</span>
+                    const trustedHref = sanitizeUpdateExternalHref(href)
+                    if (trustedHref) {
+                      return (
+                        <a
+                          href={trustedHref}
+                          style={{
+                            color: 'var(--chatbox-tint-brand)',
+                            textDecoration: 'underline',
+                            textUnderlineOffset: 2,
+                          }}
+                          onClick={(event) => {
+                            event.preventDefault()
+                            void platform.openLink(trustedHref)
+                          }}
+                        >
+                          {children}
+                        </a>
+                      )
+                    }
+                    const externalHttps = parseUntrustedHttpsHref(href)
+                    if (!externalHttps) return <span>{children}</span>
                     return (
                       <a
-                        href={safeHref}
+                        href={externalHttps.url}
                         style={{
-                          color: 'var(--chatbox-tint-brand)',
+                          color: 'var(--chatbox-tint-secondary)',
                           textDecoration: 'underline',
+                          textDecorationStyle: 'dashed',
                           textUnderlineOffset: 2,
                         }}
                         onClick={(event) => {
                           event.preventDefault()
-                          void platform.openLink(safeHref)
+                          setPendingExternalLink(externalHttps)
                         }}
                       >
                         {children}
@@ -356,6 +383,45 @@ export function MobileUpdateDialog() {
                 {notes}
               </ReactMarkdown>
             </div>
+            {pendingExternalLink && (
+              <div data-glass="card" style={GLASS_CARD_STYLE}>
+                <Stack gap={6}>
+                  <Text size="xs" fw={650} c="chatbox-primary">
+                    {copy.externalLinkConfirmTitle}
+                  </Text>
+                  <Text size="xs" c="chatbox-secondary" style={{ lineHeight: 1.45, overflowWrap: 'anywhere' }}>
+                    {copy.externalLinkConfirmHint} <strong>{pendingExternalLink.host}</strong>
+                  </Text>
+                  <Text size="xs" c="chatbox-tertiary" style={{ fontSize: 11, overflowWrap: 'anywhere' }}>
+                    {pendingExternalLink.url}
+                  </Text>
+                  <Group justify="flex-end" gap="xs" wrap="wrap">
+                    <Button
+                      size="compact-sm"
+                      variant="default"
+                      radius="xl"
+                      style={{ minHeight: 40, WebkitTapHighlightColor: 'transparent' }}
+                      onClick={() => setPendingExternalLink(null)}
+                    >
+                      {copy.externalLinkCancelAction}
+                    </Button>
+                    <Button
+                      size="compact-sm"
+                      variant="light"
+                      radius="xl"
+                      style={{ minHeight: 40, WebkitTapHighlightColor: 'transparent' }}
+                      onClick={() => {
+                        const targetUrl = pendingExternalLink.url
+                        setPendingExternalLink(null)
+                        void platform.openLink(targetUrl)
+                      }}
+                    >
+                      {copy.externalLinkOpenAction}
+                    </Button>
+                  </Group>
+                </Stack>
+              </div>
+            )}
           </Stack>
         )}
 

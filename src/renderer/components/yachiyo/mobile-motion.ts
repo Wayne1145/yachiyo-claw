@@ -40,6 +40,7 @@ export const REDUCED_TRANSITION = {
   duration: 0.01,
 } as const satisfies Transition
 
+/** Keep in sync with `--yachiyo-press-scale` / `--yachiyo-press-icon-scale` in `flow-glass.css`. */
 export const TAP_PRESS_SCALE = 0.98
 export const TAP_PRESS_ICON_SCALE = 0.94
 

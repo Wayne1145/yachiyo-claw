@@ -313,6 +313,39 @@ async function currentContent(operation: CodingChangeOperation, workingDirectory
   return result?.success ? (result.content ?? '') : null
 }
 
+async function findBaseConflict(
+  operations: readonly CodingChangeOperation[],
+  workingDirectory: string
+): Promise<CodingChangeOperation | null> {
+  for (const operation of operations) {
+    const current = await currentContent(operation, workingDirectory)
+    const conflicted =
+      operation.kind === 'create'
+        ? current !== null
+        : current === null || (await sha256(current)) !== operation.baseSha256
+    if (conflicted) return operation
+  }
+  return null
+}
+
+async function findRevertDrift(
+  operations: readonly CodingChangeOperation[],
+  workingDirectory: string
+): Promise<CodingChangeOperation | null> {
+  for (const operation of operations) {
+    const current = await currentContent(operation, workingDirectory)
+    if (operation.kind === 'delete') {
+      if (current !== null) return operation
+    } else {
+      const expectedHash = await sha256(operation.content ?? '')
+      if (current === null || (await sha256(current)) !== expectedHash) {
+        return operation
+      }
+    }
+  }
+  return null
+}
+
 export async function applyCodingChangeSet(
   project: CodingProjectRecord,
   changeSet: CodingChangeSet,
@@ -329,24 +362,18 @@ export async function applyCodingChangeSet(
   if (operations.length === 0 || (selectedPaths && operations.length !== selectedPaths.size)) {
     throw new Error('coding_changeset_selection_invalid')
   }
-  for (const operation of operations) {
-    const current = await currentContent(operation, project.workspaceKey)
-    if (
-      operation.kind === 'create'
-        ? current !== null
-        : current === null || (await sha256(current)) !== operation.baseSha256
-    ) {
-      const conflict = {
-        ...changeSet,
-        state: 'conflict' as const,
-        updatedAt: Date.now(),
-        error: `coding_file_changed:${operation.path}`,
-      }
-      await codingProjectStorage.put('changesets', conflict)
-      await syncProjectChangingStatus(project.id)
-      notifyChangeSetsChanged(project.id)
-      return conflict
+  const preApprovalConflict = await findBaseConflict(operations, project.workspaceKey)
+  if (preApprovalConflict) {
+    const conflict = {
+      ...changeSet,
+      state: 'conflict' as const,
+      updatedAt: Date.now(),
+      error: `coding_file_changed:${preApprovalConflict.path}`,
     }
+    await codingProjectStorage.put('changesets', conflict)
+    await syncProjectChangingStatus(project.id)
+    notifyChangeSetsChanged(project.id)
+    return conflict
   }
   const detail = operations.map((operation) => `${operation.kind}: ${operation.path}`).join('\n')
   const approved = await requestAgentApproval({
@@ -360,6 +387,25 @@ export async function applyCodingChangeSet(
     rememberConversationApproval: false,
   })
   if (!approved) return changeSet
+
+  // Re-verify persisted state and baseSha256 after approval to close the TOCTOU window.
+  const latestRecord = await codingProjectStorage.get<CodingChangeSet>('changesets', changeSet.id).catch(() => null)
+  if (latestRecord && latestRecord.state !== 'pending') {
+    throw new Error('coding_changeset_not_pending')
+  }
+  const postApprovalConflict = await findBaseConflict(operations, project.workspaceKey)
+  if (postApprovalConflict) {
+    const conflict = {
+      ...changeSet,
+      state: 'conflict' as const,
+      updatedAt: Date.now(),
+      error: `coding_file_changed:${postApprovalConflict.path}`,
+    }
+    await codingProjectStorage.put('changesets', conflict)
+    await syncProjectChangingStatus(project.id)
+    notifyChangeSetsChanged(project.id)
+    return conflict
+  }
 
   const applying = { ...changeSet, state: 'applying' as const, updatedAt: Date.now() }
   await codingProjectStorage.put('changesets', applying)
@@ -439,6 +485,10 @@ export async function revertCodingChangeSet(
     throw new Error('coding_changeset_not_applied')
   }
   await ensureProjectSandbox(project)
+  const preApprovalDrift = await findRevertDrift(changeSet.operations, project.workspaceKey)
+  if (preApprovalDrift) {
+    throw new Error(`coding_revert_conflict:${preApprovalDrift.path}`)
+  }
   const detail = changeSet.operations.map((operation) => `revert ${operation.kind}: ${operation.path}`).join('\n')
   const approved = await requestAgentApproval({
     principal: CORE_AGENT_PRINCIPAL,
@@ -451,6 +501,12 @@ export async function revertCodingChangeSet(
     rememberConversationApproval: false,
   })
   if (!approved) return changeSet
+
+  // Re-verify post-approval so manual edits made during the approval prompt are never clobbered.
+  const postApprovalDrift = await findRevertDrift(changeSet.operations, project.workspaceKey)
+  if (postApprovalDrift) {
+    throw new Error(`coding_revert_conflict:${postApprovalDrift.path}`)
+  }
 
   const snapshots: Array<{ path: string; previous: string | null }> = []
   try {

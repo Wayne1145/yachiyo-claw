@@ -31,17 +31,25 @@ import java.net.Socket;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 import org.json.JSONObject;
@@ -52,6 +60,10 @@ public final class YachiyoWorkspacePlugin extends Plugin {
     private static final String ACTIVE_URI = "active_uri";
     private static final String WORKSPACE_URI_PREFIX = "workspace_uri_";
     private static final String PROJECT_URI_PREFIX = "project_uri_";
+    private static final String PREVIEW_PREFIX = "preview_";
+    private static final String PREVIEW_TS_PREFIX = "preview_ts_";
+    static final int MAX_PREVIEW_ENTRIES = 16;
+    static final long PREVIEW_TTL_MS = 24L * 60L * 60L * 1000L;
     private static final int MAX_FILES = 20_000;
     private static final long MAX_TOTAL_BYTES = 4L * 1024L * 1024L * 1024L;
     private static final int BUFFER_SIZE = 64 * 1024;
@@ -117,10 +129,25 @@ public final class YachiyoWorkspacePlugin extends Plugin {
         Map.entry("webm", "video/webm")
     );
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
-    private final ExecutorService probeExecutor = Executors.newCachedThreadPool();
+    private final ExecutorService probeExecutor = createBoundedProbeExecutor();
     private BackgroundBrowser backgroundBrowser;
 
-    @Override public void load() { backgroundBrowser = new BackgroundBrowser(getContext()); }
+    private static ExecutorService createBoundedProbeExecutor() {
+        ThreadPoolExecutor pool = new ThreadPoolExecutor(
+            1,
+            4,
+            30L,
+            TimeUnit.SECONDS,
+            new LinkedBlockingQueue<>(64)
+        );
+        pool.allowCoreThreadTimeOut(true);
+        return pool;
+    }
+
+    @Override public void load() {
+        backgroundBrowser = new BackgroundBrowser(getContext());
+        prunePreviewPreferences(System.currentTimeMillis(), MAX_PREVIEW_ENTRIES);
+    }
 
     @PluginMethod
     public void pickExternalWorkspace(PluginCall call) {
@@ -180,7 +207,9 @@ public final class YachiyoWorkspacePlugin extends Plugin {
             try {
                 File destination = workspaceFor(uri.toString());
                 if (!destination.isDirectory() && !destination.mkdirs()) throw new IOException("workspace_internal_unavailable");
-                CopyStats stats = copyFromTree(DocumentFile.fromTreeUri(getContext(), uri), destination);
+                Set<String> syncedPaths = new HashSet<>();
+                CopyStats stats = copyFromTree(DocumentFile.fromTreeUri(getContext(), uri), destination, syncedPaths);
+                writeSyncManifest(syncManifestFor(uri.toString()), syncedPaths);
                 call.resolve(stats.toJs().put("success", true).put("workspaceKey", uri.toString()));
             } catch (Exception error) {
                 call.resolve(new JSObject().put("success", false).put("error", safeError(error, "workspace_sync_in_failed")));
@@ -198,7 +227,11 @@ public final class YachiyoWorkspacePlugin extends Plugin {
                 if (!source.isDirectory()) throw new IOException("workspace_internal_unavailable");
                 DocumentFile tree = DocumentFile.fromTreeUri(getContext(), uri);
                 if (tree == null || !tree.canWrite()) throw new IOException("workspace_external_not_writable");
-                CopyStats stats = copyToTree(source, tree);
+                File manifestFile = syncManifestFor(uri.toString());
+                Set<String> previouslySynced = readSyncManifest(manifestFile);
+                Set<String> nextSynced = new HashSet<>();
+                CopyStats stats = copyToTree(source, tree, previouslySynced, nextSynced);
+                writeSyncManifest(manifestFile, nextSynced);
                 call.resolve(stats.toJs().put("success", true));
             } catch (Exception error) {
                 call.resolve(new JSObject().put("success", false).put("error", safeError(error, "workspace_sync_out_failed")));
@@ -237,15 +270,19 @@ public final class YachiyoWorkspacePlugin extends Plugin {
 
     @PluginMethod
     public void findAvailablePort(PluginCall call) {
-        probeExecutor.execute(() -> {
-            try (ServerSocket socket = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
-                socket.setReuseAddress(true);
-                int port = socket.getLocalPort();
-                call.resolve(new JSObject().put("success", true).put("port", port));
-            } catch (IOException error) {
-                call.resolve(new JSObject().put("success", false).put("error", safeError(error, "preview_port_unavailable")));
-            }
-        });
+        try {
+            probeExecutor.execute(() -> {
+                try (ServerSocket socket = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
+                    socket.setReuseAddress(true);
+                    int port = socket.getLocalPort();
+                    call.resolve(new JSObject().put("success", true).put("port", port));
+                } catch (IOException error) {
+                    call.resolve(new JSObject().put("success", false).put("error", safeError(error, "preview_port_unavailable")));
+                }
+            });
+        } catch (RejectedExecutionException rejected) {
+            call.resolve(new JSObject().put("success", false).put("error", "preview_probe_busy"));
+        }
     }
 
     @PluginMethod
@@ -257,23 +294,27 @@ public final class YachiyoWorkspacePlugin extends Plugin {
             call.resolve(new JSObject().put("ready", false).put("error", "preview_address_invalid"));
             return;
         }
-        probeExecutor.execute(() -> {
-            long deadline = System.currentTimeMillis() + timeoutMs;
-            while (System.currentTimeMillis() < deadline) {
-                if (probeLocalPreview(port, path)) {
-                    call.resolve(new JSObject().put("ready", true).put("port", port));
-                    return;
+        try {
+            probeExecutor.execute(() -> {
+                long deadline = System.currentTimeMillis() + timeoutMs;
+                while (System.currentTimeMillis() < deadline) {
+                    if (probeLocalPreview(port, path)) {
+                        call.resolve(new JSObject().put("ready", true).put("port", port));
+                        return;
+                    }
+                    try {
+                        Thread.sleep(200);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        call.resolve(new JSObject().put("ready", false).put("error", "preview_interrupted"));
+                        return;
+                    }
                 }
-                try {
-                    Thread.sleep(200);
-                } catch (InterruptedException interrupted) {
-                    Thread.currentThread().interrupt();
-                    call.resolve(new JSObject().put("ready", false).put("error", "preview_interrupted"));
-                    return;
-                }
-            }
-            call.resolve(new JSObject().put("ready", false).put("error", "preview_timeout"));
-        });
+                call.resolve(new JSObject().put("ready", false).put("error", "preview_timeout"));
+            });
+        } catch (RejectedExecutionException rejected) {
+            call.resolve(new JSObject().put("ready", false).put("error", "preview_probe_busy"));
+        }
     }
 
     private static boolean probeLocalPreview(int port, String path) {
@@ -307,22 +348,83 @@ public final class YachiyoWorkspacePlugin extends Plugin {
             call.reject("preview_address_invalid");
             return;
         }
+        long nowMs = System.currentTimeMillis();
         String id = UUID.randomUUID().toString();
         String url = "http://127.0.0.1:" + port + path;
-        preferences().edit().putString("preview_" + id, url).apply();
+        android.content.SharedPreferences prefs = preferences();
+        android.content.SharedPreferences.Editor editor = prefs.edit();
+        collectExpiredPreviewRemovals(prefs, editor, nowMs, Math.max(0, MAX_PREVIEW_ENTRIES - 1));
+        editor.putString(PREVIEW_PREFIX + id, url);
+        editor.putLong(PREVIEW_TS_PREFIX + id, nowMs);
+        editor.apply();
         call.resolve(new JSObject().put("success", true).put("id", id).put("url", url));
     }
 
     @PluginMethod
     public void openPreview(PluginCall call) {
         String id = call.getString("id", "");
-        String url = preferences().getString("preview_" + id, null);
+        String url = preferences().getString(PREVIEW_PREFIX + id, null);
         if (!BrowserNavigationPolicy.isAllowed(url, true)) {
             call.reject("preview_not_found");
             return;
         }
         launchWebView(url, true);
         call.resolve(new JSObject().put("success", true).put("url", url));
+    }
+
+    private void prunePreviewPreferences(long nowMs, int maxRetained) {
+        android.content.SharedPreferences prefs = preferences();
+        android.content.SharedPreferences.Editor editor = prefs.edit();
+        if (collectExpiredPreviewRemovals(prefs, editor, nowMs, maxRetained)) {
+            editor.apply();
+        }
+    }
+
+    private static boolean collectExpiredPreviewRemovals(
+        android.content.SharedPreferences prefs,
+        android.content.SharedPreferences.Editor editor,
+        long nowMs,
+        int maxRetained
+    ) {
+        Map<String, ?> all = prefs.getAll();
+        if (all == null || all.isEmpty()) return false;
+        boolean modified = false;
+        List<Map.Entry<String, Long>> activeEntries = new ArrayList<>();
+        Set<String> knownPreviewIds = new HashSet<>();
+        for (String key : all.keySet()) {
+            if (!key.startsWith(PREVIEW_PREFIX) || key.startsWith(PREVIEW_TS_PREFIX)) continue;
+            String id = key.substring(PREVIEW_PREFIX.length());
+            knownPreviewIds.add(id);
+            Object rawTs = all.get(PREVIEW_TS_PREFIX + id);
+            long ts = rawTs instanceof Number ? ((Number) rawTs).longValue() : 0L;
+            if (ts <= 0L || (nowMs - ts) > PREVIEW_TTL_MS) {
+                editor.remove(key);
+                editor.remove(PREVIEW_TS_PREFIX + id);
+                modified = true;
+            } else {
+                activeEntries.add(Map.entry(id, ts));
+            }
+        }
+        for (String key : all.keySet()) {
+            if (key.startsWith(PREVIEW_TS_PREFIX)) {
+                String id = key.substring(PREVIEW_TS_PREFIX.length());
+                if (!knownPreviewIds.contains(id)) {
+                    editor.remove(key);
+                    modified = true;
+                }
+            }
+        }
+        if (activeEntries.size() > maxRetained) {
+            activeEntries.sort(Comparator.comparingLong(Map.Entry::getValue));
+            int toDrop = activeEntries.size() - maxRetained;
+            for (int index = 0; index < toDrop; index++) {
+                String staleId = activeEntries.get(index).getKey();
+                editor.remove(PREVIEW_PREFIX + staleId);
+                editor.remove(PREVIEW_TS_PREFIX + staleId);
+                modified = true;
+            }
+        }
+        return modified;
     }
 
     @PluginMethod
@@ -490,24 +592,67 @@ public final class YachiyoWorkspacePlugin extends Plugin {
         return new File(getContext().getFilesDir(), "linux-sandbox/workspaces/" + workspaceHash(key));
     }
 
-    private CopyStats copyFromTree(DocumentFile root, File destination) throws IOException {
+    private File syncManifestFor(String key) throws IOException {
+        return new File(getContext().getFilesDir(), "linux-sandbox/workspaces/" + workspaceHash(key) + ".saf-manifest");
+    }
+
+    static Set<String> readSyncManifest(File manifestFile) {
+        Set<String> tracked = new HashSet<>();
+        if (manifestFile == null || !manifestFile.isFile()) return tracked;
+        try {
+            for (String line : Files.readAllLines(manifestFile.toPath(), StandardCharsets.UTF_8)) {
+                String trimmed = line.trim();
+                if (!trimmed.isEmpty()) tracked.add(trimmed);
+            }
+        } catch (IOException ignored) {
+            // Fall back to conservative no-delete mode if manifest is unreadable.
+        }
+        return tracked;
+    }
+
+    static void writeSyncManifest(File manifestFile, Set<String> syncedPaths) {
+        if (manifestFile == null) return;
+        File parent = manifestFile.getParentFile();
+        if (parent != null && !parent.isDirectory() && !parent.mkdirs()) return;
+        List<String> sorted = new ArrayList<>(syncedPaths);
+        sorted.sort(String::compareTo);
+        StringBuilder out = new StringBuilder();
+        for (String rel : sorted) out.append(rel).append('\n');
+        File temp = new File(parent, "." + manifestFile.getName() + "." + UUID.randomUUID() + ".tmp");
+        try {
+            Files.write(temp.toPath(), out.toString().getBytes(StandardCharsets.UTF_8));
+            Files.move(temp.toPath(), manifestFile.toPath(), StandardCopyOption.REPLACE_EXISTING);
+        } catch (IOException ignored) {
+            try { Files.deleteIfExists(temp.toPath()); } catch (IOException ignoredCleanup) {}
+        }
+    }
+
+    private CopyStats copyFromTree(DocumentFile root, File destination, Set<String> syncedPaths) throws IOException {
         if (root == null || !root.isDirectory() || !root.canRead()) throw new IOException("workspace_external_not_readable");
         CopyStats stats = new CopyStats();
-        copyFromTreeRecursive(root, destination, stats);
+        copyFromTreeRecursive(root, destination, "", stats, syncedPaths);
         return stats;
     }
 
-    private void copyFromTreeRecursive(DocumentFile source, File destination, CopyStats stats) throws IOException {
+    private void copyFromTreeRecursive(
+        DocumentFile source,
+        File destination,
+        String relPrefix,
+        CopyStats stats,
+        Set<String> syncedPaths
+    ) throws IOException {
         if (!destination.isDirectory() && !destination.mkdirs()) throw new IOException("workspace_directory_create_failed");
         for (DocumentFile child : source.listFiles()) {
             String name = child.getName();
             if (!isSafeName(name)) throw new IOException("workspace_entry_invalid");
             if (child.isDirectory() && SYNC_PRUNED_DIRS.contains(name)) continue;
+            String relPath = relPrefix.isEmpty() ? name : relPrefix + "/" + name;
             File target = WorkspacePathPolicy.resolve(destination, name);
             stats.reserve(child.isFile() ? Math.max(0, child.length()) : 0);
             if (child.isDirectory()) {
                 WorkspacePathPolicy.resolve(destination, name);
-                copyFromTreeRecursive(child, target, stats);
+                syncedPaths.add(relPath);
+                copyFromTreeRecursive(child, target, relPath, stats, syncedPaths);
             }
             else if (child.isFile()) {
                 // Revalidate immediately before opening because the sandbox may be alive concurrently.
@@ -522,17 +667,30 @@ public final class YachiyoWorkspacePlugin extends Plugin {
                      OutputStream output = new BufferedOutputStream(new FileOutputStream(target))) {
                     copy(input, output, stats);
                 }
+                syncedPaths.add(relPath);
             }
         }
     }
 
-    private CopyStats copyToTree(File source, DocumentFile destination) throws IOException {
+    private CopyStats copyToTree(
+        File source,
+        DocumentFile destination,
+        Set<String> previouslySynced,
+        Set<String> nextSynced
+    ) throws IOException {
         CopyStats stats = new CopyStats();
-        copyToTreeRecursive(source, destination, stats);
+        copyToTreeRecursive(source, destination, "", stats, previouslySynced, nextSynced);
         return stats;
     }
 
-    private void copyToTreeRecursive(File source, DocumentFile destination, CopyStats stats) throws IOException {
+    private void copyToTreeRecursive(
+        File source,
+        DocumentFile destination,
+        String relPrefix,
+        CopyStats stats,
+        Set<String> previouslySynced,
+        Set<String> nextSynced
+    ) throws IOException {
         File[] entries = source.listFiles();
         if (entries == null) return;
         Map<String, DocumentFile> existing = new HashMap<>();
@@ -547,6 +705,7 @@ public final class YachiyoWorkspacePlugin extends Plugin {
             String name = child.getName();
             if (Files.isSymbolicLink(child.toPath()) || !isSafeName(name) || name.endsWith(".yachiyo.tmp")) continue;
             if (child.isDirectory() && SYNC_PRUNED_DIRS.contains(name)) continue;
+            String relPath = relPrefix.isEmpty() ? name : relPrefix + "/" + name;
             presentNames.add(name);
             stats.reserve(child.isFile() ? child.length() : 0);
             if (child.isDirectory()) {
@@ -554,7 +713,8 @@ public final class YachiyoWorkspacePlugin extends Plugin {
                 if (next != null && !next.isDirectory()) throw new IOException("workspace_destination_conflict");
                 if (next == null) next = destination.createDirectory(name);
                 if (next == null) throw new IOException("workspace_directory_create_failed");
-                copyToTreeRecursive(child, next, stats);
+                nextSynced.add(relPath);
+                copyToTreeRecursive(child, next, relPath, stats, previouslySynced, nextSynced);
             } else if (child.isFile()) {
                 DocumentFile target = existing.get(name);
                 if (target != null && !target.isFile()) throw new IOException("workspace_destination_conflict");
@@ -566,14 +726,18 @@ public final class YachiyoWorkspacePlugin extends Plugin {
                      OutputStream output = new BufferedOutputStream(rawOutput)) {
                     copy(input, output, stats);
                 }
+                nextSynced.add(relPath);
             }
         }
-        // Remove files/folders deleted in the sandbox mirror without touching pruned external directories (.git, node_modules, etc.).
+        // Only remove external entries that were previously synced into the sandbox mirror,
+        // protecting untracked hidden/special external files and pruned directories (.git, node_modules, etc.).
         for (Map.Entry<String, DocumentFile> entry : existing.entrySet()) {
             String existingName = entry.getKey();
             DocumentFile doc = entry.getValue();
             if (presentNames.contains(existingName) || !isSafeName(existingName)) continue;
             if (doc.isDirectory() && SYNC_PRUNED_DIRS.contains(existingName)) continue;
+            String relPath = relPrefix.isEmpty() ? existingName : relPrefix + "/" + existingName;
+            if (!previouslySynced.contains(relPath)) continue;
             doc.delete();
         }
     }

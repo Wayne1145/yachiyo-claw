@@ -5,7 +5,10 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.ServiceInfo;
 import android.os.Build;
 import android.os.Bundle;
@@ -16,11 +19,14 @@ import android.os.PowerManager;
 import android.os.ResultReceiver;
 import android.os.SystemClock;
 import androidx.core.app.ServiceCompat;
+import androidx.core.content.ContextCompat;
 import androidx.core.content.IntentCompat;
 import io.github.yachiyoclaw.MainActivity;
 import io.github.yachiyoclaw.R;
 import io.github.yachiyoclaw.liveisland.LiveIslandNotificationEnhancer;
+import io.github.yachiyoclaw.liveisland.LiveIslandScene;
 import io.github.yachiyoclaw.liveisland.LiveIslandSpec;
+import io.github.yachiyoclaw.liveisland.YachiyoLiveIslandPlugin;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -57,6 +63,7 @@ public final class LocalInferenceService extends Service {
     static final String KEY_INDETERMINATE = "indeterminate";
     private static final String CHANNEL_ID = "yachiyo-local-inference";
     private static final String IDLE_CHANNEL_ID = "yachiyo-local-inference-idle";
+    private static final String LIVE_ISLAND_ID = "local-model-inference";
     private static final int NOTIFICATION_ID = 4816;
     private static final long CANCEL_WATCHDOG_MS = 5_000L;
     private static final int MAX_CANCELLED_IDS = 64;
@@ -81,6 +88,11 @@ public final class LocalInferenceService extends Service {
     private volatile int latestStartId = -1;
     private volatile JSONObject loadedAcceleration = new JSONObject();
     private volatile Notification activeIslandNotificationSnapshot = null;
+    private volatile String activeIslandText = "";
+    private volatile String activeIslandShortText = "推理中";
+    private volatile Integer activeIslandProgress = null;
+    private volatile boolean activeIslandIndeterminate = true;
+    private BroadcastReceiver liveIslandPrefsReceiver = null;
 
     @Override public void onCreate() {
         super.onCreate();
@@ -107,6 +119,7 @@ public final class LocalInferenceService extends Service {
         } catch (RuntimeException ignored) {
             // OEM notification restrictions must never prevent isolated inference startup.
         }
+        registerLiveIslandPreferencesReceiver();
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
@@ -225,7 +238,12 @@ public final class LocalInferenceService extends Service {
 
     private void acknowledgeActiveForeground() {
         Notification snapshot = activeIslandNotificationSnapshot;
-        if (snapshot == null) return;
+        if (snapshot == null) {
+            // Guard against TOCTOU races where demoteToIdleForeground cleared the snapshot
+            // right before activeRuntime reset; always satisfy startForegroundService().
+            demoteToIdleForeground(loadedModelPath.isEmpty() ? "本地模型运行时正在准备" : "本地模型已就绪");
+            return;
+        }
         int foregroundType = Build.VERSION.SDK_INT >= 34 ? ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE : 0;
         try {
             ServiceCompat.startForeground(this, NOTIFICATION_ID, snapshot, foregroundType);
@@ -234,8 +252,65 @@ public final class LocalInferenceService extends Service {
         }
     }
 
+    private void registerLiveIslandPreferencesReceiver() {
+        if (liveIslandPrefsReceiver != null) return;
+        BroadcastReceiver receiver = new BroadcastReceiver() {
+            @Override public void onReceive(Context context, Intent intent) {
+                if (intent == null || !LiveIslandNotificationEnhancer.ACTION_PREFERENCES_CHANGED.equals(intent.getAction())) {
+                    return;
+                }
+                if (!LiveIslandNotificationEnhancer.isEnabled(LocalInferenceService.this)) {
+                    LiveIslandNotificationEnhancer.markDismissed(LIVE_ISLAND_ID);
+                }
+                if (activeIslandNotificationSnapshot == null) return;
+                try {
+                    Notification updated = activeIslandNotification(
+                        activeIslandText,
+                        activeIslandShortText,
+                        activeIslandProgress,
+                        activeIslandIndeterminate
+                    );
+                    activeIslandNotificationSnapshot = updated;
+                    NotificationManager manager = getSystemService(NotificationManager.class);
+                    if (manager != null) manager.notify(NOTIFICATION_ID, updated);
+                } catch (RuntimeException ignored) {
+                    // Best-effort refresh when Live Island settings toggle mid-inference.
+                }
+            }
+        };
+        try {
+            ContextCompat.registerReceiver(
+                this,
+                receiver,
+                new IntentFilter(LiveIslandNotificationEnhancer.ACTION_PREFERENCES_CHANGED),
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            );
+            liveIslandPrefsReceiver = receiver;
+        } catch (RuntimeException ignored) {
+            liveIslandPrefsReceiver = null;
+        }
+    }
+
+    private void unregisterLiveIslandPreferencesReceiver() {
+        BroadcastReceiver receiver = liveIslandPrefsReceiver;
+        liveIslandPrefsReceiver = null;
+        if (receiver == null) return;
+        try {
+            unregisterReceiver(receiver);
+        } catch (RuntimeException ignored) {}
+    }
+
     private void promoteActiveIsland(String text, String shortText, Integer progress, boolean indeterminate) {
-        Notification notification = activeIslandNotification(text, shortText, progress, indeterminate);
+        activeIslandText = text == null ? "" : text;
+        activeIslandShortText = shortText == null || shortText.isBlank() ? "推理中" : shortText;
+        activeIslandProgress = progress;
+        activeIslandIndeterminate = indeterminate;
+        Notification notification = activeIslandNotification(
+            activeIslandText,
+            activeIslandShortText,
+            activeIslandProgress,
+            activeIslandIndeterminate
+        );
         activeIslandNotificationSnapshot = notification;
         int foregroundType = Build.VERSION.SDK_INT >= 34 ? ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE : 0;
         try {
@@ -252,7 +327,7 @@ public final class LocalInferenceService extends Service {
 
     private void demoteToIdleForeground(String text) {
         activeIslandNotificationSnapshot = null;
-        LiveIslandNotificationEnhancer.markDismissed("local-model-inference");
+        LiveIslandNotificationEnhancer.markDismissed(LIVE_ISLAND_ID);
         int foregroundType = Build.VERSION.SDK_INT >= 34 ? ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE : 0;
         try {
             ServiceCompat.startForeground(this, NOTIFICATION_ID, idleNotification(text), foregroundType);
@@ -314,7 +389,7 @@ public final class LocalInferenceService extends Service {
         // Serialize notification removal with onStartCommand and keep newer starts in foreground.
         mainHandler.post(() -> {
             if (stopSelfResult(startId)) {
-                LiveIslandNotificationEnhancer.markDismissed("local-model-inference");
+                LiveIslandNotificationEnhancer.markDismissed(LIVE_ISLAND_ID);
                 stopForeground(STOP_FOREGROUND_REMOVE);
             }
         });
@@ -322,7 +397,8 @@ public final class LocalInferenceService extends Service {
 
     @Override public IBinder onBind(Intent intent) { return null; }
     @Override public void onDestroy() {
-        LiveIslandNotificationEnhancer.markDismissed("local-model-inference");
+        unregisterLiveIslandPreferencesReceiver();
+        LiveIslandNotificationEnhancer.markDismissed(LIVE_ISLAND_ID);
         pendingRequests.clear();
         cancelledRequestIds.clear();
         monitorExecutor.shutdownNow();
@@ -346,7 +422,7 @@ public final class LocalInferenceService extends Service {
             this,
             builder,
             LiveIslandSpec.forLocalModel(
-                "local-model-inference",
+                LIVE_ISLAND_ID,
                 "Yachiyo Claw 本地模型",
                 safeText,
                 safeShort,
@@ -377,7 +453,9 @@ public final class LocalInferenceService extends Service {
 
     private PendingIntent launchPendingIntent() {
         Intent launch = new Intent(this, MainActivity.class)
-            .setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            .setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            .putExtra(YachiyoLiveIslandPlugin.EXTRA_LIVE_ISLAND_ID, LIVE_ISLAND_ID)
+            .putExtra(YachiyoLiveIslandPlugin.EXTRA_LIVE_ISLAND_SCENE, LiveIslandScene.LOCAL_MODEL.getWireValue());
         return PendingIntent.getActivity(
             this,
             NOTIFICATION_ID,
@@ -557,7 +635,10 @@ public final class LocalInferenceService extends Service {
                 JSONArray messages = request.getJSONArray("messages");
                 JSONObject tools = request.optJSONObject("tools");
                 if (tools == null) tools = new JSONObject();
-                int maxTokens = request.optInt("maxTokens", 2048);
+                int defaultMaxTokens = ephemeral ? 384 : 2048;
+                int rawMaxTokens = request.optInt("maxTokens", defaultMaxTokens);
+                int maxTokens = rawMaxTokens > 0 ? rawMaxTokens : defaultMaxTokens;
+                boolean startsPreOpenedThinking = request.optBoolean("startsPreOpenedThinking", false);
                 boolean retainedEagerLoad = loadedModelPath.equals(modelPath) && loadedEager;
                 StreamDeltaBatcher deltaBatcher = binderTransport
                     ? new StreamDeltaBatcher((kind, chunk) -> {
@@ -567,6 +648,19 @@ public final class LocalInferenceService extends Service {
                         sendReceiverEvent(eventReceiver, EVENT_DELTA, deltaBundle);
                     })
                     : null;
+                ThinkingStreamSplitter.DeltaConsumer binderDeltaConsumer = deltaBatcher == null ? null
+                    : (kind, piece) -> {
+                        long nowMs = SystemClock.elapsedRealtime();
+                        if (ThinkingStreamSplitter.KIND_RESET.equals(kind)) {
+                            deltaBatcher.flush(nowMs);
+                            Bundle resetBundle = new Bundle(2);
+                            resetBundle.putString(KEY_KIND, ThinkingStreamSplitter.KIND_RESET);
+                            resetBundle.putString(KEY_DELTA, "");
+                            sendReceiverEvent(eventReceiver, EVENT_DELTA, resetBundle);
+                        } else {
+                            deltaBatcher.append(kind, piece, nowMs);
+                        }
+                    };
                 JSONArray events;
                 JSONObject liteRtResult = null;
                 if (LocalModelFormat.isLiteRtLm("", modelPath)) {
@@ -580,8 +674,8 @@ public final class LocalInferenceService extends Service {
                         null,
                         true
                     );
-                    LiteRtLmRunner.DeltaListener deltaListener = deltaBatcher == null ? null
-                        : (kind, chunk) -> deltaBatcher.append(kind, chunk, SystemClock.elapsedRealtime());
+                    LiteRtLmRunner.DeltaListener deltaListener = binderDeltaConsumer == null ? null
+                        : binderDeltaConsumer::accept;
                     liteRtResult = LiteRtLmRunner.infer(
                         this, modelPath, messages, tools, requestId, maxTokens,
                         selectedBackend, declaredNpuCompatible, cpuThreads,
@@ -602,25 +696,20 @@ public final class LocalInferenceService extends Service {
                         true
                     );
                     JSONArray preparedMessages = LocalToolProtocol.prepareMessages(messages, tools, ggufContextTokens);
-                    ThinkingStreamSplitter thinkingSplitter = deltaBatcher == null
+                    ThinkingStreamSplitter thinkingSplitter = binderDeltaConsumer == null
                         ? null
-                        : new ThinkingStreamSplitter(enableThinking);
-                    GgufRunner.TokenCallback tokenCallback = deltaBatcher == null ? null
-                        : chunk -> thinkingSplitter.push(
-                            chunk,
-                            (kind, piece) -> deltaBatcher.append(kind, piece, SystemClock.elapsedRealtime())
-                        );
+                        : new ThinkingStreamSplitter(enableThinking, startsPreOpenedThinking);
+                    GgufRunner.TokenCallback tokenCallback = binderDeltaConsumer == null ? null
+                        : chunk -> thinkingSplitter.push(chunk, binderDeltaConsumer);
                     String text = GgufRunner.infer(
                         modelPath, preparedMessages, maxTokens, requestId, gpuLayers, cpuThreads,
                         deltaBatcher == null ? streamFile.getAbsolutePath() : null,
                         enableThinking, ephemeral, tokenCallback, ggufContextTokens);
                     if (thinkingSplitter != null) {
-                        thinkingSplitter.finish(
-                            (kind, piece) -> deltaBatcher.append(kind, piece, SystemClock.elapsedRealtime())
-                        );
+                        thinkingSplitter.finish(binderDeltaConsumer);
                     }
                     if (deltaBatcher != null) deltaBatcher.flush(SystemClock.elapsedRealtime());
-                    ThinkingStreamSplitter.Result split = ThinkingStreamSplitter.split(text, enableThinking);
+                    ThinkingStreamSplitter.Result split = ThinkingStreamSplitter.split(text, enableThinking, startsPreOpenedThinking);
                     JSONArray parsed = LocalToolProtocol.parseEvents(split.text(), tools, requestId);
                     if (enableThinking && !split.reasoning().isEmpty()) {
                         events = new JSONArray();

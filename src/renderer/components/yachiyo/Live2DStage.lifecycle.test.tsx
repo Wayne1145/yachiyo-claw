@@ -1,5 +1,7 @@
 /** @vitest-environment jsdom */
 
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { fireEvent, render, waitFor } from '@testing-library/react'
 import { createRef } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -507,9 +509,20 @@ describe('Live2DStage lifecycle', () => {
     )
   })
 
-  it('closes mouth during real RMS pauses (audioLevel=0), uses synthetic wave only when audioLevel is undefined, and syncs loadedInstance.elapsedTime on resume', async () => {
+  it('closes mouth during real RMS pauses (audioLevel=0), supports imperative setAudioLevel, never rewinds elapsedTime, releases WebGL context, and paints preview frames', async () => {
     const setParam = vi.fn()
     const listeners = new Map<string, () => void>()
+    const loseContextSpy = vi.fn()
+    Object.defineProperty(HTMLCanvasElement.prototype, 'getContext', {
+      configurable: true,
+      value: vi.fn(() => ({
+        MAX_RENDERBUFFER_SIZE: 0x84e8,
+        MAX_TEXTURE_SIZE: 0x0d33,
+        getParameter: vi.fn(() => 4096),
+        getExtension: vi.fn(() => ({ loseContext: loseContextSpy })),
+      })),
+    })
+
     const timedModel = {
       ...createModel(),
       elapsedTime: 999_999,
@@ -522,39 +535,91 @@ describe('Live2DStage lifecycle', () => {
     }
     mocks.modelFrom.mockResolvedValueOnce(timedModel)
 
+    const ref = createRef<Live2DStageHandle>()
     // Real RMS source at breathing pause (audioLevel = 0): closes mouth to 0 instead of synthetic wave.
     const { rerender, unmount } = render(
-      <Live2DStage model={descriptor} activity="active" speaking audioLevel={0} />
+      <Live2DStage ref={ref} model={descriptor} activity="active" speaking audioLevel={0} />
     )
     await waitFor(() => expect(listeners.has('beforeModelUpdate')).toBe(true))
     listeners.get('beforeModelUpdate')?.()
     expect(setParam).toHaveBeenCalledWith('ParamMouthOpenY', 0)
 
-    // Real RMS voice peak (audioLevel = 0.7): opens mouth proportionally.
-    rerender(<Live2DStage model={descriptor} activity="active" speaking audioLevel={0.7} />)
+    // Imperative setAudioLevel drives mouth open directly without a React rerender.
+    ref.current?.setAudioLevel(0.75)
     listeners.get('beforeModelUpdate')?.()
     const peakValue = setParam.mock.calls.at(-1)?.[1] as number
     expect(peakValue).toBeGreaterThan(0.2)
 
-    // Back to real RMS pause (audioLevel = 0): decays toward closed instead of synthetic wave.
-    rerender(<Live2DStage model={descriptor} activity="active" speaking audioLevel={0} />)
+    // Back to real RMS pause (imperative 0): decays toward closed instead of synthetic wave.
+    ref.current?.setAudioLevel(0)
     listeners.get('beforeModelUpdate')?.()
     const pausedValue = setParam.mock.calls.at(-1)?.[1] as number
     expect(pausedValue).toBeLessThan(peakValue)
 
     // No RMS source (audioLevel = undefined, e.g. Android system TTS): falls back to synthetic wave.
     setParam.mockClear()
-    rerender(<Live2DStage model={descriptor} activity="active" speaking audioLevel={undefined} />)
+    ref.current?.setAudioLevel(undefined)
     listeners.get('beforeModelUpdate')?.()
     const syntheticValue = setParam.mock.calls.at(-1)?.[1] as number
     expect(syntheticValue).toBeGreaterThan(0.05)
 
-    // Pause and resume ticker: loadedInstance.elapsedTime syncs to active timeline instead of 999_999.
-    rerender(<Live2DStage model={descriptor} activity="preview" speaking={false} />)
-    rerender(<Live2DStage model={descriptor} activity="active" speaking={false} />)
+    // Pause and resume ticker: must NOT rewind Live2DModel.elapsedTime backwards.
+    rerender(<Live2DStage ref={ref} model={descriptor} activity="preview" speaking={false} />)
+    rerender(<Live2DStage ref={ref} model={descriptor} activity="active" speaking={false} />)
     const tickCallback = mocks.applications[0].ticker.add.mock.calls[0]?.[0] as (() => void) | undefined
     tickCallback?.()
-    expect(timedModel.elapsedTime).toBeLessThan(1_000)
+    expect(timedModel.elapsedTime).toBe(999_999)
+
+    // Rebuilding quality while in preview paints 1 initial frame behind transparent sheet and releases old WebGL context.
+    const previewModel = createModel()
+    mocks.modelFrom.mockResolvedValueOnce(previewModel)
+    loseContextSpy.mockClear()
+    rerender(<Live2DStage ref={ref} model={descriptor} activity="preview" quality="performance" speaking={false} />)
+    await waitFor(() => expect(mocks.applications).toHaveLength(2))
+    expect(loseContextSpy).toHaveBeenCalled()
+    expect(previewModel.update).toHaveBeenCalledWith(16.67)
+    expect(mocks.applications[1].render).toHaveBeenCalled()
+
     unmount()
+  })
+
+  it('locks full-bleed position:absolute geometry for .yachiyo-live2d-stage and .yachiyo-live2d-canvas-host in interactive-layout.css', () => {
+    const css = readFileSync(resolve(__dirname, 'interactive-layout.css'), 'utf8')
+    const extractBlock = (selector: string): string => {
+      const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      const match = css.match(new RegExp(`(?:^|\\n)${escaped}\\s*\\{([^}]*)\\}`))
+      return match?.[1] ?? ''
+    }
+
+    const stageBlock = extractBlock('.yachiyo-live2d-stage')
+    expect(stageBlock).toMatch(/position\s*:\s*absolute\b/)
+    expect(stageBlock).toMatch(/top\s*:\s*0\b/)
+    expect(stageBlock).toMatch(/right\s*:\s*0\b/)
+    expect(stageBlock).toMatch(/bottom\s*:\s*0\b/)
+    expect(stageBlock).toMatch(/left\s*:\s*0\b/)
+    expect(stageBlock).toMatch(/overflow\s*:\s*hidden\b/)
+    const stageZ = Number(stageBlock.match(/z-index\s*:\s*(\d+)/)?.[1] ?? 0)
+    expect(stageZ).toBeGreaterThanOrEqual(1)
+
+    const hostBlock = extractBlock('.yachiyo-live2d-canvas-host')
+    expect(hostBlock).toMatch(/position\s*:\s*absolute\b/)
+    expect(hostBlock).toMatch(/top\s*:\s*0\b/)
+    expect(hostBlock).toMatch(/right\s*:\s*0\b/)
+    expect(hostBlock).toMatch(/bottom\s*:\s*0\b/)
+    expect(hostBlock).toMatch(/left\s*:\s*0\b/)
+
+    // Guard companion interactive surfaces & spinner so shell cleanups never drop them again.
+    expect(css).toContain('.yachiyo-live2d-stage[data-ready="false"][data-error="false"]::after')
+    expect(css).toContain('@keyframes yachiyo-live2d-loading')
+    expect(extractBlock('.yachiyo-live2d-error-panel')).toMatch(/display\s*:\s*grid\b/)
+    expect(extractBlock('.yachiyo-camera-preview')).toMatch(/position\s*:\s*absolute\b/)
+    expect(extractBlock('.yachiyo-live-transcript')).toMatch(/position\s*:\s*absolute\b/)
+    expect(extractBlock('.yachiyo-interactive-notice')).toMatch(/position\s*:\s*absolute\b/)
+    expect(extractBlock('.yachiyo-live2d-picker')).toMatch(/display\s*:\s*grid\b/)
+
+    // Cr83 & zero-!important discipline guard for interactive-layout.css.
+    expect(css).not.toContain('!important')
+    expect(css).not.toMatch(/(^|[;{\s])inset\s*:/m)
+    expect(css).not.toMatch(/:(?:is|where)\(/)
   })
 })

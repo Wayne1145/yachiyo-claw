@@ -2,68 +2,42 @@ import i18n from 'i18next'
 import { initReactI18next } from 'react-i18next'
 
 import { authErrorOverrides } from './auth-error-overrides'
-import changelogEn from './changelogs/changelog_en'
-import changelogZhHans from './changelogs/changelog_zh_Hans'
-import changelogZhHant from './changelogs/changelog_zh_Hant'
-import ar from './locales/ar/translation.json'
-import de from './locales/de/translation.json'
 import en from './locales/en/translation.json'
-import es from './locales/es/translation.json'
-import fr from './locales/fr/translation.json'
-import itIT from './locales/it-IT/translation.json'
-import ja from './locales/ja/translation.json'
-import ko from './locales/ko/translation.json'
-import nbNO from './locales/nb-NO/translation.json'
-import ptPT from './locales/pt-PT/translation.json'
-import ru from './locales/ru/translation.json'
-import sv from './locales/sv/translation.json'
 import zhHans from './locales/zh-Hans/translation.json'
-import zhHant from './locales/zh-Hant/translation.json'
 import { yachiyoResources } from './yachiyo-resources'
+
+type TranslationRecord = Record<string, string>
+type TranslationModule = { default: TranslationRecord }
+
+/**
+ * Only `zh-Hans` and `en` are bundled synchronously (covering the default UI and
+ * the `fallbackLng` chain with zero flash of untranslated keys). The remaining 12
+ * locales are code-split into on-demand async chunks (~1.05 MB off the main entry).
+ */
+const LAZY_LOCALE_LOADERS = new Map<string, () => Promise<TranslationModule>>([
+  ['zh-Hant', () => import('./locales/zh-Hant/translation.json')],
+  ['ja', () => import('./locales/ja/translation.json')],
+  ['ko', () => import('./locales/ko/translation.json')],
+  ['ru', () => import('./locales/ru/translation.json')],
+  ['de', () => import('./locales/de/translation.json')],
+  ['fr', () => import('./locales/fr/translation.json')],
+  ['pt-PT', () => import('./locales/pt-PT/translation.json')],
+  ['es', () => import('./locales/es/translation.json')],
+  ['ar', () => import('./locales/ar/translation.json')],
+  ['it-IT', () => import('./locales/it-IT/translation.json')],
+  ['sv', () => import('./locales/sv/translation.json')],
+  ['nb-NO', () => import('./locales/nb-NO/translation.json')],
+])
+
+const pendingLocaleLoads = new Map<string, Promise<void>>()
 
 i18n.use(initReactI18next).init({
   resources: {
     'zh-Hans': {
       translation: { ...zhHans, ...authErrorOverrides['zh-Hans'], ...yachiyoResources['zh-Hans'] },
     },
-    'zh-Hant': {
-      translation: { ...zhHant, ...authErrorOverrides['zh-Hant'], ...yachiyoResources['zh-Hant'] },
-    },
     en: {
       translation: { ...en, ...authErrorOverrides.en, ...yachiyoResources.en },
-    },
-    ja: {
-      translation: ja,
-    },
-    ko: {
-      translation: ko,
-    },
-    ru: {
-      translation: ru,
-    },
-    de: {
-      translation: de,
-    },
-    fr: {
-      translation: fr,
-    },
-    'pt-PT': {
-      translation: ptPT,
-    },
-    es: {
-      translation: es,
-    },
-    ar: {
-      translation: ar,
-    },
-    'it-IT': {
-      translation: itIT,
-    },
-    sv: {
-      translation: sv,
-    },
-    'nb-NO': {
-      translation: nbNO,
     },
   },
 
@@ -84,17 +58,55 @@ i18n.use(initReactI18next).init({
   },
 })
 
+function isLazyLocale(language: string): boolean {
+  return LAZY_LOCALE_LOADERS.has(language)
+}
+
+export async function ensureLocaleLoaded(language?: string): Promise<void> {
+  if (!language || !isLazyLocale(language) || i18n.hasResourceBundle(language, 'translation')) {
+    return
+  }
+
+  let pending = pendingLocaleLoads.get(language)
+  if (!pending) {
+    const loader = LAZY_LOCALE_LOADERS.get(language)
+    if (!loader) return
+    pending = loader()
+      .then((mod) => {
+        const base = mod.default
+        const merged: TranslationRecord =
+          language === 'zh-Hant' ? { ...base, ...authErrorOverrides['zh-Hant'], ...yachiyoResources['zh-Hant'] } : base
+        i18n.addResourceBundle(language, 'translation', merged, true, true)
+      })
+      .finally(() => {
+        pendingLocaleLoads.delete(language)
+      })
+    pendingLocaleLoads.set(language, pending)
+  }
+
+  await pending
+}
+
+// Wrap `changeLanguage` so both startup and runtime switches (e.g. `useI18nEffect`)
+// automatically hydrate lazy locales before switching, while keeping sync behavior
+// for bundled/already-loaded locales (`zh-Hans`, `en`).
+const originalChangeLanguage = i18n.changeLanguage.bind(i18n)
+i18n.changeLanguage = ((lng?: string, callback?: Parameters<typeof i18n.changeLanguage>[1]) => {
+  if (!lng || !isLazyLocale(lng) || i18n.hasResourceBundle(lng, 'translation')) {
+    return originalChangeLanguage(lng, callback)
+  }
+  return ensureLocaleLoaded(lng).then(() => originalChangeLanguage(lng, callback))
+}) as typeof i18n.changeLanguage
+
 export default i18n
 
-export function changelog() {
-  switch (i18n.language) {
+export async function changelog(language: string = i18n.language): Promise<string> {
+  switch (language) {
     case 'zh-Hans':
-      return changelogZhHans
+      return (await import('./changelogs/changelog_zh_Hans')).default
     case 'zh-Hant':
-      return changelogZhHant
-    case 'en':
-      return changelogEn
+      return (await import('./changelogs/changelog_zh_Hant')).default
     default:
-      return changelogEn
+      return (await import('./changelogs/changelog_en')).default
   }
 }

@@ -344,6 +344,30 @@ describe('YachiyoModelManager bridge', () => {
     ])
     expect(withTools).toContainEqual({ type: 'tool-call', name: 'ping', arguments: {}, callId: 'call-1' })
 
+    // 1b. With tools enabled, split Gemma 4 <|call> opener never leaks into live text chunks.
+    native.infer.mockImplementationOnce(async ({ requestId }) => {
+      deltaHandler?.({ modelId: 'gemma-4-e4b', requestId, delta: 'Looking up <|ca' })
+      await new Promise((resolve) => setTimeout(resolve, 2))
+      deltaHandler?.({ modelId: 'gemma-4-e4b', requestId, delta: 'll>call:ping{}<call|>' })
+      return {
+        events: [
+          { type: 'text', text: 'Looking up ' },
+          { type: 'tool-call', name: 'ping', arguments: {}, callId: 'call-g4' },
+        ],
+      }
+    })
+    const withGemma4Tools: unknown[] = []
+    for await (const event of adapter.stream('gemma-4-e4b', {
+      messages: [],
+      tools: { ping: tool({ description: 'Ping', inputSchema: z.object({}), execute: async () => ({}) }) },
+    })) {
+      withGemma4Tools.push(event)
+    }
+    expect(withGemma4Tools.filter((item) => (item as { type: string }).type === 'text')).toEqual([
+      { type: 'text', text: 'Looking up ' },
+    ])
+    expect(withGemma4Tools).toContainEqual({ type: 'tool-call', name: 'ping', arguments: {}, callId: 'call-g4' })
+
     // 2. Without tools, trailing "<" streams immediately instead of holding back.
     native.infer.mockImplementationOnce(async ({ requestId }) => {
       deltaHandler?.({ modelId: 'gemma-4-e4b', requestId, delta: 'a <' })
@@ -494,7 +518,7 @@ describe('YachiyoModelManager bridge', () => {
       events.push(event)
     }
 
-    expect(native.infer).toHaveBeenCalledWith(expect.objectContaining({ ephemeral: true }))
+    expect(native.infer).toHaveBeenCalledWith(expect.objectContaining({ ephemeral: true, maxTokens: 384 }))
     expect(events.at(-1)).toMatchObject({
       type: 'metrics',
       activeBackend: 'GPU',

@@ -4,6 +4,165 @@ import type { OAuthCredentialManager } from './credential-manager'
 import { headersToRecord } from './fetch-utils'
 
 const CODEX_ENDPOINT = 'https://chatgpt.com/backend-api/codex/responses'
+const OPENAI_ASSISTANT_MESSAGE_ID_RE = /^msg_[A-Za-z0-9_-]+$/
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+export function sanitizeJsonSchemaForResponses(node: unknown): unknown {
+  if (Array.isArray(node)) {
+    return node.map((item) => sanitizeJsonSchemaForResponses(item))
+  }
+  if (!isPlainRecord(node)) {
+    return node
+  }
+  const result: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(node)) {
+    if (key === '$schema') continue
+    if (key === 'oneOf') {
+      const sanitizedBranches = Array.isArray(value)
+        ? value.map((branch) => sanitizeJsonSchemaForResponses(branch))
+        : [sanitizeJsonSchemaForResponses(value)]
+      if (Array.isArray(result.anyOf)) {
+        result.anyOf = [...result.anyOf, ...sanitizedBranches]
+      } else {
+        result.anyOf = sanitizedBranches
+      }
+      continue
+    }
+    if (key === 'anyOf' && Array.isArray(value)) {
+      const sanitizedBranches = value.map((branch) => sanitizeJsonSchemaForResponses(branch))
+      if (Array.isArray(result.anyOf)) {
+        result.anyOf = [...result.anyOf, ...sanitizedBranches]
+      } else {
+        result.anyOf = sanitizedBranches
+      }
+      continue
+    }
+    result[key] = sanitizeJsonSchemaForResponses(value)
+  }
+  return result
+}
+
+function isStrictCompatibleSchema(node: unknown): boolean {
+  if (!isPlainRecord(node)) return true
+
+  const properties = isPlainRecord(node.properties) ? node.properties : undefined
+  if (node.type === 'object' || properties) {
+    if (node.additionalProperties !== false) return false
+    if (properties) {
+      const required = new Set(
+        Array.isArray(node.required) ? node.required.filter((entry): entry is string => typeof entry === 'string') : []
+      )
+      for (const [propName, propSchema] of Object.entries(properties)) {
+        if (!required.has(propName)) return false
+        if (!isStrictCompatibleSchema(propSchema)) return false
+      }
+    }
+  } else if (isPlainRecord(node.additionalProperties) && !isStrictCompatibleSchema(node.additionalProperties)) {
+    return false
+  }
+
+  if (node.items !== undefined) {
+    if (Array.isArray(node.items)) {
+      if (!node.items.every((item) => isStrictCompatibleSchema(item))) return false
+    } else if (!isStrictCompatibleSchema(node.items)) {
+      return false
+    }
+  }
+  for (const listKey of ['prefixItems', 'anyOf', 'allOf', 'oneOf'] as const) {
+    const list = node[listKey]
+    if (Array.isArray(list) && !list.every((entry) => isStrictCompatibleSchema(entry))) {
+      return false
+    }
+  }
+  for (const defsKey of ['$defs', 'definitions'] as const) {
+    const defs = node[defsKey]
+    if (isPlainRecord(defs) && !Object.values(defs).every((entry) => isStrictCompatibleSchema(entry))) {
+      return false
+    }
+  }
+  return true
+}
+
+export function sanitizeToolsForResponses(tools: unknown[]): unknown[] {
+  return tools.map((tool) => {
+    if (!isPlainRecord(tool)) return tool
+    if (tool.type !== 'function') {
+      if (isPlainRecord(tool.parameters)) {
+        return { ...tool, parameters: sanitizeJsonSchemaForResponses(tool.parameters) }
+      }
+      return tool
+    }
+    const rawParams = isPlainRecord(tool.parameters)
+      ? (sanitizeJsonSchemaForResponses(tool.parameters) as Record<string, unknown>)
+      : {}
+    const parameters: Record<string, unknown> = { ...rawParams }
+    if (parameters.type === undefined) {
+      parameters.type = 'object'
+    }
+    if (parameters.type === 'object' && !isPlainRecord(parameters.properties)) {
+      parameters.properties = {}
+    }
+    const cleanedTool: Record<string, unknown> = {
+      ...tool,
+      parameters,
+    }
+    if (cleanedTool.strict === true && !isStrictCompatibleSchema(parameters)) {
+      delete cleanedTool.strict
+    }
+    return cleanedTool
+  })
+}
+
+export function normalizeResponsesToolChoice(body: Record<string, unknown>, mode: 'codex' | 'chatgpt'): void {
+  if (!Array.isArray(body.tools) || body.tools.length === 0) {
+    delete body.tool_choice
+    return
+  }
+  body.tools = sanitizeToolsForResponses(body.tools)
+  if (mode === 'codex' && body.tool_choice !== undefined && body.tool_choice !== 'auto') {
+    body.tool_choice = 'auto'
+  }
+}
+
+export function sanitizeResponsesInput(input: unknown[], mode: 'codex' | 'chatgpt'): unknown[] {
+  const sanitized: unknown[] = []
+  for (const item of input) {
+    if (!isPlainRecord(item)) continue
+    if (mode === 'codex' && item.type === 'item_reference') continue
+
+    const next: Record<string, unknown> = item.role === 'system' ? { ...item, role: 'developer' } : { ...item }
+
+    if (next.role === 'assistant' && 'id' in next) {
+      if (typeof next.id !== 'string' || !OPENAI_ASSISTANT_MESSAGE_ID_RE.test(next.id.trim())) {
+        delete next.id
+      } else {
+        next.id = next.id.trim()
+      }
+    }
+
+    if (next.role === 'user' || next.role === 'assistant' || next.role === 'developer') {
+      if (Array.isArray(next.content)) {
+        const filteredParts = next.content.filter((part) => {
+          if (!isPlainRecord(part)) return false
+          if (part.type === 'input_text' || part.type === 'output_text' || part.type === 'text') {
+            return typeof part.text === 'string' && part.text.length > 0
+          }
+          return true
+        })
+        if (filteredParts.length === 0) continue
+        next.content = filteredParts
+      } else if (typeof next.content === 'string' && next.content.length === 0) {
+        continue
+      }
+    }
+
+    sanitized.push(next)
+  }
+  return sanitized
+}
 
 function shouldRewriteUrl(input: RequestInfo | URL): boolean {
   try {
@@ -166,6 +325,10 @@ export function createOpenAIOAuthFetch(
           const parsed: unknown = JSON.parse(bodyString)
           if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
             const body = parsed as Record<string, unknown>
+            if (Array.isArray(body.input)) {
+              body.input = sanitizeResponsesInput(body.input, 'codex')
+            }
+            normalizeResponsesToolChoice(body, 'codex')
             if (body.store !== false) body.store = false
             if (typeof body.instructions !== 'string' || body.instructions.length === 0) {
               body.instructions = 'You are a helpful assistant.'

@@ -137,4 +137,42 @@ class LiquidGlassAgslShadersTest {
         assertNotEquals(keyA, keyMoved)
         assertNotEquals(keyA, keyRecolored)
     }
+
+    @Test
+    fun shaderSlotPoolReusesCompiledSlotsAcrossRotatingRegionIdsWithoutRecompilation() {
+        val pool = LiquidGlassShaderSlotPool<String>(capacity = LiquidGlassRegionValidator.MAX_REGIONS)
+        var compilations = 0
+        val compile = {
+            compilations += 1
+            "shader-$compilations"
+        }
+
+        // Frame 1 (Chat tab): 5 concurrent visible regions compile 5 slots.
+        val chatFrameShaders = (0 until 5).map { slot -> pool.getOrCreate(slot, compile) }
+        assertEquals(5, compilations)
+        assertEquals(5, pool.allocatedCount)
+
+        // Frame 2 (Develop tab with completely different region IDs): 0 recompilations, exact instances reused.
+        val developFrameShaders = (0 until 5).map { slot -> pool.getOrCreate(slot, compile) }
+        assertEquals(5, compilations)
+        assertEquals(chatFrameShaders, developFrameShaders)
+
+        // Frame 3 (Settings tab with 8 concurrent visible regions): only 3 additional slots compiled.
+        val settingsFrameShaders = (0 until 8).map { slot -> pool.getOrCreate(slot, compile) }
+        assertEquals(8, compilations)
+        assertEquals(8, pool.allocatedCount)
+        assertEquals(chatFrameShaders, settingsFrameShaders.subList(0, 5))
+
+        // Out-of-bounds slot indices clamp safely into [0, capacity - 1] without growing past capacity.
+        assertEquals(settingsFrameShaders[0], pool.getOrCreate(-3, compile))
+        val lastSlot = pool.getOrCreate(LiquidGlassRegionValidator.MAX_REGIONS + 10, compile)
+        assertEquals(9, compilations)
+        assertEquals(lastSlot, pool.getOrCreate(LiquidGlassRegionValidator.MAX_REGIONS - 1, compile))
+        assertEquals(9, compilations)
+
+        pool.clear()
+        assertEquals(0, pool.allocatedCount)
+        assertNotEquals(lastSlot, pool.getOrCreate(0, compile))
+        assertEquals(10, compilations)
+    }
 }

@@ -1,5 +1,6 @@
 package io.github.yachiyoclaw.update;
 
+import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
@@ -74,6 +75,9 @@ public final class YachiyoUpdatePlugin extends Plugin {
     private static final int RELEASE_CHECK_CONNECT_TIMEOUT_MS = 6_000;
     private static final int RELEASE_CHECK_READ_TIMEOUT_MS = 8_000;
     private static final long RELEASE_CHECK_TOTAL_WAIT_MS = 12_000L;
+    private static final int MANIFEST_CONNECT_TIMEOUT_MS = 5_000;
+    private static final int MANIFEST_READ_TIMEOUT_MS = 6_000;
+    private static final long MANIFEST_TOTAL_WAIT_MS = 9_000L;
 
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private final ExecutorService metadataExecutor = Executors.newCachedThreadPool(runnable -> {
@@ -174,8 +178,9 @@ public final class YachiyoUpdatePlugin extends Plugin {
     }
 
     /**
-     * Checks GitHub Releases natively using parallel official + CN-mirror metadata requests, honoring
-     * configured HTTP proxy and preferring compact exact-ABI slim APKs (e.g. {@code arm64-slim}).
+     * Checks releases natively: in CN mirror mode, races mirror-hosted static {@code update-manifest.json}
+     * ({@code /releases/latest/download/update-manifest.json}, natively allowed by all gh-proxy nodes) before
+     * falling back to official {@code api.github.com}; in direct mode, queries ONLY official {@code api.github.com}.
      */
     @PluginMethod
     public void checkLatestRelease(PluginCall call) {
@@ -189,12 +194,33 @@ public final class YachiyoUpdatePlugin extends Plugin {
             metadataExecutor.execute(() -> {
                 try {
                     String currentVersion = resolveInstalledVersion(appContext, requestedVersion);
+                    long installedVersionCode = resolveInstalledVersionCode(appContext);
                     String primaryAbi = resolvePrimaryAbi();
                     boolean preferMirror = shouldPreferMirror(appContext);
                     Proxy proxy = YachiyoUpdateWorker.resolveProxy(YachiyoDownloadSettingsPlugin.proxy(appContext));
+                    String mode = preferMirror
+                        ? UpdateDownloadPolicy.SOURCE_MODE_MIRROR
+                        : UpdateDownloadPolicy.SOURCE_MODE_DIRECT;
+
+                    if (preferMirror) {
+                        List<URL> manifestUrls = UpdateDownloadPolicy.manifestCandidateUrls(true);
+                        ReleaseFetchOutcome manifestOutcome = tryFetchLatestManifestJson(manifestUrls, proxy);
+                        if (manifestOutcome != null && !manifestOutcome.notFound) {
+                            JSObject response = buildManifestReleaseCheckResponse(
+                                manifestOutcome.body,
+                                currentVersion,
+                                installedVersionCode,
+                                primaryAbi,
+                                mode,
+                                manifestOutcome.host
+                            );
+                            call.resolve(response);
+                            return;
+                        }
+                    }
+
                     List<URL> endpoints = UpdateDownloadPolicy.releaseApiCandidateUrls(preferMirror);
                     ReleaseFetchOutcome outcome = fetchLatestReleaseJson(endpoints, proxy);
-                    String mode = preferMirror ? UpdateDownloadPolicy.SOURCE_MODE_MIRROR : UpdateDownloadPolicy.SOURCE_MODE_DIRECT;
                     if (outcome.notFound) {
                         JSObject upToDate = new JSObject();
                         upToDate.put("available", false)
@@ -231,6 +257,14 @@ public final class YachiyoUpdatePlugin extends Plugin {
             }
         } catch (Exception ignored) {}
         return fallback == null ? "" : fallback.trim();
+    }
+
+    private static long resolveInstalledVersionCode(Context context) {
+        try {
+            android.content.pm.PackageInfo info = context.getPackageManager().getPackageInfo(context.getPackageName(), 0);
+            if (info != null) return info.getLongVersionCode();
+        } catch (Exception ignored) {}
+        return 0L;
     }
 
     private static String resolvePrimaryAbi() {
@@ -294,10 +328,119 @@ public final class YachiyoUpdatePlugin extends Plugin {
         }
     }
 
+    private ReleaseFetchOutcome tryFetchLatestManifestJson(List<URL> endpoints, Proxy proxy) {
+        if (endpoints == null || endpoints.isEmpty()) return null;
+        ExecutorService racePool = Executors.newFixedThreadPool(Math.min(endpoints.size(), 6), runnable -> {
+            Thread thread = new Thread(runnable, "yachiyo-update-manifest-race");
+            thread.setDaemon(true);
+            return thread;
+        });
+        CompletionService<ReleaseFetchOutcome> completion = new ExecutorCompletionService<>(racePool);
+        List<Future<ReleaseFetchOutcome>> futures = new ArrayList<>();
+        try {
+            for (URL endpoint : endpoints) {
+                futures.add(completion.submit(() -> fetchSingleManifestEndpoint(endpoint, proxy)));
+            }
+            long deadline = System.currentTimeMillis() + MANIFEST_TOTAL_WAIT_MS;
+            int completed = 0;
+            while (completed < futures.size()) {
+                long remaining = deadline - System.currentTimeMillis();
+                if (remaining <= 0) break;
+                Future<ReleaseFetchOutcome> ready = completion.poll(remaining, TimeUnit.MILLISECONDS);
+                if (ready == null) break;
+                completed++;
+                try {
+                    ReleaseFetchOutcome outcome = ready.get();
+                    if (outcome != null && !outcome.notFound) {
+                        return outcome;
+                    }
+                } catch (Exception ignored) {}
+            }
+            return null;
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return null;
+        } finally {
+            for (Future<ReleaseFetchOutcome> future : futures) future.cancel(true);
+            racePool.shutdownNow();
+        }
+    }
+
+    private static ReleaseFetchOutcome fetchSingleManifestEndpoint(URL initial, Proxy proxy) throws Exception {
+        URL current = initial;
+        for (int redirects = 0; redirects <= UpdateDownloadPolicy.MAX_REDIRECTS; redirects++) {
+            UpdateDownloadPolicy.requireAllowedRedirect(current);
+            if (proxy == Proxy.NO_PROXY) UpdateDownloadPolicy.requirePublicHost(current);
+            HttpURLConnection connection = (HttpURLConnection) current.openConnection(proxy);
+            connection.setInstanceFollowRedirects(false);
+            connection.setConnectTimeout(MANIFEST_CONNECT_TIMEOUT_MS);
+            connection.setReadTimeout(MANIFEST_READ_TIMEOUT_MS);
+            connection.setRequestProperty("Accept", "application/json");
+            connection.setRequestProperty("Accept-Encoding", "identity");
+            connection.setRequestProperty("User-Agent", "Yachiyo-Claw-Android-Updater");
+            try {
+                int status = connection.getResponseCode();
+                if (status >= 300 && status < 400) {
+                    String location = connection.getHeaderField("Location");
+                    if (location == null || location.isEmpty()) throw new IllegalStateException("update_redirect_invalid");
+                    current = new URL(current, location);
+                    continue;
+                }
+                if (status != HttpURLConnection.HTTP_OK) {
+                    throw new IOException("update_manifest_http_" + status);
+                }
+                try (InputStream input = new BufferedInputStream(connection.getInputStream());
+                     ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+                    byte[] buffer = new byte[8192];
+                    int read;
+                    int total = 0;
+                    while ((read = input.read(buffer)) >= 0) {
+                        total += read;
+                        if (total > UpdateDownloadPolicy.MAX_RELEASE_JSON_BYTES) {
+                            throw new IllegalStateException("update_release_json_too_large");
+                        }
+                        output.write(buffer, 0, read);
+                    }
+                    String body = output.toString(StandardCharsets.UTF_8);
+                    JSONObject parsed = new JSONObject(body);
+                    String manifestTag = parsed.optString("tagName", "").trim();
+                    JSONArray manifestAssets = parsed.optJSONArray("assets");
+                    if (parsed.optInt("schemaVersion", 0) != UpdateDownloadPolicy.MANIFEST_SCHEMA_VERSION
+                        || manifestTag.isEmpty()
+                        || manifestAssets == null
+                        || manifestAssets.length() == 0) {
+                        throw new IllegalStateException("update_manifest_invalid");
+                    }
+                    UpdateDownloadPolicy.safeVersion(manifestTag);
+                    boolean hasTagBoundAsset = false;
+                    for (int i = 0; i < manifestAssets.length(); i++) {
+                        JSONObject item = manifestAssets.optJSONObject(i);
+                        if (item == null) continue;
+                        String assetName = item.optString("name", "").trim();
+                        String canonicalUrl = item.optString("canonicalUrl", "").trim();
+                        String sha256 = UpdateDownloadPolicy.parseSha256(item.isNull("sha256") ? null : item.optString("sha256", null));
+                        if (sha256 != null && UpdateDownloadPolicy.isTagBoundReleaseAssetUrl(canonicalUrl, manifestTag, assetName)) {
+                            hasTagBoundAsset = true;
+                            break;
+                        }
+                    }
+                    if (!hasTagBoundAsset) {
+                        throw new IllegalStateException("update_manifest_invalid");
+                    }
+                    return new ReleaseFetchOutcome(false, body, UpdateDownloadPolicy.sourceHostForUrl(initial));
+                }
+            } finally {
+                connection.disconnect();
+            }
+        }
+        throw new IllegalStateException("update_redirect_limit");
+    }
+
     private static ReleaseFetchOutcome fetchSingleReleaseEndpoint(URL initial, Proxy proxy) throws Exception {
         URL current = initial;
         for (int redirects = 0; redirects <= UpdateDownloadPolicy.MAX_REDIRECTS; redirects++) {
             UpdateDownloadPolicy.requireAllowedReleaseApiUrl(current);
+            if (proxy == Proxy.NO_PROXY) UpdateDownloadPolicy.requirePublicHost(current);
             HttpURLConnection connection = (HttpURLConnection) current.openConnection(proxy);
             connection.setInstanceFollowRedirects(false);
             connection.setConnectTimeout(RELEASE_CHECK_CONNECT_TIMEOUT_MS);
@@ -383,7 +526,7 @@ public final class YachiyoUpdatePlugin extends Plugin {
         }
 
         List<UpdateDownloadPolicy.VerifiedApkAsset> verified =
-            UpdateDownloadPolicy.selectVerifiedApkAssets(assets, primaryAbi);
+            UpdateDownloadPolicy.selectVerifiedApkAssets(assets, primaryAbi, tagName);
         if (verified.isEmpty()) {
             return base.put("available", false).put("upToDate", true);
         }
@@ -405,6 +548,81 @@ public final class YachiyoUpdatePlugin extends Plugin {
             .put("version", normalizedVersion)
             .put("tag", tagName)
             .put("title", title)
+            .put("notes", notes)
+            .put("releaseUrl", releaseUrl)
+            .put("apk", toApkJsObject(chosen))
+            .put("variants", variantsArray);
+        return base;
+    }
+
+    private static JSObject buildManifestReleaseCheckResponse(
+        String jsonBody,
+        String currentVersion,
+        long installedVersionCode,
+        String primaryAbi,
+        String sourceMode,
+        String metadataHost
+    ) throws Exception {
+        JSONObject manifest = new JSONObject(jsonBody);
+        JSObject base = new JSObject();
+        base.put("currentVersion", currentVersion)
+            .put("primaryAbi", primaryAbi)
+            .put("sourceMode", sourceMode)
+            .put("metadataHost", metadataHost);
+
+        if (manifest.optInt("schemaVersion", 0) != UpdateDownloadPolicy.MANIFEST_SCHEMA_VERSION) {
+            throw new IllegalStateException("update_manifest_invalid");
+        }
+        String tagName = manifest.optString("tagName", "").trim();
+        String manifestVersion = manifest.optString("version", "").trim();
+        long manifestVersionCode = manifest.optLong("versionCode", 0L);
+        if (tagName.isEmpty() || !UpdateDownloadPolicy.isNewerVersion(currentVersion, tagName)) {
+            return base.put("available", false).put("upToDate", true);
+        }
+        String normalizedTagVersion = UpdateDownloadPolicy.safeVersion(UpdateDownloadPolicy.normalizeVersionTag(tagName));
+        if (!manifestVersion.isEmpty() && !normalizedTagVersion.equals(UpdateDownloadPolicy.normalizeVersionTag(manifestVersion))) {
+            return base.put("available", false).put("upToDate", true);
+        }
+        if (installedVersionCode > 0L && manifestVersionCode > 0L && manifestVersionCode <= installedVersionCode) {
+            return base.put("available", false).put("upToDate", true);
+        }
+
+        JSONArray rawAssets = manifest.optJSONArray("assets");
+        List<UpdateDownloadPolicy.ReleaseAsset> assets = new ArrayList<>();
+        if (rawAssets != null) {
+            for (int i = 0; i < rawAssets.length(); i++) {
+                JSONObject item = rawAssets.optJSONObject(i);
+                if (item == null) continue;
+                assets.add(new UpdateDownloadPolicy.ReleaseAsset(
+                    item.optString("name", ""),
+                    item.optString("canonicalUrl", ""),
+                    item.optLong("size", 0L),
+                    item.isNull("sha256") ? null : item.optString("sha256", null),
+                    item.isNull("sha256SidecarUrl") ? null : item.optString("sha256SidecarUrl", null)
+                ));
+            }
+        }
+
+        List<UpdateDownloadPolicy.VerifiedApkAsset> verified =
+            UpdateDownloadPolicy.selectVerifiedApkAssets(assets, primaryAbi, tagName);
+        if (verified.isEmpty()) {
+            return base.put("available", false).put("upToDate", true);
+        }
+
+        UpdateDownloadPolicy.VerifiedApkAsset chosen = verified.get(0);
+        String notes = manifest.optString("notes", "").trim();
+        String releaseUrl = UpdateDownloadPolicy.sanitizeReleasePageUrl(manifest.optString("releasePageUrl", ""));
+
+        JSArray variantsArray = new JSArray();
+        for (UpdateDownloadPolicy.VerifiedApkAsset variant : verified) {
+            variantsArray.put(toApkJsObject(variant));
+        }
+
+        base.put("available", true)
+            .put("upToDate", false)
+            .put("version", normalizedTagVersion)
+            .put("tag", tagName)
+            .put("title", "Yachiyo Claw " + normalizedTagVersion)
             .put("notes", notes)
             .put("releaseUrl", releaseUrl)
             .put("apk", toApkJsObject(chosen))
@@ -701,8 +919,19 @@ public final class YachiyoUpdatePlugin extends Plugin {
     public void openInstallPermissionSettings(PluginCall call) {
         Intent intent = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getContext().getPackageName()));
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        getContext().startActivity(intent);
-        call.resolve();
+        try {
+            getContext().startActivity(intent);
+            call.resolve();
+            return;
+        } catch (ActivityNotFoundException | SecurityException ignored) {}
+        Intent fallback = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getContext().getPackageName()));
+        fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try {
+            getContext().startActivity(fallback);
+            call.resolve();
+        } catch (ActivityNotFoundException | SecurityException error) {
+            call.reject("update_permission_settings_unavailable");
+        }
     }
 
     @PluginMethod
@@ -723,7 +952,7 @@ public final class YachiyoUpdatePlugin extends Plugin {
                     File apk = loadAndVerifyPersistedFile();
                     UpdatePackageVerifier.requireTrusted(getContext(), apk);
                     Uri uri = FileProvider.getUriForFile(getContext(), getContext().getPackageName() + ".fileprovider", apk);
-                    Intent install = new Intent(Intent.ACTION_INSTALL_PACKAGE);
+                    Intent install = new Intent(Intent.ACTION_VIEW);
                     install.setDataAndType(uri, APK_MIME);
                     install.setClipData(ClipData.newRawUri("Yachiyo Claw update", uri));
                     install.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
@@ -735,8 +964,14 @@ public final class YachiyoUpdatePlugin extends Plugin {
                         );
                     }
                     // Android PackageManager performs the final package signature and signing-lineage verification.
-                    if (getActivity() != null) getActivity().startActivity(install);
-                    else getContext().startActivity(install);
+                    try {
+                        android.app.Activity activity = getActivity();
+                        if (activity != null) activity.startActivity(install);
+                        else getContext().startActivity(install);
+                    } catch (ActivityNotFoundException | SecurityException launchError) {
+                        call.reject("update_install_failed");
+                        return;
+                    }
                     JSObject result = new JSObject();
                     result.put("permissionRequired", false);
                     call.resolve(result);

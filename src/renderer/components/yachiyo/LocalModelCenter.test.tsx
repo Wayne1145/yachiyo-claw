@@ -421,6 +421,50 @@ describe('LocalModelCenter UX, single-spinner, and dark-mode contracts', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: '已完整预加载' })).toBeTruthy())
   })
 
+  it('preserves in-flight loading progress bar when installedModelIdsKey refreshes (#452 P2)', async () => {
+    const firstJob = makeCompletedJob('google/gemma-4-E4B-it-litert-lm')
+    const secondJob: DownloadJob = {
+      ...makeCompletedJob('Qwen/Qwen2.5-3B-Instruct-GGUF'),
+      id: 'job-qwen',
+      updatedAt: 300,
+    }
+    let resolveLoad!: (state: unknown) => void
+    mocks.listNativeModelJobs.mockResolvedValueOnce({ jobs: [firstJob] }).mockResolvedValue({
+      jobs: [firstJob, secondJob],
+    })
+    mocks.loadNativeModel.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveLoad = resolve
+        }),
+    )
+
+    const { container } = renderCenter()
+    fireEvent.click(await screen.findByText('已安装 (1)'))
+
+    const loadBtn = await screen.findByRole('button', { name: '加载到内存' })
+    fireEvent.click(loadBtn)
+
+    await waitFor(() => expect(screen.getByRole('button', { name: '加载中' }).hasAttribute('disabled')).toBe(true))
+    expect(container.querySelector('.local-model-runtime-progress .mantine-Progress-root')).toBeTruthy()
+
+    // Simulate a second model finishing in the background while the first is still loading ->
+    // visibilitychange triggers refreshJobs(), updating installedModelIdsKey and re-fetching runtimeState.
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+    fireEvent(document, new Event('visibilitychange'))
+
+    await waitFor(() => expect(screen.getByText('已安装 (2)')).toBeTruthy())
+    await waitFor(() =>
+      expect(mocks.getNativeModelRuntimeState).toHaveBeenCalledWith('Qwen/Qwen2.5-3B-Instruct-GGUF'),
+    )
+    // First model's active loading progress bar and disabled "加载中" state MUST survive the refresh!
+    expect(screen.getByRole('button', { name: '加载中' }).hasAttribute('disabled')).toBe(true)
+    expect(container.querySelector('.local-model-runtime-progress .mantine-Progress-root')).toBeTruthy()
+
+    resolveLoad({ modelId: firstJob.modelId, loaded: true, eager: true })
+    await waitFor(() => expect(screen.getByRole('button', { name: '已完整预加载' })).toBeTruthy())
+  })
+
   it('surfaces Rust local core badge inside the installed performance panel when loaded and omits it when unavailable', async () => {
     const job = makeCompletedJob()
     mocks.listNativeModelJobs.mockResolvedValue({ jobs: [job] })

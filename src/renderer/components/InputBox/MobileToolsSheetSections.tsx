@@ -61,7 +61,7 @@ export const MobileMcpSection: FC<{ onCloseSheet: () => void }> = ({ onCloseShee
   const enabledToolsCount = mcp.servers.filter((s) => s.enabled).length + mcp.enabledBuiltinServers.length
 
   return (
-    <div className="rounded-2xl border border-solid border-chatbox-border-primary bg-chatbox-background-secondary/60">
+    <div className="rounded-2xl border border-solid border-chatbox-border-primary bg-[var(--flow-field-fill,var(--chatbox-background-secondary))]">
       <button
         type="button"
         className="flex min-h-[48px] w-full cursor-pointer items-center justify-between rounded-2xl border-0 bg-transparent px-3.5 py-2.5 text-left outline-none [-webkit-tap-highlight-color:transparent]"
@@ -160,7 +160,7 @@ export const MobileCharacterSection: FC<{ sessionId?: string; onCloseSheet: () =
   }, [sessionId])
 
   return (
-    <div className="rounded-2xl border border-solid border-chatbox-border-primary bg-chatbox-background-secondary/60">
+    <div className="rounded-2xl border border-solid border-chatbox-border-primary bg-[var(--flow-field-fill,var(--chatbox-background-secondary))]">
       <button
         type="button"
         className="flex min-h-[48px] w-full cursor-pointer items-center justify-between rounded-2xl border-0 bg-transparent px-3.5 py-2.5 text-left outline-none [-webkit-tap-highlight-color:transparent]"
@@ -257,7 +257,7 @@ export const MobileTokenUsageSection: FC<{
   const [expanded, setExpanded] = useState(false)
 
   return (
-    <div className="rounded-2xl border border-solid border-chatbox-border-primary bg-chatbox-background-secondary/60">
+    <div className="rounded-2xl border border-solid border-chatbox-border-primary bg-[var(--flow-field-fill,var(--chatbox-background-secondary))]">
       <button
         type="button"
         className="flex min-h-[48px] w-full cursor-pointer items-center justify-between rounded-2xl border-0 bg-transparent px-3.5 py-2.5 text-left outline-none [-webkit-tap-highlight-color:transparent]"

@@ -163,11 +163,68 @@ export function formatScheduleResult(result: unknown): string {
   if (typeof result !== 'string') return ''
   try {
     const parsed: unknown = JSON.parse(result)
-    if (parsed && typeof parsed === 'object' && 'text' in parsed && typeof parsed.text === 'string') return parsed.text
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const record = parsed as Record<string, unknown>
+      if ('text' in record && typeof record.text === 'string') return record.text.trim()
+      const keys = Object.keys(record)
+      if (
+        keys.length === 0 ||
+        'sessionId' in record ||
+        'completedAt' in record ||
+        'runAt' in record
+      ) {
+        // Metadata-only native schedule envelopes (e.g. {"sessionId":"..."}) must never render as raw JSON.
+        return ''
+      }
+    }
   } catch {
     // Older schedules can have plain-text results instead of the native JSON envelope.
   }
   return result
+}
+
+export interface ScheduleErrorDiagnosis {
+  summary: string
+  hint?: string
+  rawCode?: string
+}
+
+const KNOWN_SCHEDULE_ERRORS: Record<string, { summary: string; hint: string }> = {
+  native_scheduler_unavailable: {
+    summary: '系统后台调度服务暂不可用',
+    hint: '请检查应用后台运行/自启动权限，或点击下方立即运行重试。',
+  },
+  native_scheduler_failed: {
+    summary: '定时任务同步到系统调度器失败',
+    hint: '可重新编辑并保存该任务，或直接点击立即运行。',
+  },
+  native_scheduler_permanent_failure: {
+    summary: '后台自动执行多次失败，已暂停重试',
+    hint: '请检查网络连接、模型 API 密钥或切换可用模型后手动重新执行。',
+  },
+  scheduled_agent_failed: {
+    summary: '定时任务执行过程中出现异常',
+    hint: '可查看执行对话排查原因，或点击立即运行重新尝试。',
+  },
+  agent_busy: {
+    summary: '当前已有 Agent 任务正在执行',
+    hint: '请等待当前任务结束后再重试运行。',
+  },
+}
+
+export function describeScheduleError(rawError?: string): ScheduleErrorDiagnosis | null {
+  if (typeof rawError !== 'string') return null
+  const trimmed = rawError.trim()
+  if (!trimmed) return null
+  const known = KNOWN_SCHEDULE_ERRORS[trimmed]
+  if (known) {
+    return {
+      summary: known.summary,
+      hint: known.hint,
+      rawCode: trimmed,
+    }
+  }
+  return { summary: trimmed }
 }
 
 export function groupHeading(day: number, now: Date, locale: string): string {

@@ -156,4 +156,23 @@ describe('AdaptiveSelect', () => {
       vi.useRealTimers()
     }
   })
+
+  it('aligns transformOrigin to bottom center and sets data-position when opened upward', () => {
+    render(
+      <MantineProvider>
+        <AdaptiveSelect
+          label="底部选择器"
+          value="a"
+          data={['a', 'b']}
+          comboboxProps={{ position: 'top-start' }}
+        />
+      </MantineProvider>
+    )
+
+    fireEvent.click(screen.getByRole('combobox', { name: '底部选择器' }))
+    const dropdown = document.querySelector('.yachiyo-select-dropdown') as HTMLElement | null
+    const panel = document.querySelector('.yachiyo-select-panel') as HTMLElement | null
+    expect(dropdown?.getAttribute('data-position')).toBe('top-start')
+    expect(panel?.style.transformOrigin).toBe('bottom center')
+  })
 })

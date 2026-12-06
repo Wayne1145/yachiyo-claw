@@ -95,4 +95,43 @@ public final class LocalToolProtocolTest {
         assertEquals(1, matches.size());
         assertEquals("device_info", matches.get(0).name);
     }
+
+    @Test
+    public void parsesGemma4NativeCallsWithStringDelimitersNestedObjectsAndAllowlist() {
+        String output = "Checking."
+            + "<|call>call:get_weather{city:<|\"|>Tokyo, {JP} <call|> \"ok\"<|\"|>,days:3,detailed:true,"
+            + "meta:{unit:<|\"|>metric<|\"|>},tags:[<|\"|>rain<|\"|>,<|\"|>wind<|\"|>]}<call|>"
+            + " Done.";
+        List<LocalToolProtocol.ProtocolMatch> matches =
+            LocalToolProtocol.findKnownGemma4Calls(output, Set.of("get_weather"));
+
+        assertEquals(1, matches.size());
+        assertEquals("get_weather", matches.get(0).name);
+        assertEquals("Checking.", output.substring(0, matches.get(0).start));
+        assertEquals(" Done.", output.substring(matches.get(0).end));
+        assertEquals(
+            "{\"city\":\"Tokyo, {JP} <call|> \\\"ok\\\"\",\"days\":3,\"detailed\":true,"
+                + "\"meta\":{\"unit\":\"metric\"},\"tags\":[\"rain\",\"wind\"]}",
+            matches.get(0).payload
+        );
+    }
+
+    @Test
+    public void resolvesDefaultApiNamespaceAndEnforcesAllowlistAndCapsOnGemma4Calls() {
+        String namespaced = "<|call>call:default_api:device_info{}<call|>";
+        List<LocalToolProtocol.ProtocolMatch> allowed =
+            LocalToolProtocol.findKnownGemma4Calls(namespaced, Set.of("device_info"));
+        assertEquals(1, allowed.size());
+        assertEquals("device_info", allowed.get(0).name);
+        assertEquals("{}", allowed.get(0).payload);
+
+        String disallowed = "<|call>call:default_api:shell_exec{cmd:<|\"|>id<|\"|>}<call|>";
+        assertEquals(0, LocalToolProtocol.findKnownGemma4Calls(disallowed, Set.of("device_info")).size());
+
+        String malformed = "<|call>call:device_info{broken}<call|>";
+        assertEquals(0, LocalToolProtocol.findKnownGemma4Calls(malformed, Set.of("device_info")).size());
+
+        String repeated = "<|call>call:device_info{}<call|>".repeat(6);
+        assertEquals(4, LocalToolProtocol.findKnownGemma4Calls(repeated, Set.of("device_info")).size());
+    }
 }

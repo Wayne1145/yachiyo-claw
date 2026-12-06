@@ -136,9 +136,48 @@ function statusFromNative(status: ScheduleStatus): ScheduledTaskStatus {
   return 'scheduled'
 }
 
-function projectNativeSchedule(record: ScheduleRecord): ScheduledAgentTask {
+export interface NativeScheduleResultMeta {
+  sessionId?: string
+  completedAt?: number
+  runAt?: number
+  text?: string
+}
+
+export function parseNativeScheduleResultMeta(raw?: string): NativeScheduleResultMeta {
+  if (typeof raw !== 'string') return {}
+  const trimmed = raw.trim()
+  if (!trimmed.startsWith('{')) return {}
+  try {
+    const parsed: unknown = JSON.parse(trimmed)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+    const obj = parsed as Record<string, unknown>
+    const sessionId = typeof obj.sessionId === 'string' && obj.sessionId.trim() ? obj.sessionId.trim() : undefined
+    const completedAt =
+      typeof obj.completedAt === 'number' && Number.isFinite(obj.completedAt) && obj.completedAt > 0
+        ? obj.completedAt
+        : undefined
+    const runAt =
+      typeof obj.runAt === 'number' && Number.isFinite(obj.runAt) && obj.runAt > 0 ? obj.runAt : undefined
+    const text = typeof obj.text === 'string' ? obj.text : undefined
+    return { sessionId, completedAt, runAt, text }
+  } catch {
+    return {}
+  }
+}
+
+export function projectNativeSchedule(record: ScheduleRecord): ScheduledAgentTask {
   const previous = cachedTasks.find((task) => task.id === record.id)
   const interrupted = record.status === 'running' && !isTaskGenerating()
+  const meta = parseNativeScheduleResultMeta(record.lastResult)
+  const hasTerminalOrPausedRun =
+    record.status === 'succeeded' ||
+    record.status === 'paused' ||
+    record.status === 'retryable-failed' ||
+    record.status === 'permanent-failed'
+  const fallbackUpdatedAt =
+    hasTerminalOrPausedRun && typeof record.updatedAt === 'number' && Number.isFinite(record.updatedAt) && record.updatedAt > 0
+      ? record.updatedAt
+      : undefined
   return {
     id: record.id,
     title: record.title,
@@ -148,8 +187,8 @@ function projectNativeSchedule(record: ScheduleRecord): ScheduledAgentTask {
     enabled: record.enabled,
     status: statusFromNative(record.status),
     createdAt: record.createdAt,
-    lastRunAt: previous?.lastRunAt,
-    lastSessionId: previous?.lastSessionId,
+    lastRunAt: previous?.lastRunAt ?? meta.completedAt ?? meta.runAt ?? fallbackUpdatedAt,
+    lastSessionId: previous?.lastSessionId || meta.sessionId,
     lastResult: record.lastResult,
     lastError:
       record.lastError || previous?.lastError ||
@@ -198,6 +237,34 @@ function nativeScheduleInput(task: ScheduledAgentTask) {
     timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
     runtime: buildHeadlessRuntimeSnapshot(task.id),
   }
+}
+
+export type HeadlessBackgroundAvailability =
+  | 'supported'
+  | 'unsupported-protocol'
+  | 'missing-credentials'
+  | 'insecure-host'
+
+export function getHeadlessBackgroundAvailability(): HeadlessBackgroundAvailability {
+  const settings = settingsStore.getState()
+  const selected = settings.defaultChatModel ?? {
+    provider: ModelProviderEnum.Yachiyo,
+    model: YACHIYO_DEFAULT_MODEL,
+  }
+  const definition = getProviderDefinition(selected.provider)
+  const custom = settings.customProviders?.find((provider) => provider.id === selected.provider)
+  const providerType = definition?.type ?? custom?.type
+  if (providerType !== ModelProviderType.OpenAI) return 'unsupported-protocol'
+  const provider = settings.providers?.[selected.provider]
+  const apiKey = (provider?.apiKey || provider?.oauth?.accessToken || '').trim()
+  if (!apiKey || !selected.model) return 'missing-credentials'
+  const apiHost = (
+    selected.provider === ModelProviderEnum.Yachiyo
+      ? YACHIYO_API_HOST
+      : provider?.apiHost || definition?.defaultSettings?.apiHost || custom?.defaultSettings?.apiHost || ''
+  ).replace(/\/+$/, '')
+  if (!apiHost.startsWith('https://')) return 'insecure-host'
+  return 'supported'
 }
 
 export function buildHeadlessRuntimeSnapshot(taskId: string): HeadlessRuntimeSnapshot | undefined {
@@ -413,12 +480,13 @@ async function handleNativeScheduleEvent(event: ScheduleOutboxEvent): Promise<vo
     const session = queryClient.getQueryData<any>([TASK_SESSION_QUERY_KEY, sessionId])
     const lastMessage = session?.messages?.[session.messages.length - 1]
     if (lastMessage?.error) throw new Error(String(lastMessage.error).slice(0, 1_024))
+    const completedAt = Date.now()
     await acknowledgeNativeSchedule({
       scheduleId: event.scheduleId,
       executionId: event.executionId,
       status: 'succeeded',
       checkpoint: executionCheckpoint(event, sessionId, 'succeeded'),
-      result: JSON.stringify({ sessionId }),
+      result: JSON.stringify({ sessionId, runAt: startedAt, completedAt }),
     })
     publish(
       cachedTasks.map((item) =>
@@ -450,7 +518,7 @@ async function handleNativeScheduleEvent(event: ScheduleOutboxEvent): Promise<vo
         status: 'paused',
         error: safeMessage,
         checkpoint: executionCheckpoint(event, sessionId || 'unknown', 'unknown'),
-        result: '{}',
+        result: JSON.stringify({ ...(sessionId ? { sessionId } : {}), runAt: startedAt, completedAt: Date.now() }),
       })
     } finally {
       publish(

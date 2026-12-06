@@ -1,6 +1,7 @@
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
@@ -15,12 +16,15 @@ use yachiyo_types::{YachiyoError, YachiyoResult};
 
 use crate::text::now_millis;
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 2;
+pub const CURRENT_SCHEMA_VERSION: u32 = 3;
 pub const MEMORY_ENC_PREFIX: &str = "yachiyo-mem-enc:v1:";
 pub const MEMORY_NORM_HMAC_PREFIX: &str = "hmac:v1:";
+pub const MEMORY_CATEGORY_BLIND_PREFIX: &str = "cb1:";
 const MEMORY_KEYSTORE_ALIAS: &str = "memory_dek_v1";
 const STORAGE_META_WRAPPED_DEK: &str = "memory_wrapped_dek_v1";
 pub(crate) const STORAGE_META_PLAINTEXT_MIGRATED: &str = "memory_plaintext_migrated_v1";
+const READ_POOL_SIZE: usize = 3;
+const DEFAULT_KEYSTORE_RETRY_INTERVAL_MS: u64 = 3_000;
 
 /// AES-256-GCM + HMAC-SHA256 envelope cipher backed by an Android Keystore-wrapped DEK.
 pub(crate) struct MemoryCipher {
@@ -103,6 +107,15 @@ impl MemoryCipher {
     pub(crate) fn blind_index_token(&self, token: &str) -> String {
         let tag = hmac::sign(&self.index_key, token.as_bytes());
         format!("k{}", hex::encode(&tag.as_ref()[..8]))
+    }
+
+    pub(crate) fn blind_index_category(&self, category: &str) -> String {
+        let normalized = category.trim().to_lowercase();
+        let mut ctx = hmac::Context::with_key(&self.index_key);
+        ctx.update(b"cat:");
+        ctx.update(normalized.as_bytes());
+        let tag = ctx.sign();
+        format!("{MEMORY_CATEGORY_BLIND_PREFIX}{}", hex::encode(&tag.as_ref()[..16]))
     }
 
     pub(crate) fn blind_index_fts_text(&self, indexed_text: &str) -> String {
@@ -195,13 +208,35 @@ fn load_or_create_cipher(
     Ok(Arc::new(MemoryCipher::from_master_key(&master_key)?))
 }
 
+#[derive(Debug, Clone, Copy)]
+struct CachedStats {
+    memory_count: usize,
+    rag_document_count: usize,
+    rag_chunk_count: usize,
+}
+
 /// Thread-safe unified embedded SQLite + FTS5 + Hybrid Vector storage engine.
+///
+/// Uses WAL read/write connection splitting (1 writer + 3 `SQLITE_OPEN_READ_ONLY` readers on
+/// persistent databases) so concurrent searches and `status()` calls are never blocked by
+/// indexing or migrations, with safe reader draining around `VACUUM`.
 pub struct StorageEngine {
     pub(crate) db_path: String,
     pub(crate) conn: Mutex<Connection>,
+    read_pool: RwLock<Vec<Mutex<Connection>>>,
+    read_rr: AtomicUsize,
     pub(crate) cipher: RwLock<Option<Arc<MemoryCipher>>>,
+    keystore_host: RwLock<Option<Arc<dyn KeystoreHost>>>,
+    keystore_retry_lock: Mutex<()>,
+    last_keystore_retry: Mutex<Option<Instant>>,
+    keystore_retry_interval_ms: AtomicU64,
     pub(crate) has_legacy_plaintext_memories: AtomicBool,
     pub(crate) encryption_required: AtomicBool,
+    schema_version: u32,
+    stats_cache: RwLock<Option<CachedStats>>,
+    stats_generation: AtomicU64,
+    #[cfg(test)]
+    stats_sql_queries: AtomicUsize,
 }
 
 impl StorageEngine {
@@ -252,15 +287,30 @@ impl StorageEngine {
         configure_connection(&conn, true)?;
         run_migrations(&conn)?;
 
+        let schema_version: u32 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .map_err(map_sql_err)?;
         let encryption_required = has_wrapped_dek(&conn);
         let has_legacy_plaintext = has_unmigrated_plaintext_rows(&conn);
+        let read_pool = open_read_pool(trimmed)?;
 
         let engine = Self {
             db_path: trimmed.to_string(),
             conn: Mutex::new(conn),
+            read_pool: RwLock::new(read_pool),
+            read_rr: AtomicUsize::new(0),
             cipher: RwLock::new(None),
+            keystore_host: RwLock::new(None),
+            keystore_retry_lock: Mutex::new(()),
+            last_keystore_retry: Mutex::new(None),
+            keystore_retry_interval_ms: AtomicU64::new(DEFAULT_KEYSTORE_RETRY_INTERVAL_MS),
             has_legacy_plaintext_memories: AtomicBool::new(has_legacy_plaintext),
             encryption_required: AtomicBool::new(encryption_required),
+            schema_version,
+            stats_cache: RwLock::new(None),
+            stats_generation: AtomicU64::new(0),
+            #[cfg(test)]
+            stats_sql_queries: AtomicUsize::new(0),
         };
         if let Some(ks) = keystore {
             engine.attach_keystore(ks)?;
@@ -275,13 +325,27 @@ impl StorageEngine {
 
         configure_connection(&conn, false)?;
         run_migrations(&conn)?;
+        let schema_version: u32 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .map_err(map_sql_err)?;
 
         Ok(Self {
             db_path: ":memory:".to_string(),
             conn: Mutex::new(conn),
+            read_pool: RwLock::new(Vec::new()),
+            read_rr: AtomicUsize::new(0),
             cipher: RwLock::new(None),
+            keystore_host: RwLock::new(None),
+            keystore_retry_lock: Mutex::new(()),
+            last_keystore_retry: Mutex::new(None),
+            keystore_retry_interval_ms: AtomicU64::new(DEFAULT_KEYSTORE_RETRY_INTERVAL_MS),
             has_legacy_plaintext_memories: AtomicBool::new(false),
             encryption_required: AtomicBool::new(false),
+            schema_version,
+            stats_cache: RwLock::new(None),
+            stats_generation: AtomicU64::new(0),
+            #[cfg(test)]
+            stats_sql_queries: AtomicUsize::new(0),
         })
     }
 
@@ -292,18 +356,70 @@ impl StorageEngine {
         Ok(engine)
     }
 
+    /// Borrows a read-only WAL connection from the pool (or falls back to the primary connection
+    /// for `:memory:` databases). Never acquires the writer lock on persistent WAL databases.
+    ///
+    /// Lock ordering invariant: never holds `read_pool.read()` while acquiring `self.conn.lock()`.
+    pub(crate) fn with_read_conn<T, F>(&self, f: F) -> YachiyoResult<T>
+    where
+        F: FnOnce(&Connection) -> YachiyoResult<T>,
+    {
+        {
+            let pool = self.read_pool.read();
+            if !pool.is_empty() {
+                let len = pool.len();
+                let start = self.read_rr.fetch_add(1, Ordering::Relaxed) % len;
+                for offset in 0..len {
+                    if let Some(guard) = pool[(start + offset) % len].try_lock() {
+                        return f(&guard);
+                    }
+                }
+                let guard = pool[start].lock();
+                return f(&guard);
+            }
+        }
+        let guard = self.conn.lock();
+        f(&guard)
+    }
+
+    /// Number of active read-only WAL connections (`3` for persistent DBs, `0` for `:memory:`).
+    pub fn read_pool_size(&self) -> usize {
+        self.read_pool.read().len()
+    }
+
     /// Attaches a `KeystoreHost`, unwraps or generates the AES-256-GCM memory DEK, and
-    /// atomically encrypts any pre-existing legacy plaintext memory rows in place.
+    /// atomically encrypts any pre-existing legacy plaintext memory rows (plus backfills
+    /// `category_blind` on upgraded encrypted rows).
     pub fn attach_keystore(&self, keystore: Arc<dyn KeystoreHost>) -> YachiyoResult<()> {
         self.encryption_required.store(true, Ordering::Release);
+        *self.keystore_host.write() = Some(keystore.clone());
+        *self.last_keystore_retry.lock() = Some(Instant::now());
+
         let mut conn = self.conn.lock();
-        let cipher = load_or_create_cipher(&conn, keystore.as_ref())?;
+        let cipher = match load_or_create_cipher(&conn, keystore.as_ref()) {
+            Ok(c) => c,
+            Err(err) => {
+                *self.cipher.write() = None;
+                return Err(err);
+            }
+        };
         let upgraded = crate::memory::encrypt_legacy_plaintext_rows(&mut conn, &cipher)?;
+        let _backfilled = crate::memory::backfill_missing_category_blind(&mut conn, &cipher)?;
         if upgraded > 0 && self.db_path != ":memory:" {
-            // Scrub any residual plaintext pages from WAL and SQLite freelist after legacy upgrade.
-            let _ = conn.execute_batch(
+            // Drain and close read-only connections before VACUUM + TRUNCATE checkpoint so zero
+            // active WAL read marks block freelist scrubbing or cause SQLITE_BUSY/LOCKED.
+            // Lock order is strictly `conn` -> `read_pool.write()` (deadlock-free).
+            let mut pool = self.read_pool.write();
+            pool.clear();
+            let vacuum_res = conn.execute_batch(
                 "PRAGMA wal_checkpoint(TRUNCATE); VACUUM; PRAGMA wal_checkpoint(TRUNCATE);",
             );
+            match open_read_pool(&self.db_path) {
+                Ok(reopened) => *pool = reopened,
+                Err(_) => pool.clear(),
+            }
+            drop(pool);
+            let _ = vacuum_res;
         }
         self.has_legacy_plaintext_memories
             .store(false, Ordering::Release);
@@ -311,9 +427,60 @@ impl StorageEngine {
         Ok(())
     }
 
-    /// Detaches any active memory cipher (e.g., on shutdown).
+    /// Registers a `KeystoreHost` whose initial unlock failed (e.g. Android Direct Boot locked
+    /// state), keeping writes fail-closed while enabling throttled automatic lazy retry once
+    /// the device unlocks.
+    pub fn register_pending_keystore(&self, keystore: Arc<dyn KeystoreHost>) {
+        self.encryption_required.store(true, Ordering::Release);
+        *self.cipher.write() = None;
+        *self.keystore_host.write() = Some(keystore);
+        *self.last_keystore_retry.lock() = Some(Instant::now());
+    }
+
+    /// Detaches any active memory cipher and clears any registered keystore host.
     pub fn detach_keystore(&self) {
         *self.cipher.write() = None;
+        *self.keystore_host.write() = None;
+        *self.last_keystore_retry.lock() = None;
+    }
+
+    /// Configures the minimum interval between lazy `attach_keystore` retries when locked.
+    pub fn set_keystore_retry_interval_ms(&self, interval_ms: u64) {
+        self.keystore_retry_interval_ms
+            .store(interval_ms, Ordering::Release);
+    }
+
+    /// Resolves the active cipher, performing a throttled lazy `attach_keystore` retry if
+    /// encryption is required, a `KeystoreHost` is registered, and the cipher is not yet loaded.
+    ///
+    /// Must be called BEFORE acquiring any SQLite connection lock.
+    pub(crate) fn resolve_cipher_with_lazy_retry(&self) -> Option<Arc<MemoryCipher>> {
+        if let Some(cipher) = self.active_cipher() {
+            return Some(cipher);
+        }
+        if !self.is_encryption_required() {
+            return None;
+        }
+        let _retry_guard = self.keystore_retry_lock.lock();
+        if let Some(cipher) = self.active_cipher() {
+            return Some(cipher);
+        }
+        let ks = self.keystore_host.read().clone()?;
+        let min_interval = Duration::from_millis(
+            self.keystore_retry_interval_ms.load(Ordering::Acquire),
+        );
+        {
+            let mut last_attempt = self.last_keystore_retry.lock();
+            let now = Instant::now();
+            if let Some(prev) = *last_attempt {
+                if now.duration_since(prev) < min_interval {
+                    return None;
+                }
+            }
+            *last_attempt = Some(now);
+        }
+        let _ = self.attach_keystore(ks);
+        self.active_cipher()
     }
 
     /// Marks this storage instance as requiring active Keystore encryption for memory writes.
@@ -345,28 +512,66 @@ impl StorageEngine {
         &self.db_path
     }
 
-    /// Returns live counts and schema version for diagnostics and status reporting.
+    /// Invalidates cached table counts after any committed memory or RAG mutation.
+    pub(crate) fn invalidate_stats_cache(&self) {
+        self.stats_generation.fetch_add(1, Ordering::AcqRel);
+        *self.stats_cache.write() = None;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn stats_sql_query_count(&self) -> usize {
+        self.stats_sql_queries.load(Ordering::Acquire)
+    }
+
+    /// Returns counts and schema version for diagnostics and status reporting.
+    ///
+    /// Serves from a write-invalidated cache in O(1) without touching SQLite; on cache miss,
+    /// executes a single combined count query on the read-only WAL pool (never blocking writers).
     pub fn stats(&self) -> YachiyoResult<StorageStats> {
-        let conn = self.conn.lock();
-        let memory_count: i64 = conn
-            .query_row("SELECT COUNT(*) FROM memories", [], |row| row.get(0))
-            .map_err(map_sql_err)?;
-        let rag_document_count: i64 = conn
-            .query_row("SELECT COUNT(*) FROM rag_documents", [], |row| row.get(0))
-            .map_err(map_sql_err)?;
-        let rag_chunk_count: i64 = conn
-            .query_row("SELECT COUNT(*) FROM rag_chunks", [], |row| row.get(0))
-            .map_err(map_sql_err)?;
-        let schema_version: u32 = conn
-            .query_row("PRAGMA user_version", [], |row| row.get(0))
-            .map_err(map_sql_err)?;
+        if let Some(cached) = *self.stats_cache.read() {
+            return Ok(StorageStats {
+                db_path: self.db_path.clone(),
+                memory_count: cached.memory_count,
+                rag_document_count: cached.rag_document_count,
+                rag_chunk_count: cached.rag_chunk_count,
+                schema_version: self.schema_version,
+            });
+        }
+
+        let gen_before = self.stats_generation.load(Ordering::Acquire);
+        let counts = self.with_read_conn(|conn| {
+            #[cfg(test)]
+            self.stats_sql_queries.fetch_add(1, Ordering::AcqRel);
+            let (memory_count, rag_document_count, rag_chunk_count): (i64, i64, i64) = conn
+                .query_row(
+                    "SELECT
+                        (SELECT COUNT(*) FROM memories),
+                        (SELECT COUNT(*) FROM rag_documents),
+                        (SELECT COUNT(*) FROM rag_chunks)",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .map_err(map_sql_err)?;
+            Ok(CachedStats {
+                memory_count: memory_count.max(0) as usize,
+                rag_document_count: rag_document_count.max(0) as usize,
+                rag_chunk_count: rag_chunk_count.max(0) as usize,
+            })
+        })?;
+
+        {
+            let mut cache = self.stats_cache.write();
+            if self.stats_generation.load(Ordering::Acquire) == gen_before {
+                *cache = Some(counts);
+            }
+        }
 
         Ok(StorageStats {
             db_path: self.db_path.clone(),
-            memory_count: memory_count.max(0) as usize,
-            rag_document_count: rag_document_count.max(0) as usize,
-            rag_chunk_count: rag_chunk_count.max(0) as usize,
-            schema_version,
+            memory_count: counts.memory_count,
+            rag_document_count: counts.rag_document_count,
+            rag_chunk_count: counts.rag_chunk_count,
+            schema_version: self.schema_version,
         })
     }
 
@@ -431,6 +636,29 @@ fn has_unmigrated_plaintext_rows(conn: &Connection) -> bool {
         != 0
 }
 
+fn open_read_pool(db_path: &str) -> YachiyoResult<Vec<Mutex<Connection>>> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let mut readers = Vec::with_capacity(READ_POOL_SIZE);
+    for _ in 0..READ_POOL_SIZE {
+        let conn = Connection::open_with_flags(db_path, flags).map_err(|e| {
+            YachiyoError::Storage(format!("sqlite_open_readonly_failed ({db_path}): {e}"))
+        })?;
+        configure_readonly_connection(&conn)?;
+        readers.push(Mutex::new(conn));
+    }
+    Ok(readers)
+}
+
+fn configure_readonly_connection(conn: &Connection) -> YachiyoResult<()> {
+    conn.execute_batch(
+        "PRAGMA query_only = ON;
+         PRAGMA busy_timeout = 5000;
+         PRAGMA temp_store = MEMORY;
+         PRAGMA cache_size = -8000;",
+    )
+    .map_err(|e| YachiyoError::Storage(format!("sqlite_readonly_pragma_failed: {e}")))
+}
+
 fn configure_connection(conn: &Connection, enable_wal: bool) -> YachiyoResult<()> {
     let wal_pragma = if enable_wal {
         "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;"
@@ -470,6 +698,10 @@ fn run_migrations(conn: &Connection) -> YachiyoResult<()> {
     if current_version < 2 {
         conn.execute_batch(MIGRATION_V2)
             .map_err(|e| YachiyoError::Storage(format!("migration_v2_failed: {e}")))?;
+    }
+    if current_version < 3 {
+        conn.execute_batch(MIGRATION_V3)
+            .map_err(|e| YachiyoError::Storage(format!("migration_v3_failed: {e}")))?;
     }
 
     Ok(())
@@ -624,6 +856,20 @@ INSERT OR IGNORE INTO schema_migrations(version, applied_at)
 VALUES (2, CAST(strftime('%s', 'now') AS INTEGER) * 1000);
 
 PRAGMA user_version = 2;
+
+COMMIT;
+"#;
+
+const MIGRATION_V3: &str = r#"
+BEGIN IMMEDIATE;
+
+ALTER TABLE memories ADD COLUMN category_blind TEXT;
+CREATE INDEX IF NOT EXISTS idx_memories_category_blind ON memories(category_blind);
+
+INSERT OR IGNORE INTO schema_migrations(version, applied_at)
+VALUES (3, CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+
+PRAGMA user_version = 3;
 
 COMMIT;
 "#;

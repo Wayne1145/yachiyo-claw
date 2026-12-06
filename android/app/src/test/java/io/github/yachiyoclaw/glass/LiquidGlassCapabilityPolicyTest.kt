@@ -317,4 +317,68 @@ class LiquidGlassCapabilityPolicyTest {
         assertEquals(LiquidGlassTier.HARDWARE_BLUR, shaderFallback.activeTier)
         assertTrue(LiquidGlassOverlayStatePolicy.hasMeaningfulChange(recoveredSnapshot, shaderFallback))
     }
+
+    @Test
+    fun overlayStatePolicyDetectsLivePowerSaveDowngradeAndRecovery() {
+        val normalCaps = LiquidGlassCapabilityPolicy.evaluate(
+            CapabilitySignals(apiLevel = 35, hardwareAccelerated = true, powerSaveMode = false),
+        )
+        val activeSnapshot = LiquidGlassOverlayStatePolicy.buildSnapshot(
+            enabled = true,
+            regionCount = 4,
+            activeTier = LiquidGlassTier.HARDWARE_AGSL,
+            effectiveQuality = LiquidGlassQuality.FULL,
+            capabilities = normalCaps,
+            shaderCompilationFailed = false,
+            reason = "configure",
+        )
+        assertTrue(activeSnapshot.nativeOverlayActive)
+        assertFalse(activeSnapshot.degraded)
+        assertFalse(activeSnapshot.powerSaveMode)
+
+        val powerSaveCaps = LiquidGlassCapabilityPolicy.evaluate(
+            CapabilitySignals(apiLevel = 35, hardwareAccelerated = true, powerSaveMode = true),
+        )
+        val powerSaveMode = LiquidGlassCapabilityPolicy.resolveOverlayMode(
+            capabilities = powerSaveCaps,
+            enabled = true,
+            requestedQuality = LiquidGlassQuality.FULL,
+        )
+        val powerSaveSnapshot = LiquidGlassOverlayStatePolicy.buildSnapshot(
+            enabled = true,
+            regionCount = 4,
+            activeTier = powerSaveMode.activeTier,
+            effectiveQuality = powerSaveMode.effectiveQuality,
+            capabilities = powerSaveCaps,
+            shaderCompilationFailed = false,
+            reason = "power-save",
+        )
+        assertFalse(powerSaveSnapshot.nativeOverlayActive)
+        assertTrue(powerSaveSnapshot.degraded)
+        assertTrue(powerSaveSnapshot.powerSaveMode)
+        assertFalse(powerSaveSnapshot.thermalThrottled)
+        assertEquals(LiquidGlassTier.SURFACE_FALLBACK, powerSaveSnapshot.activeTier)
+        assertEquals(LiquidGlassQuality.REDUCED, powerSaveSnapshot.effectiveQuality)
+        assertTrue(LiquidGlassOverlayStatePolicy.hasMeaningfulChange(activeSnapshot, powerSaveSnapshot))
+
+        val recoveredMode = LiquidGlassCapabilityPolicy.resolveOverlayMode(
+            capabilities = normalCaps,
+            enabled = true,
+            requestedQuality = LiquidGlassQuality.FULL,
+        )
+        val recoveredSnapshot = LiquidGlassOverlayStatePolicy.buildSnapshot(
+            enabled = true,
+            regionCount = 4,
+            activeTier = recoveredMode.activeTier,
+            effectiveQuality = recoveredMode.effectiveQuality,
+            capabilities = normalCaps,
+            shaderCompilationFailed = false,
+            reason = "power-save",
+        )
+        assertTrue(recoveredSnapshot.nativeOverlayActive)
+        assertFalse(recoveredSnapshot.degraded)
+        assertFalse(recoveredSnapshot.powerSaveMode)
+        assertEquals(LiquidGlassTier.HARDWARE_AGSL, recoveredSnapshot.activeTier)
+        assertTrue(LiquidGlassOverlayStatePolicy.hasMeaningfulChange(powerSaveSnapshot, recoveredSnapshot))
+    }
 }

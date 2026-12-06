@@ -1,5 +1,5 @@
 import NiceModal from '@ebay/nice-modal-react'
-import { Box, Button } from '@mantine/core'
+import { Box, Button, Loader } from '@mantine/core'
 import type { Message, ModelProvider } from '@shared/types'
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { useCallback, useEffect, useMemo, useRef } from 'react'
@@ -13,7 +13,6 @@ import Page from '@/components/layout/Page'
 import ThreadHistoryDrawer from '@/components/session/ThreadHistoryDrawer'
 import { updateSession as updateSessionStore, useSession } from '@/stores/chatStore'
 import { lastUsedModelStore } from '@/stores/lastUsedModelStore'
-import * as scrollActions from '@/stores/scrollActions'
 import { modifyMessage, submitNewUserMessage } from '@/stores/session/messages'
 import { removeCurrentThread, startNewThread } from '@/stores/session/threads'
 import { getAllMessageList } from '@/stores/sessionHelpers'
@@ -47,13 +46,6 @@ function RouteComponent() {
   const goHome = useCallback(() => {
     navigate({ to: '/', replace: true })
   }, [navigate])
-
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      scrollActions.scrollToBottom('auto') // 每次启动时自动滚动到底部
-    }, 200)
-    return () => clearTimeout(timer)
-  }, [])
 
   const sessionProvider = currentSession?.settings?.provider
   const sessionModelId = currentSession?.settings?.modelId
@@ -189,15 +181,31 @@ function RouteComponent() {
       </Box>
       <ThreadHistoryDrawer session={currentSession} />
     </div>
-  ) : isPending || isFetching ? null : isError ? (
+  ) : isPending || isFetching ? (
+    <div
+      className="yachiyo-chat-session-shell flex h-full flex-col items-center justify-center px-4"
+      style={{
+        paddingTop: 'calc(var(--yachiyo-header-height, 56px) + 16px)',
+        paddingBottom: 'calc(var(--yachiyo-dock-height, 74px) + 16px)',
+      }}
+    >
+      <Loader size="sm" color="chatbox-brand" />
+    </div>
+  ) : isError ? (
     <Page title="">
-      <div className="flex flex-1 flex-col items-center justify-center min-h-[60vh] gap-3">
-        <div className="text-xl font-semibold text-chatbox-tint-primary">{t('Failed to load')}</div>
-        <div className="flex items-center gap-3">
-          <Button variant="filled" onClick={() => void refetch()}>
+      <div
+        className="flex flex-1 flex-col items-center justify-center min-h-[60vh] px-4 text-center"
+        style={{
+          paddingTop: 'calc(var(--yachiyo-header-height, 56px) + 16px)',
+          paddingBottom: 'calc(var(--yachiyo-dock-height, 74px) + 16px)',
+        }}
+      >
+        <div className="mb-4 text-xl font-semibold text-chatbox-tint-primary">{t('Failed to load')}</div>
+        <div className="flex items-center">
+          <Button variant="filled" radius="xl" mih={44} className="mr-3" onClick={() => void refetch()}>
             {t('Retry')}
           </Button>
-          <Button variant="outline" onClick={goHome}>
+          <Button variant="outline" radius="xl" mih={44} onClick={goHome}>
             {t('Back to HomePage')}
           </Button>
         </div>
@@ -205,9 +213,15 @@ function RouteComponent() {
     </Page>
   ) : (
     <Page title="">
-      <div className="flex flex-1 flex-col items-center justify-center min-h-[60vh]">
-        <div className="text-2xl font-semibold text-chatbox-tint-primary mb-4">{t('Conversation not found')}</div>
-        <Button variant="outline" onClick={goHome}>
+      <div
+        className="flex flex-1 flex-col items-center justify-center min-h-[60vh] px-4 text-center"
+        style={{
+          paddingTop: 'calc(var(--yachiyo-header-height, 56px) + 16px)',
+          paddingBottom: 'calc(var(--yachiyo-dock-height, 74px) + 16px)',
+        }}
+      >
+        <div className="mb-4 text-2xl font-semibold text-chatbox-tint-primary">{t('Conversation not found')}</div>
+        <Button variant="outline" radius="xl" mih={44} onClick={goHome}>
           {t('Back to HomePage')}
         </Button>
       </div>

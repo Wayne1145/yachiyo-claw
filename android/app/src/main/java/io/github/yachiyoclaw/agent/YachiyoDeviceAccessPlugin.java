@@ -1,6 +1,8 @@
 package io.github.yachiyoclaw.agent;
 
 import android.Manifest;
+import android.app.Activity;
+import android.content.ActivityNotFoundException;
 import android.content.ComponentCallbacks;
 import android.content.Context;
 import android.content.BroadcastReceiver;
@@ -161,41 +163,61 @@ public class YachiyoDeviceAccessPlugin extends Plugin {
     public void openPermissionSettings(PluginCall call) {
         String target = call.getString("target", "");
         Intent intent;
-        switch (target) {
-            case "overlay":
-                intent = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, packageUri());
-                break;
-            case "battery":
-                YachiyoBackgroundSettings.openBatteryOptimization(getContext());
-                call.resolve();
-                return;
-            case "notifications":
-                YachiyoBackgroundSettings.openNotifications(getContext());
-                call.resolve();
-                return;
-            case "autostart":
-                YachiyoBackgroundSettings.openAutoStart(getContext());
-                call.resolve();
-                return;
-            case "storage":
-                intent = new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, packageUri());
-                break;
-            case "accessibility":
-                intent = new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS);
-                break;
-            case "shizuku":
-                intent = getContext().getPackageManager().getLaunchIntentForPackage("moe.shizuku.privileged.api");
-                if (intent == null) {
-                    intent = new Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/RikkaApps/Shizuku/releases"));
-                }
-                break;
-            default:
-                call.reject("unknown_permission_target");
-                return;
+        Intent fallbackIntent = null;
+        try {
+            switch (target) {
+                case "overlay":
+                    intent = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, packageUri());
+                    break;
+                case "battery":
+                    YachiyoBackgroundSettings.openBatteryOptimization(getContext());
+                    call.resolve();
+                    return;
+                case "notifications":
+                    YachiyoBackgroundSettings.openNotifications(getContext());
+                    call.resolve();
+                    return;
+                case "autostart":
+                    YachiyoBackgroundSettings.openAutoStart(getContext());
+                    call.resolve();
+                    return;
+                case "storage":
+                    intent = new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, packageUri());
+                    fallbackIntent = new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION);
+                    break;
+                case "accessibility":
+                    intent = new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS);
+                    break;
+                case "shizuku":
+                    intent = getContext().getPackageManager().getLaunchIntentForPackage("moe.shizuku.privileged.api");
+                    if (intent == null) {
+                        intent = new Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/RikkaApps/Shizuku/releases"));
+                    }
+                    break;
+                default:
+                    call.reject("unknown_permission_target");
+                    return;
+            }
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startSettingsActivitySafely(intent, fallbackIntent);
+            call.resolve();
+        } catch (ActivityNotFoundException | SecurityException error) {
+            call.reject("permission_settings_unavailable", error);
+        } catch (RuntimeException error) {
+            call.reject("permission_settings_unavailable", error);
         }
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        getContext().startActivity(intent);
-        call.resolve();
+    }
+
+    private void startSettingsActivitySafely(Intent primary, Intent fallback) {
+        try {
+            getContext().startActivity(primary);
+        } catch (ActivityNotFoundException | SecurityException primaryError) {
+            if (fallback == null) {
+                throw primaryError;
+            }
+            fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(fallback);
+        }
     }
 
     @PluginMethod
@@ -225,19 +247,78 @@ public class YachiyoDeviceAccessPlugin extends Plugin {
 
     @PluginMethod
     public void execShizuku(PluginCall call) {
-        String command = call.getString("command", "").trim();
+        String command = call.getString("command", "");
         int timeout = Math.max(1_000, Math.min(call.getInt("timeout", 120_000), 120_000));
-        if (command.isEmpty() || command.length() > 32_768) {
+        final ShizukuCommandPolicy.Resolution resolution;
+        try {
+            resolution = ShizukuCommandPolicy.resolve(command);
+        } catch (IllegalArgumentException error) {
             call.reject("invalid_command");
             return;
         }
+        final String executionId;
+        try {
+            executionId = ShizukuCommandPolicy.resolveExecutionId(call.getString("executionId", ""));
+        } catch (IllegalArgumentException error) {
+            call.reject("invalid_shizuku_execution_id");
+            return;
+        }
+        if (!resolution.allowlisted) {
+            String approvalNonce = call.getString("approvalNonce", "");
+            if (!SkillScriptApprovalStore.consume(approvalNonce, resolution.bindingDigest)) {
+                call.reject("shizuku_native_approval_required");
+                return;
+            }
+        }
         executor.submit(() -> {
             try {
-                call.resolve(executeShizuku(command, timeout));
+                if (cancelledShizukuExecutions.contains(executionId)) {
+                    throw new InterruptedException("shizuku_execution_cancelled");
+                }
+                call.resolve(executeShizukuProcess(resolution.argv, null, null, timeout, executionId));
             } catch (Exception error) {
                 call.reject("shizuku_execution_failed", error);
+            } finally {
+                activeShizukuProcesses.remove(executionId);
+                cancelledShizukuExecutions.remove(executionId);
             }
         });
+    }
+
+    @PluginMethod
+    public void cancelShizukuExecution(PluginCall call) {
+        String executionId = call.getString("executionId", "").trim();
+        int killedCount = 0;
+        if (!executionId.isEmpty()) {
+            if (!ShizukuCommandPolicy.isValidExecutionId(executionId)) {
+                call.reject("invalid_shizuku_execution_id");
+                return;
+            }
+            cancelledShizukuExecutions.add(executionId);
+            IRemoteProcess process = activeShizukuProcesses.get(executionId);
+            if (process != null) {
+                try {
+                    process.destroy();
+                    killedCount = 1;
+                } catch (Exception ignored) {}
+                activeShizukuProcesses.remove(executionId, process);
+            }
+        } else {
+            for (String activeId : new ArrayList<>(activeShizukuProcesses.keySet())) {
+                cancelledShizukuExecutions.add(activeId);
+                IRemoteProcess process = activeShizukuProcesses.remove(activeId);
+                if (process != null) {
+                    try {
+                        process.destroy();
+                        killedCount++;
+                    } catch (Exception ignored) {}
+                }
+            }
+        }
+        JSObject result = new JSObject();
+        result.put("killed", killedCount > 0);
+        result.put("killedCount", killedCount);
+        call.resolve(result);
     }
 
     @PluginMethod
@@ -298,7 +379,12 @@ public class YachiyoDeviceAccessPlugin extends Plugin {
             call.reject("invalid_skill_script_authorization", error);
             return;
         }
-        getActivity().runOnUiThread(() -> {
+        Activity activity = getActivity();
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
+            call.reject("activity_unavailable");
+            return;
+        }
+        activity.runOnUiThread(() -> {
             if (pendingApprovalCall != null) {
                 call.reject("approval_already_pending");
                 return;
@@ -872,7 +958,12 @@ public class YachiyoDeviceAccessPlugin extends Plugin {
             call.reject("overlay_permission_required");
             return;
         }
-        getActivity().runOnUiThread(() -> {
+        Activity activity = getActivity();
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
+            call.reject("activity_unavailable");
+            return;
+        }
+        activity.runOnUiThread(() -> {
             if (pendingApprovalCall != null) {
                 call.reject("approval_already_pending");
                 return;
@@ -895,10 +986,16 @@ public class YachiyoDeviceAccessPlugin extends Plugin {
 
     @PluginMethod
     public void cancelOperationApproval(PluginCall call) {
-        getActivity().runOnUiThread(() -> {
+        Activity activity = getActivity();
+        Runnable cancelTask = () -> {
             finishApprovalInternal("deny");
             call.resolve();
-        });
+        };
+        if (activity != null && !activity.isDestroyed()) {
+            activity.runOnUiThread(cancelTask);
+        } else {
+            runOnMainThread(cancelTask);
+        }
     }
 
     @PluginMethod
@@ -909,12 +1006,12 @@ public class YachiyoDeviceAccessPlugin extends Plugin {
             return;
         }
         launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-        getContext().startActivity(launch);
-        call.resolve();
-    }
-
-    private JSObject executeShizuku(String command, int timeoutMs) throws Exception {
-        return executeShizukuProcess(new String[] { "/system/bin/sh", "-c", command }, null, null, timeoutMs, null);
+        try {
+            getContext().startActivity(launch);
+            call.resolve();
+        } catch (ActivityNotFoundException | SecurityException error) {
+            call.reject("launch_intent_unavailable", error);
+        }
     }
 
     private JSObject executeShizukuProcess(String[] command, String directory, byte[] stdin, int timeoutMs, String executionId) throws Exception {

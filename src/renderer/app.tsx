@@ -8,7 +8,7 @@ import { StrictMode, useState } from 'react'
 import ReactDOM from 'react-dom/client'
 import { ErrorBoundary } from './components/common/ErrorBoundary'
 import { ProtectedSettingsRecovery } from './components/common/ProtectedSettingsRecovery'
-import i18n from './i18n'
+import i18n, { ensureLocaleLoaded } from './i18n'
 import { getLogger } from './lib/utils'
 import platform from './platform'
 import { isProtectedMobileSettingsError } from './platform/storages'
@@ -19,7 +19,6 @@ import './static/index.css'
 import './themes/moon-paper.css'
 import { StorageKey } from './storage'
 import { initLogAtom, migrationProcessAtom } from './stores/atoms/utilAtoms'
-import { initAuthInfoStore } from './stores/authInfoStore'
 import * as migration from './stores/migration'
 import queryClient from './stores/queryClient'
 import { CHATBOX_BUILD_TARGET } from './variables'
@@ -43,11 +42,7 @@ import { initSessionAttachmentRagMaintenance } from './setup/session_attachment_
 import { initLastUsedModelStore } from './stores/lastUsedModelStore'
 import { initOnboardingStore } from './stores/onboardingStore'
 import { initRecentDirectoriesStore } from './stores/recentDirectoriesStore'
-import {
-  initSettingsStore,
-  primeSettingsStoreHydrationSnapshot,
-  settingsStore,
-} from './stores/settingsStore'
+import { initSettingsStore, primeSettingsStoreHydrationSnapshot, settingsStore } from './stores/settingsStore'
 import { initUpdateListeners, scheduleStartupUpdateCheck } from './stores/updateStore'
 
 // 开发环境下引入错误测试工具
@@ -247,12 +242,21 @@ async function startApp() {
   stopLoadingPage()
 
   // Hydrate all startup stores in parallel; tolerate non-critical secondary store failures cleanly.
-  const [settingsResult, ...secondaryStoreResults] = await Promise.allSettled([
-    initSettingsStore(),
-    initAuthInfoStore(),
+  // Android mobile does not use upstream Chatbox cloud auth, so skip cold-start hydration there.
+  const secondaryHydrations: Promise<unknown>[] = [
     initLastUsedModelStore(),
     initOnboardingStore(),
     initRecentDirectoriesStore(),
+  ]
+  if (platform.type !== 'mobile') {
+    secondaryHydrations.push(import('./stores/authInfoStore').then(({ initAuthInfoStore }) => initAuthInfoStore()))
+  }
+  const [settingsResult, secondaryStoreResults] = await Promise.all([
+    initSettingsStore().then(
+      (value) => ({ status: 'fulfilled' as const, value }),
+      (reason: unknown) => ({ status: 'rejected' as const, reason })
+    ),
+    Promise.allSettled(secondaryHydrations),
   ])
   for (const result of secondaryStoreResults) {
     if (result.status === 'rejected') {
@@ -277,6 +281,9 @@ async function startApp() {
   const enabledFeatureIds = getEnabledFeatureIds(undefined, settings.featureOverrides)
 
   if (settings.language && i18n.language !== settings.language) {
+    await ensureLocaleLoaded(settings.language).catch((error) => {
+      log.warn('Failed to load initial language bundle:', error)
+    })
     await i18n.changeLanguage(settings.language).catch((error) => {
       log.warn('Failed to switch initial language:', error)
     })

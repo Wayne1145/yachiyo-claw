@@ -1,5 +1,5 @@
 import NiceModal from '@ebay/nice-modal-react'
-import { Tooltip, Typography } from '@mui/material'
+import { Tooltip } from '@mantine/core'
 import { ChatboxAIAPIError } from '@shared/models/errors'
 import type { SessionAttachmentIndexingStage } from '@shared/types'
 import { AlertCircle, CheckCircle, Eye, Link, Link2, Loader2, RotateCw, Trash2 } from 'lucide-react'
@@ -72,18 +72,18 @@ export function ImageMiniCard(props: { storageKey: string; onDelete: () => void 
   const { storageKey, onDelete } = props
   const { t } = useTranslation()
   return (
-    <div
-      key={storageKey}
-      className="relative shrink-0 w-[68px] h-[68px] p-1 inline-flex items-center justify-center overflow-hidden
-                 bg-chatbox-background-primary rounded-xl border border-solid border-[var(--flow-divider,var(--chatbox-border-primary))]
-                 hover:border-chatbox-border-brand transition-colors duration-150
-                 group/image-mini-card"
-    >
-      <ImageInStorage storageKey={storageKey} />
+    <div key={storageKey} className="relative shrink-0 pt-2 pr-2 inline-flex group/image-mini-card">
+      <div
+        className="w-[68px] h-[68px] p-1 inline-flex items-center justify-center overflow-hidden
+                   bg-chatbox-background-primary rounded-xl border border-solid border-[var(--flow-divider,var(--chatbox-border-primary))]
+                   hover:border-chatbox-border-brand transition-colors duration-150"
+      >
+        <ImageInStorage storageKey={storageKey} />
+      </div>
       {onDelete && (
         <MiniButton
           className="inline-flex sm:hidden sm:group-hover/image-mini-card:inline-flex
-                    absolute top-0 right-0 sm:top-1 sm:right-1 w-11 h-11 sm:w-6 sm:h-6 p-1 sm:p-0
+                    absolute top-0 right-0 w-9 h-9 sm:w-6 sm:h-6 p-0
                     items-start justify-end sm:items-center sm:justify-center
                     bg-transparent hover:bg-transparent border-0 rounded-none"
           onClick={(e) => {
@@ -149,17 +149,17 @@ export function FileMiniCard(props: {
 
   return (
     <div
-      className="shrink-0 w-[164px] h-[68px] px-2.5 py-2 inline-flex items-center gap-2
+      className="shrink-0 w-[184px] sm:w-[164px] h-[68px] pl-2.5 pr-1 sm:pr-2.5 py-2 inline-flex items-center
                  bg-chatbox-background-primary text-chatbox-tint-primary rounded-xl border border-solid border-[var(--flow-divider,var(--chatbox-border-primary))]
                  hover:border-chatbox-border-brand hover:cursor-pointer transition-colors duration-150
                  group/file-mini-card relative overflow-hidden"
       onClick={handleClick}
     >
       <Tooltip
-        disableHoverListener={isSmallScreen}
-        disableFocusListener={isSmallScreen}
-        disableTouchListener={isSmallScreen}
-        title={
+        disabled={isSmallScreen}
+        withArrow
+        openDelay={400}
+        label={
           status === 'error' && translatedError
             ? translatedError
             : onPreviewClick
@@ -167,37 +167,33 @@ export function FileMiniCard(props: {
               : name
         }
       >
-        <div className="flex items-center gap-2 min-w-0 w-full pr-4">
-          <div className="w-8 h-8 rounded-lg bg-chatbox-background-secondary flex items-center justify-center shrink-0">
+        <div className="flex items-center min-w-0 flex-1">
+          <div className="w-8 h-8 mr-2 rounded-lg bg-chatbox-background-secondary flex items-center justify-center shrink-0">
             <FileIcon filename={name} className="w-5 h-5 text-chatbox-tint-primary" />
           </div>
           <div className="flex flex-col justify-center min-w-0 flex-1">
-            <Typography
-              className="w-full text-chatbox-tint-primary"
-              noWrap
-              sx={{ fontSize: '12px', fontWeight: 500, lineHeight: 1.3 }}
-            >
+            <span className="block w-full truncate text-xs font-medium leading-[1.3] text-chatbox-tint-primary">
               {name}
-            </Typography>
+            </span>
             {displayedStatusText ? (
-              <div className="mt-0.5 flex items-center gap-1 w-full min-w-0">
-                {status === 'processing' && <Loader2 size="12" className="animate-spin text-chatbox-tint-brand shrink-0" />}
-                <Typography
+              <div className="mt-0.5 flex items-center w-full min-w-0">
+                {status === 'processing' && (
+                  <Loader2 size="12" className="mr-1 animate-spin text-chatbox-tint-brand shrink-0" />
+                )}
+                <span
                   className={
                     status === 'error'
-                      ? 'min-w-0 text-chatbox-tint-error'
+                      ? 'min-w-0 truncate text-[11px] leading-[1.25] text-chatbox-tint-error'
                       : isTakingLong
-                        ? 'min-w-0 text-chatbox-tint-warning'
-                        : 'min-w-0 text-chatbox-tint-tertiary'
+                        ? 'min-w-0 truncate text-[11px] leading-[1.25] text-chatbox-tint-warning'
+                        : 'min-w-0 truncate text-[11px] leading-[1.25] text-chatbox-tint-tertiary'
                   }
-                  noWrap
-                  sx={{ fontSize: '11px', lineHeight: 1.25 }}
                 >
                   {displayedStatusText}
-                </Typography>
+                </span>
               </div>
             ) : status ? (
-              <div className="mt-0.5 flex items-center gap-1">
+              <div className="mt-0.5 flex items-center">
                 {status === 'processing' && <Loader2 size="12" className="animate-spin text-chatbox-tint-brand" />}
                 {status === 'completed' && <CheckCircle size="12" className="text-chatbox-tint-success" />}
                 {status === 'error' && <AlertCircle size="12" className="text-chatbox-tint-error" />}
@@ -216,9 +212,8 @@ export function FileMiniCard(props: {
       {onDelete && (
         <MiniButton
           className="inline-flex sm:hidden sm:group-hover/file-mini-card:inline-flex
-                    absolute top-0 right-0 sm:top-1.5 sm:right-1.5 w-11 h-11 sm:w-6 sm:h-6 p-1.5 sm:p-0
-                    items-start justify-end sm:items-center sm:justify-center
-                    bg-transparent hover:bg-transparent border-0 rounded-none"
+                    shrink-0 ml-1 sm:ml-0 sm:absolute sm:top-1.5 sm:right-1.5 w-11 h-11 sm:w-6 sm:h-6 p-0
+                    items-center justify-center bg-transparent hover:bg-transparent border-0 rounded-none"
           onClick={(e) => {
             e.stopPropagation()
             onDelete()
@@ -379,32 +374,23 @@ export function MessageAttachment(props: {
           : label
 
   return (
-    <Tooltip
-      disableHoverListener={isSmallScreen}
-      disableFocusListener={isSmallScreen}
-      disableTouchListener={isSmallScreen}
-      title={tooltipTitle}
-    >
+    <Tooltip disabled={isSmallScreen} withArrow openDelay={400} label={tooltipTitle}>
       <div
-        className={`flex items-center gap-2 px-2 py-1.5 min-w-0 overflow-hidden
+        className={`group/attachment flex min-h-[44px] items-center px-2.5 py-2 min-w-0 overflow-hidden
             relative
             rounded-md
             bg-chatbox-background-secondary
             ${isClickable ? 'cursor-pointer hover:bg-chatbox-background-secondary-hover transition-colors' : ''}`}
         onClick={handleClick}
       >
-        <div className="flex-none w-7 h-7 rounded-md bg-chatbox-background-primary flex items-center justify-center">
+        <div className="flex-none w-7 h-7 mr-2 rounded-md bg-chatbox-background-primary flex items-center justify-center">
           {filename && <FileIcon filename={filename} className="w-4 h-4" />}
           {url && !filename && <Link2 className="w-4 h-4 text-chatbox-secondary" strokeWidth={1.5} />}
         </div>
         <div className="min-w-0 flex-1 overflow-hidden">
-          <Typography className="text-xs leading-tight truncate" noWrap>
-            {label}
-          </Typography>
+          <span className="block text-xs leading-tight truncate">{label}</span>
           {subtitle && (
-            <Typography className="text-chatbox-tertiary" noWrap sx={{ fontSize: '10px', lineHeight: 1.4 }}>
-              {subtitle}
-            </Typography>
+            <span className="block text-[10px] leading-[1.4] truncate text-chatbox-tertiary">{subtitle}</span>
           )}
         </div>
         {showStatus &&
@@ -483,32 +469,28 @@ export function LinkMiniCard(props: {
 
   return (
     <div
-      className="shrink-0 w-[152px] h-[68px] px-2.5 py-2 inline-flex items-center gap-2
+      className="shrink-0 w-[176px] sm:w-[152px] h-[68px] pl-2.5 pr-1 sm:pr-2.5 py-2 inline-flex items-center
                  bg-chatbox-background-primary text-chatbox-tint-primary rounded-xl border border-solid border-[var(--flow-divider,var(--chatbox-border-primary))]
                  hover:border-chatbox-border-brand hover:cursor-pointer transition-colors duration-150
                  group/file-mini-card relative overflow-hidden"
       onClick={handleClick}
     >
       <Tooltip
-        disableHoverListener={isSmallScreen}
-        disableFocusListener={isSmallScreen}
-        disableTouchListener={isSmallScreen}
-        title={status === 'error' && translatedError ? translatedError : url}
+        disabled={isSmallScreen}
+        withArrow
+        openDelay={400}
+        label={status === 'error' && translatedError ? translatedError : url}
       >
-        <div className="flex items-center gap-2 min-w-0 w-full pr-4">
-          <div className="w-8 h-8 rounded-lg bg-chatbox-background-secondary flex items-center justify-center shrink-0">
+        <div className="flex items-center min-w-0 flex-1">
+          <div className="w-8 h-8 mr-2 rounded-lg bg-chatbox-background-secondary flex items-center justify-center shrink-0">
             <Link className="w-4 h-4 text-chatbox-tint-secondary" strokeWidth={1.7} />
           </div>
           <div className="flex flex-col justify-center min-w-0 flex-1">
-            <Typography
-              className="w-full text-chatbox-tint-primary"
-              noWrap
-              sx={{ fontSize: '12px', fontWeight: 500, lineHeight: 1.3 }}
-            >
+            <span className="block w-full truncate text-xs font-medium leading-[1.3] text-chatbox-tint-primary">
               {label}
-            </Typography>
+            </span>
             {status && (
-              <div className="mt-0.5 flex items-center gap-1">
+              <div className="mt-0.5 flex items-center">
                 {status === 'processing' && <Loader2 size="12" className="animate-spin text-chatbox-tint-brand" />}
                 {status === 'completed' && <CheckCircle size="12" className="text-chatbox-tint-success" />}
                 {status === 'error' && <AlertCircle size="12" className="text-chatbox-tint-error" />}
@@ -521,9 +503,8 @@ export function LinkMiniCard(props: {
       {onDelete && (
         <MiniButton
           className="inline-flex sm:hidden sm:group-hover/file-mini-card:inline-flex
-                    absolute top-0 right-0 sm:top-1.5 sm:right-1.5 w-11 h-11 sm:w-6 sm:h-6 p-1.5 sm:p-0
-                    items-start justify-end sm:items-center sm:justify-center
-                    bg-transparent hover:bg-transparent border-0 rounded-none"
+                    shrink-0 ml-1 sm:ml-0 sm:absolute sm:top-1.5 sm:right-1.5 w-11 h-11 sm:w-6 sm:h-6 p-0
+                    items-center justify-center bg-transparent hover:bg-transparent border-0 rounded-none"
           onClick={(e) => {
             e.stopPropagation()
             onDelete()

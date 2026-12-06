@@ -13,7 +13,6 @@ import {
   Tooltip,
   UnstyledButton,
 } from '@mantine/core'
-import { useViewportSize } from '@mantine/hooks'
 import {
   getFileAcceptConfig,
   getFileAcceptString,
@@ -22,8 +21,6 @@ import {
 } from '@shared/file-extensions'
 import { KNOWLEDGE_BASE_MAX_FILE_SIZE, KNOWLEDGE_BASE_MAX_FILE_SIZE_LABEL } from '@shared/knowledge-base'
 import { getModel } from '@shared/providers'
-import { formatNumber } from '@shared/utils'
-import { getMessageText } from '@shared/utils/message'
 import {
   IconAdjustmentsHorizontal,
   IconAlertCircle,
@@ -55,7 +52,6 @@ import { useDropzone } from 'react-dropzone'
 import { useTranslation } from 'react-i18next'
 import { v4 as uuidv4 } from 'uuid'
 import { createModelDependencies } from '@/adapters'
-import { ContextUsageBar } from '@/components/common/ContextUsageBar'
 import { ReasoningStrengthControl } from '@/components/ReasoningStrengthControl'
 import useInputBoxHistory from '@/hooks/useInputBoxHistory'
 import { useKnowledgeBase } from '@/hooks/useKnowledgeBase'
@@ -67,12 +63,9 @@ import { cn } from '@/lib/utils'
 import {
   getSpeechRecognitionErrorMessage,
   recognizeAndroidSpeech,
-  speakText,
   stopAndroidSpeechRecognition,
 } from '@/mobile/speech-runtime'
 import { isAutoCompactionEnabled, isCompactionInProgress } from '@/packages/context-management/compaction'
-import { getContextMessageIds } from '@/packages/context-management/context-builder'
-import { useContextTokens } from '@/packages/context-management/context-tokens'
 import { trackingEvent } from '@/packages/event'
 import {
   getModelContextWindowSync,
@@ -85,7 +78,7 @@ import { StorageKeyGenerator } from '@/storage/StoreStorage'
 import * as atoms from '@/stores/atoms'
 import { compactionUIStateMapAtom } from '@/stores/atoms/compactionAtoms'
 import * as chatStore from '@/stores/chatStore'
-import { useSession, useSessionSettings } from '@/stores/chatStore'
+import { useSessionSettings } from '@/stores/chatStore'
 import { settingsStore, useSettingsStore } from '@/stores/settingsStore'
 import { useUIStore } from '@/stores/uiStore'
 import { delay } from '@/utils'
@@ -108,7 +101,6 @@ import * as toastActions from '../../stores/toastActions'
 import type { PreprocessedFile } from '../../types/input-box'
 import { CompactionStatus } from '../chat/CompactionStatus'
 import { AdaptiveModal } from '../common/AdaptiveModal'
-import { CompressionModal } from '../common/CompressionModal'
 import { ScalableIcon } from '../common/ScalableIcon'
 import Disclaimer from '../Disclaimer'
 import ProviderImageIcon from '../icons/ProviderImageIcon'
@@ -121,7 +113,14 @@ import { useAndroidRetainedState } from '../yachiyo/android-retained-state'
 import { resolveMobileComposerPrimaryMode } from './mobile-primary-action'
 import { FileMiniCard, ImageMiniCard, LinkMiniCard } from './Attachments'
 import { ImageUploadInput } from './ImageUploadInput'
-import { MobileCharacterSection, MobileMcpSection, MobileTokenUsageSection } from './MobileToolsSheetSections'
+import {
+  AutoSpeakSubscriber,
+  ComposerContextUsageBar,
+  DesktopTokenCountPanel,
+  MobileToolsTokenUsagePanel,
+  SessionCompressionModal,
+} from './InputBoxLiveWidgets'
+import { MobileCharacterSection, MobileMcpSection } from './MobileToolsSheetSections'
 import {
   cleanupFile,
   cleanupLink,
@@ -132,7 +131,6 @@ import {
   storeFilePromise,
   storeLinkPromise,
 } from './preprocessState'
-import TokenCountMenu from './TokenCountMenu'
 
 export type InputBoxPayload = {
   constructedMessage: Message
@@ -237,7 +235,6 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
   (
     {
       sessionId,
-      sessionType = 'chat',
       generating = false,
       model,
       fullWidth = false,
@@ -259,7 +256,6 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
     const inAndroidAppShell = useInAndroidAppShell()
     const isSmallScreen = smallViewport || inAndroidAppShell
     const toolbarIconSize = 18
-    const { height: viewportHeight } = useViewportSize()
     const pasteLongTextAsAFile = useSettingsStore((state) => state.pasteLongTextAsAFile)
     const shortcuts = useSettingsStore((state) => state.shortcuts)
     const featureOverrides = useSettingsStore((state) => state.featureOverrides)
@@ -336,15 +332,12 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
     const pictureKeys = preConstructedMessage.pictureKeys || []
     const attachments = preConstructedMessage.attachments || []
 
-    const { session: currentSession } = useSession(sessionId || null)
     const [autoSpeak, setAutoSpeak] = useState(() => localStorage.getItem('yachiyo.chat.auto-speak') === 'true')
     const [mobileToolsOpened, setMobileToolsOpened] = useState(false)
     const [speechRecording, setSpeechRecording] = useState(false)
     const [speechProcessing, setSpeechProcessing] = useState(false)
     const speechInFlightRef = useRef(false)
     const speechAttemptRef = useRef(0)
-    const spokenAssistantRef = useRef<string>()
-    const autoSpeakSessionRef = useRef<string>()
 
     const startVoiceInput = useCallback(() => {
       if (speechInFlightRef.current) return
@@ -394,34 +387,7 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
       []
     )
 
-    useEffect(() => {
-      if (!autoSpeak) {
-        autoSpeakSessionRef.current = undefined
-        return
-      }
-      if (!currentSession) return
-      const assistant = [...currentSession.messages].reverse().find((message) => message.role === 'assistant')
-      if (autoSpeakSessionRef.current !== currentSession.id) {
-        autoSpeakSessionRef.current = currentSession.id
-        // Never auto-read historical messages when opening a session or enabling auto-speak.
-        spokenAssistantRef.current = assistant && !assistant.generating ? assistant.id : undefined
-        return
-      }
-      if (!assistant || assistant.generating || assistant.id === spokenAssistantRef.current) return
-      spokenAssistantRef.current = assistant.id
-      const text = getMessageText(assistant).trim()
-      if (text) void speakText(text)
-    }, [autoSpeak, currentSession])
     const { sessionSettings: currentSessionMergedSettings } = useSessionSettings(sessionId || null)
-
-    // Get current messages for token counting - will only recalculate when stable messages actually change
-    // Uses getContextMessageIds to respect compaction points
-    const currentContextMessageIds = useMemo(() => {
-      if (isNewSession) return null
-      if (!currentSession?.messages.length) return null
-
-      return getContextMessageIds(currentSession, currentSessionMergedSettings?.maxContextMessageCount)
-    }, [isNewSession, currentSessionMergedSettings?.maxContextMessageCount, currentSession])
 
     const { knowledgeBase, setKnowledgeBase } = useKnowledgeBase({ isNewSession, sessionId: currentSessionId })
 
@@ -592,24 +558,19 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
         return result.changed ? { ...prev, preprocessedFiles: result.files } : prev
       })
     }, [preprocessedAttachmentStates, setPreConstructedMessage])
-    const modelSelectorDisplayText = useMemo(() => {
-      if (!model) {
-        return t('Select Model')
-      }
-      const providerInfo = providers.find((p) => p.id === model.provider)
-
-      const modelInfo = (providerInfo?.models || providerInfo?.defaultSettings?.models)?.find(
-        (m) => m.modelId === model.modelId
-      )
-      return `${modelInfo?.nickname || model.modelId}`
-    }, [providers, model, t])
-
-    // Get model info for context window
+    // Single provider/model lookup reused for both display label and context window
     const modelInfo = useMemo(() => {
       if (!model) return null
       const providerInfo = providers.find((p) => p.id === model.provider)
       return (providerInfo?.models || providerInfo?.defaultSettings?.models)?.find((m) => m.modelId === model.modelId)
     }, [providers, model])
+
+    const modelSelectorDisplayText = useMemo(() => {
+      if (!model) {
+        return t('Select Model')
+      }
+      return `${modelInfo?.nickname || model.modelId}`
+    }, [model, modelInfo, t])
 
     // Check if model supports tool use for files
     const { data: modelSupportToolUseForFile = false, isFetched: isModelToolCapabilityFetched } = useQuery({
@@ -644,17 +605,6 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
     const showSessionRetrievalToolWarning =
       hasSessionRetrievalFiles && isModelToolCapabilityFetched && !modelSupportToolUseForFile
 
-    // Calculate token counts using unified cache layer
-    const { contextTokens, currentInputTokens, totalTokens, isCalculating, pendingTasks, messageCount } =
-      useContextTokens({
-        sessionId: currentSessionId || null,
-        session: currentSession,
-        settings: currentSessionMergedSettings || {},
-        model,
-        modelSupportToolUseForFile,
-        constructedMessage: preConstructedMessage.message,
-      })
-
     const globalAutoCompactionSettings = useSettingsStore(
       useShallow((state) => ({
         autoCompaction: state.autoCompaction,
@@ -682,20 +632,13 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
       (mobilePrimaryMode === 'speech' && (isSubmitting || isCompactionRunning))
 
     const autoCompactionEnabled = useMemo(() => {
-      if (!currentSession) return globalAutoCompactionSettings.autoCompaction ?? true
-      return isAutoCompactionEnabled(currentSession.settings, globalAutoCompactionSettings)
-    }, [currentSession, globalAutoCompactionSettings])
-
-    const contextWindowKnown = useMemo(() => {
-      if (!model?.modelId) return false
-      if (modelInfo?.contextWindow) return true
-      if (model?.provider && getProviderModelContextWindowSync(model.provider, model.modelId) !== null) return true
-      // Fallback: provider-agnostic lookup (same as compaction detector)
-      return getModelContextWindowSync(model.modelId) !== null
-    }, [model?.modelId, model?.provider, modelInfo?.contextWindow, modelRegistryVersion])
+      if (isNewSession) return globalAutoCompactionSettings.autoCompaction ?? true
+      return isAutoCompactionEnabled(currentSessionMergedSettings, globalAutoCompactionSettings)
+    }, [isNewSession, currentSessionMergedSettings, globalAutoCompactionSettings])
 
     // Use model setting contextWindow if available, otherwise fallback to models.dev data
     const effectiveContextWindow = useMemo(() => {
+      void modelRegistryVersion
       if (modelInfo?.contextWindow) return modelInfo.contextWindow
       if (model?.provider && model?.modelId) {
         const providerWindow = getProviderModelContextWindowSync(model.provider, model.modelId)
@@ -705,12 +648,7 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
       if (model?.modelId) return getModelContextWindowSync(model.modelId)
       return null
     }, [modelInfo?.contextWindow, model?.modelId, model?.provider, modelRegistryVersion])
-
-    // Calculate token usage percentage
-    const tokenPercentage = useMemo(() => {
-      if (!effectiveContextWindow || effectiveContextWindow <= 0) return null
-      return Math.round((totalTokens / effectiveContextWindow) * 100)
-    }, [totalTokens, effectiveContextWindow])
+    const contextWindowKnown = effectiveContextWindow !== null
 
     const handleAutoCompactionChange = useCallback(
       async (enabled: boolean) => {
@@ -1270,20 +1208,15 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
       fileInputRef.current?.click()
     }
 
-    const onImageDeleteClick = async (picKey: string) => {
+    const onImageDeleteClick = (picKey: string) => {
       setPreConstructedMessage((prev) => ({
         ...prev,
         pictureKeys: (prev.pictureKeys || []).filter((k) => k !== picKey),
       }))
-      // 不删除图片数据，因为可能在其他地方引用，比如通过上下键盘的历史消息快捷输入、发送的消息中引用
-      // await storage.delBlob(picKey)
     }
 
     const onPaste = useCallback(
       (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
-        if (sessionType === 'picture') {
-          return
-        }
         if (event.clipboardData?.items) {
           // 对于 Doc/PPT/XLS 等文件中的内容，粘贴时一般会有 4 个 items，分别是 text 文本、html、某格式和图片
           // 因为 getAsString 为异步操作，无法根据 items 中的内容来定制不同的粘贴行为，因此这里选择了最简单的做法：
@@ -1330,7 +1263,7 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
           }
         }
       },
-      [sessionType, pasteLongTextAsAFile]
+      [pasteLongTextAsAFile]
     )
 
     const handleAttachLink = async () => {
@@ -1340,10 +1273,11 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
       }
     }
 
-    // 拖拽上传
+    // Desktop drag-and-drop upload (disabled on mobile to avoid unnecessary DOM listeners)
     const { getRootProps, getInputProps } = useDropzone({
+      disabled: isSmallScreen,
       onDrop: (acceptedFiles: File[], fileRejections) => {
-        insertFiles(acceptedFiles)
+        void insertFiles(acceptedFiles)
         // Show toast for rejected files
         if (fileRejections.length > 0) {
           const rejectedNames = fileRejections.map((r) => r.file.name).join(', ')
@@ -1395,9 +1329,10 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
         pb={isSmallScreen ? 'md' : 'sm'}
         px="sm"
         id={dom.InputBoxID}
-        {...getRootProps()}
+        {...(isSmallScreen ? {} : getRootProps())}
       >
-        <input className="hidden" {...getInputProps()} />
+        {!isSmallScreen && <input className="hidden" {...getInputProps()} />}
+        {autoSpeak && !isNewSession && <AutoSpeakSubscriber sessionId={currentSessionId} enabled={autoSpeak} />}
         <Stack className={cn(widthFull ? 'w-full' : 'max-w-4xl mx-auto')} gap="xs">
           {currentSessionId && <CompactionStatus sessionId={currentSessionId} />}
           <Stack
@@ -1435,7 +1370,6 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
                   isNewSession={isNewSession}
                   retainedStateKey={inAndroidAppShell ? `input-box:${currentSessionId || 'new'}` : undefined}
                   isSmallScreen
-                  viewportHeight={viewportHeight}
                   isReadOnly={isCompactionRunning}
                   placeholder={t('询问八千代…') || ''}
                   autoFocus={false}
@@ -1520,7 +1454,6 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
                   isNewSession={isNewSession}
                   retainedStateKey={inAndroidAppShell ? `input-box:${currentSessionId || 'new'}` : undefined}
                   isSmallScreen={false}
-                  viewportHeight={viewportHeight}
                   isReadOnly={isCompactionRunning}
                   placeholder={t('Type your question here...') || ''}
                   autoFocus
@@ -1576,66 +1509,18 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
                 onClick={() => dom.focusMessageInput()}
               >
                 {showSessionRetrievalToolWarning && (
-                  <Flex
-                    role="status"
-                    aria-live="polite"
-                    align="center"
-                    gap={8}
-                    className="w-full rounded-md px-2.5 py-2 mb-1"
-                    style={{
-                      border: '1px solid var(--chatbox-border-primary)',
-                      borderLeft: '3px solid var(--chatbox-tint-warning)',
-                      background: 'var(--chatbox-background-primary)',
-                    }}
-                  >
-                    <Box
-                      className="flex items-center justify-center rounded-full shrink-0"
-                      style={{
-                        width: 20,
-                        height: 20,
-                        background: 'var(--chatbox-background-secondary)',
-                        color: 'var(--chatbox-tint-warning)',
-                      }}
-                    >
-                      <ScalableIcon icon={IconAlertCircle} size={14} />
-                    </Box>
-                    <Text size="xs" lh={1.35} c="chatbox-warning" className="min-w-0">
-                      {t(
-                        'This model may not be able to read the uploaded document. Try another model if you want to ask about the file.'
-                      )}
-                    </Text>
-                  </Flex>
+                  <AttachmentWarningBanner
+                    message={t(
+                      'This model may not be able to read the uploaded document. Try another model if you want to ask about the file.'
+                    )}
+                  />
                 )}
                 {hasLargeAttachmentWarning && (
-                  <Flex
-                    role="status"
-                    aria-live="polite"
-                    align="center"
-                    gap={8}
-                    className="w-full rounded-md px-2.5 py-2 mb-1"
-                    style={{
-                      border: '1px solid var(--chatbox-border-primary)',
-                      borderLeft: '3px solid var(--chatbox-tint-warning)',
-                      background: 'var(--chatbox-background-primary)',
-                    }}
-                  >
-                    <Box
-                      className="flex items-center justify-center rounded-full shrink-0"
-                      style={{
-                        width: 20,
-                        height: 20,
-                        background: 'var(--chatbox-background-secondary)',
-                        color: 'var(--chatbox-tint-warning)',
-                      }}
-                    >
-                      <ScalableIcon icon={IconAlertCircle} size={14} />
-                    </Box>
-                    <Text size="xs" lh={1.35} c="chatbox-warning" className="min-w-0">
-                      {t(
-                        'This attachment is very large and may consume more points. You can send it anyway, or remove it and use a smaller file.'
-                      )}
-                    </Text>
-                  </Flex>
+                  <AttachmentWarningBanner
+                    message={t(
+                      'This attachment is very large and may consume more points. You can send it anyway, or remove it and use a smaller file.'
+                    )}
+                  />
                 )}
                 <div className="yachiyo-composer-attachments-strip w-full">
                   {pictureKeys?.map((picKey) => (
@@ -1775,7 +1660,16 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
               </Flex>
             )}
 
-            <ContextUsageBar used={totalTokens} limit={effectiveContextWindow} />
+            <ComposerContextUsageBar
+              sessionId={currentSessionId}
+              isNewSession={isNewSession}
+              generating={generating}
+              settings={currentSessionMergedSettings || {}}
+              model={model}
+              modelSupportToolUseForFile={modelSupportToolUseForFile}
+              constructedMessage={preConstructedMessage.message}
+              effectiveContextWindow={effectiveContextWindow}
+            />
 
             {/* Desktop and wide-screen toolbar. Small Android screens use the capsule row above. */}
             {!isSmallScreen && (
@@ -1894,38 +1788,21 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
                 {/* Right Group: Token Count + Model Selector */}
                 <Flex align="center" gap={0} className="min-w-0 ml-auto">
                   {platform.type === 'mobile' && <CharacterSelector sessionId={sessionId} />}
-                  <TokenCountMenu
-                    currentInputTokens={currentInputTokens}
-                    contextTokens={contextTokens}
-                    totalTokens={totalTokens}
-                    isCalculating={isCalculating}
-                    pendingTasks={pendingTasks}
-                    totalContextMessages={messageCount}
-                    contextWindow={effectiveContextWindow ?? undefined}
-                    currentMessageCount={currentContextMessageIds?.length ?? 0}
-                    maxContextMessageCount={currentSessionMergedSettings?.maxContextMessageCount}
+                  <DesktopTokenCountPanel
+                    sessionId={currentSessionId}
+                    isNewSession={isNewSession}
+                    generating={generating}
+                    settings={currentSessionMergedSettings || {}}
+                    model={model}
+                    modelSupportToolUseForFile={modelSupportToolUseForFile}
+                    constructedMessage={preConstructedMessage.message}
+                    effectiveContextWindow={effectiveContextWindow}
                     onCompressClick={sessionId && !isNewSession ? () => setShowCompressionModal(true) : undefined}
                     autoCompactionEnabled={autoCompactionEnabled}
                     isCompacting={isCompacting}
                     contextWindowKnown={contextWindowKnown}
                     onAutoCompactionChange={sessionId && !isNewSession ? handleAutoCompactionChange : undefined}
-                  >
-                    <Flex
-                      align="center"
-                      gap="2"
-                      className={`shrink-0 text-xs cursor-pointer hover:text-chatbox-tint-secondary transition-colors px-2 py-1 rounded-lg hover:bg-[var(--chatbox-background-tertiary)] ${
-                        tokenPercentage && tokenPercentage > 80 ? 'text-red-500' : 'text-chatbox-tint-tertiary'
-                      }`}
-                    >
-                      <ScalableIcon icon={IconArrowUp} size={14} />
-                      {isCalculating && <Loader size={10} />}
-                      <Text span size="xs" className="whitespace-nowrap" c="inherit">
-                        {isCalculating ? '~' : ''}
-                        {formatNumber(totalTokens)}
-                        {tokenPercentage !== null && tokenPercentage > 10 && ` (${tokenPercentage}%)`}
-                      </Text>
-                    </Flex>
-                  </TokenCountMenu>
+                  />
 
                   {/* Model Selector */}
                   <Box className="min-w-0 flex-1 justify-end max-w-[200px]">
@@ -1991,7 +1868,7 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
               <div className="grid grid-cols-3 gap-2">
                 <button
                   type="button"
-                  className="flex min-h-[56px] cursor-pointer flex-col items-center justify-center rounded-2xl border border-solid border-chatbox-border-primary bg-chatbox-background-secondary/60 px-2 py-2.5 text-chatbox-tint-primary outline-none transition-colors active:bg-chatbox-background-secondary [-webkit-tap-highlight-color:transparent]"
+                  className="flex min-h-[56px] cursor-pointer flex-col items-center justify-center rounded-2xl border border-solid border-chatbox-border-primary bg-[var(--flow-field-fill,var(--chatbox-background-secondary))] px-2 py-2.5 text-chatbox-tint-primary outline-none transition-colors active:bg-chatbox-background-secondary [-webkit-tap-highlight-color:transparent]"
                   onClick={() => {
                     setMobileToolsOpened(false)
                     onImageUploadClick()
@@ -2004,7 +1881,7 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
                 </button>
                 <button
                   type="button"
-                  className="flex min-h-[56px] cursor-pointer flex-col items-center justify-center rounded-2xl border border-solid border-chatbox-border-primary bg-chatbox-background-secondary/60 px-2 py-2.5 text-chatbox-tint-primary outline-none transition-colors active:bg-chatbox-background-secondary [-webkit-tap-highlight-color:transparent]"
+                  className="flex min-h-[56px] cursor-pointer flex-col items-center justify-center rounded-2xl border border-solid border-chatbox-border-primary bg-[var(--flow-field-fill,var(--chatbox-background-secondary))] px-2 py-2.5 text-chatbox-tint-primary outline-none transition-colors active:bg-chatbox-background-secondary [-webkit-tap-highlight-color:transparent]"
                   onClick={() => {
                     setMobileToolsOpened(false)
                     onFileUploadClick()
@@ -2017,7 +1894,7 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
                 </button>
                 <button
                   type="button"
-                  className="flex min-h-[56px] cursor-pointer flex-col items-center justify-center rounded-2xl border border-solid border-chatbox-border-primary bg-chatbox-background-secondary/60 px-2 py-2.5 text-chatbox-tint-primary outline-none transition-colors active:bg-chatbox-background-secondary [-webkit-tap-highlight-color:transparent]"
+                  className="flex min-h-[56px] cursor-pointer flex-col items-center justify-center rounded-2xl border border-solid border-chatbox-border-primary bg-[var(--flow-field-fill,var(--chatbox-background-secondary))] px-2 py-2.5 text-chatbox-tint-primary outline-none transition-colors active:bg-chatbox-background-secondary [-webkit-tap-highlight-color:transparent]"
                   onClick={() => {
                     setMobileToolsOpened(false)
                     void handleAttachLink()
@@ -2032,7 +1909,7 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
 
               <Stack
                 gap={0}
-                className="overflow-hidden rounded-2xl border border-solid border-chatbox-border-primary bg-chatbox-background-secondary/60"
+                className="overflow-hidden rounded-2xl border border-solid border-chatbox-border-primary bg-[var(--flow-field-fill,var(--chatbox-background-secondary))]"
               >
                 {enabledFeatureIds.has('web-search') && (
                   <label className="flex min-h-[48px] w-full cursor-pointer items-center justify-between px-3.5 py-2.5">
@@ -2059,7 +1936,12 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
                   </label>
                 )}
 
-                <label className="flex min-h-[48px] w-full cursor-pointer items-center justify-between border-0 border-t border-solid border-chatbox-border-primary px-3.5 py-2.5">
+                <label
+                  className={cn(
+                    'flex min-h-[48px] w-full cursor-pointer items-center justify-between px-3.5 py-2.5',
+                    enabledFeatureIds.has('web-search') && 'border-0 border-t border-solid border-chatbox-border-primary'
+                  )}
+                >
                   <div className="flex min-w-0 items-center mr-3">
                     {autoSpeak ? (
                       <IconVolume size={18} stroke={1.8} className="mr-2.5 shrink-0 text-chatbox-tint-brand" />
@@ -2107,37 +1989,37 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
                 <MobileCharacterSection sessionId={sessionId} onCloseSheet={() => setMobileToolsOpened(false)} />
               )}
 
-              <MobileTokenUsageSection
-                currentInputTokens={currentInputTokens}
-                contextTokens={contextTokens}
-                totalTokens={totalTokens}
-                isCalculating={isCalculating}
-                pendingTasks={pendingTasks}
-                totalContextMessages={messageCount}
-                contextWindow={effectiveContextWindow ?? undefined}
-                currentMessageCount={currentContextMessageIds?.length ?? 0}
-                maxContextMessageCount={currentSessionMergedSettings?.maxContextMessageCount}
-                onCompressClick={
-                  sessionId && !isNewSession
-                    ? () => {
-                        setMobileToolsOpened(false)
-                        setShowCompressionModal(true)
-                      }
-                    : undefined
-                }
-                autoCompactionEnabled={autoCompactionEnabled}
-                isCompacting={isCompacting}
-                contextWindowKnown={contextWindowKnown}
-                onAutoCompactionChange={sessionId && !isNewSession ? handleAutoCompactionChange : undefined}
-              />
+              {mobileToolsOpened && (
+                <MobileToolsTokenUsagePanel
+                  sessionId={currentSessionId}
+                  isNewSession={isNewSession}
+                  settings={currentSessionMergedSettings || {}}
+                  model={model}
+                  modelSupportToolUseForFile={modelSupportToolUseForFile}
+                  constructedMessage={preConstructedMessage.message}
+                  effectiveContextWindow={effectiveContextWindow}
+                  onCompressClick={
+                    sessionId && !isNewSession
+                      ? () => {
+                          setMobileToolsOpened(false)
+                          setShowCompressionModal(true)
+                        }
+                      : undefined
+                  }
+                  autoCompactionEnabled={autoCompactionEnabled}
+                  isCompacting={isCompacting}
+                  contextWindowKnown={contextWindowKnown}
+                  onAutoCompactionChange={sessionId && !isNewSession ? handleAutoCompactionChange : undefined}
+                />
+              )}
             </Stack>
           </AdaptiveModal>
         )}
-        {currentSession && (
-          <CompressionModal
+        {showCompressionModal && currentSessionId && !isNewSession && (
+          <SessionCompressionModal
+            sessionId={currentSessionId}
             opened={showCompressionModal}
             onClose={() => setShowCompressionModal(false)}
-            session={currentSession}
           />
         )}
         <AdaptiveModal
@@ -2175,6 +2057,21 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
       </Box>
     )
   }
+)
+
+const AttachmentWarningBanner: React.FC<{ message: string }> = ({ message }) => (
+  <div
+    role="status"
+    aria-live="polite"
+    className="mb-1 flex w-full items-center rounded-md border border-solid border-chatbox-border-primary border-l-[3px] border-l-chatbox-tint-warning bg-chatbox-background-primary px-2.5 py-2"
+  >
+    <span className="mr-2 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-chatbox-background-secondary text-chatbox-tint-warning">
+      <ScalableIcon icon={IconAlertCircle} size={14} />
+    </span>
+    <Text size="xs" lh={1.35} c="chatbox-warning" className="min-w-0">
+      {message}
+    </Text>
+  </div>
 )
 
 // Reusable desktop attachment menu component with lightweight style
@@ -2235,7 +2132,6 @@ type MessageInputFieldProps = {
   isNewSession: boolean
   retainedStateKey?: string
   isSmallScreen: boolean
-  viewportHeight: number
   isReadOnly: boolean
   placeholder: string
   autoFocus: boolean
@@ -2247,6 +2143,18 @@ type MessageInputFieldProps = {
   onPaste: (event: React.ClipboardEvent<HTMLTextAreaElement>) => void
 }
 
+function useDesktopViewportHeight(enabled: boolean): number {
+  const [height, setHeight] = useState(() => (enabled && typeof window !== 'undefined' ? window.innerHeight : 0))
+  useEffect(() => {
+    if (!enabled || typeof window === 'undefined') return
+    const update = () => setHeight(window.innerHeight)
+    update()
+    window.addEventListener('resize', update)
+    return () => window.removeEventListener('resize', update)
+  }, [enabled])
+  return enabled ? height : 0
+}
+
 const MessageInputField = memo(
   forwardRef<MessageInputFieldRef, MessageInputFieldProps>(
     (
@@ -2254,7 +2162,6 @@ const MessageInputField = memo(
         isNewSession,
         retainedStateKey,
         isSmallScreen,
-        viewportHeight,
         isReadOnly,
         placeholder,
         autoFocus,
@@ -2265,6 +2172,7 @@ const MessageInputField = memo(
       },
       ref
     ) => {
+      const desktopViewportHeight = useDesktopViewportHeight(!isSmallScreen)
       const {
         messageInput: persistedMessageInput,
         setMessageInput: setPersistedMessageInput,
@@ -2321,7 +2229,7 @@ const MessageInputField = memo(
           bg="transparent"
           autosize={true}
           minRows={isSmallScreen ? 1 : 2}
-          maxRows={Math.max(4, Math.floor(viewportHeight / 100))}
+          maxRows={isSmallScreen ? 6 : Math.max(4, Math.floor(desktopViewportHeight / 100))}
           value={messageInput}
           autoFocus={autoFocus}
           readOnly={isReadOnly}

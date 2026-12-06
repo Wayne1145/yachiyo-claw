@@ -1,7 +1,10 @@
 package io.github.yachiyoclaw.glass
 
 import android.app.Activity
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
@@ -318,10 +321,49 @@ object LiquidGlassRegionValidator {
 }
 
 /**
+ * Fixed-capacity slot pool indexed by concurrent visible draw slot (`0 until capacity`) rather
+ * than dynamic `regionId`. Because every region renders the identical AGSL source with per-draw
+ * uniforms, pooling by visible slot eliminates mid-frame `RuntimeShader` recompilation across
+ * tab switches and scrolling at 120Hz.
+ */
+internal class LiquidGlassShaderSlotPool<T : Any>(
+    val capacity: Int = LiquidGlassRegionValidator.MAX_REGIONS,
+) {
+    init {
+        require(capacity > 0) { "capacity must be positive" }
+    }
+
+    private val slots = arrayOfNulls<Any>(capacity)
+
+    val allocatedCount: Int
+        get() {
+            var count = 0
+            for (slot in slots) {
+                if (slot != null) count += 1
+            }
+            return count
+        }
+
+    @Suppress("UNCHECKED_CAST")
+    fun getOrCreate(slotIndex: Int, factory: () -> T): T {
+        val safeIndex = slotIndex.coerceIn(0, capacity - 1)
+        val existing = slots[safeIndex] as T?
+        if (existing != null) return existing
+        val created = factory()
+        slots[safeIndex] = created
+        return created
+    }
+
+    fun clear() {
+        slots.fill(null)
+    }
+}
+
+/**
  * Manages the optional hardware-accelerated native Android Optical Specular Rim overlay layer
  * (AGSL `RuntimeShader` on API 33+, cached zero-FBO Canvas rim on API 31-32) with live thermal
- * throttling downgrade, without ever interfering with WebView touch dispatch or leaking Activity/View
- * references.
+ * and power-save throttling downgrade, without ever interfering with WebView touch dispatch or
+ * leaking Activity/View references.
  */
 class LiquidGlassSurfaceController(
     activity: Activity,
@@ -340,11 +382,13 @@ class LiquidGlassSurfaceController(
     private var shaderCompilationFailed: Boolean = false
     private var lastEmittedState: LiquidGlassOverlayStateSnapshot? = null
     private var thermalListener: PowerManager.OnThermalStatusChangedListener? = null
+    private var powerSaveReceiver: BroadcastReceiver? = null
     @Volatile
     private var destroyed: Boolean = false
 
     init {
         registerThermalListener()
+        registerPowerSaveReceiver()
     }
 
     fun setAnchorWebView(webView: View?) {
@@ -494,6 +538,7 @@ class LiquidGlassSurfaceController(
     fun destroy() {
         destroyed = true
         unregisterThermalListener()
+        unregisterPowerSaveReceiver()
         val activity = activityRef.get()
         val cleanup = Runnable {
             overlayView?.let { view ->
@@ -551,6 +596,44 @@ class LiquidGlassSurfaceController(
         val powerManager = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
         runCatching {
             powerManager.removeThermalStatusListener(listener)
+        }
+    }
+
+    private fun registerPowerSaveReceiver() {
+        val controllerRef = WeakReference(this)
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                if (intent?.action != PowerManager.ACTION_POWER_SAVE_MODE_CHANGED) return
+                val controller = controllerRef.get() ?: return
+                if (controller.destroyed) return
+                val activity = controller.activeActivity() ?: return
+                activity.runOnUiThread {
+                    if (!controller.destroyed) {
+                        controller.refreshCapabilitiesAndSync(
+                            thermalStatusOverride = null,
+                            reason = "power-save",
+                        )
+                    }
+                }
+            }
+        }
+        val filter = IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                appContext.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("UnspecifiedRegisterReceiverFlag")
+                appContext.registerReceiver(receiver, filter)
+            }
+            powerSaveReceiver = receiver
+        }
+    }
+
+    private fun unregisterPowerSaveReceiver() {
+        val receiver = powerSaveReceiver ?: return
+        powerSaveReceiver = null
+        runCatching {
+            appContext.unregisterReceiver(receiver)
         }
     }
 
@@ -823,12 +906,15 @@ private class LiquidGlassOverlayView(
 
         val viewW = width.toFloat()
         val viewH = height.toFloat()
+        var visibleSlotIndex = 0
 
         for (region in regions) {
             val bounds = LiquidGlassRegionValidator.toPixelBounds(region, density, webViewOffset)
             if (bounds.right <= 0f || bounds.bottom <= 0f || bounds.left >= viewW || bounds.top >= viewH) {
                 continue
             }
+            val slotIndex = visibleSlotIndex
+            visibleSlotIndex += 1
             val uniforms = LiquidGlassAgslShaders.buildUniforms(
                 scheme = config.scheme,
                 role = region.role,
@@ -839,7 +925,7 @@ private class LiquidGlassOverlayView(
 
             val drawnWithAgsl = activeTier == LiquidGlassTier.HARDWARE_AGSL &&
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                (agslHost as? Api33AgslDrawHelper)?.drawRegion(canvas, region.id, uniforms) == true
+                (agslHost as? Api33AgslDrawHelper)?.drawRegion(canvas, slotIndex, uniforms) == true
 
             if (!drawnWithAgsl) {
                 drawCanvasSpecularRim(canvas, region.id, uniforms)
@@ -955,29 +1041,23 @@ private class LiquidGlassOverlayView(
     private class Api33AgslDrawHelper(
         private val onShaderCompilationFailed: (() -> Unit)? = null,
     ) {
-        // Warm access-order LRU pool bounded to MAX_REGIONS so rapid resize updates never recompile shaders.
-        private val shaderCache = object : LinkedHashMap<String, RuntimeShader>(
-            LiquidGlassRegionValidator.MAX_REGIONS,
-            0.75f,
-            true,
-        ) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, RuntimeShader>?): Boolean {
-                return size > LiquidGlassRegionValidator.MAX_REGIONS
-            }
-        }
+        // Fixed-capacity slot pool indexed by concurrent visible draw slot (0 until MAX_REGIONS)
+        // so switching tabs or scrolling across distinct region IDs never recompiles RuntimeShader
+        // mid-frame at 120Hz.
+        private val shaderPool = LiquidGlassShaderSlotPool<RuntimeShader>(LiquidGlassRegionValidator.MAX_REGIONS)
         private val shaderPaint = Paint(Paint.ANTI_ALIAS_FLAG)
         private var shaderCompilationFailed = false
 
         fun clear() {
-            shaderCache.clear()
+            shaderPool.clear()
         }
 
-        fun drawRegion(canvas: Canvas, regionId: String, uniforms: ClampedGlassUniforms): Boolean {
+        fun drawRegion(canvas: Canvas, slotIndex: Int, uniforms: ClampedGlassUniforms): Boolean {
             // Software canvases (e.g. screenshot/accessibility snapshots) cannot execute RuntimeShader;
             // fall back for this frame only without permanently disabling hardware AGSL.
             if (shaderCompilationFailed || !canvas.isHardwareAccelerated) return false
             return runCatching {
-                val shader = shaderCache.getOrPut(regionId) {
+                val shader = shaderPool.getOrCreate(slotIndex) {
                     RuntimeShader(LiquidGlassAgslShaders.OVERLAY_SPECULAR_AGSL)
                 }
                 LiquidGlassAgslShaders.updateOverlaySpecularShader(shader, uniforms)
@@ -993,7 +1073,7 @@ private class LiquidGlassOverlayView(
                 true
             }.getOrElse {
                 shaderCompilationFailed = true
-                shaderCache.clear()
+                shaderPool.clear()
                 shaderPaint.shader = null
                 onShaderCompilationFailed?.invoke()
                 false

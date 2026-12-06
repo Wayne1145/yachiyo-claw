@@ -12,7 +12,7 @@ import {
   getSession,
   updateSession as updateSessionStore,
 } from '@/stores/chatStore'
-import { copyAndSwitchSession, switchCurrentSession } from '@/stores/sessionActions'
+import { copyAndSwitchSession, switchCurrentSession } from '@/stores/session/crud'
 import { useUIStore } from '@/stores/uiStore'
 import ActionMenu, { type ActionMenuItemProps } from '../ActionMenu'
 import { AssistantAvatar } from '../common/Avatar'

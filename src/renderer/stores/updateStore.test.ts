@@ -6,6 +6,7 @@ import {
   formatUpdatePackageSummary,
   formatUpdateRouteSummary,
   formatUpdateSpeed,
+  parseUntrustedHttpsHref,
   requestInstallUpdate,
   sanitizeUpdateExternalHref,
   selectUpdateApkVariant,
@@ -289,15 +290,29 @@ describe('updateStore', () => {
       expect(useUpdateStore.getState().bytesTotal).toBe(105_000_000)
     })
 
-    it('restricts release-note markdown links to https:// without credentials', () => {
+    it('allows direct navigation only for official repo https:// links and gates other https:// hosts', () => {
       expect(sanitizeUpdateExternalHref('https://github.com/Wayne1145/yachiyo-claw/releases/tag/v0.0.30')).toBe(
         'https://github.com/Wayne1145/yachiyo-claw/releases/tag/v0.0.30'
       )
+      expect(sanitizeUpdateExternalHref('https://github.com/Wayne1145/yachiyo-claw')).toBe(
+        'https://github.com/Wayne1145/yachiyo-claw'
+      )
+      expect(sanitizeUpdateExternalHref('https://github.com/other/repo/releases/tag/v1.0.0')).toBeNull()
+      expect(sanitizeUpdateExternalHref('https://phishing.example.com/Wayne1145/yachiyo-claw')).toBeNull()
       expect(sanitizeUpdateExternalHref('intent://scan/#Intent;scheme=zxing;end')).toBeNull()
       expect(sanitizeUpdateExternalHref('javascript:alert(1)')).toBeNull()
       expect(sanitizeUpdateExternalHref('file:///data/local/tmp/a.apk')).toBeNull()
       expect(sanitizeUpdateExternalHref('http://github.com/Wayne1145/yachiyo-claw')).toBeNull()
       expect(sanitizeUpdateExternalHref('https://user:pass@github.com/Wayne1145/yachiyo-claw')).toBeNull()
+
+      expect(parseUntrustedHttpsHref('https://docs.example.com/changelog')).toEqual({
+        url: 'https://docs.example.com/changelog',
+        host: 'docs.example.com',
+      })
+      expect(parseUntrustedHttpsHref('https://github.com/Wayne1145/yachiyo-claw/releases/tag/v0.0.30')).toBeNull()
+      expect(parseUntrustedHttpsHref('intent://scan/#Intent;scheme=zxing;end')).toBeNull()
+      expect(parseUntrustedHttpsHref('javascript:alert(1)')).toBeNull()
+      expect(parseUntrustedHttpsHref('http://docs.example.com/changelog')).toBeNull()
     })
   })
 })

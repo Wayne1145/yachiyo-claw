@@ -43,6 +43,7 @@ class YachiyoLiveIslandPlugin : Plugin() {
     override fun load() {
         destroyed = false
         val appContext = context?.applicationContext ?: return
+        LiveIslandNotificationEnhancer.syncPreferencesFileFromLegacyIfMissing(appContext)
         ensureLiveIslandChannel(appContext)
         LiveIslandVendorPolicy.resolveCapabilities(appContext, forceRefresh = true)
     }
@@ -418,6 +419,27 @@ class YachiyoLiveIslandPlugin : Plugin() {
             } catch (_: RuntimeException) {
                 // Ignore notification cancellation errors.
             }
+        }
+        // Also sweep any non-foreground notifications on our Live Island channel that may have
+        // survived process restarts or been posted from helper components in the same app UID.
+        try {
+            val active = manager.activeNotifications ?: return
+            for (sbn in active) {
+                val notification = sbn.notification ?: continue
+                if (notification.channelId != CHANNEL_ID) continue
+                if ((notification.flags and Notification.FLAG_FOREGROUND_SERVICE) != 0) continue
+                try {
+                    if (sbn.tag != null) {
+                        manager.cancel(sbn.tag, sbn.id)
+                    } else {
+                        manager.cancel(sbn.id)
+                    }
+                } catch (_: RuntimeException) {
+                    // Ignore individual cancellation failures.
+                }
+            }
+        } catch (_: RuntimeException) {
+            // Ignore activeNotifications restrictions on custom OEM ROMs.
         }
     }
 

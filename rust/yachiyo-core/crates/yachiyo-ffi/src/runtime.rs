@@ -242,14 +242,15 @@ impl CoreRuntime {
         let keystore = self.state.read().hosts.keystore.clone();
         let storage = if let Some(ks) = keystore {
             // Wire KeystoreHost genuinely into StorageEngine. If keystore fails (e.g. Direct Boot
-            // locked state), open storage for non-memory engines while marking encryption required
-            // so `keystoreHostAttached` honestly reports `false` AND `memory_upsert` fails closed
-            // instead of silently downgrading to plaintext on disk.
-            match StorageEngine::open_with_keystore(trimmed, ks) {
+            // locked state), open storage for non-memory engines while registering the pending
+            // keystore with encryption_required = true so `keystoreHostAttached` honestly reports
+            // `false`, memory operations fail closed while locked, and throttled lazy retry heals
+            // automatically once the device unlocks.
+            match StorageEngine::open_with_keystore(trimmed, ks.clone()) {
                 Ok(engine) => Arc::new(engine),
                 Err(_) => {
                     let engine = StorageEngine::open(trimmed)?;
-                    engine.set_encryption_required(true);
+                    engine.register_pending_keystore(ks);
                     Arc::new(engine)
                 }
             }
@@ -290,10 +291,9 @@ impl CoreRuntime {
         let existing_storage = self.state.read().storage.clone();
         if let Some(ref storage) = existing_storage {
             if let Some(ref ks) = hosts.keystore {
-                storage.set_encryption_required(true);
-                if storage.attach_keystore(ks.clone()).is_err() {
-                    storage.detach_keystore();
-                }
+                // `attach_keystore` records `encryption_required = true` and retains the pending
+                // keystore host on failure so Direct Boot unlocks self-heal via throttled retry.
+                let _ = storage.attach_keystore(ks.clone());
             } else {
                 storage.detach_keystore();
             }
@@ -359,6 +359,13 @@ impl CoreRuntime {
             device_host_attached: guard.hosts.device_tools.is_some(),
             local_inference_host_attached: guard.hosts.local_inference.is_some(),
             storage_stats,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn set_keystore_retry_interval_ms(&self, interval_ms: u64) {
+        if let Some(ref storage) = self.state.read().storage {
+            storage.set_keystore_retry_interval_ms(interval_ms);
         }
     }
 

@@ -375,7 +375,7 @@ describe('Sub2API account settings', () => {
     fireEvent.click(reset)
 
     bridge.request.mockResolvedValueOnce({ status: 409, data: { reason: 'CLAUDE_RESET_BUSY' } })
-    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '确认使用' }))
+    fireEvent.click(within(screen.getByRole('dialog', { name: '确认使用一张重置卡' })).getByRole('button', { name: '确认使用' }))
     expect(await screen.findByText('重置请求正在处理中，请稍后刷新额度核对。')).toBeTruthy()
   })
 

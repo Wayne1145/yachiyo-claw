@@ -7,9 +7,17 @@ import android.speech.SpeechRecognizer;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import java.lang.reflect.Method;
+import java.util.Locale;
 import org.junit.Test;
 
 public class YachiyoVoicePluginTest {
+    @Test
+    public void resolvesRequestedTtsLocaleInsteadOfHardcodingChinese() {
+        assertEquals(Locale.US, YachiyoVoicePlugin.resolveTtsLocale("en-US"));
+        assertEquals(Locale.JAPAN, YachiyoVoicePlugin.resolveTtsLocale("ja_JP"));
+        assertEquals(Locale.getDefault(), YachiyoVoicePlugin.resolveTtsLocale(""));
+    }
+
     @Test
     public void mapsClientErrorToStableCodeAndActionableMessage() {
         assertEquals("speech_client_error", YachiyoVoicePlugin.speechErrorCode(SpeechRecognizer.ERROR_CLIENT));

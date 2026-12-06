@@ -5,17 +5,24 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.ServiceInfo;
+import android.graphics.drawable.Icon;
 import android.os.Build;
 import android.os.IBinder;
 import android.os.SystemClock;
 import androidx.core.app.ServiceCompat;
+import androidx.core.content.ContextCompat;
 import io.github.yachiyoclaw.MainActivity;
 import io.github.yachiyoclaw.R;
 import io.github.yachiyoclaw.liveisland.LiveIslandNotificationEnhancer;
+import io.github.yachiyoclaw.liveisland.LiveIslandScene;
 import io.github.yachiyoclaw.liveisland.LiveIslandSpec;
+import io.github.yachiyoclaw.liveisland.XiaomiHyperIslandPayload;
+import io.github.yachiyoclaw.liveisland.YachiyoLiveIslandPlugin;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
@@ -37,12 +44,15 @@ public final class YachiyoSandboxService extends Service {
     private final Map<String, Process> active = new ConcurrentHashMap<>();
     private final Set<String> launching = ConcurrentHashMap.newKeySet();
     private SandboxJobStore store;
+    private BroadcastReceiver liveIslandPrefsReceiver;
+    private volatile String currentNotificationText = "Linux 沙箱后台任务正在运行";
 
     @Override public void onCreate() {
         super.onCreate();
         store = new SandboxJobStore(this);
         createChannel();
-        if (!promoteToForeground("Linux 沙箱后台任务正在运行")) {
+        registerLiveIslandPreferencesReceiver();
+        if (!promoteToForeground(currentNotificationText)) {
             // If Android 12+ background FGS restriction rejects startForeground, exit immediately
             // rather than waiting 5s for ForegroundServiceDidNotStartInTimeException.
             stopSelf();
@@ -91,6 +101,7 @@ public final class YachiyoSandboxService extends Service {
 
     @Override public void onDestroy() {
         // Android may recreate this START_STICKY service. Never turn Activity destruction into job cancellation.
+        unregisterLiveIslandPreferencesReceiver();
         LiveIslandNotificationEnhancer.markDismissed("sandbox-jobs");
         executor.shutdown();
         super.onDestroy();
@@ -120,10 +131,56 @@ public final class YachiyoSandboxService extends Service {
         }
     }
 
+    private void registerLiveIslandPreferencesReceiver() {
+        unregisterLiveIslandPreferencesReceiver();
+        BroadcastReceiver receiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                if (intent == null || !LiveIslandNotificationEnhancer.ACTION_PREFERENCES_CHANGED.equals(intent.getAction())) {
+                    return;
+                }
+                if (!LiveIslandNotificationEnhancer.isEnabled(YachiyoSandboxService.this)) {
+                    LiveIslandNotificationEnhancer.markDismissed("sandbox-jobs");
+                }
+                refreshForegroundNotification();
+            }
+        };
+        try {
+            ContextCompat.registerReceiver(
+                this,
+                receiver,
+                new IntentFilter(LiveIslandNotificationEnhancer.ACTION_PREFERENCES_CHANGED),
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            );
+            liveIslandPrefsReceiver = receiver;
+        } catch (RuntimeException ignored) {
+            liveIslandPrefsReceiver = null;
+        }
+    }
+
+    private void unregisterLiveIslandPreferencesReceiver() {
+        BroadcastReceiver receiver = liveIslandPrefsReceiver;
+        liveIslandPrefsReceiver = null;
+        if (receiver == null) return;
+        try {
+            unregisterReceiver(receiver);
+        } catch (RuntimeException ignored) {}
+    }
+
+    private void refreshForegroundNotification() {
+        try {
+            NotificationManager manager = getSystemService(NotificationManager.class);
+            if (manager != null) {
+                manager.notify(NOTIFICATION_ID, notification(currentNotificationText));
+            }
+        } catch (RuntimeException ignored) {}
+    }
+
     private boolean promoteToForeground(String text) {
+        currentNotificationText = text == null ? "" : text;
         int serviceType = Build.VERSION.SDK_INT >= 34 ? ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE : 0;
         try {
-            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification(text), serviceType);
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification(currentNotificationText), serviceType);
             return true;
         } catch (RuntimeException ignored) {
             // Caller calls stopSelf() cleanly so Android never triggers a 5s FGS timeout crash.
@@ -304,7 +361,16 @@ public final class YachiyoSandboxService extends Service {
     }
 
     private Notification notification(String text) {
-        PendingIntent pendingIntent = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        Intent launchIntent = new Intent(this, MainActivity.class);
+        launchIntent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        launchIntent.putExtra(YachiyoLiveIslandPlugin.EXTRA_LIVE_ISLAND_ID, "sandbox-jobs");
+        launchIntent.putExtra(YachiyoLiveIslandPlugin.EXTRA_LIVE_ISLAND_SCENE, LiveIslandScene.BUILD.getWireValue());
+        PendingIntent pendingIntent = PendingIntent.getActivity(
+            this,
+            NOTIFICATION_ID,
+            launchIntent,
+            PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT
+        );
         String safeText = text == null ? "" : text;
         Notification.Builder builder = new Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_launcher_monochrome)
@@ -313,6 +379,10 @@ public final class YachiyoSandboxService extends Service {
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(pendingIntent);
+        Icon largeIcon = XiaomiHyperIslandPayload.resolveLargeAppIcon(this);
+        if (largeIcon != null) {
+            builder.setLargeIcon(largeIcon);
+        }
         LiveIslandNotificationEnhancer.enhance(
             this,
             builder,

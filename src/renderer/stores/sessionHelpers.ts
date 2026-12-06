@@ -13,16 +13,14 @@ import type { DocumentParserConfig } from '@shared/types/settings'
 import { getMessageText, migrateMessage } from '@shared/utils/message'
 import { pick } from 'lodash'
 import i18n from '@/i18n'
-import { formatChatAsHtml, formatChatAsMarkdown, formatChatAsTxt } from '@/lib/format-chat'
 import { getLogger } from '@/lib/utils'
 import { PREVIEW_LINES } from '@/packages/context-management/attachment-payload'
 import { estimateTokens } from '@/packages/token'
 import platform from '@/platform'
 import storage from '@/storage'
-import { StorageKey, StorageKeyGenerator } from '@/storage/StoreStorage'
-import { authInfoStore } from '@/stores/authInfoStore'
+import { StorageKeyGenerator } from '@/storage/StoreStorage'
 import { getMetaStorage } from '@/stores/chatStore'
-import { migrateSession, sortSessions } from '@/utils/session-utils'
+import { migrateSession } from '@/utils/session-utils'
 import * as defaults from '../../shared/defaults'
 import { SESSION_ATTACHMENT_RAG_LOG_PREFIX } from '../../shared/session-attachment-rag/logging'
 import { createMessage, type Message, SessionSettingsSchema, TOKEN_CACHE_KEYS } from '../../shared/types'
@@ -49,12 +47,6 @@ const SESSION_ATTACHMENT_RAG_INDEXING_ERROR_PATTERNS = [
   'connectionfailed("unable to open connection to local database',
   'session attachment rag vector store not initialized',
 ]
-let sessionRagCapabilityCache:
-  | {
-      key: string
-      value: boolean
-    }
-  | undefined
 
 type ContentStats = {
   lineCount: number
@@ -81,7 +73,7 @@ export function computePreviewMetadata(
   options: {
     includeFullTokenCounts?: boolean
     stats?: ContentStats
-  } = {},
+  } = {}
 ): {
   lineCount: number
   byteLength: number
@@ -119,10 +111,6 @@ function getEffectiveDocumentParserConfig(): DocumentParserConfig {
   return globalConfig ?? getPlatformDefaultDocumentParser()
 }
 
-function hasParsedText(content: string): boolean {
-  return content.trim().length > 0
-}
-
 export function isSessionAttachmentRagAuthError(errorCode: string | undefined): boolean {
   if (!errorCode) {
     return false
@@ -142,7 +130,7 @@ export function isSessionAttachmentRagIndexingError(errorCode: string | undefine
   return SESSION_ATTACHMENT_RAG_INDEXING_ERROR_PATTERNS.some((pattern) => normalized.includes(pattern))
 }
 
-async function canUseSessionAttachmentRag(): Promise<boolean> {
+function canUseSessionAttachmentRag(): boolean {
   // Android has a local lexical RAG index and never depended on the retired
   // Chatbox cloud capability; other platforms have no session RAG backend.
   return platform.type === 'mobile'
@@ -153,7 +141,7 @@ async function canUseSessionAttachmentRag(): Promise<boolean> {
  */
 async function parseFileWithLocalParser(
   file: File,
-  uniqKey: string,
+  uniqKey: string
 ): Promise<{ content: string; storageKey: string; tokenCountMap: Record<string, number>; parserType: string }> {
   const result = await platform.parseFileLocally(file)
 
@@ -174,7 +162,7 @@ async function parseFileWithLocalParser(
 
 async function parseFileWithLocalFallback(
   file: File,
-  uniqKey: string,
+  uniqKey: string
 ): Promise<{ content: string; storageKey: string; tokenCountMap: Record<string, number>; parserType: string }> {
   try {
     return await parseFileWithLocalParser(file, uniqKey)
@@ -190,7 +178,7 @@ async function parseFileWithLocalFallback(
 async function parseFileWithMineruService(
   file: File,
   uniqKey: string,
-  apiToken: string,
+  apiToken: string
 ): Promise<{ content: string; storageKey: string; tokenCountMap: Record<string, number>; parserType: string }> {
   // Check if platform supports MinerU parsing
   if (!platform.parseFileWithMineru) {
@@ -225,7 +213,7 @@ async function parseFileWithMineruService(
  */
 export async function prepareFileAttachment(
   file: File,
-  settings: SessionSettings,
+  _settings: SessionSettings
 ): Promise<AttachmentPreparationResult> {
   try {
     const uniqKey = StorageKeyGenerator.fileUniqKey(file)
@@ -248,7 +236,7 @@ export async function prepareFileAttachment(
         : undefined
       if (sessionAttachmentWarningReason) {
         log.info(
-          `${SESSION_ATTACHMENT_RAG_LOG_PREFIX} Cached parsed content is very large: file="${file.name}", bytes=${stats.byteLength}, limit=${SESSION_ATTACHMENT_RAG_MAX_PARSED_BYTE_LENGTH}`,
+          `${SESSION_ATTACHMENT_RAG_LOG_PREFIX} Cached parsed content is very large: file="${file.name}", bytes=${stats.byteLength}, limit=${SESSION_ATTACHMENT_RAG_MAX_PARSED_BYTE_LENGTH}`
         )
       }
 
@@ -257,9 +245,7 @@ export async function prepareFileAttachment(
         platform.type !== 'web' &&
         isSessionAttachmentRagFileType &&
         stats.byteLength > SESSION_ATTACHMENT_RAG_INLINE_BYTE_THRESHOLD
-      const sessionAttachmentRagAllowed = exceedsSessionAttachmentRagThreshold
-        ? await canUseSessionAttachmentRag()
-        : false
+      const sessionAttachmentRagAllowed = exceedsSessionAttachmentRagThreshold ? canUseSessionAttachmentRag() : false
       const shouldUseSessionAttachmentRag =
         exceedsSessionAttachmentRagThreshold && sessionAttachmentRagAllowed && !sessionAttachmentWarningReason
       const { lineCount, byteLength, tokenCountMap } = computePreviewMetadata(existingContent, existingTokenMap, {
@@ -267,7 +253,7 @@ export async function prepareFileAttachment(
         stats,
       })
       log.debug(
-        `${SESSION_ATTACHMENT_RAG_LOG_PREFIX} Cached preprocess decision: file="${file.name}", bytes=${stats.byteLength}, tokens=${tokenCountMap[TOKEN_CACHE_KEYS.default] ?? 0}, ragFileType=${isSessionAttachmentRagFileType}, exceedsThreshold=${exceedsSessionAttachmentRagThreshold}, ragMode=${shouldUseSessionAttachmentRag ? 'session-retrieval' : 'inline'}, allowed=${sessionAttachmentRagAllowed}`,
+        `${SESSION_ATTACHMENT_RAG_LOG_PREFIX} Cached preprocess decision: file="${file.name}", bytes=${stats.byteLength}, tokens=${tokenCountMap[TOKEN_CACHE_KEYS.default] ?? 0}, ragFileType=${isSessionAttachmentRagFileType}, exceedsThreshold=${exceedsSessionAttachmentRagThreshold}, ragMode=${shouldUseSessionAttachmentRag ? 'session-retrieval' : 'inline'}, allowed=${sessionAttachmentRagAllowed}`
       )
 
       await storage.setItem(`${uniqKey}_tokenMap`, tokenCountMap)
@@ -339,7 +325,7 @@ export async function prepareFileAttachment(
       : undefined
     if (sessionAttachmentWarningReason) {
       log.info(
-        `${SESSION_ATTACHMENT_RAG_LOG_PREFIX} Parsed content is very large: file="${file.name}", parser=${result.parserType}, bytes=${stats.byteLength}, limit=${SESSION_ATTACHMENT_RAG_MAX_PARSED_BYTE_LENGTH}`,
+        `${SESSION_ATTACHMENT_RAG_LOG_PREFIX} Parsed content is very large: file="${file.name}", parser=${result.parserType}, bytes=${stats.byteLength}, limit=${SESSION_ATTACHMENT_RAG_MAX_PARSED_BYTE_LENGTH}`
       )
     }
 
@@ -348,9 +334,7 @@ export async function prepareFileAttachment(
       platform.type !== 'web' &&
       isSessionAttachmentRagFileType &&
       stats.byteLength > SESSION_ATTACHMENT_RAG_INLINE_BYTE_THRESHOLD
-    const sessionAttachmentRagAllowed = exceedsSessionAttachmentRagThreshold
-      ? await canUseSessionAttachmentRag()
-      : false
+    const sessionAttachmentRagAllowed = exceedsSessionAttachmentRagThreshold ? canUseSessionAttachmentRag() : false
     const shouldUseSessionAttachmentRag =
       exceedsSessionAttachmentRagThreshold && sessionAttachmentRagAllowed && !sessionAttachmentWarningReason
     const { lineCount, byteLength, tokenCountMap } = computePreviewMetadata(result.content, result.tokenCountMap, {
@@ -361,7 +345,7 @@ export async function prepareFileAttachment(
     await storage.setItem(`${result.storageKey}_parserType`, result.parserType)
 
     log.debug(
-      `${SESSION_ATTACHMENT_RAG_LOG_PREFIX} Preprocess decision: file="${file.name}", parser=${result.parserType}, bytes=${stats.byteLength}, tokens=${tokenCountMap[TOKEN_CACHE_KEYS.default] ?? 0}, ragFileType=${isSessionAttachmentRagFileType}, exceedsThreshold=${exceedsSessionAttachmentRagThreshold}, ragMode=${shouldUseSessionAttachmentRag ? 'session-retrieval' : 'inline'}, allowed=${sessionAttachmentRagAllowed}`,
+      `${SESSION_ATTACHMENT_RAG_LOG_PREFIX} Preprocess decision: file="${file.name}", parser=${result.parserType}, bytes=${stats.byteLength}, tokens=${tokenCountMap[TOKEN_CACHE_KEYS.default] ?? 0}, ragFileType=${isSessionAttachmentRagFileType}, exceedsThreshold=${exceedsSessionAttachmentRagThreshold}, ragMode=${shouldUseSessionAttachmentRag ? 'session-retrieval' : 'inline'}, allowed=${sessionAttachmentRagAllowed}`
     )
 
     return {
@@ -395,7 +379,7 @@ export async function prepareFileAttachment(
  */
 export async function preprocessLink(
   url: string,
-  settings: SessionSettings,
+  _settings: SessionSettings
 ): Promise<{
   url: string
   title: string
@@ -478,7 +462,7 @@ export function constructUserMessage(
     tokenCountMap?: Record<string, number>
     lineCount?: number
     byteLength?: number
-  }> = [],
+  }> = []
 ): Message {
   // 只使用原始文本，不添加文件和链接内容
   const msg = createMessage('user', text)
@@ -538,6 +522,7 @@ export function constructUserMessage(
 }
 
 export async function exportChat(session: Session, scope: ExportChatScope, format: ExportChatFormat) {
+  const { formatChatAsHtml, formatChatAsMarkdown, formatChatAsTxt } = await import('@/lib/format-chat')
   const threads: SessionThread[] = scope === 'all_threads' ? [...(session.threads || [])] : []
   threads.push({
     id: session.id,
@@ -561,7 +546,7 @@ export async function exportChat(session: Session, scope: ExportChatScope, forma
 export function mergeSettings(
   globalSettings: Settings,
   sessionSetting?: SessionSettings,
-  sessionType?: 'picture' | 'chat' | 'guide',
+  sessionType?: 'picture' | 'chat' | 'guide'
 ): SessionSettings {
   if (!sessionSetting) {
     return SessionSettingsSchema.parse(globalSettings)
@@ -680,7 +665,7 @@ export async function searchSessions(searchInput: string, sessionId?: string, on
 
     // Load full sessions for this page in parallel to amortize I/O latency.
     const sessions = await Promise.all(
-      page.items.map((meta) => storage.getItem<Session | null>(StorageKeyGenerator.session(meta.id), null)),
+      page.items.map((meta) => storage.getItem<Session | null>(StorageKeyGenerator.session(meta.id), null))
     )
 
     const batch: Session[] = []

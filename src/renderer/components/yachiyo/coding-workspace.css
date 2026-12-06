@@ -1,7 +1,7 @@
 /* ============================================================================
    Coding Workspace — Clean-Room Mobile-First IDE Stylesheet
    - Concentric 3-tier radii: 22px (--yachiyo-r-surface) / 14px (--yachiyo-r-control) / 999px (--yachiyo-r-pill)
-   - Dual-theme geometry parity across Flow Glass & Moon Paper via shared --yachiyo-header-height / --yachiyo-dock-height
+   - Dual-theme parity across Flow Glass & Moon Paper via semantic tokens & shared shell geometry
    - Strict Android 11 / Chromium 83 CSS compliance
    ============================================================================ */
 
@@ -26,6 +26,11 @@
   --coding-backdrop: var(--flow-glass-backdrop, blur(14px) saturate(1.55));
   --coding-shadow-card: var(--flow-shadow-card, 0 1px 2px rgba(15, 28, 46, 0.04), 0 4px 12px -4px rgba(15, 28, 46, 0.06));
   --coding-shadow-chrome: var(--flow-shadow-chrome, 0 8px 24px -6px rgba(15, 28, 46, 0.12));
+  --coding-shadow-accent: 0 5px 14px -5px rgba(15, 28, 46, 0.28);
+
+  --coding-segmented-track: var(--coding-chrome-fill);
+  --coding-segmented-pill: var(--coding-group-fill);
+  --coding-segmented-pill-shadow: inset 0 1px 0 var(--coding-edge-light), 0 2px 8px -2px rgba(15, 28, 46, 0.14);
 
   --coding-mono: ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'Liberation Mono', monospace;
   --coding-green: #1f883d;
@@ -35,11 +40,20 @@
   --coding-amber: #b25e09;
   --coding-amber-bg: rgba(217, 119, 6, 0.13);
   --coding-amber-border: rgba(217, 119, 6, 0.28);
-  --coding-code-bg: #fafbfd;
-  --coding-gutter-bg: #f1f4f9;
+  --coding-code-bg: var(--chatbox-background-primary, #ffffff);
+  --coding-gutter-bg: var(--chatbox-background-secondary, #f4f6f9);
   --coding-terminal-bg: #11161f;
   --coding-terminal-fg: #e7edf6;
   --coding-terminal-muted: #7e8da3;
+
+  --coding-tok-comment: #6e7781;
+  --coding-tok-string: #0a7b3e;
+  --coding-tok-keyword: #8250df;
+  --coding-tok-number: #0550ae;
+  --coding-tok-tag: #116329;
+  --coding-tok-attr: #953800;
+  --coding-tok-type: #0550ae;
+  --coding-tok-fn: #6639ba;
 
   color: var(--coding-text);
   -webkit-tap-highlight-color: transparent;
@@ -59,6 +73,8 @@ html[data-theme='dark'] .coding-workspace {
   --coding-edge-light: var(--flow-edge-light, rgba(255, 255, 255, 0.28));
   --coding-edge-mid: var(--flow-edge-mid, rgba(255, 255, 255, 0.14));
   --coding-edge-dark: var(--flow-edge-dark, rgba(0, 0, 0, 0.44));
+  --coding-shadow-accent: 0 6px 16px -6px rgba(0, 0, 0, 0.5);
+  --coding-segmented-pill-shadow: inset 0 1px 0 var(--coding-edge-light), 0 2px 10px -2px rgba(0, 0, 0, 0.42);
   --coding-green: #3fb950;
   --coding-green-bg: rgba(63, 185, 80, 0.16);
   --coding-red: #f85149;
@@ -68,6 +84,63 @@ html[data-theme='dark'] .coding-workspace {
   --coding-amber-border: rgba(242, 184, 75, 0.28);
   --coding-code-bg: #131822;
   --coding-gutter-bg: #181e2a;
+
+  --coding-tok-comment: #8b949e;
+  --coding-tok-string: #7ee787;
+  --coding-tok-keyword: #d2a8ff;
+  --coding-tok-number: #79c0ff;
+  --coding-tok-tag: #7ee787;
+  --coding-tok-attr: #ffa657;
+  --coding-tok-type: #79c0ff;
+  --coding-tok-fn: #d2a8ff;
+}
+
+/* Moon Paper ("月白流云") Warm Editorial Contrast Tokens */
+html[data-yachiyo-appearance='moon-paper'] .coding-home,
+html[data-yachiyo-appearance='moon-paper'] .coding-workspace {
+  --coding-backdrop: none;
+  --coding-code-bg: var(--chatbox-background-primary, #fffdf9);
+  --coding-gutter-bg: var(--chatbox-background-tertiary, #f2ebdc);
+  --coding-shadow-accent: 0 5px 14px -5px rgba(120, 42, 36, 0.28);
+  --coding-segmented-track: var(--chatbox-background-tertiary, #efe7d8);
+  --coding-segmented-pill: var(--chatbox-background-primary, #fffdf9);
+  --coding-segmented-pill-shadow:
+    inset 0 0 0 1px rgba(171, 54, 60, 0.28),
+    0 2px 6px -2px rgba(66, 49, 29, 0.14);
+  --coding-tok-comment: #8a7e6d;
+  --coding-tok-string: #2c6e49;
+  --coding-tok-keyword: #9e3137;
+  --coding-tok-number: #8c5a18;
+  --coding-tok-tag: #2c6e49;
+  --coding-tok-attr: #8c5a18;
+  --coding-tok-type: #335c67;
+  --coding-tok-fn: #6d3b47;
+}
+
+html[data-yachiyo-appearance='moon-paper'][data-theme='dark'] .coding-home,
+html[data-yachiyo-appearance='moon-paper'][data-theme='dark'] .coding-workspace {
+  --coding-code-bg: #1d201e;
+  --coding-gutter-bg: #252825;
+  --coding-shadow-accent: 0 6px 16px -6px rgba(0, 0, 0, 0.48);
+  --coding-segmented-track: rgba(255, 255, 255, 0.07);
+  --coding-segmented-pill: #493331;
+  --coding-segmented-pill-shadow:
+    inset 0 0 0 1px rgba(241, 172, 164, 0.4),
+    0 2px 8px -2px rgba(0, 0, 0, 0.36);
+  --coding-tok-comment: #9c9284;
+  --coding-tok-string: #90c695;
+  --coding-tok-keyword: #f1aca4;
+  --coding-tok-number: #e5c07b;
+  --coding-tok-tag: #90c695;
+  --coding-tok-attr: #e5c07b;
+  --coding-tok-type: #8bb8c4;
+  --coding-tok-fn: #e3b5c4;
+}
+
+html[data-yachiyo-appearance='moon-paper'] .coding-workspace-segmented,
+html[data-yachiyo-appearance='moon-paper'] .coding-sub-segmented {
+  border: 1px solid var(--coding-divider);
+  box-shadow: none;
 }
 
 .coding-home *,
@@ -87,14 +160,31 @@ html[data-theme='dark'] .coding-workspace {
 .coding-home button:focus-visible,
 .coding-workspace button:focus-visible,
 .coding-create-modal button:focus-visible,
-.coding-file-sheet button:focus-visible,
-.coding-run-select:focus-visible {
+.coding-file-sheet button:focus-visible {
   outline: 2px solid var(--coding-accent);
   outline-offset: 2px;
 }
 
 .coding-tabular {
   font-variant-numeric: tabular-nums;
+}
+
+/* Shared Liquid Glass Chrome Surface Recipe */
+.coding-fallback-header,
+.coding-home-action-secondary,
+.coding-workspace-segmented,
+.coding-sub-segmented,
+.coding-symbol-bar,
+.coding-composer-shell,
+.coding-stream-status,
+.coding-prompt-chip {
+  -webkit-backdrop-filter: var(--coding-backdrop);
+  backdrop-filter: var(--coding-backdrop);
+  box-shadow:
+    inset 0 1px 0 var(--coding-edge-light),
+    inset 0 0 0 1px var(--coding-edge-mid),
+    0 0 0 0.5px var(--coding-edge-dark),
+    var(--coding-shadow-card);
 }
 
 /* ======================== Shared Shell Geometry (Flow Glass = Moon Paper) ======================== */
@@ -178,8 +268,6 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
   padding: 4px 6px;
   border-radius: var(--coding-r-pill);
   background: var(--coding-chrome-fill);
-  -webkit-backdrop-filter: var(--coding-backdrop);
-  backdrop-filter: var(--coding-backdrop);
   box-shadow:
     inset 0 1px 0 var(--coding-edge-light),
     inset 0 0 0 1px var(--coding-edge-mid),
@@ -249,18 +337,10 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
   transition: transform 120ms ease-out, background-color 140ms ease-out;
 }
 
-.coding-header-icon-btn .coding-status-dot {
-  position: absolute;
-  top: 9px;
-  right: 9px;
-  width: 7px;
-  height: 7px;
-}
-
 .coding-header-icon-btn-accent {
   color: #ffffff;
   background: var(--coding-accent);
-  box-shadow: 0 3px 10px -2px rgba(0, 122, 255, 0.35);
+  box-shadow: var(--coding-shadow-accent);
 }
 
 .coding-header-run-pill {
@@ -277,7 +357,7 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
   font-weight: 620;
   color: #ffffff;
   background: var(--coding-accent);
-  box-shadow: 0 3px 10px -2px rgba(0, 122, 255, 0.32);
+  box-shadow: var(--coding-shadow-accent);
   cursor: pointer;
   white-space: nowrap;
   transition: transform 120ms ease-out, opacity 140ms ease-out;
@@ -317,17 +397,14 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
 }
 
 .coding-status-dot[data-tone='changing'],
-.coding-tab-dot[data-tone='changing'] {
+.coding-tab-dot[data-tone='changing'],
+.coding-status-dot[data-tone='offline'] {
   background: var(--coding-amber);
 }
 
 .coding-status-dot[data-tone='failed'],
 .coding-tab-dot[data-tone='failed'] {
   background: var(--coding-red);
-}
-
-.coding-status-dot[data-tone='offline'] {
-  background: var(--coding-amber);
 }
 
 @keyframes coding-pulse {
@@ -350,7 +427,8 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
   height: 36px;
   border-radius: var(--coding-r-control);
   flex-shrink: 0;
-  background: rgba(0, 122, 255, 0.12);
+  background: var(--chatbox-background-brand-secondary);
+  background: color-mix(in srgb, var(--coding-accent) 13%, transparent);
   color: var(--coding-accent);
 }
 
@@ -390,7 +468,7 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
 .coding-sandbox-notice {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
   min-height: 44px;
   padding: 2px 6px 2px 12px;
   border: 1px solid var(--coding-amber-border);
@@ -401,8 +479,8 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
 }
 
 .coding-sandbox-notice-compact {
-  min-height: 40px;
-  padding: 2px 10px 2px 12px;
+  min-height: 44px;
+  padding: 2px 8px 2px 12px;
 }
 
 .coding-sandbox-notice-link {
@@ -440,6 +518,30 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
   flex-shrink: 0;
 }
 
+.coding-sync-back-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 44px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: var(--coding-r-pill);
+  background: var(--coding-group-fill);
+  color: var(--coding-amber);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 650;
+  white-space: nowrap;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.coding-sync-back-btn:disabled {
+  opacity: 0.6;
+  cursor: progress;
+}
+
 .coding-refresh-control {
   display: inline-flex;
   align-items: center;
@@ -457,7 +559,7 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
   flex-shrink: 0;
 }
 
-/* Pure CSS 2-column grid action buttons (never Mantine <Group grow>) */
+/* Pure CSS 2-column grid action buttons */
 .coding-home-actions {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -495,19 +597,12 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
 .coding-home-action-primary {
   color: #ffffff;
   background: var(--coding-accent);
-  box-shadow: 0 6px 16px -6px rgba(0, 122, 255, 0.45);
+  box-shadow: var(--coding-shadow-accent);
 }
 
 .coding-home-action-secondary {
   color: var(--coding-text);
   background: var(--coding-chrome-fill);
-  -webkit-backdrop-filter: var(--coding-backdrop);
-  backdrop-filter: var(--coding-backdrop);
-  box-shadow:
-    inset 0 1px 0 var(--coding-edge-light),
-    inset 0 0 0 1px var(--coding-edge-mid),
-    0 0 0 0.5px var(--coding-edge-dark),
-    var(--coding-shadow-card);
 }
 
 .coding-home-action-secondary svg {
@@ -923,14 +1018,9 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
   height: 42px;
   padding: 3px;
   border-radius: var(--coding-r-pill);
-  background: var(--coding-chrome-fill);
+  background: var(--coding-segmented-track);
   -webkit-backdrop-filter: var(--coding-backdrop);
   backdrop-filter: var(--coding-backdrop);
-  box-shadow:
-    inset 0 1px 0 var(--coding-edge-light),
-    inset 0 0 0 1px var(--coding-edge-mid),
-    0 0 0 0.5px var(--coding-edge-dark),
-    var(--coding-shadow-card);
 }
 
 .coding-workspace-tab-btn {
@@ -964,10 +1054,8 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
   bottom: 0;
   left: 0;
   border-radius: var(--coding-r-pill);
-  background: var(--coding-group-fill);
-  box-shadow:
-    inset 0 1px 0 var(--coding-edge-light),
-    0 2px 8px -2px rgba(15, 28, 46, 0.14);
+  background: var(--coding-segmented-pill);
+  box-shadow: var(--coding-segmented-pill-shadow);
 }
 
 .coding-workspace-tab-content {
@@ -994,7 +1082,7 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
   font-weight: 700;
 }
 
-/* Workspace Main Layout & Wide Sidebar */
+/* Workspace Main Layout & Keep-Alive Tab Panels */
 .coding-project-layout {
   display: flex;
   flex-direction: column;
@@ -1007,12 +1095,26 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
   display: none;
 }
 
-.coding-workspace-stage {
+.coding-wide-explorer-host {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+.coding-workspace-stage,
+.coding-tab-panel {
   display: flex;
   flex-direction: column;
   flex: 1;
   min-height: 0;
   min-width: 0;
+}
+
+.coding-tab-panel[hidden],
+.coding-preview-panel[hidden],
+.coding-wide-explorer-host[hidden] {
+  display: none;
 }
 
 /* Wide-only Project Summary Card */
@@ -1025,6 +1127,7 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
   border-radius: var(--coding-r-surface);
   background: var(--coding-group-fill);
   box-shadow: var(--coding-shadow-card);
+  flex-shrink: 0;
 }
 
 .coding-project-summary-heading {
@@ -1063,7 +1166,7 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
   color: var(--coding-muted);
 }
 
-/* ======================== Code Tab (Full-Bleed Canvas + Bottom Symbol Bar) ======================== */
+/* ======================== Code Tab (Full-Bleed Canvas + Syntax Highlighting + Bottom Symbol Bar) ======================== */
 
 .coding-code-workspace {
   display: flex;
@@ -1071,10 +1174,6 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
   flex: 1;
   min-height: 0;
   min-width: 0;
-}
-
-.coding-wide-explorer {
-  display: none;
 }
 
 .coding-editor-pane {
@@ -1146,6 +1245,28 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
   align-items: center;
   gap: 4px;
   flex-shrink: 0;
+}
+
+.coding-file-cancel-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 36px;
+  padding: 0 11px;
+  border: 1px solid var(--coding-divider);
+  border-radius: var(--coding-r-pill);
+  background: transparent;
+  color: var(--coding-muted);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.coding-file-cancel-btn:active {
+  background: var(--coding-surface-alt);
+  color: var(--coding-text);
 }
 
 .coding-file-primary-btn {
@@ -1225,7 +1346,7 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
   min-width: 0;
 }
 
-/* Full-bleed code canvas — zero overflow:hidden truncation deadlock! */
+/* Full-bleed code canvas — zero overflow:hidden truncation deadlock */
 .coding-code-readonly {
   flex: 1;
   min-height: 0;
@@ -1268,6 +1389,41 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
   overflow-wrap: anywhere;
 }
 
+/* Zero-dependency readonly syntax token colors */
+.coding-tok-comment {
+  color: var(--coding-tok-comment);
+  font-style: italic;
+}
+
+.coding-tok-string {
+  color: var(--coding-tok-string);
+}
+
+.coding-tok-keyword {
+  color: var(--coding-tok-keyword);
+  font-weight: 560;
+}
+
+.coding-tok-number {
+  color: var(--coding-tok-number);
+}
+
+.coding-tok-tag {
+  color: var(--coding-tok-tag);
+}
+
+.coding-tok-attr {
+  color: var(--coding-tok-attr);
+}
+
+.coding-tok-type {
+  color: var(--coding-tok-type);
+}
+
+.coding-tok-fn {
+  color: var(--coding-tok-fn);
+}
+
 .coding-code-frame {
   display: flex;
   flex: 1;
@@ -1277,6 +1433,7 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
   overflow: hidden;
 }
 
+/* Pixel-locked 22px line rhythm between gutter and textarea prevents drift across long files */
 .coding-code-gutter {
   display: flex;
   flex-direction: column;
@@ -1288,10 +1445,16 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
   color: var(--coding-muted);
   font-family: var(--coding-mono);
   font-size: 11.5px;
-  line-height: 23.2px;
+  line-height: 22px;
   text-align: right;
   overflow: hidden;
   user-select: none;
+}
+
+.coding-code-gutter span {
+  height: 22px;
+  line-height: 22px;
+  flex-shrink: 0;
 }
 
 .coding-code-textarea {
@@ -1307,7 +1470,7 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
   color: var(--coding-text);
   font-family: var(--coding-mono);
   font-size: 14.5px;
-  line-height: 1.6;
+  line-height: 22px;
   tab-size: 2;
   overflow: auto;
   -webkit-overflow-scrolling: touch;
@@ -1324,8 +1487,6 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
   padding: 2px 6px;
   border-radius: var(--coding-r-pill);
   background: var(--coding-chrome-fill);
-  -webkit-backdrop-filter: var(--coding-backdrop);
-  backdrop-filter: var(--coding-backdrop);
   box-shadow:
     inset 0 1px 0 var(--coding-edge-light),
     inset 0 0 0 1px var(--coding-edge-mid),
@@ -1363,6 +1524,11 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
   color: var(--coding-accent);
 }
 
+.coding-symbol-btn:disabled {
+  opacity: 0.34;
+  cursor: default;
+}
+
 .coding-symbol-divider {
   width: 1px;
   height: 20px;
@@ -1372,7 +1538,7 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
   margin-right: 2px;
 }
 
-.coding-symbol-btn:active {
+.coding-symbol-btn:active:not(:disabled) {
   background: var(--chatbox-background-brand-secondary);
   color: var(--coding-accent);
 }
@@ -1389,10 +1555,12 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
   color: var(--coding-muted);
 }
 
-/* 70vh Liquid Glass Bottom Sheet File Drawer (Chromium 83 safe vh sizing) */
+/* 70vh Liquid Glass Bottom Sheet File Drawer — single scroll surface avoids Vaul nested-scroll conflict */
 .coding-file-sheet .yachiyo-adaptive-scroll {
   height: 70vh;
   max-height: 70vh;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
 }
 
 .coding-explorer-sheet-body {
@@ -1403,11 +1571,24 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
   flex: 1;
 }
 
+.coding-explorer-sheet-body[data-mode='sheet'] {
+  flex: none;
+}
+
 .coding-explorer-sheet-toolbar {
   display: flex;
   align-items: center;
   gap: 6px;
   flex-shrink: 0;
+}
+
+.coding-explorer-sheet-body[data-mode='sheet'] .coding-explorer-sheet-toolbar {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  padding-top: 2px;
+  padding-bottom: 6px;
+  background: var(--coding-surface);
 }
 
 .coding-explorer-search-input {
@@ -1440,10 +1621,18 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+
+.coding-explorer-list[data-mode='sidebar'] {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
+}
+
+.coding-explorer-list[data-mode='sheet'] {
+  overflow: visible;
+  padding-bottom: 12px;
 }
 
 .coding-tree-dir-row,
@@ -1506,12 +1695,6 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
   padding: 4px 10px 4px 12px;
   border-radius: var(--coding-r-pill);
   background: var(--coding-chrome-fill);
-  -webkit-backdrop-filter: var(--coding-backdrop);
-  backdrop-filter: var(--coding-backdrop);
-  box-shadow:
-    inset 0 1px 0 var(--coding-edge-light),
-    inset 0 0 0 1px var(--coding-edge-mid),
-    0 0 0 0.5px var(--coding-edge-dark);
   flex-shrink: 0;
 }
 
@@ -1709,12 +1892,6 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
   border: 0;
   border-radius: var(--coding-r-pill);
   background: var(--coding-chrome-fill);
-  -webkit-backdrop-filter: var(--coding-backdrop);
-  backdrop-filter: var(--coding-backdrop);
-  box-shadow:
-    inset 0 1px 0 var(--coding-edge-light),
-    inset 0 0 0 1px var(--coding-edge-mid),
-    0 0 0 0.5px var(--coding-edge-dark);
   color: var(--coding-text);
   font: inherit;
   font-size: 12.5px;
@@ -1736,8 +1913,6 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
   padding: 6px 6px 6px 14px;
   border-radius: var(--coding-r-surface);
   background: var(--coding-chrome-fill);
-  -webkit-backdrop-filter: var(--coding-backdrop);
-  backdrop-filter: var(--coding-backdrop);
   box-shadow:
     inset 0 1px 0 var(--coding-edge-light),
     inset 0 0 0 1px var(--coding-edge-mid),
@@ -1792,7 +1967,7 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
   transform: scale(0.94);
 }
 
-/* ======================== Changes Tab (Zero Nested Scroll + Single-Col Gutter on Mobile) ======================== */
+/* ======================== Changes Tab (Zero Nested Scroll + 44px Touch Actions) ======================== */
 
 .coding-pane-scroll {
   flex: 1;
@@ -1859,16 +2034,21 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
   flex-shrink: 0;
 }
 
+.coding-change-batch-btn {
+  min-height: 44px;
+}
+
 .coding-diff-section + .coding-diff-section {
   border-top: 1px solid var(--coding-divider);
 }
 
 .coding-diff-header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  min-height: 44px;
+  gap: 6px;
+  min-height: 48px;
   padding: 4px 10px 4px 6px;
   background: var(--coding-surface-alt);
 }
@@ -1877,9 +2057,9 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
   display: flex;
   align-items: center;
   gap: 6px;
-  flex: 1;
+  flex: 1 1 150px;
   min-width: 0;
-  min-height: 40px;
+  min-height: 44px;
   padding: 0 4px;
   border: 0;
   background: transparent;
@@ -1910,7 +2090,45 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
 .coding-diff-file-actions {
   display: inline-flex;
   align-items: center;
+  gap: 6px;
+}
+
+.coding-diff-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   gap: 4px;
+  min-height: 44px;
+  min-width: 52px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--coding-r-control);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 640;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: transform 120ms ease-out, opacity 140ms ease-out;
+}
+
+.coding-diff-action-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.coding-diff-action-btn:disabled {
+  opacity: 0.52;
+  cursor: default;
+}
+
+.coding-diff-action-reject {
+  background: var(--coding-red-bg);
+  color: var(--coding-red);
+}
+
+.coding-diff-action-apply {
+  background: var(--chatbox-background-brand-secondary);
+  background: color-mix(in srgb, var(--coding-accent) 14%, transparent);
+  color: var(--coding-accent);
 }
 
 .coding-diff-stat-add {
@@ -2008,13 +2226,7 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
   height: 36px;
   padding: 3px;
   border-radius: var(--coding-r-pill);
-  background: var(--coding-chrome-fill);
-  -webkit-backdrop-filter: var(--coding-backdrop);
-  backdrop-filter: var(--coding-backdrop);
-  box-shadow:
-    inset 0 1px 0 var(--coding-edge-light),
-    inset 0 0 0 1px var(--coding-edge-mid),
-    0 0 0 0.5px var(--coding-edge-dark);
+  background: var(--coding-segmented-track);
 }
 
 .coding-sub-segmented[data-columns='2'] {
@@ -2051,8 +2263,8 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
   bottom: 0;
   left: 0;
   border-radius: var(--coding-r-pill);
-  background: var(--coding-group-fill);
-  box-shadow: 0 2px 6px -2px rgba(15, 28, 46, 0.14);
+  background: var(--coding-segmented-pill);
+  box-shadow: var(--coding-segmented-pill-shadow);
 }
 
 .coding-sub-segmented-label {
@@ -2116,7 +2328,7 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  min-height: 34px;
+  min-height: 36px;
   padding: 0 12px;
   border: 0;
   border-radius: var(--coding-r-pill);
@@ -2162,6 +2374,13 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
   gap: 8px;
 }
 
+.coding-log-header-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
 .coding-run-actions-strip {
   display: flex;
   align-items: center;
@@ -2183,17 +2402,16 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
   flex-shrink: 0;
 }
 
-.coding-run-select {
+.coding-run-select-wrap {
   flex: 1;
   min-width: 0;
-  height: 38px;
-  padding: 0 10px;
-  border: 1px solid var(--coding-divider);
-  border-radius: var(--coding-r-control);
-  background: var(--coding-group-fill);
-  color: var(--coding-text);
-  font: inherit;
+}
+
+.coding-run-select .yachiyo-select-trigger {
+  min-height: 40px;
+  padding: 6px 10px;
   font-size: 12.5px;
+  border-radius: var(--coding-r-control);
 }
 
 .coding-log-toolbar-title {
@@ -2210,7 +2428,7 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
 }
 
 .coding-log-toggle-pill {
-  min-height: 34px;
+  min-height: 36px;
   padding: 0 10px;
   border: 1px solid var(--coding-divider);
   border-radius: var(--coding-r-pill);
@@ -2252,6 +2470,16 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
   line-height: 1.55;
 }
 
+.coding-log-truncated-banner {
+  margin-bottom: 8px;
+  padding: 6px 10px;
+  border-radius: var(--coding-r-control);
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--coding-terminal-muted);
+  font-family: inherit;
+  font-size: 11.5px;
+}
+
 .coding-log-line {
   display: grid;
   grid-template-columns: 34px minmax(0, 1fr);
@@ -2288,7 +2516,7 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
   font-size: 13px;
 }
 
-/* Floating Liquid Glass AI Fix Pill in Terminal Logs */
+/* Primary Accent AI Fix FAB over Dark Terminal (deliberately no data-glass="chrome") */
 .coding-ai-fix-fab {
   position: absolute;
   right: 12px;
@@ -2296,21 +2524,20 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  min-height: 42px;
+  min-height: 44px;
   padding: 0 16px;
   border: 0;
   border-radius: var(--coding-r-pill);
-  background: rgba(0, 122, 255, 0.88);
-  -webkit-backdrop-filter: var(--coding-backdrop);
-  backdrop-filter: var(--coding-backdrop);
+  background: var(--coding-accent);
   color: #ffffff;
   font: inherit;
   font-size: 13px;
   font-weight: 640;
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.42),
-    0 8px 22px -6px rgba(0, 122, 255, 0.55);
+    inset 0 1px 0 rgba(255, 255, 255, 0.34),
+    0 8px 22px -6px rgba(0, 0, 0, 0.48);
   cursor: pointer;
+  transition: transform 120ms ease-out;
 }
 
 .coding-ai-fix-fab:active {
@@ -2403,7 +2630,7 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
   color: var(--coding-muted);
 }
 
-/* ======================== Responsive Shell Layouts ======================== */
+/* ======================== Responsive Shell Layouts (Single Unified Wide Sidebar) ======================== */
 
 @media (max-width: 520px) {
   .coding-workspace {
@@ -2418,24 +2645,23 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
 
 .yachiyo-mobile-shell[data-shell-layout='wide'] .coding-project-layout {
   display: grid;
-  grid-template-columns: 260px minmax(0, 1fr);
+  grid-template-columns: 256px minmax(0, 1fr);
   gap: 14px;
 }
 
 .yachiyo-mobile-shell[data-shell-layout='wide'] .coding-wide-summary-slot {
-  display: block;
-  min-width: 0;
-}
-
-.yachiyo-mobile-shell[data-shell-layout='wide'] .coding-code-workspace {
-  display: grid;
-  grid-template-columns: 236px minmax(0, 1fr);
+  display: flex;
+  flex-direction: column;
   gap: 12px;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
 }
 
 .yachiyo-mobile-shell[data-shell-layout='wide'] .coding-wide-explorer {
   display: flex;
   flex-direction: column;
+  flex: 1;
   min-height: 0;
   padding: 12px;
   border: 1px solid var(--coding-divider);
@@ -2452,6 +2678,10 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
   font-size: 13.5px;
 }
 
+.yachiyo-mobile-shell[data-shell-layout='wide'] .coding-file-breadcrumb-caret {
+  display: none;
+}
+
 .yachiyo-mobile-shell[data-shell-layout='wide'] .coding-diff-line {
   grid-template-columns: 36px 36px minmax(0, 1fr);
 }
@@ -2463,57 +2693,6 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
 .yachiyo-mobile-shell[data-shell-layout='wide'] .coding-diff-ln-old,
 .yachiyo-mobile-shell[data-shell-layout='wide'] .coding-diff-ln-new {
   display: block;
-}
-
-@media (min-width: 1024px) {
-  .coding-project-layout {
-    display: grid;
-    grid-template-columns: 260px minmax(0, 1fr);
-    gap: 14px;
-  }
-
-  .coding-wide-summary-slot {
-    display: block;
-    min-width: 0;
-  }
-
-  .coding-code-workspace {
-    display: grid;
-    grid-template-columns: 236px minmax(0, 1fr);
-    gap: 12px;
-  }
-
-  .coding-wide-explorer {
-    display: flex;
-    flex-direction: column;
-    min-height: 0;
-    padding: 12px;
-    border: 1px solid var(--coding-divider);
-    border-radius: var(--coding-r-surface);
-    background: var(--coding-group-fill);
-    box-shadow: var(--coding-shadow-card);
-  }
-
-  .coding-wide-explorer-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    margin-bottom: 8px;
-    font-size: 13.5px;
-  }
-
-  .coding-diff-line {
-    grid-template-columns: 36px 36px minmax(0, 1fr);
-  }
-
-  .coding-diff-ln-single {
-    display: none;
-  }
-
-  .coding-diff-ln-old,
-  .coding-diff-ln-new {
-    display: block;
-  }
 }
 
 /* ======================== Thermal Throttling & Accessibility Fallbacks ======================== */
@@ -2536,17 +2715,11 @@ html[data-yachiyo-liquid-glass-quality='reduced'] .coding-composer-shell,
 html[data-yachiyo-liquid-glass-quality='reduced'] .coding-symbol-bar,
 html[data-yachiyo-liquid-glass-quality='reduced'] .coding-fallback-header,
 html[data-yachiyo-liquid-glass-quality='reduced'] .coding-prompt-chip,
-html[data-yachiyo-liquid-glass-quality='reduced'] .coding-stream-status,
-html[data-yachiyo-liquid-glass-quality='reduced'] .coding-ai-fix-fab {
+html[data-yachiyo-liquid-glass-quality='reduced'] .coding-stream-status {
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
   background: var(--coding-group-fill);
   border: 1px solid var(--coding-divider);
-}
-
-html[data-yachiyo-liquid-glass-quality='reduced'] .coding-ai-fix-fab {
-  background: var(--coding-accent);
-  border-color: transparent;
 }
 
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
@@ -2580,6 +2753,7 @@ html[data-yachiyo-liquid-glass-quality='reduced'] .coding-ai-fix-fab {
   .coding-header-run-pill,
   .coding-composer-send,
   .coding-file-primary-btn,
+  .coding-diff-action-btn,
   .coding-ai-fix-fab {
     transition: none;
     transform: none;
@@ -2593,6 +2767,7 @@ html[data-yachiyo-liquid-glass-quality='reduced'] .coding-ai-fix-fab {
   .coding-header-run-pill:active,
   .coding-composer-send:active,
   .coding-file-primary-btn:active,
+  .coding-diff-action-btn:active,
   .coding-ai-fix-fab:active {
     transform: none;
   }

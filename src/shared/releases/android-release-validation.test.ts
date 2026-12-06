@@ -1,11 +1,12 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 const verifier = path.resolve('scripts/verify-android-update-release.mjs')
+const manifestGenerator = path.resolve('scripts/generate-android-update-manifest.mjs')
 
 function androidSdkRoot(): string {
   const candidates = [path.resolve('.tools/android-sdk'), process.env.ANDROID_SDK_ROOT, process.env.ANDROID_HOME]
@@ -66,7 +67,9 @@ function fixture(
     options.apkVersion ?? projectVersion,
     options.apkVersionCode ?? projectVersionCode
   )
-  const digest = createHash('sha256').update(Uint8Array.from(readFileSync(apk))).digest('hex')
+  const digest = createHash('sha256')
+    .update(Uint8Array.from(readFileSync(apk)))
+    .digest('hex')
   writeFileSync(`${apk}.sha256`, `${digest}  yachiyo-claw-release.apk\n`)
   return { root, apk, digest }
 }
@@ -164,5 +167,78 @@ describe('Android update release verifier', () => {
     )
     expect(codeResult.status).toBe(1)
     expect(codeResult.stderr).toContain('APK versionCode 5 does not match project versionCode 6')
+  })
+
+  it('generates and verifies static update-manifest.json and rejects forged tag/digest mismatches', () => {
+    const { root, apk, digest } = fixture({ projectVersion: '0.0.30', projectVersionCode: 30 })
+    const manifestPath = path.join(root, 'update-manifest.json')
+    const notesPath = path.join(root, 'notes.md')
+    writeFileSync(notesPath, '## Release 0.0.30\n- Faster CN updater\n')
+
+    const generated = JSON.parse(
+      execFileSync(
+        process.execPath,
+        [
+          manifestGenerator,
+          '--project-root',
+          root,
+          '--apk',
+          apk,
+          '--tag',
+          'v0.0.30',
+          '--notes-file',
+          notesPath,
+          '--output',
+          manifestPath,
+        ],
+        { encoding: 'utf8' }
+      )
+    )
+    expect(generated).toMatchObject({
+      schemaVersion: 1,
+      tagName: 'v0.0.30',
+      version: '0.0.30',
+      versionCode: 30,
+      releasePageUrl: 'https://github.com/Wayne1145/yachiyo-claw/releases/tag/v0.0.30',
+    })
+    expect(generated.assets[0]).toMatchObject({
+      name: 'yachiyo-claw-release.apk',
+      sha256: digest,
+      canonicalUrl: 'https://github.com/Wayne1145/yachiyo-claw/releases/download/v0.0.30/yachiyo-claw-release.apk',
+      abi: 'universal',
+      variant: 'standard',
+    })
+
+    const verified = JSON.parse(
+      execFileSync(
+        process.execPath,
+        [verifier, '--project-root', root, '--apk', apk, '--manifest', manifestPath, '--skip-signature-check'],
+        { encoding: 'utf8' }
+      )
+    )
+    expect(verified.sha256).toBe(digest)
+
+    // Forged manifest pointing at an older tag must fail verification.
+    const forgedManifestPath = path.join(root, 'forged-manifest.json')
+    writeFileSync(
+      forgedManifestPath,
+      JSON.stringify({
+        ...generated,
+        assets: [
+          {
+            ...generated.assets[0],
+            canonicalUrl:
+              'https://github.com/Wayne1145/yachiyo-claw/releases/download/v0.0.29/yachiyo-claw-release.apk',
+          },
+        ],
+      })
+    )
+    const forgedResult = spawnSync(
+      process.execPath,
+      [verifier, '--project-root', root, '--apk', apk, '--manifest', forgedManifestPath, '--skip-signature-check'],
+      { encoding: 'utf8' }
+    )
+    expect(forgedResult.status).toBe(1)
+    expect(forgedResult.stderr).toContain('not bound to tag v0.0.30')
   })
 })

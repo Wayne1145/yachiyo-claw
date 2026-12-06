@@ -116,55 +116,66 @@ public final class YachiyoUpdateWorker extends Worker {
                 throw new IllegalStateException("update_storage_unavailable");
             }
             File partial = new File(directory, "update-" + version + ".apk.partial");
-            ensureFreeSpace(directory, partial, size);
-
             final String expectedDigest = digest;
-            DownloadTransfer.StopSignal stopSignal = () -> isStopped() || DownloadTaskStore.shouldStop(appContext, taskId);
-            long existing = DownloadTransfer.resumableBytes(partial, size);
-            DownloadTaskStore.update(appContext, taskId, "update", "Yachiyo Claw " + version, "downloading", existing, size, 0, null);
-            DownloadNotifications.promoteForeground(
-                this,
-                appContext,
-                taskId,
-                "正在下载 Yachiyo Claw 更新",
-                existing,
-                size
-            );
+            boolean reconciledReady = DownloadTransfer.reconcileStalePart(partial, size, expectedDigest);
+            if (reconciledReady) {
+                try {
+                    UpdatePackageVerifier.requireTrusted(appContext, partial);
+                } catch (Exception verifyFailed) {
+                    DownloadTransfer.discard(partial);
+                    reconciledReady = false;
+                }
+            }
+            if (!reconciledReady) {
+                ensureFreeSpace(directory, partial, size);
 
-            List<URL> initialCandidates = UpdateDownloadPolicy.candidateUrls(canonicalApkUrl.toString(), preferMirror);
-            List<URL> rankedCandidates = rankCandidates(
-                initialCandidates,
-                size,
-                (url, start, end) -> open(url, start, end, PROBE_CONNECT_TIMEOUT_MS, PROBE_READ_TIMEOUT_MS),
-                stopSignal
-            );
+                DownloadTransfer.StopSignal stopSignal = () -> isStopped() || DownloadTaskStore.shouldStop(appContext, taskId);
+                long existing = DownloadTransfer.resumableBytes(partial, size);
+                DownloadTaskStore.update(appContext, taskId, "update", "Yachiyo Claw " + version, "downloading", existing, size, 0, null);
+                DownloadNotifications.promoteForeground(
+                    this,
+                    appContext,
+                    taskId,
+                    "正在下载 Yachiyo Claw 更新",
+                    existing,
+                    size
+                );
 
-            downloadWithFailover(
-                rankedCandidates,
-                partial,
-                size,
-                expectedDigest,
-                YachiyoDownloadSettingsPlugin.threads(appContext),
-                YachiyoDownloadSettingsPlugin.retryCount(appContext),
-                LOW_SPEED_FLOOR_BPS,
-                LOW_SPEED_WINDOW_MS,
-                LOW_SPEED_GRACE_MS,
-                (url, start, end) -> open(url, start, end, TRANSFER_CONNECT_TIMEOUT_MS, TRANSFER_READ_TIMEOUT_MS),
-                new SourceLifecycleListener() {
-                    @Override
-                    public void onSourceSelected(URL candidate, int attemptIndex, int totalCandidates) {
-                        YachiyoUpdatePlugin.recordActiveTransferSource(appContext, candidate);
-                    }
+                List<URL> initialCandidates = UpdateDownloadPolicy.candidateUrls(canonicalApkUrl.toString(), preferMirror);
+                List<URL> rankedCandidates = rankCandidates(
+                    initialCandidates,
+                    size,
+                    (url, start, end) -> open(url, start, end, PROBE_CONNECT_TIMEOUT_MS, PROBE_READ_TIMEOUT_MS),
+                    stopSignal
+                );
 
-                    @Override
-                    public void onProgress(long bytes, long total, long speed) {
-                        DownloadTaskStore.update(appContext, taskId, "update", "Yachiyo Claw " + version, "downloading", bytes, total, speed, null);
-                        DownloadNotifications.show(appContext, taskId, "正在下载 Yachiyo Claw 更新", bytes, total, speed);
-                    }
-                },
-                file -> UpdatePackageVerifier.requireTrusted(appContext, file),
-                stopSignal
-            );
+                downloadWithFailover(
+                    rankedCandidates,
+                    partial,
+                    size,
+                    expectedDigest,
+                    YachiyoDownloadSettingsPlugin.threads(appContext),
+                    YachiyoDownloadSettingsPlugin.retryCount(appContext),
+                    LOW_SPEED_FLOOR_BPS,
+                    LOW_SPEED_WINDOW_MS,
+                    LOW_SPEED_GRACE_MS,
+                    (url, start, end) -> open(url, start, end, TRANSFER_CONNECT_TIMEOUT_MS, TRANSFER_READ_TIMEOUT_MS),
+                    new SourceLifecycleListener() {
+                        @Override
+                        public void onSourceSelected(URL candidate, int attemptIndex, int totalCandidates) {
+                            YachiyoUpdatePlugin.recordActiveTransferSource(appContext, candidate);
+                        }
+
+                        @Override
+                        public void onProgress(long bytes, long total, long speed) {
+                            DownloadTaskStore.update(appContext, taskId, "update", "Yachiyo Claw " + version, "downloading", bytes, total, speed, null);
+                            DownloadNotifications.show(appContext, taskId, "正在下载 Yachiyo Claw 更新", bytes, total, speed);
+                        }
+                    },
+                    file -> UpdatePackageVerifier.requireTrusted(appContext, file),
+                    stopSignal
+                );
+            }
 
             File verified = new File(directory, "update-" + version + ".apk");
             Files.move(partial.toPath(), verified.toPath(), StandardCopyOption.REPLACE_EXISTING);
@@ -513,9 +524,11 @@ public final class YachiyoUpdateWorker extends Worker {
 
     private HttpURLConnection open(URL initial, long start, long end, int connectTimeoutMs, int readTimeoutMs) throws Exception {
         URL current = initial;
+        Proxy activeProxy = proxy();
         for (int redirects = 0; redirects <= UpdateDownloadPolicy.MAX_REDIRECTS; redirects++) {
             UpdateDownloadPolicy.requireAllowedRedirect(current);
-            HttpURLConnection connection = (HttpURLConnection) current.openConnection(proxy());
+            if (activeProxy == Proxy.NO_PROXY) UpdateDownloadPolicy.requirePublicHost(current);
+            HttpURLConnection connection = (HttpURLConnection) current.openConnection(activeProxy);
             connection.setInstanceFollowRedirects(false);
             connection.setConnectTimeout(connectTimeoutMs);
             connection.setReadTimeout(readTimeoutMs);

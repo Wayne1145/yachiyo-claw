@@ -792,4 +792,101 @@ describe('LocalNativeModel', () => {
     expect(clampLocalContextTokensByDeviceRam(2048, 12 * gib)).toBe(2048)
     expect(clampLocalContextTokensByDeviceRam(4096, undefined)).toBe(4096)
   })
+
+  it('parses Gemma 4 native <|call>call:NAME{...}<call|> tool tags with <|"|> delimiters and executes them end-to-end', async () => {
+    const repaired = await repairLocalToolCallsWithRustFallback({
+      rawOutput:
+        '<|call>call:write_file{path:<|"|>src/a.ts<|"|>,content:<|"|>const x = { a: "hi, world" };<|"|>,meta:{line:7,tags:[<|"|>ts<|"|>,<|"|>gemma4<|"|>]},overwrite:true}<call|>' +
+        '<|call>call:default_api:clock_now{tz:<|"|>Asia/Tokyo<|"|>}<call|>' +
+        '<|call>call:forbidden_shell{cmd:<|"|>rm -rf /<|"|>}<call|>',
+      allowedTools: ['write_file', 'clock_now'],
+      requestId: 'gemma4-req',
+      maxCalls: 4,
+    })
+
+    expect(repaired.usedRustCore).toBe(false)
+    expect(repaired.calls).toEqual([
+      {
+        callId: 'gemma4-req-tool-1',
+        name: 'write_file',
+        arguments: {
+          path: 'src/a.ts',
+          content: 'const x = { a: "hi, world" };',
+          meta: { line: 7, tags: ['ts', 'gemma4'] },
+          overwrite: true,
+        },
+      },
+      {
+        callId: 'gemma4-req-tool-2',
+        name: 'clock_now',
+        arguments: { tz: 'Asia/Tokyo' },
+      },
+    ])
+
+    // End-to-end fallback execution when native emits raw <|call> text instead of a structured tool-call event.
+    let step = 0
+    const execute = vi.fn(async (args: { city: string }) => ({ city: args.city, tempC: 22 }))
+    const adapter: LocalInferenceAdapter = {
+      isAvailable: vi.fn(async () => true),
+      checkAvailability: vi.fn(async () => ({ available: true, runtime: 'llama.cpp' })),
+      async *stream() {
+        step += 1
+        if (step === 1) {
+          yield {
+            type: 'text',
+            text: '<|call>call:weather_lookup{city:<|"|>Tokyo, JP<|"|>}<call|>',
+          }
+        } else {
+          yield { type: 'text', text: 'Tokyo is 22C.' }
+        }
+      },
+    }
+    const model = new LocalNativeModel(
+      { modelId: 'gemma-4-E4B-it-GGUF', capabilities: ['tool_use'] } as never,
+      dependencies(adapter),
+    )
+
+    const events = []
+    for await (const event of model.chatStream([{ role: 'user', content: 'Weather in Tokyo?' }], {
+      tools: {
+        weather_lookup: tool({
+          description: 'Look up weather',
+          inputSchema: z.object({ city: z.string() }),
+          execute,
+        }),
+      },
+    })) {
+      events.push(event)
+    }
+
+    expect(execute).toHaveBeenCalledWith(
+      { city: 'Tokyo, JP' },
+      expect.objectContaining({ toolCallId: 'local-gemma-4-E4B-it-GGUF-0-tool-1' }),
+    )
+    expect(events.map((e) => e.type)).toContain('tool-call')
+    expect(events.map((e) => e.type)).toContain('tool-result')
+  })
+
+  it('caps ephemeral utility chat calls to 384 maxOutputTokens by default while honoring explicit overrides', async () => {
+    const received: Array<{ maxTokens?: number; ephemeral?: boolean }> = []
+    const adapter: LocalInferenceAdapter = {
+      isAvailable: vi.fn(async () => true),
+      checkAvailability: vi.fn(async () => ({ available: true, runtime: 'llama.cpp' })),
+      async *stream(_modelId, input) {
+        received.push({ maxTokens: input.maxTokens, ephemeral: input.ephemeral })
+        yield { type: 'text', text: 'Short Title' }
+      },
+    }
+    const model = new LocalNativeModel({ modelId: 'gemma-4-e4b' } as never, dependencies(adapter))
+
+    await model.chat([{ role: 'user', content: 'Summarize title' }], {})
+    await model.chat([{ role: 'user', content: 'Custom cap' }], { maxOutputTokens: 128 })
+    await model.chat([{ role: 'user', content: 'Session turn' }], { sessionId: 'chat-42' })
+
+    expect(received).toEqual([
+      { maxTokens: 384, ephemeral: true },
+      { maxTokens: 128, ephemeral: true },
+      { maxTokens: undefined, ephemeral: undefined },
+    ])
+  })
 })

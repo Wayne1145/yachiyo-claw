@@ -45,8 +45,9 @@ public final class YachiyoModelDownloadWorker extends Worker {
             if (job == null) return Result.failure();
             long total = validateJob(job);
             String title = job.optString("repository", "本地模型");
+            reconcileStaleParts(job);
             DownloadTaskStore.update(getApplicationContext(), jobId, "model", title, "downloading", completedBytes(job), total, 0, null);
-            ensureFreeSpace(remainingBytesOnDisk(job));
+            ensureFreeSpace(job);
             if (!store.updateIfWorkerActive(jobId, "downloading", completedBytes(job), null, null)) return Result.success();
             DownloadNotifications.promoteForeground(
                 this,
@@ -151,26 +152,49 @@ public final class YachiyoModelDownloadWorker extends Worker {
         return total;
     }
 
-    private long remainingBytesOnDisk(JSONObject job) throws Exception {
+    private void reconcileStaleParts(JSONObject job) throws Exception {
+        File modelDirectory = store.modelDirectory(job);
+        JSONArray artifacts = job.getJSONArray("artifacts");
+        for (int index = 0; index < artifacts.length(); index++) {
+            JSONObject artifact = artifacts.getJSONObject(index);
+            long size = ModelDownloadPolicy.requireSize(artifact.getLong("sizeBytes"));
+            String sha256 = artifact.getString("sha256");
+            File output = ModelDownloadPolicy.resolveArtifact(modelDirectory, artifact.getString("path"));
+            if (DownloadTransfer.reconcileStalePart(output, size, sha256)) {
+                artifact.put("completedBytes", size);
+            }
+        }
+    }
+
+    /** Computes the required free-space floor (remaining bytes + single-segment merge peak + OS reserve). Pure-JVM testable. */
+    static long requiredFreeSpaceBytes(long remaining, long maxUnmergedArtifactSize, int threads) {
+        if (remaining <= 0 && maxUnmergedArtifactSize <= 0) return 0L;
+        // Incremental merge peaks at <= 1 extra segment of the unmerged artifact (0 bytes for single-segment transfers).
+        long segmentPeak = DownloadTransfer.mergePeakBytes(maxUnmergedArtifactSize, threads);
+        long reserve = Math.max(512L * 1024L * 1024L, segmentPeak + 128L * 1024L * 1024L);
+        return Math.addExact(Math.max(0L, remaining), reserve);
+    }
+
+    private void ensureFreeSpace(JSONObject job) throws Exception {
         File modelDirectory = store.modelDirectory(job);
         JSONArray artifacts = job.getJSONArray("artifacts");
         long remaining = 0;
+        long maxUnmergedArtifactSize = 0;
         for (int index = 0; index < artifacts.length(); index++) {
             JSONObject artifact = artifacts.getJSONObject(index);
             long size = ModelDownloadPolicy.requireSize(artifact.getLong("sizeBytes"));
             File output = ModelDownloadPolicy.resolveArtifact(modelDirectory, artifact.getString("path"));
+            boolean alreadyPublished = output.isFile() && output.length() == size;
             remaining = Math.addExact(remaining, DownloadTransfer.remainingBytes(output, size));
+            if (!alreadyPublished && size > maxUnmergedArtifactSize) {
+                maxUnmergedArtifactSize = size;
+            }
         }
-        return remaining;
-    }
-
-    private void ensureFreeSpace(long remaining) {
         int threads = Math.max(1, YachiyoDownloadSettingsPlugin.threads(getApplicationContext()));
-        // Incremental merge peaks at <= 1 extra segment (0 bytes for single-segment transfers) plus OS headroom.
-        long segmentPeak = threads <= 1 ? 0L : remaining / threads;
-        long reserve = Math.max(512L * 1024L * 1024L, segmentPeak + 128L * 1024L * 1024L);
+        long required = requiredFreeSpaceBytes(remaining, maxUnmergedArtifactSize, threads);
+        if (required <= 0) return;
         long available = new StatFs(getApplicationContext().getFilesDir().getAbsolutePath()).getAvailableBytes();
-        if (remaining > 0 && available < remaining + reserve) throw new IllegalStateException("model_insufficient_storage");
+        if (available < required) throw new IllegalStateException("model_insufficient_storage");
     }
 
     private void downloadArtifact(String jobId, JSONObject job, JSONObject artifact, File output, long total) throws Exception {

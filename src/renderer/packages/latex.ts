@@ -7,9 +7,9 @@
  * @returns The processed string with replaced delimiters and escaped characters.
  */
 export function processLaTeX(content: string): string {
-  // Step 1: Protect code blocks
+  // Step 1: Protect both closed and unclosed (streaming) fenced code blocks + inline code
   const codeBlocks: string[] = []
-  content = content.replace(/(```[\s\S]*?```|`[^`\n]+`)/g, (_, code) => {
+  content = content.replace(/(```[\s\S]*?```|```[\s\S]*$|`[^`\n]+`)/g, (_, code) => {
     codeBlocks.push(code)
     return `<<CODE_BLOCK_${codeBlocks.length - 1}>>`
   })
@@ -38,7 +38,7 @@ export function processLaTeX(content: string): string {
 }
 
 export function escapeBrackets(text: string): string {
-  const pattern = /(```[\S\s]*?```|`.*?`)|\\\[([\S\s]*?[^\\])\\]|\\\((.*?)\\\)/g
+  const pattern = /(```[\S\s]*?```|```[\S\s]*$|`.*?`)|\\\[([\S\s]*?[^\\])\\]|\\\((.*?)\\\)/g
   return text.replace(
     pattern,
     (

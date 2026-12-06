@@ -552,16 +552,19 @@ describe('Android Native Liquid Glass Region Tracker', () => {
       'interactive-action-tray',
     ])
 
-    // 3. Develop: tabs pill + symbol bar + preview toolbar + declarative semantic data-glass="card".
+    // 3. Develop: segmented switcher + sub-segmented + symbol bar + preview toolbar + composer shell + AI fix FAB + declarative tag.
+    // Legacy/deleted selectors (.coding-project-header, .coding-tabs, .coding-composer-row, .coding-capability-band,
+    // .yachiyo-task-toolbar, .yachiyo-settings-list, .yachiyo-connection-status) must NOT be tracked.
     const devShell = document.createElement('div')
     devShell.className = 'yachiyo-mobile-shell'
-    const tabsWrap = document.createElement('div')
-    tabsWrap.className = 'coding-tabs'
-    const tabsList = document.createElement('div')
-    tabsList.className = 'mantine-Tabs-list'
-    tabsList.style.borderRadius = '999px'
-    mockRect(tabsList, { left: 12, top: 108, width: 366, height: 42 })
-    tabsWrap.appendChild(tabsList)
+    const segmented = document.createElement('div')
+    segmented.className = 'coding-workspace-segmented'
+    segmented.style.borderRadius = '999px'
+    mockRect(segmented, { left: 12, top: 108, width: 366, height: 42 })
+    const subSegmented = document.createElement('div')
+    subSegmented.className = 'coding-sub-segmented'
+    subSegmented.style.borderRadius = '999px'
+    mockRect(subSegmented, { left: 12, top: 156, width: 366, height: 36 })
     const symbolBar = document.createElement('div')
     symbolBar.className = 'coding-symbol-bar'
     symbolBar.style.borderRadius = '999px'
@@ -569,20 +572,57 @@ describe('Android Native Liquid Glass Region Tracker', () => {
     const previewToolbar = document.createElement('div')
     previewToolbar.className = 'coding-preview-toolbar'
     previewToolbar.style.borderRadius = '16px'
-    mockRect(previewToolbar, { left: 12, top: 162, width: 366, height: 44 })
+    mockRect(previewToolbar, { left: 12, top: 202, width: 366, height: 44 })
+    const codingComposer = document.createElement('div')
+    codingComposer.className = 'coding-composer-shell'
+    codingComposer.style.borderRadius = '22px'
+    mockRect(codingComposer, { left: 12, top: 620, width: 366, height: 56 })
+    const aiFixFab = document.createElement('button')
+    aiFixFab.className = 'coding-ai-fix-fab'
+    aiFixFab.style.borderRadius = '999px'
+    mockRect(aiFixFab, { left: 260, top: 560, width: 112, height: 40 })
     const customGlass = document.createElement('div')
     customGlass.setAttribute('data-yachiyo-glass-surface', 'control')
     customGlass.setAttribute('data-yachiyo-glass-id', 'dev-custom-pill')
     customGlass.style.borderRadius = '999px'
-    mockRect(customGlass, { left: 12, top: 220, width: 160, height: 40 })
-    devShell.append(tabsWrap, symbolBar, previewToolbar, customGlass)
+    mockRect(customGlass, { left: 12, top: 260, width: 160, height: 40 })
+    // Zombie / removed legacy elements should be ignored completely.
+    const zombieLegacyNodes = [
+      'coding-project-header',
+      'coding-editor-toolbar',
+      'coding-composer-row',
+      'coding-ai-fix-banner',
+      'coding-capability-band',
+      'yachiyo-task-toolbar',
+      'yachiyo-settings-list',
+      'yachiyo-connection-status',
+    ].map((cls, idx) => {
+      const el = document.createElement('div')
+      el.className = cls
+      el.style.borderRadius = '18px'
+      mockRect(el, { left: 12, top: 310 + idx * 24, width: 200, height: 22 })
+      return el
+    })
+    devShell.append(
+      segmented,
+      subSegmented,
+      symbolBar,
+      previewToolbar,
+      codingComposer,
+      aiFixFab,
+      customGlass,
+      ...zombieLegacyNodes
+    )
     document.body.appendChild(devShell)
 
     const devMeasured = measureNativeLiquidGlassChrome({ root: devShell, windowRef: window })
     expect(devMeasured.regions.map((r) => r.id)).toEqual([
-      'coding-tabs',
+      'coding-workspace-segmented',
+      'coding-sub-segmented',
       'coding-symbol-bar',
       'coding-preview-toolbar',
+      'coding-composer',
+      'coding-ai-fix',
       'dev-custom-pill',
     ])
 
@@ -713,10 +753,84 @@ describe('Android Native Liquid Glass Region Tracker', () => {
     await flushMicrotasks()
     expect(document.documentElement.dataset.yachiyoNativeGlassRegions).toBe('active')
 
-    // If native later reports applied: false (e.g. SURFACE_FALLBACK), active attribute is removed immediately.
+    // If native later reports applied: false (e.g. SURFACE_FALLBACK), active attribute is removed and
+    // thermal fallback attribute is set so CSS immediately exits ultra-thin AGSL fill.
     setDeferred2.resolve({ applied: false, regionCount: 0, activeTier: 'SURFACE_FALLBACK' })
     await flushMicrotasks()
     expect(document.documentElement.dataset.yachiyoNativeGlassRegions).toBeUndefined()
+    expect(document.documentElement.dataset.yachiyoLiquidGlassThermal).toBe('throttled')
+
+    tracker.stop()
+    expect(document.documentElement.dataset.yachiyoLiquidGlassThermal).toBeUndefined()
+  })
+
+  it('defaults viewport settle delay to 300ms for Chinese ROM IME animations and caches getComputedStyle per pass', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const { shell, composer } = buildShellFixture()
+
+    // Add a nested scrollable container with 5 sibling focus cards to exercise shared ancestor caching.
+    const scroller = document.createElement('div')
+    scroller.style.overflowY = 'auto'
+    mockRect(scroller, { left: 0, top: 150, width: 390, height: 480 })
+    Object.defineProperty(scroller, 'scrollHeight', { configurable: true, value: 900 })
+    Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 480 })
+    const innerWrapper = document.createElement('div')
+    for (let i = 0; i < 5; i += 1) {
+      const card = document.createElement('div')
+      card.className = 'settings-nav-group'
+      card.style.borderRadius = '20px'
+      mockRect(card, { left: 16, top: 160 + i * 76, width: 358, height: 64 })
+      innerWrapper.appendChild(card)
+    }
+    scroller.appendChild(innerWrapper)
+    shell.appendChild(scroller)
+
+    const styleCounts = new Map<Element, number>()
+    const originalGetComputedStyle = window.getComputedStyle.bind(window)
+    const styleSpy = vi.spyOn(window, 'getComputedStyle').mockImplementation((el: Element, pseudo?: string | null) => {
+      styleCounts.set(el, (styleCounts.get(el) ?? 0) + 1)
+      return originalGetComputedStyle(el, pseudo)
+    })
+
+    const measured = measureNativeLiquidGlassChrome({ root: shell, windowRef: window })
+    expect(measured.regions.filter((r) => r.id.startsWith('settings-card-'))).toHaveLength(5)
+    // Shared ancestors (scroller, innerWrapper) and every measured element must be queried at most once per pass!
+    expect(styleCounts.get(scroller)).toBe(1)
+    expect(styleCounts.get(innerWrapper)).toBe(1)
+    for (const count of styleCounts.values()) {
+      expect(count).toBe(1)
+    }
+    styleSpy.mockRestore()
+
+    // Default viewportSettleMs (omitted) must wait 300ms (covering 260-320ms HyperOS/ColorOS/OriginOS IME transitions).
+    const setRegions = vi.fn().mockResolvedValue({ applied: true, regionCount: 4, activeTier: 'HARDWARE_AGSL' })
+    const clearRegions = vi.fn().mockResolvedValue({ cleared: true })
+    const tracker = createNativeLiquidGlassRegionTracker({
+      root: shell,
+      setRegions,
+      clearRegions,
+    })
+
+    flushNextRaf()
+    await flushMicrotasks()
+    expect(setRegions).toHaveBeenCalledTimes(1)
+
+    visualViewportState.height = 500
+    mockRect(composer, { left: 12, top: 360, width: 366, height: 100 })
+    for (const listener of visualViewportListeners.get('resize') ?? []) listener(new Event('resize'))
+    expect(clearRegions).toHaveBeenCalledTimes(1)
+
+    // Still settled-off at 240ms (would have prematurely fired under old 160ms timeout).
+    vi.advanceTimersByTime(240)
+    expect(pendingRafs.size).toBe(0)
+    expect(setRegions).toHaveBeenCalledTimes(1)
+
+    // Restores cleanly at 300ms.
+    vi.advanceTimersByTime(60)
+    expect(pendingRafs.size).toBe(1)
+    flushNextRaf()
+    await flushMicrotasks()
+    expect(setRegions).toHaveBeenCalledTimes(2)
 
     tracker.stop()
   })

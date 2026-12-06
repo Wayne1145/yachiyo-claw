@@ -455,6 +455,27 @@ bool is_allowed_control_piece(const std::string & piece) {
         || piece == "</escape>";
 }
 
+bool prompt_ends_with_open_think(const std::string & prompt) {
+    size_t trimmed_end = prompt.size();
+    while (trimmed_end > 0) {
+        const char ch = prompt[trimmed_end - 1];
+        if (ch == ' ' || ch == '\n' || ch == '\r' || ch == '\t') {
+            --trimmed_end;
+        } else {
+            break;
+        }
+    }
+    const auto ends_with = [&](const char * suffix) -> bool {
+        const size_t suffix_len = std::strlen(suffix);
+        return trimmed_end >= suffix_len
+            && prompt.compare(trimmed_end - suffix_len, suffix_len, suffix) == 0;
+    };
+    return ends_with("<think>")
+        || ends_with("<|channel>thought")
+        || ends_with("<|thought>")
+        || ends_with("<|thought|>");
+}
+
 std::string apply_chat_template(
     const std::vector<std::string> & roles,
     const std::vector<std::string> & contents,
@@ -680,7 +701,9 @@ std::string generate(
     }
 
     const llama_vocab * vocab = llama_model_get_vocab(g_model);
-    std::vector<llama_token> prompt_tokens = tokenize(vocab, apply_chat_template(roles, contents, enable_thinking));
+    const std::string formatted_prompt = apply_chat_template(roles, contents, enable_thinking);
+    const bool prompt_pre_opened_think = prompt_ends_with_open_think(formatted_prompt);
+    std::vector<llama_token> prompt_tokens = tokenize(vocab, formatted_prompt);
     if (prompt_tokens.empty()) throw std::runtime_error("local_model_prompt_empty");
 
     const uint32_t trained_context = static_cast<uint32_t>(std::max(0, llama_model_n_ctx_train(g_model)));
@@ -691,26 +714,57 @@ std::string generate(
         ? requested_limit
         : std::min(trained_context, requested_limit);
     constexpr uint64_t kMinOutputHeadroom = 64U;
+    constexpr uint64_t kMinEphemeralIsolatedOutput = 128U;
     if (static_cast<uint64_t>(prompt_tokens.size()) + kMinOutputHeadroom > context_limit) {
         throw std::runtime_error("local_model_context_exceeded");
     }
     const int32_t remaining_tokens = static_cast<int32_t>(context_limit - static_cast<uint32_t>(prompt_tokens.size()));
-    const int32_t effective_max_tokens = std::max(1, std::min(max_tokens, remaining_tokens));
-    const uint64_t required_context = static_cast<uint64_t>(prompt_tokens.size()) + static_cast<uint64_t>(effective_max_tokens);
+    int32_t effective_max_tokens = std::max(1, std::min(max_tokens, remaining_tokens));
 
     const uint32_t hardware_threads = std::max(1U, std::thread::hardware_concurrency());
     const int32_t threads = std::max(1, std::min(cpu_threads, static_cast<int32_t>(hardware_threads)));
-    const uint32_t target_n_ctx = bucket_context_size(required_context, context_limit);
-    ensure_context_locked(target_n_ctx, threads, hardware_threads);
+    const uint64_t prompt_size = static_cast<uint64_t>(prompt_tokens.size());
+    const uint64_t min_ephemeral_output = std::min<uint64_t>(
+        kMinEphemeralIsolatedOutput,
+        static_cast<uint64_t>(effective_max_tokens)
+    );
 
-    // Run ephemeral auxiliary calls (e.g., title naming / summary) on seq_id = 1 whenever the
-    // unified KV pool has enough free cells so the active chat session's seq_id = 0 KV cache stays warm.
+    // Keep the warm context and seq_id = 0 KV cache intact for ephemeral auxiliary calls
+    // (title naming / summary) whenever remaining free cells fit at least prompt + 128 output
+    // tokens, clamping the ephemeral output cap instead of reallocating or wiping seq_id = 0.
+    bool keep_existing_context_for_ephemeral = false;
+    if (ephemeral && g_context != nullptr && g_context_threads == threads
+        && !g_cached_tokens.empty() && llama_n_seq_max(g_context) >= 2) {
+        const uint64_t cached_size = static_cast<uint64_t>(g_cached_tokens.size());
+        if (static_cast<uint64_t>(g_context_n_ctx) >= cached_size + prompt_size + min_ephemeral_output) {
+            const int32_t isolated_max_output = static_cast<int32_t>(
+                static_cast<uint64_t>(g_context_n_ctx) - cached_size - prompt_size
+            );
+            effective_max_tokens = std::max(1, std::min(effective_max_tokens, isolated_max_output));
+            keep_existing_context_for_ephemeral = true;
+        }
+    }
+
+    const uint64_t required_context = prompt_size + static_cast<uint64_t>(effective_max_tokens);
+    if (!keep_existing_context_for_ephemeral) {
+        const uint32_t target_n_ctx = bucket_context_size(required_context, context_limit);
+        ensure_context_locked(target_n_ctx, threads, hardware_threads);
+    }
+
+    // Run ephemeral auxiliary calls on seq_id = 1 whenever the unified KV pool has enough free
+    // cells for prompt + min(128, max_tokens), clamping output budget to preserve seq_id = 0.
     llama_memory_t memory = llama_get_memory(g_context);
-    const bool use_isolated_ephemeral_seq = ephemeral
-        && memory != nullptr
-        && !g_cached_tokens.empty()
-        && llama_n_seq_max(g_context) >= 2
-        && (static_cast<uint64_t>(g_cached_tokens.size()) + required_context) <= static_cast<uint64_t>(g_context_n_ctx);
+    bool use_isolated_ephemeral_seq = false;
+    if (ephemeral && memory != nullptr && !g_cached_tokens.empty() && llama_n_seq_max(g_context) >= 2) {
+        const uint64_t cached_size = static_cast<uint64_t>(g_cached_tokens.size());
+        if (static_cast<uint64_t>(g_context_n_ctx) >= cached_size + prompt_size + min_ephemeral_output) {
+            const int32_t isolated_max_output = static_cast<int32_t>(
+                static_cast<uint64_t>(g_context_n_ctx) - cached_size - prompt_size
+            );
+            effective_max_tokens = std::max(1, std::min(effective_max_tokens, isolated_max_output));
+            use_isolated_ephemeral_seq = true;
+        }
+    }
     const llama_seq_id active_seq_id = use_isolated_ephemeral_seq ? 1 : 0;
 
     // Reuse the longest matching KV cache prefix from the previous turn when supported by the
@@ -802,7 +856,11 @@ std::string generate(
         std::string pending_utf8;
         g_first_token_ms = 0.0;
         g_first_text_ms = 0.0;
-        bool in_thinking_block = false;
+        bool in_thinking_block = prompt_pre_opened_think;
+        bool saw_any_think_tag = prompt_pre_opened_think;
+        bool awaiting_channel_name = false;
+        bool in_non_thought_channel = false;
+        std::string channel_name_buf;
         int64_t last_flush_us = 0;
         size_t pending_stream_bytes = 0;
         auto emit_callback_utf8 = [&](const char * data, size_t size) {
@@ -825,10 +883,54 @@ std::string generate(
             const int64_t now_us = llama_time_us();
             const double elapsed_ms = static_cast<double>(now_us) / 1000.0 - inference_started_ms;
             if (g_first_token_ms == 0.0) g_first_token_ms = elapsed_ms;
-            if (piece == "<think>" || piece == "<|channel>" || piece == "<|thought>" || piece == "<|thought|>") {
+            if (piece == "<|channel>") {
+                awaiting_channel_name = true;
+                in_non_thought_channel = false;
+                channel_name_buf.clear();
+            } else if (piece == "<think>" || piece == "<|channel>thought" || piece == "<|thought>" || piece == "<|thought|>") {
+                awaiting_channel_name = false;
+                in_non_thought_channel = false;
+                channel_name_buf.clear();
                 in_thinking_block = true;
+                saw_any_think_tag = true;
             } else if (piece == "</think>" || piece == "<channel|>" || piece == "<thought|>" || piece == "</|thought|>") {
-                in_thinking_block = false;
+                awaiting_channel_name = false;
+                channel_name_buf.clear();
+                if (piece == "<channel|>" && in_non_thought_channel) {
+                    in_non_thought_channel = false;
+                } else {
+                    if (!saw_any_think_tag) {
+                        // Self-correct TTFT if a pre-opened template closed without matching an opening suffix.
+                        g_first_text_ms = 0.0;
+                    }
+                    saw_any_think_tag = true;
+                    in_thinking_block = false;
+                }
+            } else if (awaiting_channel_name) {
+                if (!piece.empty()) {
+                    channel_name_buf += piece;
+                    constexpr const char * kThoughtChannel = "thought";
+                    constexpr size_t kThoughtLen = 7;
+                    if (channel_name_buf.size() >= kThoughtLen) {
+                        const bool is_thought_channel = channel_name_buf.rfind(kThoughtChannel, 0) == 0
+                            && (channel_name_buf.size() == kThoughtLen
+                                || channel_name_buf[kThoughtLen] == '\n'
+                                || channel_name_buf[kThoughtLen] == '\r'
+                                || channel_name_buf[kThoughtLen] == ' ');
+                        awaiting_channel_name = false;
+                        channel_name_buf.clear();
+                        if (is_thought_channel) {
+                            in_thinking_block = true;
+                            saw_any_think_tag = true;
+                        } else {
+                            in_non_thought_channel = true;
+                        }
+                    } else if (std::string(kThoughtChannel).rfind(channel_name_buf, 0) != 0) {
+                        awaiting_channel_name = false;
+                        channel_name_buf.clear();
+                        in_non_thought_channel = true;
+                    }
+                }
             } else if (!in_thinking_block && g_first_text_ms == 0.0 && !piece.empty()) {
                 for (unsigned char ch : piece) {
                     if (ch > 0x20U) {

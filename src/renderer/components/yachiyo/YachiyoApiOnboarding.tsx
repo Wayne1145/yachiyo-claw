@@ -86,6 +86,11 @@ export function YachiyoApiOnboarding({
                 placeholder="sk-..."
                 autoComplete="off"
                 leftSection={<IconKey size={18} aria-hidden="true" />}
+                rightSectionWidth={48}
+                styles={{
+                  input: { minHeight: 48 },
+                  visibilityToggle: { width: 44, height: 44, minWidth: 44, minHeight: 44 },
+                }}
                 error={errorMessage}
                 size="md"
               />

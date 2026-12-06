@@ -90,6 +90,7 @@ public final class GenericDownloadWorker extends Worker {
             if (DownloadTaskStore.shouldStop(getApplicationContext(), id)) return Result.success();
             File parent = target.getParentFile();
             if (parent != null && !parent.isDirectory() && !parent.mkdirs()) throw new IllegalStateException("download_storage_unavailable");
+            DownloadTransfer.reconcileStalePart(target, total, digest);
             long existing = DownloadTransfer.resumableBytes(target, total);
             DownloadTaskStore.updateGeneric(getApplicationContext(), id, kind, title, "downloading", existing, total, 0, null);
             DownloadNotifications.promoteForeground(this, getApplicationContext(), id, title, existing, total);

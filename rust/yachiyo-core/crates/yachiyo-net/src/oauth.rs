@@ -849,6 +849,61 @@ pub fn parse_token_response(
     })
 }
 
+/// Recursively strips `"$schema"` keys and rewrites `"oneOf"` into `"anyOf"` (merging cleanly
+/// if `"anyOf"` already exists) for OpenAI / Codex Responses tool JSON Schemas.
+fn sanitize_json_schema_for_codex(node: Value) -> Value {
+    match node {
+        Value::Array(items) => Value::Array(
+            items
+                .into_iter()
+                .map(sanitize_json_schema_for_codex)
+                .collect(),
+        ),
+        Value::Object(map) => {
+            let mut out = Map::with_capacity(map.len());
+            for (key, value) in map {
+                if key == "$schema" {
+                    continue;
+                }
+                if key == "oneOf" {
+                    let sanitized_branches = match value {
+                        Value::Array(arr) => arr
+                            .into_iter()
+                            .map(sanitize_json_schema_for_codex)
+                            .collect::<Vec<_>>(),
+                        other => vec![sanitize_json_schema_for_codex(other)],
+                    };
+                    match out.get_mut("anyOf") {
+                        Some(Value::Array(existing)) => existing.extend(sanitized_branches),
+                        _ => {
+                            out.insert("anyOf".to_string(), Value::Array(sanitized_branches));
+                        }
+                    }
+                    continue;
+                }
+                if key == "anyOf" {
+                    if let Value::Array(arr) = value {
+                        let sanitized_branches = arr
+                            .into_iter()
+                            .map(sanitize_json_schema_for_codex)
+                            .collect::<Vec<_>>();
+                        match out.get_mut("anyOf") {
+                            Some(Value::Array(existing)) => existing.extend(sanitized_branches),
+                            _ => {
+                                out.insert("anyOf".to_string(), Value::Array(sanitized_branches));
+                            }
+                        }
+                        continue;
+                    }
+                }
+                out.insert(key, sanitize_json_schema_for_codex(value));
+            }
+            Value::Object(out)
+        }
+        other => other,
+    }
+}
+
 /// Normalize an OpenAI Responses API request for the Codex backend (`chatgpt.com/backend-api/codex/responses`).
 ///
 /// - Enforces `store: false`, `stream: true`, and non-empty `instructions`.
@@ -917,6 +972,38 @@ pub fn codex_normalize_request(req: &CodexNormalizeRequest) -> YachiyoResult<Cod
     for &field in CODEX_UNSUPPORTED_FIELDS {
         if body.remove(field).is_some() {
             stripped_fields.push(field.to_string());
+        }
+    }
+
+    // 2b. Normalize `tools` schemas (`$schema` removal, `oneOf` -> `anyOf`) and `tool_choice`
+    let has_tools = matches!(body.get("tools"), Some(Value::Array(arr)) if !arr.is_empty());
+    if !has_tools {
+        if body.remove("tool_choice").is_some() {
+            stripped_fields.push("tool_choice".to_string());
+        }
+    } else {
+        if body.get("tool_choice").and_then(Value::as_str) == Some("required") {
+            body.insert("tool_choice".to_string(), Value::String("auto".to_string()));
+        }
+        if let Some(Value::Array(tools)) = body.get_mut("tools") {
+            for tool in tools.iter_mut() {
+                if let Some(obj) = tool.as_object_mut() {
+                    if let Some(params) = obj.remove("parameters") {
+                        obj.insert(
+                            "parameters".to_string(),
+                            sanitize_json_schema_for_codex(params),
+                        );
+                    }
+                    if let Some(func_obj) = obj.get_mut("function").and_then(Value::as_object_mut) {
+                        if let Some(params) = func_obj.remove("parameters") {
+                            func_obj.insert(
+                                "parameters".to_string(),
+                                sanitize_json_schema_for_codex(params),
+                            );
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -1746,6 +1833,86 @@ mod tests {
         assert!(normalized.stripped_fields.contains(&"max_output_tokens".to_string()));
         assert!(normalized.fallback_models.contains(&"gpt-5.4".to_string()));
         assert!(normalized.fallback_models.contains(&"gpt-5.3-codex".to_string()));
+    }
+
+    #[test]
+    fn normalizes_codex_tools_tool_choice_and_json_schema_recursively() {
+        // 1. Missing or empty tools -> removes `tool_choice`
+        for tools_field in [None, Some(serde_json::json!([]))] {
+            let mut body = serde_json::json!({
+                "model": "gpt-5.4",
+                "tool_choice": "required",
+                "input": "hello"
+            });
+            if let Some(t) = tools_field {
+                body["tools"] = t;
+            }
+            let res = codex_normalize_request(&CodexNormalizeRequest {
+                body,
+                access_token: None,
+                account_id: None,
+                session_id: Some("sess-no-tools".into()),
+                conversation_id: None,
+                default_instructions: None,
+            })
+            .unwrap();
+            assert!(res.body.get("tool_choice").is_none());
+            assert!(res.stripped_fields.contains(&"tool_choice".to_string()));
+        }
+
+        // 2. Non-empty tools -> rewrites `tool_choice: "required"` -> `"auto"`, strips `$schema`,
+        //    and recursively converts `oneOf` -> `anyOf` (merging cleanly with existing `anyOf`).
+        let res = codex_normalize_request(&CodexNormalizeRequest {
+            body: serde_json::json!({
+                "model": "gpt-5.4",
+                "tool_choice": "required",
+                "tools": [{
+                    "type": "function",
+                    "name": "device_action",
+                    "parameters": {
+                        "$schema": "https://json-schema.org/draft/2020-12/schema",
+                        "type": "object",
+                        "properties": {
+                            "target": {
+                                "$schema": "http://json-schema.org/draft-07/schema#",
+                                "oneOf": [
+                                    { "type": "string", "$schema": "nested" },
+                                    { "type": "integer" }
+                                ]
+                            },
+                            "filter": {
+                                "anyOf": [{ "type": "null" }],
+                                "oneOf": [{ "type": "boolean" }]
+                            }
+                        }
+                    }
+                }],
+                "input": "run tool"
+            }),
+            access_token: None,
+            account_id: None,
+            session_id: Some("sess-with-tools".into()),
+            conversation_id: None,
+            default_instructions: None,
+        })
+        .unwrap();
+
+        assert_eq!(res.body["tool_choice"], Value::String("auto".into()));
+        let params = &res.body["tools"][0]["parameters"];
+        assert!(params.get("$schema").is_none());
+        let target = &params["properties"]["target"];
+        assert!(target.get("$schema").is_none());
+        assert!(target.get("oneOf").is_none());
+        let target_any_of = target["anyOf"].as_array().expect("oneOf converted to anyOf");
+        assert_eq!(target_any_of.len(), 2);
+        assert!(target_any_of[0].get("$schema").is_none());
+        assert_eq!(target_any_of[0]["type"], "string");
+        assert_eq!(target_any_of[1]["type"], "integer");
+
+        let filter = &params["properties"]["filter"];
+        assert!(filter.get("oneOf").is_none());
+        let filter_any_of = filter["anyOf"].as_array().expect("merged anyOf");
+        assert_eq!(filter_any_of.len(), 2);
     }
 
     #[tokio::test]

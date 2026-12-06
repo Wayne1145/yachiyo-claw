@@ -133,23 +133,9 @@ public final class DownloadTransfer {
         if (expectedSize <= 0) throw new IllegalArgumentException("download_size_required");
         File parent = target.getParentFile();
         if (parent != null) parent.mkdirs();
-        if (target.isFile() && target.length() == expectedSize && verify(target, expectedSha256)) {
-            deleteRecursively(new File(target.getPath() + ".part"));
-            deleteRecursively(new File(target.getPath() + ".segments"));
-            progress.onProgress(expectedSize, expectedSize, 0);
+        if (reconcileStalePartLocked(target, expectedSize, expectedSha256)) {
+            reportProgress(progress, expectedSize, expectedSize, 0);
             return;
-        }
-        File stalePart = new File(target.getPath() + ".part");
-        if (stalePart.isFile()) {
-            // If a previous merge completed right before process death, finish atomically;
-            // otherwise delete the stale partial file BEFORE downloading segments so disk stays <= 1x.
-            if (stalePart.length() == expectedSize && verify(stalePart, expectedSha256)) {
-                Files.move(stalePart.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING);
-                deleteRecursively(new File(target.getPath() + ".segments"));
-                reportProgress(progress, expectedSize, expectedSize, 0);
-                return;
-            }
-            stalePart.delete();
         }
         int segments = planSegments(expectedSize, maxThreads, minSegment);
         if (segments > 1) {
@@ -429,10 +415,83 @@ public final class DownloadTransfer {
         return clamp(sum(existingSegmentLengths(directory, plan.segments, expectedSize)), 0, expectedSize);
     }
 
+    /**
+     * Reconciles a leftover {@code target.part} from an interrupted merge before free-space checks
+     * run. If {@code target} (or {@code target.part}) already matches {@code expectedSize} and
+     * {@code expectedSha256}, it is promoted atomically and {@code true} is returned; otherwise
+     * any corrupt/truncated orphan {@code .part} is deleted immediately so disk space is reclaimed
+     * before {@code StatFs} checks run.
+     */
+    public static boolean reconcileStalePart(File target, long expectedSize, String expectedSha256) {
+        if (target == null || expectedSize <= 0) return false;
+        String targetKey;
+        try {
+            targetKey = target.getCanonicalPath();
+        } catch (Exception ignored) {
+            targetKey = target.getAbsolutePath();
+        }
+        ReentrantLock targetLock = TARGET_LOCKS.computeIfAbsent(targetKey, ignored -> new ReentrantLock(true));
+        try {
+            targetLock.lockInterruptibly();
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+        try {
+            return reconcileStalePartLocked(target, expectedSize, expectedSha256);
+        } finally {
+            targetLock.unlock();
+        }
+    }
+
+    private static boolean reconcileStalePartLocked(File target, long expectedSize, String expectedSha256) {
+        if (target == null || expectedSize <= 0) return false;
+        File stalePart = new File(target.getPath() + ".part");
+        File segments = new File(target.getPath() + ".segments");
+        if (target.isFile() && target.length() == expectedSize && safeVerify(target, expectedSha256)) {
+            deleteRecursively(stalePart);
+            deleteRecursively(segments);
+            return true;
+        }
+        if (stalePart.exists()) {
+            if (stalePart.isFile() && stalePart.length() == expectedSize && safeVerify(stalePart, expectedSha256)) {
+                try {
+                    File parent = target.getParentFile();
+                    if (parent != null) parent.mkdirs();
+                    Files.move(stalePart.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING);
+                    deleteRecursively(segments);
+                    return true;
+                } catch (Exception ignored) {
+                    return false;
+                }
+            }
+            deleteRecursively(stalePart);
+        }
+        return false;
+    }
+
+    private static boolean safeVerify(File file, String expectedSha256) {
+        try {
+            return verify(file, expectedSha256);
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
     /** Remaining bytes on disk that still need to be transferred for {@code target}. */
     public static long remainingBytes(File target, long expectedSize) {
         if (expectedSize <= 0) return 0;
         return Math.max(0L, expectedSize - resumableBytes(target, expectedSize));
+    }
+
+    /**
+     * Peak extra disk bytes needed while incrementally merging a single artifact into place:
+     * 0 for single-segment transfers, or at most one segment ({@code artifactSize / threads}).
+     */
+    public static long mergePeakBytes(long artifactSize, int maxThreads) {
+        if (artifactSize <= 0) return 0L;
+        int normalizedThreads = Math.max(1, maxThreads);
+        return normalizedThreads <= 1 ? 0L : artifactSize / normalizedThreads;
     }
 
     /** Removes a published file and every resumable fragment for an explicit user cancellation. */

@@ -710,21 +710,27 @@ export function LocalModelCenter() {
       setRuntimeByModelId((current) => ({
         ...current,
         ...Object.fromEntries(
-          entries.map(({ modelId, runtime }) => [
-            modelId,
-            {
-              loaded: runtime.loaded,
-              loading: false,
-              stage: runtime.loaded ? 'ready' : 'idle',
-              percent: runtime.loaded ? 100 : 0,
-              runtime: 'runtime' in runtime ? runtime.runtime : undefined,
-              eager: 'eager' in runtime ? runtime.eager : undefined,
-              modelBytes: 'modelBytes' in runtime ? runtime.modelBytes : undefined,
-              residentBytes: 'residentBytes' in runtime ? runtime.residentBytes : undefined,
-              loadDurationMs: 'loadDurationMs' in runtime ? runtime.loadDurationMs : undefined,
-              acceleration: 'acceleration' in runtime ? runtime.acceleration : undefined,
-            },
-          ])
+          entries.map(({ modelId, runtime }) => {
+            const existing = current[modelId]
+            const keepLoading = Boolean(existing?.loading)
+            return [
+              modelId,
+              {
+                loaded: runtime.loaded,
+                loading: keepLoading,
+                stage: keepLoading ? existing?.stage : runtime.loaded ? 'ready' : 'idle',
+                percent: keepLoading ? (existing?.percent ?? 0) : runtime.loaded ? 100 : 0,
+                indeterminate: keepLoading ? existing?.indeterminate : false,
+                runtime: 'runtime' in runtime ? runtime.runtime : existing?.runtime,
+                eager: 'eager' in runtime ? runtime.eager : existing?.eager,
+                modelBytes: 'modelBytes' in runtime ? runtime.modelBytes : existing?.modelBytes,
+                residentBytes: 'residentBytes' in runtime ? runtime.residentBytes : existing?.residentBytes,
+                loadDurationMs: 'loadDurationMs' in runtime ? runtime.loadDurationMs : existing?.loadDurationMs,
+                acceleration: 'acceleration' in runtime ? runtime.acceleration : existing?.acceleration,
+                error: keepLoading ? existing?.error : undefined,
+              },
+            ]
+          })
         ),
       }))
     })

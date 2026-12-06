@@ -6,6 +6,7 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Proxy;
 import java.net.URL;
@@ -75,14 +76,30 @@ public class UpdateDownloadPolicyTest {
         UpdateDownloadPolicy.requireAllowedRedirect(new URL("https://objects.githubusercontent.com/github-production-release-asset-2e65be/app.apk"));
         UpdateDownloadPolicy.requireAllowedRedirect(new URL("https://github-releases.githubusercontent.com/12345/app.apk"));
         UpdateDownloadPolicy.requireAllowedRedirect(new URL("https://ghfast.top/https://github.com/Wayne1145/yachiyo-claw/releases/download/v1/app.apk"));
+        UpdateDownloadPolicy.requireAllowedRedirect(new URL("https://ghfast.top/https://github.com/Wayne1145/yachiyo-claw/releases/latest/download/update-manifest.json"));
         UpdateDownloadPolicy.requireAllowedRedirect(new URL("https://gh-proxy.com/https://release-assets.githubusercontent.com/123/app.apk"));
         UpdateDownloadPolicy.requireAllowedRedirect(new URL("https://ghproxy.net/https://objects.githubusercontent.com/123/app.apk"));
+        UpdateDownloadPolicy.requireAllowedRedirect(new URL("https://edge1.ghfast.top/cache/yachiyo.apk"));
+        UpdateDownloadPolicy.requireAllowedRedirect(new URL("https://dl.gh-proxy.com/blob/yachiyo.apk"));
+        UpdateDownloadPolicy.requireAllowedRedirect(new URL("https://mirror-edge.r2.cloudflarestorage.com/yachiyo.apk"));
 
         assertThrows(IllegalArgumentException.class, () -> UpdateDownloadPolicy.requireAllowedRedirect(
             new URL("https://example.com/app.apk")
         ));
         assertThrows(IllegalArgumentException.class, () -> UpdateDownloadPolicy.requireAllowedRedirect(
             new URL("https://ghfast.top/https://example.com/app.apk")
+        ));
+        assertThrows(IllegalArgumentException.class, () -> UpdateDownloadPolicy.requireAllowedRedirect(
+            new URL("http://edge1.ghfast.top/cache/yachiyo.apk")
+        ));
+        assertThrows(IllegalArgumentException.class, () -> UpdateDownloadPolicy.requireAllowedRedirect(
+            new URL("https://127.0.0.1/yachiyo.apk")
+        ));
+        assertThrows(IllegalArgumentException.class, () -> UpdateDownloadPolicy.requireAllowedRedirect(
+            new URL("https://192.168.1.10/yachiyo.apk")
+        ));
+        assertThrows(IllegalArgumentException.class, () -> UpdateDownloadPolicy.requireAllowedRedirect(
+            new URL("https://localhost/yachiyo.apk")
         ));
         assertThrows(IllegalArgumentException.class, () -> UpdateDownloadPolicy.requireAllowedRedirect(
             new URL("https://release-assets.githubusercontent.com:444/github-production-release-asset/app.apk")
@@ -93,17 +110,37 @@ public class UpdateDownloadPolicyTest {
     }
 
     @Test
-    public void restrictsReleaseApiCandidatesToPinnedRepository() throws Exception {
-        List<URL> mirrorFirst = UpdateDownloadPolicy.releaseApiCandidateUrls(true);
-        assertEquals("ghfast.top", mirrorFirst.get(0).getHost());
-        assertEquals("api.github.com", mirrorFirst.get(mirrorFirst.size() - 1).getHost());
-        for (URL candidate : mirrorFirst) {
-            UpdateDownloadPolicy.requireAllowedReleaseApiUrl(candidate);
+    public void blocksPrivateLoopbackLinkLocalAndCgnatAddressesForSsrfDefense() throws Exception {
+        assertTrue(UpdateDownloadPolicy.isPrivateOrNonGlobalAddress(InetAddress.getByName("127.0.0.1")));
+        assertTrue(UpdateDownloadPolicy.isPrivateOrNonGlobalAddress(InetAddress.getByName("10.0.0.1")));
+        assertTrue(UpdateDownloadPolicy.isPrivateOrNonGlobalAddress(InetAddress.getByName("172.16.0.1")));
+        assertTrue(UpdateDownloadPolicy.isPrivateOrNonGlobalAddress(InetAddress.getByName("192.168.1.1")));
+        assertTrue(UpdateDownloadPolicy.isPrivateOrNonGlobalAddress(InetAddress.getByName("169.254.169.254")));
+        assertTrue(UpdateDownloadPolicy.isPrivateOrNonGlobalAddress(InetAddress.getByName("100.64.0.1")));
+        assertTrue(UpdateDownloadPolicy.isPrivateOrNonGlobalAddress(InetAddress.getByName("::1")));
+        assertTrue(UpdateDownloadPolicy.isPrivateOrNonGlobalAddress(InetAddress.getByName("fc00::1")));
+        assertTrue(UpdateDownloadPolicy.isPrivateOrNonGlobalAddress(InetAddress.getByName("fe80::1")));
+        assertFalse(UpdateDownloadPolicy.isPrivateOrNonGlobalAddress(InetAddress.getByName("8.8.8.8")));
+        assertFalse(UpdateDownloadPolicy.isPrivateOrNonGlobalAddress(InetAddress.getByName("2606:4700:4700::1111")));
+    }
+
+    @Test
+    public void buildsStaticManifestMirrorsInMirrorModeAndDirectApiOnlyInDirectMode() throws Exception {
+        List<URL> mirrorManifests = UpdateDownloadPolicy.manifestCandidateUrls(true);
+        assertEquals(UpdateDownloadPolicy.GITHUB_MIRROR_HOSTS.size() + 1, mirrorManifests.size());
+        assertEquals("ghfast.top", mirrorManifests.get(0).getHost());
+        assertTrue(mirrorManifests.get(0).toString().endsWith("/releases/latest/download/update-manifest.json"));
+        assertEquals("github.com", mirrorManifests.get(mirrorManifests.size() - 1).getHost());
+        for (URL candidate : mirrorManifests) {
+            UpdateDownloadPolicy.requireAllowedRedirect(candidate);
         }
+
+        assertTrue(UpdateDownloadPolicy.manifestCandidateUrls(false).isEmpty());
 
         List<URL> directOnly = UpdateDownloadPolicy.releaseApiCandidateUrls(false);
         assertEquals(1, directOnly.size());
         assertEquals("api.github.com", directOnly.get(0).getHost());
+        UpdateDownloadPolicy.requireAllowedReleaseApiUrl(directOnly.get(0));
 
         assertThrows(IllegalArgumentException.class, () -> UpdateDownloadPolicy.requireAllowedReleaseApiUrl(
             new URL("https://api.github.com/repos/other/repo/releases/latest")
@@ -178,7 +215,7 @@ public class UpdateDownloadPolicyTest {
         );
 
         List<UpdateDownloadPolicy.VerifiedApkAsset> arm64Choices =
-            UpdateDownloadPolicy.selectVerifiedApkAssets(assets, "arm64-v8a");
+            UpdateDownloadPolicy.selectVerifiedApkAssets(assets, "arm64-v8a", "v0.0.30");
         assertEquals(3, arm64Choices.size());
         assertEquals("yachiyo-claw-v0.0.30-arm64-slim-release.apk", arm64Choices.get(0).name);
         assertTrue(arm64Choices.get(0).slim);
@@ -187,10 +224,23 @@ public class UpdateDownloadPolicyTest {
         assertEquals("yachiyo-claw-v0.0.30-universal-release.apk", arm64Choices.get(2).name);
 
         List<UpdateDownloadPolicy.VerifiedApkAsset> x86Choices =
-            UpdateDownloadPolicy.selectVerifiedApkAssets(assets, "x86_64");
+            UpdateDownloadPolicy.selectVerifiedApkAssets(assets, "x86_64", "v0.0.30");
         assertEquals(2, x86Choices.size());
         assertEquals("yachiyo-claw-v0.0.30-x86_64-release.apk", x86Choices.get(0).name);
         assertEquals("yachiyo-claw-v0.0.30-universal-release.apk", x86Choices.get(1).name);
+
+        // Strict tag binding: a forged tag v9.9.9 pointing to v0.0.30 APKs MUST be rejected.
+        assertTrue(UpdateDownloadPolicy.selectVerifiedApkAssets(assets, "arm64-v8a", "v9.9.9").isEmpty());
+        assertFalse(UpdateDownloadPolicy.isTagBoundReleaseAssetUrl(
+            base + "yachiyo-claw-v0.0.30-arm64-slim-release.apk",
+            "v9.9.9",
+            "yachiyo-claw-v0.0.30-arm64-slim-release.apk"
+        ));
+        assertFalse(UpdateDownloadPolicy.isTagBoundReleaseAssetUrl(
+            base + "different-name.apk",
+            "v0.0.30",
+            "yachiyo-claw-v0.0.30-arm64-slim-release.apk"
+        ));
     }
 
     @Test

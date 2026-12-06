@@ -7,7 +7,7 @@ import { ModelIcon } from '../icons/ModelIcon'
 import { ScalableIcon } from '../common/ScalableIcon'
 
 // Common styles
-export const SELECTED_BG_CLASS = '!bg-chatbox-background-brand-secondary'
+export const SELECTED_BG_CLASS = 'bg-chatbox-background-brand-secondary'
 export const TRANSITION_DURATION = 200
 
 // Helper function to group favorite models by provider

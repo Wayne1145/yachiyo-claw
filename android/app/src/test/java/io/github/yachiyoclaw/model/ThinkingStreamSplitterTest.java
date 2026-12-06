@@ -97,4 +97,95 @@ public final class ThinkingStreamSplitterTest {
         assertEquals("", preOpenedHidden.reasoning());
         assertEquals("Clean reply.", preOpenedHidden.text());
     }
+
+    @Test
+    public void tracksSuppressedThinkingCharsWhenThinkingDisabled() {
+        StringBuilder reasoning = new StringBuilder();
+        StringBuilder text = new StringBuilder();
+        ThinkingStreamSplitter splitter = new ThinkingStreamSplitter(false);
+        ThinkingStreamSplitter.DeltaConsumer sink = (kind, chunk) -> {
+            if (StreamDeltaBatcher.KIND_REASONING.equals(kind)) reasoning.append(chunk);
+            else if (StreamDeltaBatcher.KIND_TEXT.equals(kind)) text.append(chunk);
+        };
+
+        splitter.push("<think>unclosed hidden ", sink);
+        splitter.push("chain of thought", sink);
+        splitter.finish(sink);
+
+        assertEquals("", reasoning.toString());
+        assertEquals("", text.toString());
+        assertEquals("unclosed hidden chain of thought".length(), splitter.suppressedThinkingChars());
+        assertEquals(2, splitter.suppressedThinkingChunks());
+    }
+
+    @Test
+    public void isolatesPreOpenedStreamingWithExplicitFlagAndOrphanCloseReset() {
+        // Explicit startsPreOpened=true streams reasoning directly without emitting reset.
+        StringBuilder explicitReasoning = new StringBuilder();
+        StringBuilder explicitText = new StringBuilder();
+        int[] explicitResets = { 0 };
+        ThinkingStreamSplitter explicit = new ThinkingStreamSplitter(true, true);
+        ThinkingStreamSplitter.DeltaConsumer explicitSink = (kind, chunk) -> {
+            if (ThinkingStreamSplitter.KIND_RESET.equals(kind)) {
+                explicitResets[0]++;
+                explicitText.setLength(0);
+            } else if (StreamDeltaBatcher.KIND_REASONING.equals(kind)) {
+                explicitReasoning.append(chunk);
+            } else {
+                explicitText.append(chunk);
+            }
+        };
+        explicit.push("\nstep 1 ", explicitSink);
+        explicit.push("step 2</th", explicitSink);
+        explicit.push("ink>\nFinal answer.", explicitSink);
+        explicit.finish(explicitSink);
+
+        assertEquals(0, explicitResets[0]);
+        assertEquals("step 1 step 2", explicitReasoning.toString());
+        assertEquals("Final answer.", explicitText.toString());
+
+        // Auto-detected orphan </think> when startsPreOpened=false emits reset and reclassifies reasoning.
+        StringBuilder autoReasoning = new StringBuilder();
+        StringBuilder autoText = new StringBuilder();
+        int[] autoResets = { 0 };
+        ThinkingStreamSplitter auto = new ThinkingStreamSplitter(true, false);
+        ThinkingStreamSplitter.DeltaConsumer autoSink = (kind, chunk) -> {
+            if (ThinkingStreamSplitter.KIND_RESET.equals(kind)) {
+                autoResets[0]++;
+                autoText.setLength(0);
+            } else if (StreamDeltaBatcher.KIND_REASONING.equals(kind)) {
+                autoReasoning.append(chunk);
+            } else {
+                autoText.append(chunk);
+            }
+        };
+        auto.push("hidden plan ", autoSink);
+        auto.push("more</th", autoSink);
+        auto.push("ink>\nClean visible reply.", autoSink);
+        auto.finish(autoSink);
+
+        assertEquals(1, autoResets[0]);
+        assertEquals("hidden plan more", autoReasoning.toString());
+        assertEquals("Clean visible reply.", autoText.toString());
+
+        // Same auto-recovery with enableThinking=false resets visible text, suppresses reasoning, and counts chars.
+        StringBuilder hiddenText = new StringBuilder();
+        int[] hiddenResets = { 0 };
+        ThinkingStreamSplitter autoHidden = new ThinkingStreamSplitter(false, false);
+        ThinkingStreamSplitter.DeltaConsumer hiddenSink = (kind, chunk) -> {
+            if (ThinkingStreamSplitter.KIND_RESET.equals(kind)) {
+                hiddenResets[0]++;
+                hiddenText.setLength(0);
+            } else if (StreamDeltaBatcher.KIND_TEXT.equals(kind)) {
+                hiddenText.append(chunk);
+            }
+        };
+        autoHidden.push("secret step", hiddenSink);
+        autoHidden.push("</think>\nOnly visible.", hiddenSink);
+        autoHidden.finish(hiddenSink);
+
+        assertEquals(1, hiddenResets[0]);
+        assertEquals("Only visible.", hiddenText.toString());
+        assertEquals("secret step".length(), autoHidden.suppressedThinkingChars());
+    }
 }

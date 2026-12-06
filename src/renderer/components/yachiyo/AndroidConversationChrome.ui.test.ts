@@ -8,6 +8,8 @@ const bottomNavSource = fs.readFileSync(path.join(__dirname, 'AndroidBottomNavig
 const retainedStateSource = fs.readFileSync(path.join(__dirname, 'android-retained-state.tsx'), 'utf8')
 const pagerHeaderSource = fs.readFileSync(path.join(__dirname, 'AndroidPagerHeaderTransition.tsx'), 'utf8')
 const historySource = fs.readFileSync(path.join(__dirname, 'AndroidConversationHistory.tsx'), 'utf8')
+const appearanceSource = fs.readFileSync(path.join(__dirname, '../settings/AppearanceSettings.tsx'), 'utf8')
+const settingsStackSource = fs.readFileSync(path.join(__dirname, 'AndroidSettingsStackSurface.tsx'), 'utf8')
 const shellStyles = fs.readFileSync(path.join(__dirname, 'android-app-shell.css'), 'utf8')
 const flowStyles = fs.readFileSync(path.join(__dirname, 'flow-glass.css'), 'utf8')
 const landscapeStyles = fs.readFileSync(path.join(__dirname, 'landscape-workspace.css'), 'utf8')
@@ -92,6 +94,31 @@ describe('Android conversation chrome UI contract', () => {
     expect(landscapeStyles).not.toContain('.yachiyo-bottom-nav-lens')
     expect(shellStyles).not.toContain('.yachiyo-interactive-llm-selector')
     expect(shellStyles).toMatch(/\.yachiyo-history-item\s*\{[^}]*padding:\s*9px 52px 9px 10px;/s)
+  })
+
+  it('keeps android-app-shell.css free of Cr83 flex+gap, non-a11y !important bloat, and dead CSS while wiring continuous motion polish', () => {
+    const flexGapBlocks = shellStyles
+      .split('}')
+      .filter((block) => /display\s*:\s*(?:inline-)?flex\b/.test(block) && /(?:^|;|\s)(?:row-|column-)?gap\s*:/.test(block))
+    expect(flexGapBlocks).toHaveLength(0)
+
+    const importantCount = (shellStyles.match(/!important/g) ?? []).length
+    expect(importantCount).toBeLessThanOrEqual(7)
+
+    expect(shellStyles).not.toContain('.yachiyo-settings-list')
+    expect(shellStyles).not.toContain('.yachiyo-task-toolbar')
+    expect(shellStyles).not.toContain('.yachiyo-connection-status')
+    expect(shellStyles).not.toContain('rgba(0, 122, 255, 0.14)')
+    expect(shellStyles).not.toContain('scale(0.975)')
+    expect(shellStyles).toContain('transform: scale(var(--yachiyo-press-scale, 0.98));')
+
+    expect(settingsStackSource).toContain('<AnimatePresence initial={false} custom={direction}>')
+    expect(settingsStackSource).toContain('getSettingsDepth(normalizedPath) < getSettingsDepth(previousEntry.pathname)')
+    expect(historySource).toContain('<AnimatePresence mode="wait" initial={false}>')
+    expect(historySource).toContain('className="yachiyo-history-subview-back"')
+    expect(appearanceSource).toContain('<LayoutGroup id="yachiyo-appearance-mode">')
+    expect(appearanceSource).toContain('layoutId="yachiyo-appearance-mode-pill"')
+    expect(appearanceSource).toContain('data-animated-pill="true"')
   })
 
   it('uses the settings stack for plugin pages that do not fit in the bottom navigation', () => {

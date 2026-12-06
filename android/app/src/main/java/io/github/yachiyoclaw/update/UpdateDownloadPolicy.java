@@ -1,5 +1,8 @@
 package io.github.yachiyoclaw.update;
 
+import java.net.Inet4Address;
+import java.net.Inet6Address;
+import java.net.InetAddress;
 import java.net.MalformedURLException;
 import java.net.URL;
 import java.util.ArrayList;
@@ -14,32 +17,38 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Security policy, multi-mirror CN routing, and ABI-aware release asset selection for the in-app updater.
- * All transfer URLs remain strictly pinned to the official {@code Wayne1145/yachiyo-claw} GitHub repository
- * (either directly or via curated HTTPS prefix mirrors), and every downloaded APK still requires SHA-256
- * plus Android signing-certificate lineage verification before installation.
+ * Security policy, static manifest & multi-mirror CN routing, SSRF redirect guard, and tag-bound
+ * ABI-aware release asset selection for the in-app updater.
+ * Every release asset remains strictly bound to {@code Wayne1145/yachiyo-claw/releases/download/<tag>/<name>}
+ * and every downloaded APK still requires SHA-256 plus Android signing-certificate lineage verification.
  */
 final class UpdateDownloadPolicy {
     static final long MAX_APK_BYTES = 512L * 1024L * 1024L;
     static final int MAX_SIDECAR_BYTES = 4096;
     static final int MAX_RELEASE_JSON_BYTES = 512 * 1024;
     static final int MAX_REDIRECTS = 5;
+    static final int MANIFEST_SCHEMA_VERSION = 1;
     static final String SOURCE_MODE_MIRROR = "mirror";
     static final String SOURCE_MODE_DIRECT = "direct";
     static final String GITHUB_HOST = "github.com";
     static final String GITHUB_API_HOST = "api.github.com";
     static final String LATEST_RELEASE_API_URL =
         "https://api.github.com/repos/Wayne1145/yachiyo-claw/releases/latest";
+    static final String LATEST_MANIFEST_URL =
+        "https://github.com/Wayne1145/yachiyo-claw/releases/latest/download/update-manifest.json";
     static final String OFFICIAL_RELEASES_PAGE_URL =
         "https://github.com/Wayne1145/yachiyo-claw/releases/latest";
 
     private static final String RELEASE_PREFIX = "/wayne1145/yachiyo-claw/releases/download/";
+    private static final String LATEST_RELEASE_DOWNLOAD_PREFIX = "/wayne1145/yachiyo-claw/releases/latest/download/";
     private static final String RELEASE_PAGE_PREFIX = "/wayne1145/yachiyo-claw/releases";
     private static final String RELEASE_API_PREFIX = "/repos/wayne1145/yachiyo-claw/releases/";
     private static final String GITHUB_MIRROR_PREFIX = "/https://github.com" + RELEASE_PREFIX;
+    private static final String GITHUB_LATEST_MIRROR_PREFIX = "/https://github.com" + LATEST_RELEASE_DOWNLOAD_PREFIX;
     private static final String GITHUB_API_MIRROR_PREFIX = "/https://api.github.com" + RELEASE_API_PREFIX;
     private static final Pattern SHA256 = Pattern.compile("(?i)^\\s*(?:sha256:)?([0-9a-f]{64})(?:\\s+[*]?.+)?\\s*$");
     private static final Pattern SEMVER = Pattern.compile("^v?(\\d+)\\.(\\d+)\\.(\\d+)(?:-([0-9A-Za-z.-]+))?$");
+    private static final Pattern IPV4_LITERAL = Pattern.compile("^\\d{1,3}(?:\\.\\d{1,3}){3}$");
 
     /** Curated HTTPS GitHub release acceleration proxies for Mainland China networks, ordered by preference. */
     static final List<String> GITHUB_MIRROR_HOSTS = Collections.unmodifiableList(Arrays.asList(
@@ -59,8 +68,19 @@ final class UpdateDownloadPolicy {
         "github-releases.githubusercontent.com"
     )));
 
+    /** Edge CDN domain suffixes legitimately used by CN GitHub release acceleration mirrors for 302 hops. */
+    private static final List<String> KNOWN_EDGE_CDN_SUFFIXES = Collections.unmodifiableList(Arrays.asList(
+        ".r2.cloudflarestorage.com",
+        ".fastly.net",
+        ".akamaized.net",
+        ".myqcloud.com",
+        ".aliyuncs.com",
+        ".byteimg.com"
+    ));
+
     private static final List<String> MIRROR_REDIRECT_ASSET_PREFIXES = Collections.unmodifiableList(Arrays.asList(
         GITHUB_MIRROR_PREFIX,
+        GITHUB_LATEST_MIRROR_PREFIX,
         "/https://release-assets.githubusercontent.com/",
         "/https://objects.githubusercontent.com/",
         "/https://github-releases.githubusercontent.com/"
@@ -137,27 +157,35 @@ final class UpdateDownloadPolicy {
     }
 
     /**
-     * Builds ordered release-metadata API endpoints.
-     * In mirror mode, mirror-proxied API URLs race alongside official {@code api.github.com} to avoid
-     * CN timeouts / CGNAT HTTP 403 rate limits; in direct mode, ONLY official {@code api.github.com}
-     * is queried so zero traffic touches third-party mirrors.
+     * Builds static {@code update-manifest.json} candidate URLs routed via {@code /releases/latest/download/}
+     * which all {@code gh-proxy} mirrors natively support (unlike {@code api.github.com}).
+     * In direct mode, returns empty so checkLatestRelease talks exclusively to official {@code api.github.com}.
      */
-    static List<URL> releaseApiCandidateUrls(boolean preferMirror) throws MalformedURLException {
-        URL official = new URL(LATEST_RELEASE_API_URL);
+    static List<URL> manifestCandidateUrls(boolean preferMirror) throws MalformedURLException {
         if (!preferMirror) {
-            return Collections.singletonList(official);
+            return Collections.emptyList();
         }
         List<URL> candidates = new ArrayList<>();
         for (String host : GITHUB_MIRROR_HOSTS) {
-            candidates.add(new URL("https://" + host + "/" + LATEST_RELEASE_API_URL));
+            candidates.add(new URL("https://" + host + "/" + LATEST_MANIFEST_URL));
         }
-        candidates.add(official);
+        candidates.add(new URL(LATEST_MANIFEST_URL));
         return Collections.unmodifiableList(candidates);
     }
 
     /**
-     * Validates a release page URL ({@code html_url}) against the official repository releases path,
-     * falling back to {@link #OFFICIAL_RELEASES_PAGE_URL} if missing or untrusted.
+     * Builds official GitHub Release API endpoint(s).
+     * In direct mode, strictly queries ONLY official {@code api.github.com}.
+     * In mirror mode, official {@code api.github.com} serves as fallback if all static manifest mirrors fail.
+     */
+    static List<URL> releaseApiCandidateUrls(boolean preferMirror) throws MalformedURLException {
+        URL official = new URL(LATEST_RELEASE_API_URL);
+        return Collections.singletonList(official);
+    }
+
+    /**
+     * Validates a release page URL ({@code html_url} / {@code releasePageUrl}) against the official repository
+     * releases path, falling back to {@link #OFFICIAL_RELEASES_PAGE_URL} if missing or untrusted.
      */
     static String sanitizeReleasePageUrl(String value) {
         if (value == null || value.trim().isEmpty()) return OFFICIAL_RELEASES_PAGE_URL;
@@ -180,6 +208,9 @@ final class UpdateDownloadPolicy {
             throw new IllegalArgumentException("update_redirect_not_allowed");
         }
         String host = url.getHost().toLowerCase(Locale.ROOT);
+        if (isForbiddenHostLiteral(host)) {
+            throw new IllegalArgumentException("update_redirect_not_allowed");
+        }
         String path = url.getPath().toLowerCase(Locale.ROOT);
         boolean officialApi = GITHUB_API_HOST.equals(host) && path.startsWith(RELEASE_API_PREFIX);
         boolean mirrorApi = GITHUB_MIRROR_HOST_SET.contains(host) && path.startsWith(GITHUB_API_MIRROR_PREFIX);
@@ -188,18 +219,108 @@ final class UpdateDownloadPolicy {
         }
     }
 
+    /**
+     * Validates redirect targets for APK downloads and static manifest downloads.
+     * Allows official GitHub release paths, GitHub asset CDNs, curated mirrors (with pinned path prefixes),
+     * same-domain edge subdomains of curated mirrors, and known edge CDN suffixes over HTTPS/443,
+     * while strictly blocking cleartext HTTP, non-standard ports, credentials, path traversal, and private/IP hosts.
+     */
     static void requireAllowedRedirect(URL url) {
         if (url == null || !isHttps(url) || url.getPort() != -1 || hasPathTraversal(url.getPath())) {
             throw new IllegalArgumentException("update_redirect_not_allowed");
         }
         String host = url.getHost().toLowerCase(Locale.ROOT);
-        String path = url.getPath().toLowerCase(Locale.ROOT);
-        boolean githubRelease = GITHUB_HOST.equals(host) && path.startsWith(RELEASE_PREFIX);
-        boolean githubMirror = isAllowedMirrorRedirect(host, path);
-        boolean githubAssetCdn = GITHUB_ASSET_CDN_HOSTS.contains(host);
-        if (!githubRelease && !githubMirror && !githubAssetCdn) {
+        if (host.isEmpty() || isForbiddenHostLiteral(host)) {
             throw new IllegalArgumentException("update_redirect_not_allowed");
         }
+        String path = url.getPath().toLowerCase(Locale.ROOT);
+        boolean githubRelease = GITHUB_HOST.equals(host)
+            && (path.startsWith(RELEASE_PREFIX) || path.startsWith(LATEST_RELEASE_DOWNLOAD_PREFIX));
+        boolean githubMirror = isAllowedMirrorRedirect(host, path);
+        boolean githubAssetCdn = GITHUB_ASSET_CDN_HOSTS.contains(host);
+        boolean mirrorEdgeSubdomain = isMirrorEdgeSubdomain(host);
+        boolean knownEdgeCdn = isKnownEdgeCdnHost(host);
+        if (!githubRelease && !githubMirror && !githubAssetCdn && !mirrorEdgeSubdomain && !knownEdgeCdn) {
+            throw new IllegalArgumentException("update_redirect_not_allowed");
+        }
+    }
+
+    /**
+     * Defense-in-depth DNS SSRF guard invoked before connecting directly (without an HTTP proxy).
+     * Blocks DNS-rebinding targets resolving to loopback, RFC1918 private, link-local, CGNAT, or IPv6 ULA.
+     */
+    static void requirePublicHost(URL url) throws Exception {
+        if (url == null) throw new IllegalArgumentException("update_redirect_not_allowed");
+        String host = url.getHost().toLowerCase(Locale.ROOT);
+        if (host.isEmpty() || isForbiddenHostLiteral(host)) {
+            throw new IllegalArgumentException("update_redirect_not_allowed");
+        }
+        InetAddress[] addresses = InetAddress.getAllByName(host);
+        if (addresses == null || addresses.length == 0) {
+            throw new IllegalArgumentException("update_redirect_not_allowed");
+        }
+        for (InetAddress address : addresses) {
+            if (isPrivateOrNonGlobalAddress(address)) {
+                throw new IllegalArgumentException("update_redirect_not_allowed");
+            }
+        }
+    }
+
+    static boolean isPrivateOrNonGlobalAddress(InetAddress address) {
+        if (address == null) return true;
+        if (address.isAnyLocalAddress()
+            || address.isLoopbackAddress()
+            || address.isLinkLocalAddress()
+            || address.isSiteLocalAddress()
+            || address.isMulticastAddress()) {
+            return true;
+        }
+        byte[] raw = address.getAddress();
+        if (address instanceof Inet4Address && raw.length == 4) {
+            return isPrivateOrReservedIpv4(raw, 0);
+        }
+        if (address instanceof Inet6Address && raw.length == 16) {
+            int first = raw[0] & 0xFF;
+            // IPv6 Unique Local Address fc00::/7
+            if ((first & 0xFE) == 0xFC) return true;
+            // IPv4-mapped IPv6 ::ffff:a.b.c.d
+            boolean ipv4Mapped = true;
+            for (int i = 0; i < 10; i++) {
+                if (raw[i] != 0) {
+                    ipv4Mapped = false;
+                    break;
+                }
+            }
+            if (ipv4Mapped && (raw[10] & 0xFF) == 0xFF && (raw[11] & 0xFF) == 0xFF) {
+                return isPrivateOrReservedIpv4(raw, 12);
+            }
+        }
+        return false;
+    }
+
+    private static boolean isPrivateOrReservedIpv4(byte[] raw, int offset) {
+        int b0 = raw[offset] & 0xFF;
+        int b1 = raw[offset + 1] & 0xFF;
+        if (b0 == 0 || b0 == 10 || b0 == 127) return true;
+        if (b0 == 100 && b1 >= 64 && b1 <= 127) return true; // RFC 6598 CGNAT 100.64.0.0/10
+        if (b0 == 169 && b1 == 254) return true; // Link-local / cloud metadata
+        if (b0 == 172 && b1 >= 16 && b1 <= 31) return true; // RFC 1918
+        if (b0 == 192 && b1 == 168) return true; // RFC 1918
+        if (b0 == 198 && (b1 == 18 || b1 == 19)) return true; // Benchmark 198.18.0.0/15
+        if (b0 >= 224) return true; // Multicast / reserved
+        return false;
+    }
+
+    static boolean isForbiddenHostLiteral(String host) {
+        if (host == null || host.isEmpty()) return true;
+        String lower = host.toLowerCase(Locale.ROOT);
+        if (lower.startsWith("[") || lower.contains(":") || IPV4_LITERAL.matcher(lower).matches()) return true;
+        return "localhost".equals(lower)
+            || lower.endsWith(".localhost")
+            || lower.endsWith(".local")
+            || lower.endsWith(".internal")
+            || lower.endsWith(".lan")
+            || lower.endsWith(".arpa");
     }
 
     static String normalizeSourceMode(String mode) {
@@ -214,13 +335,15 @@ final class UpdateDownloadPolicy {
     static String sourceKindForUrl(URL url) {
         if (url == null) return SOURCE_MODE_DIRECT;
         String host = url.getHost().toLowerCase(Locale.ROOT);
-        return GITHUB_MIRROR_HOST_SET.contains(host) ? SOURCE_MODE_MIRROR : SOURCE_MODE_DIRECT;
+        return (GITHUB_MIRROR_HOST_SET.contains(host) || isMirrorEdgeSubdomain(host))
+            ? SOURCE_MODE_MIRROR
+            : SOURCE_MODE_DIRECT;
     }
 
     static String sourceHostForUrl(URL url) {
         if (url == null) return GITHUB_HOST;
         String host = url.getHost().toLowerCase(Locale.ROOT);
-        if (GITHUB_MIRROR_HOST_SET.contains(host)) return host;
+        if (GITHUB_MIRROR_HOST_SET.contains(host) || isMirrorEdgeSubdomain(host)) return host;
         if (GITHUB_API_HOST.equals(host) || GITHUB_HOST.equals(host) || GITHUB_ASSET_CDN_HOSTS.contains(host)) {
             return GITHUB_HOST;
         }
@@ -375,17 +498,50 @@ final class UpdateDownloadPolicy {
         return "universal";
     }
 
+    /**
+     * Enforces strict tag + filename binding on an official GitHub release asset URL:
+     * {@code https://github.com/Wayne1145/yachiyo-claw/releases/download/<expectedTagName>/<expectedAssetName>}.
+     * Prevents a hijacked mirror from advertising a forged newer tag pointing at an older signed APK.
+     */
+    static boolean isTagBoundReleaseAssetUrl(String urlValue, String expectedTagName, String expectedAssetName) {
+        if (urlValue == null || expectedTagName == null || expectedAssetName == null) return false;
+        String tag = expectedTagName.trim();
+        String file = expectedAssetName.trim();
+        if (tag.isEmpty() || file.isEmpty() || file.contains("/") || file.contains("\\") || file.contains("..")) {
+            return false;
+        }
+        try {
+            safeVersion(tag);
+            URL parsed = new URL(urlValue.trim());
+            if (!isHttps(parsed) || parsed.getPort() != -1 || hasPathTraversal(parsed.getPath())) return false;
+            if (!GITHUB_HOST.equals(parsed.getHost().toLowerCase(Locale.ROOT))) return false;
+            if (parsed.getQuery() != null || parsed.getRef() != null) return false;
+            String path = parsed.getPath();
+            if (path == null || !path.toLowerCase(Locale.ROOT).startsWith(RELEASE_PREFIX)) return false;
+            String suffix = path.substring(RELEASE_PREFIX.length());
+            return suffix.equals(tag + "/" + file);
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
     static final class ReleaseAsset {
         final String name;
         final String downloadUrl;
         final long size;
         final String digest;
+        final String explicitSidecarUrl;
 
         ReleaseAsset(String name, String downloadUrl, long size, String digest) {
+            this(name, downloadUrl, size, digest, null);
+        }
+
+        ReleaseAsset(String name, String downloadUrl, long size, String digest, String explicitSidecarUrl) {
             this.name = name == null ? "" : name.trim();
             this.downloadUrl = downloadUrl == null ? "" : downloadUrl.trim();
             this.size = Math.max(0L, size);
             this.digest = digest;
+            this.explicitSidecarUrl = explicitSidecarUrl == null ? null : explicitSidecarUrl.trim();
         }
     }
 
@@ -422,20 +578,28 @@ final class UpdateDownloadPolicy {
 
     /**
      * Filters and ranks release assets for the current device ABI, keeping only verifiable APKs
-     * whose download URLs point to the pinned official GitHub release path.
+     * whose canonical URLs strictly bind to {@code /releases/download/<expectedTagName>/<name>}.
      */
-    static List<VerifiedApkAsset> selectVerifiedApkAssets(List<ReleaseAsset> assets, String primaryAbi) {
-        if (assets == null || assets.isEmpty()) return Collections.emptyList();
+    static List<VerifiedApkAsset> selectVerifiedApkAssets(
+        List<ReleaseAsset> assets,
+        String primaryAbi,
+        String expectedTagName
+    ) {
+        if (assets == null || assets.isEmpty() || expectedTagName == null || expectedTagName.trim().isEmpty()) {
+            return Collections.emptyList();
+        }
+        String tag = expectedTagName.trim();
         List<VerifiedApkAsset> selected = new ArrayList<>();
         for (ReleaseAsset asset : assets) {
             if (asset == null || asset.name.isEmpty() || asset.downloadUrl.isEmpty()) continue;
             int score = scoreApkAsset(asset.name, primaryAbi);
             if (score < 0) continue;
             if (asset.size <= 0L || asset.size > MAX_APK_BYTES) continue;
+            if (!isTagBoundReleaseAssetUrl(asset.downloadUrl, tag, asset.name)) continue;
             String canonicalUrl = tryCanonicalGithubUrl(asset.downloadUrl);
             if (canonicalUrl == null) continue;
             String sha256 = parseSha256(asset.digest);
-            String sidecarUrl = findSidecarCanonicalUrl(assets, asset.name);
+            String sidecarUrl = resolveVerifiedSidecarUrl(assets, asset, tag);
             if (sha256 == null && sidecarUrl == null) continue;
             selected.add(new VerifiedApkAsset(
                 asset.name,
@@ -458,17 +622,28 @@ final class UpdateDownloadPolicy {
         return Collections.unmodifiableList(selected);
     }
 
-    private static String findSidecarCanonicalUrl(List<ReleaseAsset> assets, String apkName) {
-        String exactName = (apkName + ".sha256").toLowerCase(Locale.ROOT);
-        String stemName = apkName.replaceAll("(?i)\\.apk$", ".sha256").toLowerCase(Locale.ROOT);
+    private static String resolveVerifiedSidecarUrl(List<ReleaseAsset> assets, ReleaseAsset apk, String tag) {
+        String exactName = apk.name + ".sha256";
+        String stemName = apk.name.replaceAll("(?i)\\.apk$", ".sha256");
+        if (apk.explicitSidecarUrl != null && !apk.explicitSidecarUrl.isEmpty()) {
+            if (isTagBoundReleaseAssetUrl(apk.explicitSidecarUrl, tag, exactName)
+                || isTagBoundReleaseAssetUrl(apk.explicitSidecarUrl, tag, stemName)) {
+                return tryCanonicalGithubUrl(apk.explicitSidecarUrl);
+            }
+            return null;
+        }
+        String exactLower = exactName.toLowerCase(Locale.ROOT);
+        String stemLower = stemName.toLowerCase(Locale.ROOT);
         String fallback = null;
         for (ReleaseAsset candidate : assets) {
             if (candidate == null || candidate.name.isEmpty()) continue;
             String lower = candidate.name.toLowerCase(Locale.ROOT);
-            if (exactName.equals(lower)) {
+            if (exactLower.equals(lower) && isTagBoundReleaseAssetUrl(candidate.downloadUrl, tag, candidate.name)) {
                 String canonical = tryCanonicalGithubUrl(candidate.downloadUrl);
                 if (canonical != null) return canonical;
-            } else if (fallback == null && stemName.equals(lower)) {
+            } else if (fallback == null
+                && stemLower.equals(lower)
+                && isTagBoundReleaseAssetUrl(candidate.downloadUrl, tag, candidate.name)) {
                 fallback = tryCanonicalGithubUrl(candidate.downloadUrl);
             }
         }
@@ -508,6 +683,24 @@ final class UpdateDownloadPolicy {
         if (!GITHUB_MIRROR_HOST_SET.contains(host)) return false;
         for (String prefix : MIRROR_REDIRECT_ASSET_PREFIXES) {
             if (path.startsWith(prefix)) return true;
+        }
+        return false;
+    }
+
+    private static boolean isMirrorEdgeSubdomain(String host) {
+        for (String mirror : GITHUB_MIRROR_HOSTS) {
+            if (host.endsWith("." + mirror) && host.length() > mirror.length() + 1) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isKnownEdgeCdnHost(String host) {
+        for (String suffix : KNOWN_EDGE_CDN_SUFFIXES) {
+            if (host.endsWith(suffix) && host.length() > suffix.length() + 1) {
+                return true;
+            }
         }
         return false;
     }

@@ -1,7 +1,8 @@
-import { ActionIcon, Button, Collapse, Flex, Stack, Tabs, Text, TextInput } from '@mantine/core'
+import { ActionIcon, Button, Collapse, Flex, Stack, Text, TextInput } from '@mantine/core'
 import type { ProviderModelInfo } from '@shared/types'
 import { IconClock, IconCloud, IconDeviceMobile, IconKey, IconSearch, IconStar, IconX } from '@tabler/icons-react'
 import clsx from 'clsx'
+import { LayoutGroup, motion, useReducedMotion } from 'framer-motion'
 import { useAtom } from 'jotai'
 import { forwardRef, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -10,9 +11,11 @@ import { useProviders } from '@/hooks/useProviders'
 import { collapsedProvidersAtom } from '@/stores/atoms/uiAtoms'
 import { lastUsedModelStore } from '@/stores/lastUsedModelStore'
 import { useAndroidPagerGestureLock } from '@/components/yachiyo/android-pager-gesture-lock'
+import { resolveMobileTransition, SPRING_SNAPPY } from '@/components/yachiyo/mobile-motion'
 import { ModelIcon } from '../icons/ModelIcon'
 import { ScalableIcon } from '../common/ScalableIcon'
 import {
+  fuzzyScoreModel,
   groupProvidersByTier,
   loadRecentModels,
   type ProviderTierKey,
@@ -72,11 +75,27 @@ export const MobileModelSelector = forwardRef<HTMLDivElement, MobileModelSelecto
     } = useProviders()
     const [collapsedProviders, setCollapsedProviders] = useAtom(collapsedProvidersAtom)
     const [recentEntries, setRecentEntries] = useState(() => loadRecentModels())
+    const [searchFocused, setSearchFocused] = useState(false)
+    const reduceMotion = useReducedMotion()
+    const tabPillTransition = resolveMobileTransition(SPRING_SNAPPY, reduceMotion)
 
     const favoritedModels = useMemo(() => {
-      if (!allFavoritedModels || !modelFilter) return allFavoritedModels
-      return allFavoritedModels.filter((fm) => fm.model && fm.provider && modelFilter(fm.model, fm.provider.id))
-    }, [allFavoritedModels, modelFilter])
+      if (!allFavoritedModels) return allFavoritedModels
+      const trimmedSearch = search.trim()
+      const eligible = allFavoritedModels.filter(
+        (fm): fm is typeof fm & { provider: NonNullable<typeof fm.provider>; model: NonNullable<typeof fm.model> } =>
+          Boolean(fm.model && fm.provider && (!modelFilter || modelFilter(fm.model, fm.provider.id)))
+      )
+      if (!trimmedSearch) return eligible
+      return eligible
+        .map((fm) => ({
+          fm,
+          score: fuzzyScoreModel(trimmedSearch, fm.provider, fm.model),
+        }))
+        .filter((entry) => entry.score > 0)
+        .sort((left, right) => right.score - left.score)
+        .map((entry) => entry.fm)
+    }, [allFavoritedModels, modelFilter, search])
     const [open, setOpen] = useState(false)
     useAndroidPagerGestureLock(open)
 
@@ -110,6 +129,7 @@ export const MobileModelSelector = forwardRef<HTMLDivElement, MobileModelSelecto
     const handleOptionSubmit = (val: string) => {
       onOptionSubmit(val)
       setRecentEntries(loadRecentModels())
+      setSearchFocused(false)
       onSearchChange('')
       onTabChange('all')
       setOpen(false)
@@ -118,6 +138,7 @@ export const MobileModelSelector = forwardRef<HTMLDivElement, MobileModelSelecto
     const handleOpenChange = (nextOpen: boolean) => {
       setOpen(nextOpen)
       if (!nextOpen) {
+        setSearchFocused(false)
         onSearchChange('')
         onTabChange('all')
         return
@@ -135,14 +156,20 @@ export const MobileModelSelector = forwardRef<HTMLDivElement, MobileModelSelecto
     // Render favorite tab content
     const renderFavoriteTab = () => {
       if (!favoritedModels || favoritedModels.length === 0) {
+        const hasSearch = Boolean(search.trim())
         return (
           <div className="yachiyo-mobile-model-empty">
             <span className="yachiyo-mobile-model-empty-icon" aria-hidden="true">
-              <IconStar size={22} />
+              {hasSearch ? <IconSearch size={22} /> : <IconStar size={22} />}
             </span>
             <Text size="sm" fw={600} c="chatbox-primary">
-              {t('No favorite models')}
+              {hasSearch ? t('No results found') : t('No favorite models')}
             </Text>
+            {hasSearch && (
+              <Button size="sm" mih={44} px="lg" radius="xl" variant="light" onClick={() => onSearchChange('')}>
+                {t('Clear')}
+              </Button>
+            )}
           </div>
         )
       }
@@ -193,7 +220,7 @@ export const MobileModelSelector = forwardRef<HTMLDivElement, MobileModelSelecto
           <Drawer.Overlay className="yachiyo-mobile-model-overlay fixed inset-0" />
           <Drawer.Content
             className="yachiyo-mobile-model-sheet fixed bottom-0 left-0 right-0 flex flex-col outline-none"
-            data-searching={search.trim() ? 'true' : 'false'}
+            data-searching={searchFocused || Boolean(search.trim()) ? 'true' : 'false'}
             data-yachiyo-tab-swipe="block"
           >
             <Stack gap={0} className="yachiyo-mobile-model-surface">
@@ -206,16 +233,46 @@ export const MobileModelSelector = forwardRef<HTMLDivElement, MobileModelSelecto
                   </ActionIcon>
                 </Drawer.Close>
               </Flex>
-              <Tabs className="yachiyo-mobile-model-tabs" value={activeTab} onChange={onTabChange}>
-                <Tabs.List grow>
-                  <Tabs.Tab value="all">{t('All')}</Tabs.Tab>
-                  <Tabs.Tab value="favorite">{t('Favorite')}</Tabs.Tab>
-                </Tabs.List>
-              </Tabs>
+              <div className="yachiyo-mobile-model-tabs">
+                <LayoutGroup id="yachiyo-mobile-model-tabs">
+                  <div className="yachiyo-mobile-model-tablist" role="tablist" aria-label={String(t('Select Model'))}>
+                    {(
+                      [
+                        { value: 'all', label: t('All') },
+                        { value: 'favorite', label: t('Favorite') },
+                      ] as const
+                    ).map((tab) => {
+                      const isActive = (activeTab || 'all') === tab.value
+                      return (
+                        <button
+                          key={tab.value}
+                          type="button"
+                          role="tab"
+                          aria-selected={isActive}
+                          data-active={isActive ? 'true' : undefined}
+                          className="yachiyo-mobile-model-tab"
+                          onClick={() => onTabChange(tab.value)}
+                        >
+                          {isActive && (
+                            <motion.span
+                              layoutId="yachiyo-mobile-model-tab-pill"
+                              className="yachiyo-mobile-model-tab-pill"
+                              transition={tabPillTransition}
+                              aria-hidden="true"
+                            />
+                          )}
+                          <span className="yachiyo-mobile-model-tab-label">{tab.label}</span>
+                        </button>
+                      )
+                    })}
+                  </div>
+                </LayoutGroup>
+              </div>
 
               <TextInput
                 value={search}
-                onFocus={() => onTabChange('all')}
+                onFocus={() => setSearchFocused(true)}
+                onBlur={() => setSearchFocused(false)}
                 onChange={(event) => onSearchChange(event.currentTarget.value)}
                 placeholder={t('Search models') as string}
                 leftSection={<ScalableIcon icon={IconSearch} />}
@@ -273,13 +330,14 @@ export const MobileModelSelector = forwardRef<HTMLDivElement, MobileModelSelecto
                     {showAuto && (
                       <Flex
                         component="button"
+                        type="button"
                         data-selected={!selectedProviderId && !selectedModelId ? 'true' : undefined}
                         align="center"
                         gap="xs"
                         px="sm"
                         py="xs"
                         className={clsx(
-                          'yachiyo-mobile-model-item rounded-md outline-none',
+                          'yachiyo-mobile-model-item min-h-[48px] w-full rounded-md border-0 outline-none',
                           !selectedProviderId && !selectedModelId
                             ? SELECTED_BG_CLASS
                             : 'bg-transparent active:bg-chatbox-background-brand-secondary-hover',
@@ -341,30 +399,32 @@ export const MobileModelSelector = forwardRef<HTMLDivElement, MobileModelSelecto
                               />
 
                               <Collapse in={!isCollapsed}>
-                                <Stack gap={4}>
-                                  {provider.models?.map((model: ProviderModelInfo) => {
-                                    const isFavorited = isFavoritedModel(provider.id, model.modelId)
-                                    return (
-                                      <ModelItemInDrawer
-                                        key={model.modelId}
-                                        providerId={provider.id}
-                                        model={model}
-                                        isFavorited={isFavorited}
-                                        isSelected={selectedProviderId === provider.id && selectedModelId === model.modelId}
-                                        onSelect={() => {
-                                          handleOptionSubmit(`${provider.id}/${model.modelId}`)
-                                        }}
-                                        onToggleFavorited={() => {
-                                          if (isFavorited) {
-                                            unfavoriteModel(provider.id, model.modelId)
-                                          } else {
-                                            favoriteModel(provider.id, model.modelId)
-                                          }
-                                        }}
-                                      />
-                                    )
-                                  })}
-                                </Stack>
+                                {!isCollapsed && (
+                                  <Stack gap={4}>
+                                    {provider.models?.map((model: ProviderModelInfo) => {
+                                      const isFavorited = isFavoritedModel(provider.id, model.modelId)
+                                      return (
+                                        <ModelItemInDrawer
+                                          key={model.modelId}
+                                          providerId={provider.id}
+                                          model={model}
+                                          isFavorited={isFavorited}
+                                          isSelected={selectedProviderId === provider.id && selectedModelId === model.modelId}
+                                          onSelect={() => {
+                                            handleOptionSubmit(`${provider.id}/${model.modelId}`)
+                                          }}
+                                          onToggleFavorited={() => {
+                                            if (isFavorited) {
+                                              unfavoriteModel(provider.id, model.modelId)
+                                            } else {
+                                              favoriteModel(provider.id, model.modelId)
+                                            }
+                                          }}
+                                        />
+                                      )
+                                    })}
+                                  </Stack>
+                                )}
                               </Collapse>
                             </Stack>
                           )

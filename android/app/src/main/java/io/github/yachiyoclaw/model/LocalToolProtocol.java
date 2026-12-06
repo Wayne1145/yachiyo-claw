@@ -12,7 +12,6 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.json.JSONArray;
 import org.json.JSONObject;
-import org.json.JSONTokener;
 
 /** Converts model-authored structured calls into inert events; execution remains in the WebView Tool Broker. */
 final class LocalToolProtocol {
@@ -24,6 +23,12 @@ final class LocalToolProtocol {
         "<start_function_call>\\s*call:([A-Za-z0-9._:-]{1,120})\\{(.*?)\\}\\s*<end_function_call>",
         Pattern.DOTALL
     );
+    private static final String GEMMA4_CALL_OPEN = "<|call>";
+    private static final String GEMMA4_CALL_CLOSE = "<call|>";
+    private static final String GEMMA4_STR_DELIM = "<|\"|>";
+    private static final String FUNCTION_GEMMA_ESCAPE = "<escape>";
+    private static final String GEMMA4_DEFAULT_NAMESPACE = "default_api:";
+    private static final int MAX_GEMMA4_PARSE_DEPTH = 16;
     private static final int MAX_TOOL_PROMPT_CHARS = 4_096;
     private static final int MAX_SINGLE_TOOL_DESC_CHARS = 220;
     private static final int MAX_SINGLE_TOOL_SCHEMA_CHARS = 640;
@@ -218,6 +223,10 @@ final class LocalToolProtocol {
             calls++;
         }
         if (calls == 0) {
+            JSArray gemma4 = parseGemma4CallEvents(output, allowedTools, requestId);
+            if (gemma4.length() > 0) return gemma4;
+        }
+        if (calls == 0) {
             JSArray functionGemma = parseFunctionGemmaEvents(output, allowedTools, requestId);
             if (functionGemma.length() > 0) return functionGemma;
         }
@@ -229,14 +238,41 @@ final class LocalToolProtocol {
         return events;
     }
 
+    private static JSArray parseGemma4CallEvents(String output, Set<String> allowedTools, String requestId) {
+        JSArray events = new JSArray();
+        List<ProtocolMatch> matches = findKnownGemma4Calls(output, allowedTools);
+        if (matches.isEmpty()) return events;
+        int cursor = 0;
+        int calls = 0;
+        for (ProtocolMatch match : matches) {
+            if (!allowedTools.contains(match.name)) continue;
+            JSONObject arguments;
+            try {
+                arguments = new JSONObject(match.payload);
+            } catch (Exception ignored) {
+                continue;
+            }
+            if (match.start > cursor) events.put(textEvent(output.substring(cursor, match.start)));
+            events.put(new JSObject()
+                .put("type", "tool-call")
+                .put("name", match.name)
+                .put("arguments", arguments)
+                .put("callId", boundedRequestId(requestId) + "-tool-" + (calls + 1)));
+            cursor = match.end;
+            calls++;
+        }
+        if (calls > 0 && cursor < output.length()) events.put(textEvent(output.substring(cursor)));
+        return events;
+    }
+
     private static JSArray parseFunctionGemmaEvents(String output, Set<String> allowedTools, String requestId) {
         JSArray events = new JSArray();
         Matcher matcher = FUNCTION_GEMMA_CALL.matcher(output);
         int cursor = 0;
         int calls = 0;
         while (matcher.find() && calls < MAX_CALLS) {
-            String name = matcher.group(1);
-            if (!allowedTools.contains(name)) continue;
+            String name = resolveAllowedToolName(matcher.group(1), allowedTools);
+            if (name == null) continue;
             JSONObject arguments = parseFunctionGemmaArguments(matcher.group(2));
             if (arguments == null) continue;
             if (matcher.start() > cursor) events.put(textEvent(output.substring(cursor, matcher.start())));
@@ -252,44 +288,335 @@ final class LocalToolProtocol {
         return events;
     }
 
-    /** Parses FunctionGemma's comma-separated key:value payload without executing malformed output. */
+    /** Parses FunctionGemma / Gemma 4 comma-separated key:value payload without executing malformed output. */
     static JSONObject parseFunctionGemmaArguments(String input) {
-        JSONObject result = new JSONObject();
         String value = input == null ? "" : input.trim();
-        int cursor = 0;
+        String json = convertGemma4ObjectToJson("{" + value + "}");
+        if (json == null) return null;
         try {
-            while (cursor < value.length()) {
-                while (cursor < value.length() && (value.charAt(cursor) == ',' || Character.isWhitespace(value.charAt(cursor)))) cursor++;
-                if (cursor >= value.length()) break;
-                int colon = value.indexOf(':', cursor);
-                if (colon < 0) return null;
-                String key = value.substring(cursor, colon).trim();
-                if (!key.matches("[A-Za-z0-9._-]{1,120}")) return null;
-                cursor = colon + 1;
-                while (cursor < value.length() && Character.isWhitespace(value.charAt(cursor))) cursor++;
-                Object parsed;
-                if (value.startsWith("<escape>", cursor)) {
-                    cursor += "<escape>".length();
-                    int end = value.indexOf("<escape>", cursor);
-                    if (end < 0) return null;
-                    parsed = value.substring(cursor, end);
-                    cursor = end + "<escape>".length();
-                } else {
-                    int comma = value.indexOf(',', cursor);
-                    int end = comma < 0 ? value.length() : comma;
-                    String raw = value.substring(cursor, end).trim();
-                    if (raw.isEmpty()) return null;
-                    parsed = new JSONTokener(raw).nextValue();
-                    cursor = end;
-                }
-                result.put(key, parsed);
-                while (cursor < value.length() && Character.isWhitespace(value.charAt(cursor))) cursor++;
-                if (cursor < value.length() && value.charAt(cursor) != ',') return null;
-            }
-            return result;
+            return new JSONObject(json);
         } catch (Exception ignored) {
             return null;
         }
+    }
+
+    /**
+     * Scans Gemma 4 native {@code <|call>call:NAME{...}<call|>} tool calls with full support for
+     * {@code <|"|>} string delimiters, nested objects/arrays, and strict allowlist enforcement.
+     * Pure-Java implementation so JVM unit tests can validate every branch without Android stubs.
+     */
+    static List<ProtocolMatch> findKnownGemma4Calls(String output, Set<String> allowedTools) {
+        List<ProtocolMatch> result = new ArrayList<>();
+        if (output == null || output.isEmpty() || allowedTools == null || allowedTools.isEmpty()) return result;
+        int len = output.length();
+        int searchFrom = 0;
+        while (searchFrom < len && result.size() < MAX_CALLS) {
+            int openIdx = output.indexOf(GEMMA4_CALL_OPEN, searchFrom);
+            if (openIdx < 0) break;
+            int cursor = openIdx + GEMMA4_CALL_OPEN.length();
+            while (cursor < len && Character.isWhitespace(output.charAt(cursor))) cursor++;
+            if (!output.startsWith("call:", cursor)) {
+                searchFrom = openIdx + GEMMA4_CALL_OPEN.length();
+                continue;
+            }
+            cursor += "call:".length();
+            int nameStart = cursor;
+            while (cursor < len && output.charAt(cursor) != '{' && !Character.isWhitespace(output.charAt(cursor))) {
+                cursor++;
+            }
+            String rawName = output.substring(nameStart, cursor);
+            while (cursor < len && Character.isWhitespace(output.charAt(cursor))) cursor++;
+            if (cursor >= len || output.charAt(cursor) != '{' || !rawName.matches("[A-Za-z0-9._:-]{1,120}")) {
+                searchFrom = openIdx + GEMMA4_CALL_OPEN.length();
+                continue;
+            }
+            int braceEnd = findMatchingGemma4Brace(output, cursor);
+            if (braceEnd < 0) {
+                searchFrom = openIdx + GEMMA4_CALL_OPEN.length();
+                continue;
+            }
+            int afterBrace = braceEnd + 1;
+            while (afterBrace < len && Character.isWhitespace(output.charAt(afterBrace))) afterBrace++;
+            if (!output.startsWith(GEMMA4_CALL_CLOSE, afterBrace)) {
+                searchFrom = openIdx + GEMMA4_CALL_OPEN.length();
+                continue;
+            }
+            int closeEnd = afterBrace + GEMMA4_CALL_CLOSE.length();
+            String resolvedName = resolveAllowedToolName(rawName, allowedTools);
+            if (resolvedName != null) {
+                String rawArgsObject = output.substring(cursor, braceEnd + 1);
+                String argsJson = convertGemma4ObjectToJson(rawArgsObject);
+                if (argsJson != null) {
+                    result.add(new ProtocolMatch(openIdx, closeEnd, argsJson, resolvedName));
+                    searchFrom = closeEnd;
+                    continue;
+                }
+            }
+            searchFrom = closeEnd;
+        }
+        return result;
+    }
+
+    private static String resolveAllowedToolName(String rawName, Set<String> allowedTools) {
+        if (rawName == null || rawName.isEmpty() || allowedTools == null) return null;
+        if (allowedTools.contains(rawName)) return rawName;
+        if (rawName.startsWith(GEMMA4_DEFAULT_NAMESPACE)) {
+            String stripped = rawName.substring(GEMMA4_DEFAULT_NAMESPACE.length());
+            if (!stripped.isEmpty() && allowedTools.contains(stripped)) return stripped;
+        }
+        return null;
+    }
+
+    private static int findMatchingGemma4Brace(String text, int openBraceIdx) {
+        int len = text.length();
+        if (openBraceIdx >= len || text.charAt(openBraceIdx) != '{') return -1;
+        int depth = 0;
+        int i = openBraceIdx;
+        while (i < len) {
+            if (text.startsWith(GEMMA4_STR_DELIM, i)) {
+                int end = text.indexOf(GEMMA4_STR_DELIM, i + GEMMA4_STR_DELIM.length());
+                if (end < 0) return -1;
+                i = end + GEMMA4_STR_DELIM.length();
+                continue;
+            }
+            if (text.startsWith(FUNCTION_GEMMA_ESCAPE, i)) {
+                int end = text.indexOf(FUNCTION_GEMMA_ESCAPE, i + FUNCTION_GEMMA_ESCAPE.length());
+                if (end < 0) return -1;
+                i = end + FUNCTION_GEMMA_ESCAPE.length();
+                continue;
+            }
+            char ch = text.charAt(i);
+            if (ch == '"') {
+                int[] nextIndex = new int[1];
+                if (readJsonString(text, i, nextIndex) == null) return -1;
+                i = nextIndex[0];
+                continue;
+            }
+            if (ch == '{') {
+                depth++;
+            } else if (ch == '}') {
+                depth--;
+                if (depth == 0) return i;
+            }
+            i++;
+        }
+        return -1;
+    }
+
+    /**
+     * Converts a Gemma 4 / FunctionGemma object literal (supporting unquoted keys, {@code <|"|>}
+     * strings, {@code <escape>} strings, standard JSON strings, numbers, booleans, null, nested
+     * objects and arrays) into canonical JSON, or returns {@code null} on malformed input.
+     */
+    static String convertGemma4ObjectToJson(String rawObject) {
+        if (rawObject == null) return null;
+        Gemma4ArgsParser parser = new Gemma4ArgsParser(rawObject);
+        return parser.parseRootObject();
+    }
+
+    private static final class Gemma4ArgsParser {
+        private final String input;
+        private final int len;
+        private int cursor = 0;
+        private final StringBuilder out = new StringBuilder();
+
+        Gemma4ArgsParser(String input) {
+            this.input = input;
+            this.len = input.length();
+        }
+
+        String parseRootObject() {
+            skipWhitespace();
+            if (!parseObject(0)) return null;
+            skipWhitespace();
+            return cursor == len ? out.toString() : null;
+        }
+
+        private void skipWhitespace() {
+            while (cursor < len && Character.isWhitespace(input.charAt(cursor))) cursor++;
+        }
+
+        private boolean parseObject(int depth) {
+            if (depth > MAX_GEMMA4_PARSE_DEPTH || cursor >= len || input.charAt(cursor) != '{') return false;
+            cursor++;
+            out.append('{');
+            skipWhitespace();
+            if (cursor < len && input.charAt(cursor) == '}') {
+                cursor++;
+                out.append('}');
+                return true;
+            }
+            boolean first = true;
+            while (cursor < len) {
+                skipWhitespace();
+                if (cursor < len && input.charAt(cursor) == '}') {
+                    cursor++;
+                    out.append('}');
+                    return true;
+                }
+                String key = readKey();
+                if (key == null || key.isEmpty() || key.length() > 120) return false;
+                skipWhitespace();
+                if (cursor >= len || input.charAt(cursor) != ':') return false;
+                cursor++;
+                skipWhitespace();
+                if (!first) out.append(',');
+                first = false;
+                appendJsonString(out, key);
+                out.append(':');
+                if (!parseValue(depth + 1)) return false;
+                skipWhitespace();
+                if (cursor < len && input.charAt(cursor) == ',') {
+                    cursor++;
+                    continue;
+                }
+                if (cursor < len && input.charAt(cursor) == '}') {
+                    cursor++;
+                    out.append('}');
+                    return true;
+                }
+                return false;
+            }
+            return false;
+        }
+
+        private boolean parseArray(int depth) {
+            if (depth > MAX_GEMMA4_PARSE_DEPTH || cursor >= len || input.charAt(cursor) != '[') return false;
+            cursor++;
+            out.append('[');
+            skipWhitespace();
+            if (cursor < len && input.charAt(cursor) == ']') {
+                cursor++;
+                out.append(']');
+                return true;
+            }
+            boolean first = true;
+            while (cursor < len) {
+                skipWhitespace();
+                if (cursor < len && input.charAt(cursor) == ']') {
+                    cursor++;
+                    out.append(']');
+                    return true;
+                }
+                if (!first) out.append(',');
+                first = false;
+                if (!parseValue(depth + 1)) return false;
+                skipWhitespace();
+                if (cursor < len && input.charAt(cursor) == ',') {
+                    cursor++;
+                    continue;
+                }
+                if (cursor < len && input.charAt(cursor) == ']') {
+                    cursor++;
+                    out.append(']');
+                    return true;
+                }
+                return false;
+            }
+            return false;
+        }
+
+        private boolean parseValue(int depth) {
+            if (depth > MAX_GEMMA4_PARSE_DEPTH) return false;
+            skipWhitespace();
+            if (cursor >= len) return false;
+            if (input.startsWith(GEMMA4_STR_DELIM, cursor)) {
+                String value = readDelimitedString(GEMMA4_STR_DELIM);
+                if (value == null) return false;
+                appendJsonString(out, value);
+                return true;
+            }
+            if (input.startsWith(FUNCTION_GEMMA_ESCAPE, cursor)) {
+                String value = readDelimitedString(FUNCTION_GEMMA_ESCAPE);
+                if (value == null) return false;
+                appendJsonString(out, value);
+                return true;
+            }
+            char ch = input.charAt(cursor);
+            if (ch == '"') {
+                int[] nextIndex = new int[1];
+                String value = readJsonString(input, cursor, nextIndex);
+                if (value == null) return false;
+                cursor = nextIndex[0];
+                appendJsonString(out, value);
+                return true;
+            }
+            if (ch == '{') return parseObject(depth + 1);
+            if (ch == '[') return parseArray(depth + 1);
+            int start = cursor;
+            while (cursor < len) {
+                char c = input.charAt(cursor);
+                if (c == ',' || c == '}' || c == ']' || Character.isWhitespace(c)) break;
+                cursor++;
+            }
+            String token = input.substring(start, cursor);
+            if ("true".equals(token) || "false".equals(token) || "null".equals(token)) {
+                out.append(token);
+                return true;
+            }
+            if (token.matches("-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?")) {
+                out.append(token);
+                return true;
+            }
+            return false;
+        }
+
+        private String readKey() {
+            if (cursor >= len) return null;
+            if (input.startsWith(GEMMA4_STR_DELIM, cursor)) {
+                return readDelimitedString(GEMMA4_STR_DELIM);
+            }
+            if (input.startsWith(FUNCTION_GEMMA_ESCAPE, cursor)) {
+                return readDelimitedString(FUNCTION_GEMMA_ESCAPE);
+            }
+            if (input.charAt(cursor) == '"') {
+                int[] nextIndex = new int[1];
+                String key = readJsonString(input, cursor, nextIndex);
+                if (key == null) return null;
+                cursor = nextIndex[0];
+                return key;
+            }
+            int start = cursor;
+            while (cursor < len) {
+                char c = input.charAt(cursor);
+                if (c == ':' || Character.isWhitespace(c)) break;
+                cursor++;
+            }
+            String key = input.substring(start, cursor);
+            return key.matches("[A-Za-z0-9._-]{1,120}") ? key : null;
+        }
+
+        private String readDelimitedString(String delimiter) {
+            int start = cursor + delimiter.length();
+            int end = input.indexOf(delimiter, start);
+            if (end < 0) return null;
+            cursor = end + delimiter.length();
+            return input.substring(start, end);
+        }
+    }
+
+    private static void appendJsonString(StringBuilder sb, String value) {
+        sb.append('"');
+        for (int i = 0; i < value.length(); i++) {
+            char ch = value.charAt(i);
+            switch (ch) {
+                case '"': sb.append("\\\""); break;
+                case '\\': sb.append("\\\\"); break;
+                case '\b': sb.append("\\b"); break;
+                case '\f': sb.append("\\f"); break;
+                case '\n': sb.append("\\n"); break;
+                case '\r': sb.append("\\r"); break;
+                case '\t': sb.append("\\t"); break;
+                default:
+                    if (ch < 0x20) {
+                        sb.append(String.format(java.util.Locale.ROOT, "\\u%04x", (int) ch));
+                    } else {
+                        sb.append(ch);
+                    }
+                    break;
+            }
+        }
+        sb.append('"');
     }
 
     static String sanitizeToolCallJson(String raw) {

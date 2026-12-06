@@ -318,12 +318,17 @@ public final class YachiyoModelManagerPlugin extends Plugin {
         String requestId = call.getString("requestId", "");
         JSArray messages = call.getArray("messages", new JSArray());
         JSObject tools = call.getObject("tools", new JSObject());
-        // Must match the service default; a smaller value silently truncates chat output when the
-        // caller omits maxTokens.
-        int maxTokens = call.getInt("maxTokens", 2048);
-        int maxContextTokens = call.getInt("maxContextTokens", 0);
         boolean enableThinking = Boolean.TRUE.equals(call.getBoolean("enableThinking", false));
         boolean ephemeral = Boolean.TRUE.equals(call.getBoolean("ephemeral", false));
+        boolean startsPreOpenedThinking = Boolean.TRUE.equals(call.getBoolean("startsPreOpenedThinking", false));
+        // Must match the service default; ephemeral auxiliary calls (naming/summary) use a conservative
+        // ceiling so llama.cpp can keep the main chat's seq_id=0 KV cache intact on seq_id=1.
+        int defaultMaxTokens = ephemeral ? 384 : 2048;
+        Integer requestedMaxTokens = call.getInt("maxTokens");
+        int maxTokens = (requestedMaxTokens != null && requestedMaxTokens > 0)
+            ? requestedMaxTokens
+            : defaultMaxTokens;
+        int maxContextTokens = call.getInt("maxContextTokens", 0);
         String sessionId = call.getString("sessionId", "");
         inferenceExecutor.execute(() -> {
             try {
@@ -339,6 +344,7 @@ public final class YachiyoModelManagerPlugin extends Plugin {
                     .put("maxContextTokens", maxContextTokens)
                     .put("enableThinking", enableThinking)
                     .put("ephemeral", ephemeral)
+                    .put("startsPreOpenedThinking", startsPreOpenedThinking)
                     .put("sessionId", sessionId == null ? "" : sessionId)
                     .put("totalRamBytes", totalDeviceRamBytes())
                     .put("configuration", configuration);
@@ -557,7 +563,10 @@ public final class YachiyoModelManagerPlugin extends Plugin {
         );
         try (Utf8StreamTailer tailer = new Utf8StreamTailer()) {
             ThinkingStreamSplitter fileThinkingSplitter = isChatOp
-                ? new ThinkingStreamSplitter(payload.optBoolean("enableThinking", false))
+                ? new ThinkingStreamSplitter(
+                    payload.optBoolean("enableThinking", false),
+                    payload.optBoolean("startsPreOpenedThinking", false)
+                )
                 : null;
             Files.write(request.toPath(), payload.toString().getBytes(StandardCharsets.UTF_8));
             Intent serviceIntent = new Intent(getContext(), LocalInferenceService.class)
@@ -683,9 +692,14 @@ public final class YachiyoModelManagerPlugin extends Plugin {
                     if (callSettled.get() || resultData == null) return;
                     if (resultCode == LocalInferenceService.EVENT_DELTA) {
                         if (!isChatOp) return;
+                        String kind = resultData.getString(LocalInferenceService.KEY_KIND, StreamDeltaBatcher.KIND_TEXT);
+                        if (ThinkingStreamSplitter.KIND_RESET.equals(kind)) {
+                            sawBinderDelta.set(true);
+                            emitInferDelta(modelId, requestId, "", ThinkingStreamSplitter.KIND_RESET);
+                            return;
+                        }
                         String chunk = resultData.getString(LocalInferenceService.KEY_DELTA);
                         if (chunk == null || chunk.isEmpty()) return;
-                        String kind = resultData.getString(LocalInferenceService.KEY_KIND, StreamDeltaBatcher.KIND_TEXT);
                         sawBinderDelta.set(true);
                         emitInferDelta(modelId, requestId, chunk, kind);
                     } else if (resultCode == LocalInferenceService.EVENT_PROGRESS) {

@@ -8,6 +8,7 @@ import i18n from '@/i18n'
 import type { ScheduledAgentTask } from '@/mobile/scheduled-agent-tasks'
 import { AndroidScheduledTasks } from './AndroidScheduledTasks'
 import {
+  describeScheduleError,
   formatScheduleResult,
   groupHeading,
   groupScheduleAgenda,
@@ -23,6 +24,7 @@ const api = vi.hoisted(() => ({
   run: vi.fn(),
   remove: vi.fn(),
   navigate: vi.fn(),
+  headlessAvailability: 'supported' as 'supported' | 'unsupported-protocol' | 'missing-credentials' | 'insecure-host',
 }))
 vi.mock('@/mobile/scheduled-agent-tasks', () => ({
   useScheduledAgentTasks: () => api.records,
@@ -30,6 +32,7 @@ vi.mock('@/mobile/scheduled-agent-tasks', () => ({
   deleteScheduledAgentTask: api.remove,
   updateScheduledAgentTask: api.update,
   executeScheduledAgentTask: api.run,
+  getHeadlessBackgroundAvailability: () => api.headlessAvailability,
   installScheduledAgentTaskRunner: vi.fn(),
 }))
 vi.mock('@/router', () => ({ router: { navigate: api.navigate } }))
@@ -80,6 +83,7 @@ beforeAll(() => {
 })
 beforeEach(async () => {
   api.records = []
+  api.headlessAvailability = 'supported'
   vi.clearAllMocks()
   await i18n.changeLanguage('en')
 })
@@ -298,5 +302,31 @@ describe('scheduled task agenda', () => {
     fireEvent.click(tabs[0])
     expect(within(list).getByText('Active Task')).toBeTruthy()
     expect(within(list).getByText('Paused Task')).toBeTruthy()
+  })
+
+  it('suppresses metadata-only native result JSON, explains native error codes, and surfaces foreground-only background hints', () => {
+    expect(formatScheduleResult('{"sessionId":"task-99"}')).toBe('')
+    expect(formatScheduleResult('{"sessionId":"task-99","completedAt":1700000000000}')).toBe('')
+    expect(formatScheduleResult('{}')).toBe('')
+    const diagnosis = describeScheduleError('native_scheduler_unavailable')
+    expect(diagnosis?.summary).toContain('后台调度')
+    expect(diagnosis?.rawCode).toBe('native_scheduler_unavailable')
+
+    api.headlessAvailability = 'unsupported-protocol'
+    api.records = [
+      record('NativeMeta', {
+        title: 'Daily Sync',
+        status: 'failed',
+        lastSessionId: 'task-99',
+        lastResult: '{"sessionId":"task-99","completedAt":1700000000000}',
+        lastError: 'native_scheduler_unavailable',
+      }),
+    ]
+    render(view())
+    const details = screen.getByRole('region', { name: 'Task details' })
+    expect(within(details).queryByText(/task-99/)).toBeNull()
+    expect(within(details).getByText('native_scheduler_unavailable')).toBeTruthy()
+    expect(within(details).getByRole('button', { name: 'Open run conversation' })).toBeTruthy()
+    expect(within(details).getByRole('note')).toBeTruthy()
   })
 })

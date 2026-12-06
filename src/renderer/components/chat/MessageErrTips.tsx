@@ -1,5 +1,4 @@
 import { ActionIcon, Button, Flex, Loader, Text, Tooltip } from '@mantine/core'
-import { Link } from '@mui/material'
 import { aiProviderNameHash } from '@shared/models'
 import type { Message } from '@shared/types'
 import { IconCheck, IconChevronDown, IconChevronUp, IconCopy, IconLanguage, IconReload } from '@tabler/icons-react'
@@ -85,15 +84,17 @@ function ErrorActionButtons(props: {
   isTranslating: boolean
   copied: boolean
   isSmallScreen: boolean
+  inline?: boolean
   onTranslate: (e: React.MouseEvent) => void
   onCopy: (e: React.MouseEvent) => void
   t: (key: string) => string
 }) {
-  const { showTranslateButton, translatedText, isTranslating, copied, isSmallScreen, onTranslate, onCopy, t } = props
+  const { showTranslateButton, translatedText, isTranslating, copied, isSmallScreen, inline, onTranslate, onCopy, t } =
+    props
   const actionSize = isSmallScreen ? 44 : 'sm'
   const iconSize = isSmallScreen ? 18 : 14
   return (
-    <Flex justify="flex-end" mt="xs" gap={4}>
+    <Flex justify="flex-end" mt={inline ? 0 : 2} gap={2} className="shrink-0">
       {showTranslateButton && (
         <Tooltip
           label={translatedText ? t('Show original') : t('Translate')}
@@ -188,7 +189,6 @@ export default function MessageErrTips(props: { msg: Message; onRetry?: () => vo
   }
 
   const tips: React.ReactNode[] = []
-  const onlyShowTips = false
 
   if (isContextLengthError(msg.error) || isContextLengthError(errorMessage)) {
     tips.push(
@@ -199,16 +199,17 @@ export default function MessageErrTips(props: { msg: Message; onRetry?: () => vo
       <Trans
         i18nKey="OCR processing failed (provider: {{aiProvider}}). Please check your <OpenSettingButton>OCR model settings</OpenSettingButton> and ensure the configured model is available."
         values={{
-          aiProvider: msg.errorExtra?.['aiProvider'] || 'AI Provider',
+          aiProvider: msg.errorExtra?.aiProvider || 'AI Provider',
         }}
         components={{
           OpenSettingButton: (
-            <Link
-              className="cursor-pointer italic"
+            <button
+              type="button"
+              className="inline-flex min-h-[44px] sm:min-h-0 cursor-pointer items-center border-0 bg-transparent px-1 py-0 italic underline text-current"
               onClick={() => {
                 navigateToSettings('/default-models')
               }}
-            ></Link>
+            />
           ),
         }}
       />
@@ -217,14 +218,14 @@ export default function MessageErrTips(props: { msg: Message; onRetry?: () => vo
     const explanation = explainRequestError(
       msg.error,
       errorMessage,
-      parseHttpStatus(msg.error, msg.errorExtra?.['httpStatusCode'])
+      parseHttpStatus(msg.error, msg.errorExtra?.httpStatusCode)
     )
     tips.push(
       <span>
         {t(explanation)}{' '}
         <button
           type="button"
-          className="cursor-pointer border-0 bg-transparent p-0 font-bold underline"
+          className="inline-flex min-h-[44px] sm:min-h-0 cursor-pointer items-center border-0 bg-transparent px-1 py-0 font-bold underline text-current"
           onClick={() => navigateToSettings(msg.aiProvider ? `/provider/${msg.aiProvider}` : '/provider')}
         >
           {t('检查提供商设置')}
@@ -236,7 +237,7 @@ export default function MessageErrTips(props: { msg: Message; onRetry?: () => vo
       <Trans
         i18nKey="network error tips"
         values={{
-          host: msg.errorExtra?.['host'] || 'AI Provider',
+          host: msg.errorExtra?.host || 'AI Provider',
         }}
       />
     )
@@ -254,23 +255,28 @@ export default function MessageErrTips(props: { msg: Message; onRetry?: () => vo
             : 'AI Provider',
         }}
         components={[
-          <Link
+          <button
             key="link"
-            className="cursor-pointer font-bold"
+            type="button"
+            className="inline-flex min-h-[44px] sm:min-h-0 cursor-pointer items-center border-0 bg-transparent px-1 py-0 font-bold underline text-current"
             onClick={() => {
               navigateToSettings()
             }}
-          ></Link>,
+          />,
         ]}
       />
     )
   } else {
-    tips.push(<span>{t(explainRequestError(msg.error, errorMessage, parseHttpStatus(msg.error, msg.errorExtra?.['httpStatusCode'])))}</span>)
+    tips.push(
+      <span>
+        {t(explainRequestError(msg.error, errorMessage, parseHttpStatus(msg.error, msg.errorExtra?.httpStatusCode)))}
+      </span>
+    )
   }
   return (
     <div
       role="alert"
-      className={`message-error-tips text-sm text-chatbox-tint-error ${isBubbleLayout ? 'py-2' : 'px-4 py-3 rounded-lg border border-solid border-chatbox-border-error bg-chatbox-background-error-secondary'}`}
+      className={`message-error-tips text-sm text-chatbox-tint-error ${isBubbleLayout ? 'py-2' : 'mx-1 sm:mx-0 px-4 py-3 rounded-2xl border border-solid border-chatbox-border-error bg-chatbox-background-error-secondary'}`}
     >
       {tips.map((tip, i) => (
         <b key={i}>{tip}</b>
@@ -295,58 +301,62 @@ export default function MessageErrTips(props: { msg: Message; onRetry?: () => vo
           {t('Request ID: {{requestId}}', { requestId })}
         </Text>
       )}
-      {onlyShowTips ? null : (
-        <>
-          <br />
-          <br />
-          {isTruncated ? (
-            <div
-              className="text-sm p-2 rounded-md bg-red-50 dark:bg-red-900/20 cursor-pointer overflow-hidden"
-              onClick={() => setExpanded(!expanded)}
-            >
-              <Flex align="flex-start" gap="xs" className="min-w-0">
-                <ActionIcon variant="transparent" size="xs" c="red" p={0} className="flex-shrink-0">
-                  {expanded ? <IconChevronUp size={14} /> : <IconChevronDown size={14} />}
-                </ActionIcon>
-                <div className="flex-1 min-w-0 whitespace-pre-wrap break-all">
-                  {expanded ? displayedErrorMessage : getTruncatedText(displayedErrorMessage)}
-                </div>
-              </Flex>
-              <ErrorActionButtons
-                showTranslateButton={showTranslateButton}
-                translatedText={translatedText}
-                isTranslating={isTranslating}
-                copied={copied}
-                isSmallScreen={isSmallScreen}
-                onTranslate={(e) => {
-                  e.stopPropagation()
-                  if (!expanded) setExpanded(true)
-                  handleTranslate()
-                }}
-                onCopy={(e) => {
-                  e.stopPropagation()
-                  copy()
-                }}
-                t={t}
-              />
-            </div>
-          ) : (
-            <div className="text-sm p-2 rounded-md bg-red-50 dark:bg-red-900/20 overflow-hidden">
-              <div className="whitespace-pre-wrap break-all">{displayedErrorMessage}</div>
-              <ErrorActionButtons
-                showTranslateButton={showTranslateButton}
-                translatedText={translatedText}
-                isTranslating={isTranslating}
-                copied={copied}
-                isSmallScreen={isSmallScreen}
-                onTranslate={handleTranslate}
-                onCopy={copy}
-                t={t}
-              />
-            </div>
-          )}
-        </>
-      )}
+      <div className="mt-2.5">
+        {isTruncated ? (
+          <div
+            className="text-sm rounded-xl border-0 bg-black/[0.04] dark:bg-white/[0.06] px-3 py-2 cursor-pointer overflow-hidden"
+            onClick={() => setExpanded(!expanded)}
+          >
+            <Flex align="flex-start" gap="xs" className="min-w-0 min-h-[36px]">
+              <ActionIcon
+                variant="transparent"
+                size={isSmallScreen ? 32 : 'xs'}
+                color="chatbox-error"
+                p={0}
+                aria-label={String(expanded ? t('Collapse') : t('Expand'))}
+                className="flex-shrink-0"
+              >
+                {expanded ? <IconChevronUp size={16} /> : <IconChevronDown size={16} />}
+              </ActionIcon>
+              <div className="flex-1 min-w-0 whitespace-pre-wrap break-all">
+                {expanded ? displayedErrorMessage : getTruncatedText(displayedErrorMessage)}
+              </div>
+            </Flex>
+            <ErrorActionButtons
+              showTranslateButton={showTranslateButton}
+              translatedText={translatedText}
+              isTranslating={isTranslating}
+              copied={copied}
+              isSmallScreen={isSmallScreen}
+              onTranslate={(e) => {
+                e.stopPropagation()
+                if (!expanded) setExpanded(true)
+                void handleTranslate()
+              }}
+              onCopy={(e) => {
+                e.stopPropagation()
+                copy()
+              }}
+              t={t}
+            />
+          </div>
+        ) : (
+          <div className="flex items-start justify-between text-sm rounded-xl border-0 bg-black/[0.04] dark:bg-white/[0.06] px-3 py-2 overflow-hidden">
+            <div className="min-w-0 flex-1 pr-2 py-1 whitespace-pre-wrap break-all">{displayedErrorMessage}</div>
+            <ErrorActionButtons
+              showTranslateButton={showTranslateButton}
+              translatedText={translatedText}
+              isTranslating={isTranslating}
+              copied={copied}
+              isSmallScreen={isSmallScreen}
+              inline
+              onTranslate={() => void handleTranslate()}
+              onCopy={copy}
+              t={t}
+            />
+          </div>
+        )}
+      </div>
     </div>
   )
 }

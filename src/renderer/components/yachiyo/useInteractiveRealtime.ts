@@ -7,6 +7,8 @@ import { ensureRealtimeToolTask } from '@/mobile/realtime-tool-task'
 import { RealtimeCall } from '@/mobile/realtime-runtime'
 import { getRealtimeApiKey, getRealtimeSettings } from '@/mobile/realtime-settings'
 
+export type AudioLevelSubscriber = (listener: (level: number) => void) => () => void
+
 export function useInteractiveRealtime(options: {
   sessionId?: string
   taskId?: string
@@ -18,20 +20,37 @@ export function useInteractiveRealtime(options: {
   vadThreshold: number
   onTaskId(id: string): void
   onError(message: string): void
+  onOutputLevel?(level: number | undefined): void
 }) {
   const { t } = useTranslation()
   const [state, setState] = useState<'disconnected' | 'connecting' | 'connected'>('disconnected')
   const [text, setText] = useState('')
   const [turnId, setTurnId] = useState('')
   const [speaking, setSpeaking] = useState(false)
-  const [inputLevel, setInputLevel] = useState(0)
-  const [outputLevel, setOutputLevel] = useState(0)
   const callRef = useRef<RealtimeCall>()
   const cleanupRef = useRef<() => Promise<void>>()
   const current = useRef(options)
   const videoApproved = useRef(false)
   const identityRef = useRef({ sessionId: options.sessionId, agentMode: options.agentMode })
+  const inputLevelRef = useRef(0)
+  const inputLevelListenersRef = useRef(new Set<(level: number) => void>())
   current.current = options
+
+  const publishInputLevel = useCallback((value: number) => {
+    inputLevelRef.current = value
+    for (const listener of inputLevelListenersRef.current) {
+      listener(value)
+    }
+  }, [])
+
+  const subscribeInputLevel = useCallback<AudioLevelSubscriber>((listener) => {
+    inputLevelListenersRef.current.add(listener)
+    listener(inputLevelRef.current)
+    return () => {
+      inputLevelListenersRef.current.delete(listener)
+    }
+  }, [])
+
   const stop = useCallback(async () => {
     const call = callRef.current
     callRef.current = undefined
@@ -41,19 +60,19 @@ export function useInteractiveRealtime(options: {
     await cleanup?.()
     if (!callRef.current) {
       setSpeaking(false)
-      setInputLevel(0)
-      setOutputLevel(0)
+      publishInputLevel(0)
+      current.current.onOutputLevel?.(undefined)
       setTurnId('')
       setState('disconnected')
     }
-  }, [])
+  }, [publishInputLevel])
   const start = async () => {
     if (callRef.current || !options.sessionId || !current.current.active) return
     const sessionId = options.sessionId
     const settings = getRealtimeSettings()
     setText('')
     setTurnId('')
-    setOutputLevel(0)
+    current.current.onOutputLevel?.(0)
     const call = new RealtimeCall(settings, {
       onState: (next) => {
         if (callRef.current !== call) return
@@ -63,14 +82,14 @@ export function useInteractiveRealtime(options: {
       onSpeaking: (value) => {
         if (callRef.current === call) {
           setSpeaking(value)
-          if (!value) setOutputLevel(0)
+          if (!value) current.current.onOutputLevel?.(0)
         }
       },
       onInputLevel: (value) => {
-        if (callRef.current === call) setInputLevel(value)
+        if (callRef.current === call) publishInputLevel(current.current.microphoneMuted ? 0 : value)
       },
       onOutputLevel: (value) => {
-        if (callRef.current === call) setOutputLevel(current.current.muted ? 0 : value)
+        if (callRef.current === call) current.current.onOutputLevel?.(current.current.muted ? 0 : value)
       },
       onText: (value, nextTurnId) => {
         if (callRef.current === call) {
@@ -152,13 +171,13 @@ export function useInteractiveRealtime(options: {
     identityRef.current = { sessionId: options.sessionId, agentMode: options.agentMode }
   }, [options.active, options.sessionId, options.agentMode, stop])
   useEffect(() => {
-    if (options.muted) setOutputLevel(0)
+    if (options.muted) current.current.onOutputLevel?.(0)
     void callRef.current?.setMuted(options.muted).catch(() => undefined)
   }, [options.muted])
   useEffect(() => {
-    if (options.microphoneMuted) setInputLevel(0)
+    if (options.microphoneMuted) publishInputLevel(0)
     void callRef.current?.setMicrophoneMuted(options.microphoneMuted).catch(() => undefined)
-  }, [options.microphoneMuted])
+  }, [options.microphoneMuted, publishInputLevel])
   useEffect(() => {
     const timer = window.setTimeout(() => {
       void callRef.current
@@ -230,8 +249,7 @@ export function useInteractiveRealtime(options: {
     text,
     turnId,
     speaking,
-    inputLevel,
-    outputLevel,
+    subscribeInputLevel,
     start,
     stop,
     sendText: (value: string) => callRef.current?.sendText(value),

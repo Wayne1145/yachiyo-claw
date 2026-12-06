@@ -4,6 +4,8 @@ import { CHATGPT_ACCOUNT_API_HOST, chatGptAccountProvider } from '@shared/provid
 import OpenAIResponses from '@shared/providers/definitions/models/openai-responses'
 import type { ModelDependencies } from '@shared/types/adapters'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import platform from '@/platform'
+import { buildToolsForSession } from '@/stores/session/tools-builder'
 import {
   CODEX_ACCOUNT_API_HOST,
   fetchChatGptAccount,
@@ -26,6 +28,10 @@ vi.mock('@/platform/native/yachiyo_rust_core', () => ({
   yachiyoRustCoreNative: { codexNormalizeRequest, validateUrlSsrf },
 }))
 vi.mock('@/utils/mobile-request', () => ({ handleMobileRequest: request }))
+vi.mock('@/variables', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/variables')>()),
+  CHATBOX_BUILD_PLATFORM: 'android',
+}))
 
 afterEach(() => vi.resetAllMocks())
 
@@ -317,7 +323,7 @@ describe('ChatGPT account model transport', () => {
         prompt_cache_key: 'session-abc-123',
         reasoning: { effort: 'high', summary: 'auto' },
         include: ['reasoning.encrypted_content'],
-        tools: [{ type: 'function', name: 'read_file', parameters: {} }],
+        tools: [{ type: 'function', name: 'read_file', parameters: { type: 'object', properties: {} } }],
         tool_choice: 'auto',
         parallel_tool_calls: true,
         input: [
@@ -338,7 +344,7 @@ describe('ChatGPT account model transport', () => {
       prompt_cache_key: 'session-abc-123',
       reasoning: { effort: 'high', summary: 'auto' },
       include: ['reasoning.encrypted_content'],
-      tools: [{ type: 'function', name: 'read_file', parameters: {} }],
+      tools: [{ type: 'function', name: 'read_file', parameters: { type: 'object', properties: {} } }],
       tool_choice: 'auto',
       parallel_tool_calls: true,
       input: [{ role: 'user', content: 'Check repo' }],
@@ -444,5 +450,223 @@ describe('ChatGPT account model transport', () => {
       stream: true,
       store: false,
     })
+  })
+
+  it('sanitizes Codex upstream 400 detail/message/param diagnostics while redacting secrets, emails, and query strings', async () => {
+    token.mockResolvedValue({ accessToken: 'codex-tok', authMode: 'codex', accountId: 'acct_400' })
+    request.mockRejectedValueOnce(
+      new ApiError(
+        'Status Code 400',
+        JSON.stringify({
+          detail:
+            'Invalid tool_choice for user alice@example.com with Bearer secret_token_123 sk-1234567890abcdef at https://chatgpt.com/backend-api/codex/responses?token=leak&foo=bar',
+        }),
+        400
+      )
+    )
+
+    const err1 = await fetchChatGptAccount('https://api.openai.com/v1/responses', {
+      method: 'POST',
+      body: JSON.stringify({ model: 'gpt-6.2-sol', input: 'hi', stream: true }),
+    }).catch((e) => e)
+
+    expect(err1).toBeInstanceOf(ApiError)
+    if (!(err1 instanceof ApiError)) throw new Error('Expected ApiError')
+    expect(err1.statusCode).toBe(400)
+    expect(err1.message).toBe('API Error: chatgpt_account_request_failed')
+    const parsed1 = JSON.parse(err1.responseBody || '{}')
+    expect(parsed1.error.code).toBe('chatgpt_account_request_failed')
+    expect(parsed1.error.message).toContain('Invalid tool_choice')
+    expect(parsed1.error.message).not.toContain('alice@example.com')
+    expect(parsed1.error.message).not.toContain('secret_token_123')
+    expect(parsed1.error.message).not.toContain('sk-1234567890abcdef')
+    expect(parsed1.error.message).not.toContain('token=leak')
+    expect(parsed1.error.message.length).toBeLessThanOrEqual(240)
+
+    // Structured OpenAI invalid_request_error preserves sanitized message & param
+    request.mockRejectedValueOnce(
+      new ApiError(
+        'Status Code 400',
+        JSON.stringify({
+          error: {
+            type: 'invalid_request_error',
+            message: `Schema validation failed: ${'x'.repeat(300)}`,
+            param: 'tools[2].parameters',
+          },
+        }),
+        400
+      )
+    )
+    const err2 = await fetchChatGptAccount('https://api.openai.com/v1/responses', {
+      method: 'POST',
+      body: JSON.stringify({ model: 'gpt-6.2-sol', input: 'hi', stream: true }),
+    }).catch((e) => e)
+    expect(err2).toBeInstanceOf(ApiError)
+    if (!(err2 instanceof ApiError)) throw new Error('Expected ApiError')
+    const parsed2 = JSON.parse(err2.responseBody || '{}')
+    expect(parsed2.error.code).toBe('invalid_request_error')
+    expect(parsed2.error.param).toBe('tools[2].parameters')
+    expect(parsed2.error.message.length).toBeLessThanOrEqual(240)
+
+    // FastAPI validation array `{ detail: [{ loc, msg }] }` is also surfaced cleanly
+    request.mockRejectedValueOnce(
+      new ApiError(
+        'Status Code 422',
+        JSON.stringify({
+          detail: [{ loc: ['body', 'tool_choice'], msg: 'Input should be "auto"' }],
+        }),
+        422
+      )
+    )
+    const err3 = await fetchChatGptAccount('https://api.openai.com/v1/responses', {
+      method: 'POST',
+      body: JSON.stringify({ model: 'gpt-6.2-sol', input: 'hi', stream: true }),
+    }).catch((e) => e)
+    expect(err3).toBeInstanceOf(ApiError)
+    if (!(err3 instanceof ApiError)) throw new Error('Expected ApiError')
+    const parsed3 = JSON.parse(err3.responseBody || '{}')
+    expect(parsed3.error.param).toBe('body.tool_choice')
+    expect(parsed3.error.message).toContain('Input should be "auto"')
+  })
+
+  it('E2E: ChatGptAccountResponses + real Agent buildToolsForSession after normal chat history sends a valid Codex payload', async () => {
+    token.mockResolvedValue({ accessToken: 'codex-tok-e2e', authMode: 'codex', accountId: 'acct_e2e' })
+    request.mockResolvedValueOnce(
+      eventStream(
+        { type: 'response.created', response: { id: 'resp_e2e_1' } },
+        {
+          type: 'response.output_item.added',
+          output_index: 0,
+          item: { id: 'msg_e2e_1', type: 'message', role: 'assistant', status: 'in_progress', content: [] },
+        },
+        { type: 'response.output_text.delta', item_id: 'msg_e2e_1', output_index: 0, content_index: 0, delta: '好的，已切换至 Agent 模式。' },
+        {
+          type: 'response.output_item.done',
+          output_index: 0,
+          item: {
+            id: 'msg_e2e_1',
+            type: 'message',
+            role: 'assistant',
+            status: 'completed',
+            content: [{ type: 'output_text', text: '好的，已切换至 Agent 模式。', annotations: [] }],
+          },
+        },
+        {
+          type: 'response.completed',
+          response: {
+            id: 'resp_e2e_1',
+            status: 'completed',
+            usage: { input_tokens: 100, output_tokens: 12, total_tokens: 112 },
+          },
+        }
+      )
+    )
+
+    const dependencies = { chatGptAccount: { fetch: fetchChatGptAccount } } as ModelDependencies
+    const model = chatGptAccountProvider.createModel({
+      model: {
+        modelId: 'gpt-6.2-sol',
+        nickname: 'GPT-6.2-Sol',
+        type: 'chat',
+        capabilities: ['vision', 'tool_use', 'reasoning'],
+      },
+      settings: { stream: true, reasoningStrength: 'medium' },
+      globalSettings: settings(),
+      config: newConfigs(),
+      dependencies,
+      providerSetting: {},
+      formattedApiHost: CHATGPT_ACCOUNT_API_HOST,
+      formattedApiPath: '/responses',
+      effectiveApiKey: '',
+    })
+
+    const originalPlatformType = platform.type
+    platform.type = 'mobile'
+    let tools: Awaited<ReturnType<typeof buildToolsForSession>>['tools']
+    let instructions: string
+    try {
+      const built = await buildToolsForSession(model, {
+        messages: [],
+        featureOptions: {
+          'core-agent': { agentMode: true },
+          sandbox: { sandboxEnabled: true },
+          workspace: { sandboxEnabled: true },
+          'web-search': { webBrowsing: false },
+        },
+      })
+      tools = built.tools
+      instructions = built.instructions
+    } finally {
+      platform.type = originalPlatformType
+    }
+
+    // Ensure real Android Agent + Sandbox + Workspace tools were built (including workspace_apply_patch & workspace_preview).
+    expect(tools).toHaveProperty('agent_complete')
+    expect(tools).toHaveProperty('workspace_apply_patch')
+    expect(tools).toHaveProperty('workspace_preview')
+
+    await model.chat(
+      [
+        { role: 'system', content: instructions || 'You are an Agent assistant.' },
+        { role: 'user', content: [{ type: 'text', text: '你好' }] },
+        { role: 'assistant', content: [{ type: 'text', text: '你好！' }] },
+        { role: 'user', content: [{ type: 'text', text: '继续' }] },
+      ],
+      {
+        agentMode: true,
+        tools,
+        providerOptions: { openai: { reasoningEffort: 'medium' } },
+      }
+    )
+
+    expect(request).toHaveBeenCalledTimes(1)
+    const [url, method, headers, sentBody] = request.mock.calls[0]
+    expect(url).toBe(`${CODEX_ACCOUNT_API_HOST}/responses`)
+    expect(method).toBe('POST')
+    expect(headers.get('chatgpt-account-id')).toBe('acct_e2e')
+
+    // Raw JSON checks: ZERO unsupported schema keywords or RE2-incompatible lookarounds
+    expect(sentBody).not.toContain('"oneOf"')
+    expect(sentBody).not.toContain('"$schema"')
+    expect(sentBody).not.toContain('(?!')
+    expect(sentBody).not.toContain('(?=')
+    expect(sentBody).not.toContain('(?<!')
+    expect(sentBody).not.toContain('(?<=')
+
+    const parsed = JSON.parse(sentBody) as {
+      model: string
+      store: boolean
+      stream: boolean
+      instructions: string
+      tool_choice: unknown
+      reasoning?: { effort?: string }
+      tools: Array<{ type: string; name?: string; strict?: boolean; parameters?: Record<string, unknown> }>
+      input: Array<Record<string, unknown>>
+    }
+
+    expect(parsed.model).toBe('gpt-6.2-sol')
+    expect(parsed.store).toBe(false)
+    expect(parsed.stream).toBe(true)
+    expect(typeof parsed.instructions).toBe('string')
+    expect(parsed.instructions.trim().length).toBeGreaterThan(0)
+    expect(parsed.tool_choice).toBe('auto')
+    expect(parsed.reasoning?.effort).toBe('medium')
+
+    // Every function tool has a valid object schema with properties and no incompatible strict flag
+    const previewTool = parsed.tools.find((t) => t.name === 'workspace_preview')
+    expect(previewTool?.parameters?.type).toBe('object')
+    expect((previewTool?.parameters?.properties as Record<string, { pattern?: string }>)?.path?.pattern).toBe(
+      '^\\/[^\\\\]*$'
+    )
+    const patchTool = parsed.tools.find((t) => t.name === 'workspace_apply_patch')
+    expect(JSON.stringify(patchTool)).toContain('"anyOf"')
+    expect(JSON.stringify(patchTool)).not.toContain('"oneOf"')
+
+    // Conversation history from normal chat -> Agent is valid Codex input
+    expect(parsed.input).toHaveLength(4)
+    expect(parsed.input[0]).toMatchObject({ role: 'developer' })
+    expect(parsed.input[1]).toEqual({ role: 'user', content: [{ type: 'input_text', text: '你好' }] })
+    expect(parsed.input[2]).toEqual({ role: 'assistant', content: [{ type: 'output_text', text: '你好！' }] })
+    expect(parsed.input[3]).toEqual({ role: 'user', content: [{ type: 'input_text', text: '继续' }] })
   })
 })

@@ -11,7 +11,7 @@ import {
 import platform from '@/platform'
 import { yachiyoSandboxNative } from '@/platform/native/yachiyo_sandbox'
 import { yachiyoWorkspaceNative } from '@/platform/native/yachiyo_workspace'
-import { createTaskSession, deleteTaskSession, updateTaskSession } from '@/stores/taskSessionStore'
+import { createTaskSession, deleteTaskSession } from '@/stores/taskSessionStore'
 import { codingProjectStorage } from '@/storage/CodingProjectStorage'
 import { queryClient } from '@/stores/queryClient'
 import { codingTemplateFiles, defaultTemplateIdForTarget } from './coding-templates'
@@ -62,8 +62,31 @@ export function codingErrorMessageKey(reason: unknown): string | null {
   if (code === 'workspace_grant_mismatch') return '该项目的外部目录授权已失效，请重新导入目录后再写回。'
   if (code === 'preview_process_exited') return '预览服务启动后异常退出，请查看下方日志。'
   if (code === 'preview_timeout') return '本地预览服务启动超时，请查看下方日志后重试。'
+  if (code === 'preview_cancelled') return '已取消预览启动。'
+  if (code === 'coding_revert_conflict' || code.startsWith('coding_revert_conflict:')) {
+    return '文件在变更后已被修改，为避免覆盖手动改动已中止撤销。'
+  }
+  if (code === 'coding_file_changed' || code.startsWith('coding_file_changed:')) {
+    return '文件在等待审批期间已发生变化，请重新检查变更集。'
+  }
   if (code === 'task_session_not_found') return '开发对话会话尚未就绪，请稍后重试。'
   return null
+}
+
+async function deleteWorkspaceIfUnshared(workspaceKey: string, excludeProjectId?: string): Promise<void> {
+  const canDelete = workspaceKey.startsWith('coding:') || workspaceKey.startsWith('content://')
+  if (!canDelete) return
+  const allProjects = await codingProjectStorage.list<CodingProjectRecord>('projects').catch(() => [])
+  const sharedByAnotherProject = allProjects.some(
+    (candidate) => candidate.id !== excludeProjectId && candidate.workspaceKey === workspaceKey
+  )
+  if (sharedByAnotherProject) return
+  const nativeSandbox = yachiyoSandboxNative as unknown as {
+    deleteWorkspace?: (opts: { workingDirectory: string }) => Promise<unknown>
+  }
+  if (typeof nativeSandbox?.deleteWorkspace === 'function') {
+    await nativeSandbox.deleteWorkspace({ workingDirectory: workspaceKey }).catch(() => undefined)
+  }
 }
 
 export async function syncCodingExternalWorkspace(
@@ -110,40 +133,47 @@ export async function createCodingProject(input: {
 
   const projectId = uuidv4()
   const workspaceKey = `coding:${projectId}`
-  const initialized = await platform.sandboxInit?.({ workingDirectory: workspaceKey })
-  if (!initialized?.success) throw new Error(initialized?.error || 'coding_sandbox_unavailable')
-
-  const task = await createTaskSession({
-    name: cleanName,
-    workingDirectory: workspaceKey,
-    messages: [],
-    mode: 'coding',
-    codingProjectId: projectId,
-  })
-  const now = Date.now()
-  const project: CodingProjectRecord = {
-    schemaVersion: 1,
-    id: projectId,
-    taskId: task.id,
-    name: cleanName,
-    targetId: input.targetId,
-    supportLevel: profile.supportLevel,
-    source: { kind: 'template', templateId: resolvedTemplateId },
-    workspaceKey,
-    buildConfig: {
-      installCommand: profile.installCommand,
-      buildCommand: profile.buildCommand,
-      testCommand: profile.testCommand,
-      artifactPatterns: [...profile.artifactPatterns],
-    },
-    status: 'creating',
-    dirtyExternalSync: false,
-    createdAt: now,
-    updatedAt: now,
-  }
-  await codingProjectStorage.put('projects', project)
+  let createdTaskId: string | null = null
+  let projectPersisted = false
+  let workspaceInitialized = false
 
   try {
+    const initialized = await platform.sandboxInit?.({ workingDirectory: workspaceKey })
+    if (!initialized?.success) throw new Error(initialized?.error || 'coding_sandbox_unavailable')
+    workspaceInitialized = true
+
+    const task = await createTaskSession({
+      name: cleanName,
+      workingDirectory: workspaceKey,
+      messages: [],
+      mode: 'coding',
+      codingProjectId: projectId,
+    })
+    createdTaskId = task.id
+    const now = Date.now()
+    const project: CodingProjectRecord = {
+      schemaVersion: 1,
+      id: projectId,
+      taskId: task.id,
+      name: cleanName,
+      targetId: input.targetId,
+      supportLevel: profile.supportLevel,
+      source: { kind: 'template', templateId: resolvedTemplateId },
+      workspaceKey,
+      buildConfig: {
+        installCommand: profile.installCommand,
+        buildCommand: profile.buildCommand,
+        testCommand: profile.testCommand,
+        artifactPatterns: [...profile.artifactPatterns],
+      },
+      status: 'creating',
+      dirtyExternalSync: false,
+      createdAt: now,
+      updatedAt: now,
+    }
+    await codingProjectStorage.put('projects', project)
+    projectPersisted = true
+
     for (const file of codingTemplateFiles(input.targetId, cleanName, input.packageName)) {
       const result = await platform.sandboxWrite?.({
         filePath: file.path,
@@ -176,9 +206,16 @@ export async function createCodingProject(input: {
     notifyCodingProjectDataChanged(projectId)
     return ready
   } catch (error) {
-    const failed = { ...project, status: 'failed' as const, updatedAt: Date.now() }
-    await codingProjectStorage.put('projects', failed)
-    await updateTaskSession(task.id, { codingProjectId: projectId })
+    // Roll back partial project record, task session, and internal workspace directory so no zombie state remains.
+    if (projectPersisted) {
+      await codingProjectStorage.delete('projects', projectId).catch(() => undefined)
+    }
+    if (createdTaskId) {
+      await deleteTaskSession(createdTaskId).catch(() => undefined)
+    }
+    if (workspaceInitialized) {
+      await deleteWorkspaceIfUnshared(workspaceKey, projectId)
+    }
     notifyCodingProjectDataChanged(projectId)
     throw error
   }
@@ -204,18 +241,7 @@ export async function deleteCodingProject(projectId: string): Promise<void> {
         (project.source.kind === 'saf' && project.workspaceKey.startsWith('content://')))
   )
   if (project && canDeleteInternalWorkspace) {
-    const allProjects = await codingProjectStorage.list<CodingProjectRecord>('projects').catch(() => [])
-    const sharedByAnotherProject = allProjects.some(
-      (candidate) => candidate.id !== project.id && candidate.workspaceKey === project.workspaceKey
-    )
-    if (!sharedByAnotherProject) {
-      const nativeSandbox = yachiyoSandboxNative as unknown as {
-        deleteWorkspace?: (opts: { workingDirectory: string }) => Promise<unknown>
-      }
-      if (typeof nativeSandbox?.deleteWorkspace === 'function') {
-        await nativeSandbox.deleteWorkspace({ workingDirectory: project.workspaceKey }).catch(() => undefined)
-      }
-    }
+    await deleteWorkspaceIfUnshared(project.workspaceKey, project.id)
   }
 
   if (project?.taskId) {
@@ -245,45 +271,85 @@ async function detectImportedTarget(workingDirectory: string): Promise<BuildTarg
 }
 
 export async function importCodingProject(): Promise<CodingProjectRecord | null> {
-  const picked = await platform.pickExternalWorkspace?.()
-  if (!picked || picked.canceled || !picked.workspaceKey) return null
   const projectId = uuidv4()
-  const synced = await syncCodingExternalWorkspace({ id: projectId, workspaceKey: picked.workspaceKey }, 'in')
-  if (!synced?.success) throw new Error(synced?.error || 'coding_workspace_import_failed')
-  const initialized = await platform.sandboxInit?.({ workingDirectory: picked.workspaceKey })
-  if (!initialized?.success) throw new Error(initialized?.error || 'coding_sandbox_unavailable')
-  const targetId = await detectImportedTarget(picked.workspaceKey)
-  const profile = getBuildTargetProfile(targetId)
-  const name = picked.displayName || 'Imported project'
-  const task = await createTaskSession({
-    name,
-    workingDirectory: picked.workspaceKey,
-    messages: [],
-    mode: 'coding',
-    codingProjectId: projectId,
-  })
-  const now = Date.now()
-  const project: CodingProjectRecord = {
-    schemaVersion: 1,
-    id: projectId,
-    taskId: task.id,
-    name,
-    targetId,
-    supportLevel: profile.supportLevel,
-    source: { kind: 'saf' },
-    workspaceKey: picked.workspaceKey,
-    buildConfig: {
-      installCommand: profile.installCommand,
-      buildCommand: profile.buildCommand,
-      testCommand: profile.testCommand,
-      artifactPatterns: [...profile.artifactPatterns],
-    },
-    status: 'ready',
-    dirtyExternalSync: false,
-    createdAt: now,
-    updatedAt: now,
+  const pickNative = yachiyoWorkspaceNative?.pickExternalWorkspace
+  let picked: { canceled?: boolean; workspaceKey?: string; displayName?: string } | undefined
+  if (typeof pickNative === 'function') {
+    try {
+      picked = await pickNative({ projectId })
+    } catch (error) {
+      const code = (error as { code?: string } | null)?.code
+      if (code === 'UNIMPLEMENTED' || (error instanceof Error && /not implemented/i.test(error.message))) {
+        picked = await platform.pickExternalWorkspace?.()
+      } else {
+        throw error
+      }
+    }
+  } else {
+    picked = await platform.pickExternalWorkspace?.()
   }
-  await codingProjectStorage.put('projects', project)
-  notifyCodingProjectDataChanged(projectId)
-  return project
+  if (!picked || picked.canceled || !picked.workspaceKey) return null
+
+  const workspaceKey = picked.workspaceKey
+  let createdTaskId: string | null = null
+  let projectPersisted = false
+  let syncedInternalMirror = false
+
+  try {
+    const synced = await syncCodingExternalWorkspace({ id: projectId, workspaceKey }, 'in')
+    if (!synced?.success) throw new Error(synced?.error || 'coding_workspace_import_failed')
+    syncedInternalMirror = true
+
+    const initialized = await platform.sandboxInit?.({ workingDirectory: workspaceKey })
+    if (!initialized?.success) throw new Error(initialized?.error || 'coding_sandbox_unavailable')
+
+    const targetId = await detectImportedTarget(workspaceKey)
+    const profile = getBuildTargetProfile(targetId)
+    const name = picked.displayName || 'Imported project'
+    const task = await createTaskSession({
+      name,
+      workingDirectory: workspaceKey,
+      messages: [],
+      mode: 'coding',
+      codingProjectId: projectId,
+    })
+    createdTaskId = task.id
+    const now = Date.now()
+    const project: CodingProjectRecord = {
+      schemaVersion: 1,
+      id: projectId,
+      taskId: task.id,
+      name,
+      targetId,
+      supportLevel: profile.supportLevel,
+      source: { kind: 'saf' },
+      workspaceKey,
+      buildConfig: {
+        installCommand: profile.installCommand,
+        buildCommand: profile.buildCommand,
+        testCommand: profile.testCommand,
+        artifactPatterns: [...profile.artifactPatterns],
+      },
+      status: 'ready',
+      dirtyExternalSync: false,
+      createdAt: now,
+      updatedAt: now,
+    }
+    await codingProjectStorage.put('projects', project)
+    projectPersisted = true
+    notifyCodingProjectDataChanged(projectId)
+    return project
+  } catch (error) {
+    if (projectPersisted) {
+      await codingProjectStorage.delete('projects', projectId).catch(() => undefined)
+    }
+    if (createdTaskId) {
+      await deleteTaskSession(createdTaskId).catch(() => undefined)
+    }
+    if (syncedInternalMirror) {
+      await deleteWorkspaceIfUnshared(workspaceKey, projectId)
+    }
+    notifyCodingProjectDataChanged(projectId)
+    throw error
+  }
 }

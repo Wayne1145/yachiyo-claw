@@ -1,6 +1,6 @@
 import { normalizeAndroidShellPathname } from '@/mobile/android-app-shell'
 import { router } from '@/router'
-import { motion, type Variants, useReducedMotion } from 'framer-motion'
+import { AnimatePresence, motion, type Variants, useReducedMotion } from 'framer-motion'
 import { forwardRef, type ReactNode, useImperativeHandle, useLayoutEffect, useRef } from 'react'
 import { useAndroidRetainedScroll } from './android-retained-state'
 import {
@@ -85,8 +85,16 @@ export const AndroidSettingsStackSurface = forwardRef<
   const entriesRef = useRef<AndroidSettingsStackEntry[]>([{ key, pathname: normalizedPath, search }])
   const prevWideRef = useRef(wide)
   const poppingRef = useRef(false)
+  const previousEntry = entriesRef.current[entriesRef.current.length - 1]
   const existing = entriesRef.current.findIndex((entry) => entry.key === key)
-  const direction = existing >= 0 && existing < entriesRef.current.length - 1 ? 'back' : 'forward'
+  const direction: 'forward' | 'back' =
+    existing >= 0
+      ? existing < entriesRef.current.length - 1
+        ? 'back'
+        : 'forward'
+      : previousEntry && getSettingsDepth(normalizedPath) < getSettingsDepth(previousEntry.pathname)
+        ? 'back'
+        : 'forward'
 
   useLayoutEffect(() => {
     const isCatalogSwitch = panes?.consumeCatalogSwitch() ?? false
@@ -205,6 +213,7 @@ export function AndroidSettingsChromeTransition({
   const reducedMotion = Boolean(useReducedMotion())
   const direction = useSettingsNavigationDirection(normalized)
   const transition = reducedMotion ? REDUCED_TRANSITION : SPRING_SNAPPY
+  const exitTransition = reducedMotion ? REDUCED_TRANSITION : { duration: 0.14, ease: [0.22, 1, 0.36, 1] as const }
   const variants: Variants = {
     enter: (custom: number) => ({
       x: reducedMotion ? 0 : custom * 14,
@@ -212,21 +221,31 @@ export function AndroidSettingsChromeTransition({
       opacity: reducedMotion ? 1 : 0,
     }),
     center: { x: 0, scale: 1, opacity: 1 },
+    exit: (custom: number) => ({
+      x: reducedMotion ? 0 : custom * -10,
+      scale: reducedMotion ? 1 : 0.985,
+      opacity: 0,
+      pointerEvents: 'none',
+      transition: exitTransition,
+    }),
   }
 
   return (
     <div className={className}>
-      <motion.div
-        key={normalized}
-        className="yachiyo-settings-chrome-layer"
-        variants={variants}
-        initial="enter"
-        animate="center"
-        custom={direction}
-        transition={transition}
-      >
-        {children}
-      </motion.div>
+      <AnimatePresence initial={false} custom={direction}>
+        <motion.div
+          key={normalized}
+          className="yachiyo-settings-chrome-layer"
+          variants={variants}
+          initial="enter"
+          animate="center"
+          exit="exit"
+          custom={direction}
+          transition={transition}
+        >
+          {children}
+        </motion.div>
+      </AnimatePresence>
     </div>
   )
 }

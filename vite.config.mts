@@ -193,6 +193,9 @@ export default defineConfig(({ mode }) => {
           manualChunks(id) {
             const normalizedId = id.split(path.sep).join('/')
             const isNodeModulePackage = (pkg: string) => normalizedId.includes(`/node_modules/${pkg}/`)
+            // Keep Vite's tiny ~1 KB preload helper in its own leaf chunk so Rollup never
+            // places `__vitePreload` inside a lazy 2.45 MB chunk like `vendor-charts` (Mermaid).
+            if (normalizedId.includes('vite/preload-helper')) return 'vite-preload'
             if (!normalizedId.includes('/node_modules/')) return undefined
             // Keep React/ReactDOM/Scheduler in a single leaf runtime chunk so it is never split
             // across `vendor-mui` and `index`.
@@ -216,8 +219,8 @@ export default defineConfig(({ mode }) => {
             if (isNodeModulePackage('@pixi')) {
               return 'vendor-live2d'
             }
-            // Keep `shiki/dist/wasm.mjs` co-located in `vendor-shiki` (so `vendor-shiki` never
-            // dynamically imports back into `index`), while keeping lazy grammar/theme files split.
+            // Keep Shiki core + JS regex engine co-located in `vendor-shiki` while keeping
+            // lazy grammar/theme files split into small on-demand chunks.
             if (
               (isNodeModulePackage('shiki') &&
                 !normalizedId.includes('/langs/') &&
@@ -226,7 +229,8 @@ export default defineConfig(({ mode }) => {
               isNodeModulePackage('@shikijs/vscode-textmate') ||
               isNodeModulePackage('@shikijs/engine-javascript') ||
               isNodeModulePackage('@shikijs/engine-oniguruma') ||
-              isNodeModulePackage('@shikijs/primitive')
+              isNodeModulePackage('@shikijs/primitive') ||
+              isNodeModulePackage('oniguruma-to-es')
             ) {
               return 'vendor-shiki'
             }

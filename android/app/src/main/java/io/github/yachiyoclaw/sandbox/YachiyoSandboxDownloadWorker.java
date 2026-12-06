@@ -109,6 +109,7 @@ public final class YachiyoSandboxDownloadWorker extends Worker {
             File parent = archive.getParentFile();
             if (parent != null && !parent.isDirectory() && !parent.mkdirs()) throw new IllegalStateException("sandbox_download_storage_unavailable");
             if (DownloadTaskStore.shouldStop(getApplicationContext(), taskId)) return Result.success();
+            DownloadTransfer.reconcileStalePart(archive, spec.size(), spec.sha256());
             long existing = DownloadTransfer.resumableBytes(archive, spec.size());
             DownloadTaskStore.update(getApplicationContext(), taskId, "sandbox", "Linux 沙箱基础环境", "downloading", existing, spec.size(), 0, null);
             DownloadNotifications.promoteForeground(

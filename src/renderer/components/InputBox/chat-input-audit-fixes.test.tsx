@@ -43,6 +43,44 @@ vi.mock('@/components/icons/ModelIcon', () => ({
   ModelIcon: ({ modelId }: { modelId: string }) => <span data-testid={`model-icon-${modelId}`} />,
 }))
 
+vi.mock('@/hooks/useProviders', () => ({
+  useProviders: () => ({
+    providers: [
+      {
+        id: 'openai',
+        name: 'OpenAI',
+        models: [{ modelId: 'gpt-4o', nickname: 'GPT-4o' }],
+      },
+      {
+        id: 'openrouter',
+        name: 'OpenRouter',
+        models: [{ modelId: 'or-hidden-model', nickname: 'Hidden OR Model' }],
+      },
+    ],
+    favoritedModels: [
+      {
+        provider: { id: 'openai', name: 'OpenAI' },
+        model: { modelId: 'gpt-4o', nickname: 'GPT-4o' },
+      },
+      {
+        provider: { id: 'anthropic', name: 'Anthropic' },
+        model: { modelId: 'claude-sonnet', nickname: 'Claude Sonnet' },
+      },
+    ],
+    favoriteModel: vi.fn(),
+    unfavoriteModel: vi.fn(),
+    isFavoritedModel: () => false,
+  }),
+}))
+
+vi.mock('@/components/ModelSelector/ProviderHeader', () => ({
+  ProviderHeader: ({ provider, onClick }: { provider: { name: string }; onClick?: () => void }) => (
+    <button type="button" onClick={onClick}>
+      {provider.name}
+    </button>
+  ),
+}))
+
 vi.mock('vaul', () => ({
   Drawer: {
     Root: ({
@@ -85,6 +123,11 @@ vi.mock('vaul', () => ({
         {children}
       </div>
     ),
+    Title: ({ children, className }: { children: ReactNode; className?: string }) => (
+      <div data-testid="vaul-title" className={className}>
+        {children}
+      </div>
+    ),
     Handle: ({ className }: { className?: string }) => <div data-testid="vaul-handle" className={className} />,
     Close: ({ children }: { children: ReactNode }) => <div data-testid="vaul-close">{children}</div>,
   },
@@ -92,7 +135,9 @@ vi.mock('vaul', () => ({
 
 import ActionMenu from '@/components/ActionMenu'
 import Disclaimer from '@/components/Disclaimer'
-import { ModelItemInDrawer } from '@/components/ModelSelector/shared'
+import { MobileModelSelector } from '@/components/ModelSelector/MobileModelSelector'
+import { ModelItemInDrawer, SELECTED_BG_CLASS } from '@/components/ModelSelector/shared'
+import { ReasoningStrengthControl } from '@/components/ReasoningStrengthControl'
 import { YachiyoApiOnboarding } from '@/components/yachiyo/YachiyoApiOnboarding'
 
 function wrap(children: ReactNode) {
@@ -256,5 +301,150 @@ describe('Chat & input audit fixes (#383)', () => {
     const summarySource = readFileSync(resolve(process.cwd(), 'src/renderer/components/chat/SummaryMessage.tsx'), 'utf8')
     expect(summarySource).toContain('<AdaptiveModal')
     expect(summarySource).not.toContain("from '../layout/Overlay'")
+  })
+
+  it('Round-4 P0/P1: keeps InputBox free of useSession/useViewportSize and /60 broken backgrounds', () => {
+    const inputBoxSource = readFileSync(resolve(process.cwd(), 'src/renderer/components/InputBox/InputBox.tsx'), 'utf8')
+    const sectionsSource = readFileSync(
+      resolve(process.cwd(), 'src/renderer/components/InputBox/MobileToolsSheetSections.tsx'),
+      'utf8'
+    )
+
+    expect(inputBoxSource).not.toContain('useSession(')
+    expect(inputBoxSource).not.toContain('useViewportSize(')
+    expect(inputBoxSource).not.toContain('bg-chatbox-background-secondary/60')
+    expect(sectionsSource).not.toContain('bg-chatbox-background-secondary/60')
+    expect(inputBoxSource).toContain('bg-[var(--flow-field-fill,var(--chatbox-background-secondary))]')
+    expect(sectionsSource).toContain('bg-[var(--flow-field-fill,var(--chatbox-background-secondary))]')
+    expect(inputBoxSource).toContain('<AutoSpeakSubscriber')
+    expect(inputBoxSource).toContain('<MobileToolsTokenUsagePanel')
+    expect(inputBoxSource).toContain('<SessionCompressionModal')
+  })
+
+  it('Round-4 P0/P1: removes MUI from Message, Attachments, MessageErrTips, Markdown and enforces lazy Mermaid/Shiki', () => {
+    const messageSource = readFileSync(resolve(process.cwd(), 'src/renderer/components/chat/Message.tsx'), 'utf8')
+    const attachmentsSource = readFileSync(
+      resolve(process.cwd(), 'src/renderer/components/InputBox/Attachments.tsx'),
+      'utf8'
+    )
+    const errTipsSource = readFileSync(resolve(process.cwd(), 'src/renderer/components/chat/MessageErrTips.tsx'), 'utf8')
+    const markdownSource = readFileSync(resolve(process.cwd(), 'src/renderer/components/Markdown.tsx'), 'utf8')
+    const messageListSource = readFileSync(
+      resolve(process.cwd(), 'src/renderer/components/chat/MessageList.tsx'),
+      'utf8'
+    )
+    const indexRouteSource = readFileSync(resolve(process.cwd(), 'src/renderer/routes/index.tsx'), 'utf8')
+    const sessionRouteSource = readFileSync(
+      resolve(process.cwd(), 'src/renderer/routes/session/$sessionId.tsx'),
+      'utf8'
+    )
+    const blockCss = readFileSync(resolve(process.cwd(), 'src/renderer/static/Block.css'), 'utf8')
+    const globalsCss = readFileSync(resolve(process.cwd(), 'src/renderer/static/globals.css'), 'utf8')
+
+    expect(messageSource).not.toContain('@mui/material')
+    expect(attachmentsSource).not.toContain('@mui/material')
+    expect(errTipsSource).not.toContain('@mui/material')
+    expect(markdownSource).not.toContain('@mui/material')
+    expect(markdownSource).not.toMatch(/^import\s+\{[^}]*\}\s+from\s+['"]\.\/Mermaid['"]/m)
+    expect(markdownSource).not.toMatch(/^import\s+\{[^}]*highlight[^}]*\}\s+from\s+['"]\.\.\/packages\/shiki['"]/m)
+    expect(markdownSource).toContain("import('./Mermaid')")
+    expect(markdownSource).toContain("import('../packages/shiki')")
+    expect(markdownSource).toContain('data-yachiyo-tab-swipe="block"')
+
+    expect(messageListSource).not.toContain('(isNewMessage && !hasGeneratingMessage && atBottom)')
+    expect(messageListSource).toContain('requestAnimationFrame')
+
+    expect(indexRouteSource).toContain('transferNewSessionCharacterBinding')
+    expect(indexRouteSource).toContain('reasoningSettings={session.settings}')
+    expect(indexRouteSource).toContain('YachiyoChatLanding')
+    expect(indexRouteSource).toContain("import('@/components/common/MessageLayoutPreview')")
+
+    expect(sessionRouteSource).not.toContain('scrollActions.scrollToBottom')
+    expect(sessionRouteSource).toContain('mih={44}')
+
+    expect(blockCss).toContain('width: max-content;')
+    expect(blockCss).not.toContain('--moon-card')
+    expect(blockCss).toContain('html[data-yachiyo-appearance="moon-paper"]:not([data-theme="dark"]) .bubble-user-msg')
+    expect(globalsCss).toContain('overflow-x: auto;')
+    expect(SELECTED_BG_CLASS).not.toContain('!')
+  })
+
+  it('MobileModelSelector expands on empty search focus, defers collapsed providers, filters Favorite tab, and uses layoutId pill', () => {
+    let tab = 'all'
+    let query = ''
+    const providers = [
+      { id: 'openai', name: 'OpenAI', models: [{ modelId: 'gpt-4o', nickname: 'GPT-4o' }] },
+      { id: 'openrouter', name: 'OpenRouter', models: [{ modelId: 'or-hidden-model', nickname: 'Hidden OR Model' }] },
+    ]
+    const onTabChange = vi.fn((next: string | null) => {
+      tab = next || 'all'
+    })
+    const onSearchChange = vi.fn((next: string) => {
+      query = next
+    })
+
+    const { rerender, container } = render(
+      wrap(
+        <MobileModelSelector
+          showAuto
+          selectedProviderId="openai"
+          selectedModelId="gpt-4o"
+          activeTab={tab}
+          search={query}
+          filteredProviders={providers}
+          onTabChange={onTabChange}
+          onSearchChange={onSearchChange}
+          onOptionSubmit={vi.fn()}
+        >
+          <button type="button">Pick Model</button>
+        </MobileModelSelector>
+      )
+    )
+
+    // Collapsed non-selected provider must NOT mount its models in DOM
+    expect(screen.queryByText('Hidden OR Model')).toBeNull()
+    expect(screen.getAllByText('GPT-4o').length).toBeGreaterThanOrEqual(1)
+    expect(container.querySelector('.yachiyo-mobile-model-tab-pill')).not.toBeNull()
+
+    // Focusing empty search input immediately raises data-searching="true" (88dvh)
+    const content = screen.getByTestId('vaul-content')
+    expect(content.getAttribute('data-searching')).toBe('false')
+    const searchInput = screen.getByPlaceholderText('Search models')
+    fireEvent.focus(searchInput)
+    expect(content.getAttribute('data-searching')).toBe('true')
+
+    // Favorite tab respects search query
+    rerender(
+      wrap(
+        <MobileModelSelector
+          selectedProviderId="openai"
+          selectedModelId="gpt-4o"
+          activeTab="favorite"
+          search="claude"
+          filteredProviders={providers}
+          onTabChange={onTabChange}
+          onSearchChange={onSearchChange}
+          onOptionSubmit={vi.fn()}
+        >
+          <button type="button">Pick Model</button>
+        </MobileModelSelector>
+      )
+    )
+    expect(screen.getByText('Claude Sonnet')).toBeTruthy()
+    expect(screen.queryByText('GPT-4o')).toBeNull()
+  })
+
+  it('ReasoningStrengthControl opens single-layer mobile sheet with 48px options and locks pager gesture', () => {
+    const onChange = vi.fn()
+    render(wrap(<ReasoningStrengthControl display="label" onChange={onChange} />))
+
+    const trigger = screen.getByRole('button', { name: '推理强度：{{label}}' })
+    fireEvent.click(trigger)
+    expect(mocks.pagerLockCalls).toContain(true)
+
+    const highBtn = screen.getByRole('button', { name: '高' })
+    expect(highBtn.className).toContain('min-h-[48px]')
+    fireEvent.click(highBtn)
+    expect(onChange).toHaveBeenCalledWith('high')
   })
 })

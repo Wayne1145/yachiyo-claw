@@ -29,7 +29,7 @@ export interface NativeLiquidGlassRegionTrackerOptions {
   windowRef?: Window
   suspended?: boolean
   transitioning?: boolean
-  /** Delay (ms) before restoring native rims after viewport/IME resize settles. Default: 160ms. */
+  /** Delay (ms) before restoring native rims after viewport/IME resize settles. Default: 300ms. */
   viewportSettleMs?: number
   /** Delay (ms) before restoring scroll-coupled focus card rims after page scroll settles. Default: 140ms. */
   scrollSettleMs?: number
@@ -48,7 +48,7 @@ export interface NativeLiquidGlassRegionTracker {
 
 const NATIVE_GLASS_REGIONS_ATTR = 'yachiyoNativeGlassRegions'
 const NATIVE_GLASS_THERMAL_ATTR = 'yachiyoLiquidGlassThermal'
-const DEFAULT_VIEWPORT_SETTLE_MS = 160
+const DEFAULT_VIEWPORT_SETTLE_MS = 300
 const DEFAULT_SCROLL_SETTLE_MS = 140
 const MAX_UNSCALED_VIEWPORT_SCALE = 1.01
 const VIEWPORT_MOTION_EPSILON_PX = 1.0
@@ -87,7 +87,6 @@ const TRACKED_CHROME_SELECTOR = [
   '.yachiyo-mobile-conversation-tools',
   '.yachiyo-agent-disclosure',
   '.yachiyo-agent-header-controls',
-  '.yachiyo-connection-status',
   '.yachiyo-mobile-header .mantine-ActionIcon-root',
   '.yachiyo-interactive-header',
   '.yachiyo-interactive-header .mantine-ActionIcon-root',
@@ -113,13 +112,14 @@ const TRACKED_CHROME_SELECTOR = [
   '.yachiyo-task-composer-panel',
   '.yachiyo-scroll-to-bottom',
   '.yachiyo-scroll-jump-pill',
-  '.coding-project-header',
+  '.coding-fallback-header',
+  '.coding-workspace-segmented',
+  '.coding-sub-segmented',
   '.coding-symbol-bar',
   '.coding-preview-toolbar',
-  '.coding-editor-toolbar',
-  '.coding-composer-row',
+  '.coding-composer-shell',
   '.coding-stream-status',
-  '.yachiyo-task-toolbar',
+  '.coding-ai-fix-fab',
   '.yachiyo-shared-standard-chrome',
 ].join(',')
 
@@ -130,10 +130,11 @@ const CHROME_SUBTREE_CONTAINER_SELECTOR = [
   '.yachiyo-task-composer',
   '.yachiyo-interactive-controls',
   '.yachiyo-live2d-action-hud',
-  '.coding-project-header',
+  '.coding-fallback-header',
+  '.coding-workspace-tabbar-wrap',
   '.coding-symbol-bar',
   '.coding-preview-toolbar',
-  '.yachiyo-task-toolbar',
+  '.coding-composer-shell',
 ].join(',')
 
 const STATIONARY_CHROME_ANCESTOR_SELECTOR = [
@@ -147,6 +148,7 @@ const STATIONARY_CHROME_ANCESTOR_SELECTOR = [
   '.yachiyo-scroll-to-bottom',
   '.yachiyo-scroll-jump-pill',
   '.coding-symbol-bar',
+  '.coding-composer-shell',
 ].join(',')
 
 const WATCHED_SHELL_ATTRIBUTES = [
@@ -259,9 +261,126 @@ function parseComputedCornerRadiusPx(style: CSSStyleDeclaration | undefined): nu
   return parsed
 }
 
-function hasPaintedGlassSurface(element: Element, windowRef: Window | undefined): boolean {
-  if (!windowRef || typeof windowRef.getComputedStyle !== 'function') return false
-  const style = windowRef.getComputedStyle(element)
+interface MeasureFrameCache {
+  readonly canReadStyle: boolean
+  getStyle: (element: Element) => CSSStyleDeclaration | undefined
+  getRect: (element: Element) => DOMRect
+  hasHiddenOrInertAncestor: (element: Element) => boolean
+  isInScrollableFlow: (element: Element) => boolean
+}
+
+function isSelfHiddenOrInert(element: Element): boolean {
+  if (
+    element.hasAttribute('hidden') ||
+    element.getAttribute('aria-hidden') === 'true' ||
+    element.hasAttribute('inert') ||
+    element.hasAttribute('data-hidden') ||
+    element.getAttribute('data-state') === 'closed' ||
+    element.classList.contains('yachiyo-main-tab-page-target')
+  ) {
+    return true
+  }
+  if ((element as HTMLElement).inert === true) return true
+  if (
+    element.classList.contains('yachiyo-shared-standard-chrome') &&
+    element.getAttribute('data-active') === 'false'
+  ) {
+    return true
+  }
+  if (element instanceof HTMLElement && element.style.opacity !== '') {
+    const inlineOpacity = Number.parseFloat(element.style.opacity)
+    if (Number.isFinite(inlineOpacity) && inlineOpacity < 0.95) return true
+  }
+  return false
+}
+
+function createMeasureFrameCache(windowRef: Window | undefined): MeasureFrameCache {
+  const canReadStyle = Boolean(windowRef && typeof windowRef.getComputedStyle === 'function')
+  const styleCache = new Map<Element, CSSStyleDeclaration | undefined>()
+  const rectCache = new Map<Element, DOMRect>()
+  const hiddenAncestorCache = new Map<Element, boolean>()
+  const scrollableFlowCache = new Map<Element, boolean>()
+
+  const getStyle = (element: Element): CSSStyleDeclaration | undefined => {
+    if (!canReadStyle) return undefined
+    if (styleCache.has(element)) return styleCache.get(element)
+    const computed = windowRef!.getComputedStyle(element)
+    styleCache.set(element, computed)
+    return computed
+  }
+
+  const getRect = (element: Element): DOMRect => {
+    const cached = rectCache.get(element)
+    if (cached) return cached
+    const rect = element.getBoundingClientRect()
+    rectCache.set(element, rect)
+    return rect
+  }
+
+  const hasHiddenOrInertAncestor = (element: Element): boolean => {
+    const chain: Element[] = []
+    let current: Element | null = element
+    let result = false
+    while (current) {
+      const cached = hiddenAncestorCache.get(current)
+      if (cached !== undefined) {
+        result = cached
+        break
+      }
+      if (isSelfHiddenOrInert(current)) {
+        hiddenAncestorCache.set(current, true)
+        result = true
+        break
+      }
+      chain.push(current)
+      current = current.parentElement
+    }
+    for (const node of chain) {
+      hiddenAncestorCache.set(node, result)
+    }
+    return result
+  }
+
+  const isInScrollableFlow = (element: Element): boolean => {
+    const cached = scrollableFlowCache.get(element)
+    if (cached !== undefined) return cached
+    let result = false
+    if (!element.closest(STATIONARY_CHROME_ANCESTOR_SELECTOR) && canReadStyle) {
+      const ownStyle = getStyle(element)
+      if (ownStyle && ownStyle.position !== 'fixed') {
+        let ancestor = element.parentElement
+        while (ancestor && !ancestor.classList.contains('yachiyo-mobile-shell')) {
+          const style = getStyle(ancestor)
+          if (!style || style.position === 'fixed') break
+          const scrollableY = style.overflowY === 'auto' || style.overflowY === 'scroll'
+          const scrollableX = style.overflowX === 'auto' || style.overflowX === 'scroll'
+          if (
+            (scrollableY && ancestor.scrollHeight > ancestor.clientHeight + 1) ||
+            (scrollableX && ancestor.scrollWidth > ancestor.clientWidth + 1)
+          ) {
+            result = true
+            break
+          }
+          ancestor = ancestor.parentElement
+        }
+      }
+    }
+    scrollableFlowCache.set(element, result)
+    return result
+  }
+
+  return {
+    canReadStyle,
+    getStyle,
+    getRect,
+    hasHiddenOrInertAncestor,
+    isInScrollableFlow,
+  }
+}
+
+function hasPaintedGlassSurface(element: Element, frameCache: MeasureFrameCache): boolean {
+  const style = frameCache.getStyle(element)
+  if (!style) return false
   const parsedRadius = parseComputedCornerRadiusPx(style)
   if (parsedRadius !== undefined && parsedRadius > 0) return true
   if (!isTransparentColor(style.backgroundColor)) return true
@@ -269,35 +388,6 @@ function hasPaintedGlassSurface(element: Element, windowRef: Window | undefined)
   const backdrop =
     style.getPropertyValue('backdrop-filter') || style.getPropertyValue('-webkit-backdrop-filter')
   return Boolean(backdrop && backdrop !== 'none')
-}
-
-function hasHiddenOrInertAncestor(element: Element): boolean {
-  let current: Element | null = element
-  while (current) {
-    if (
-      current.hasAttribute('hidden') ||
-      current.getAttribute('aria-hidden') === 'true' ||
-      current.hasAttribute('inert') ||
-      current.hasAttribute('data-hidden') ||
-      current.getAttribute('data-state') === 'closed' ||
-      current.classList.contains('yachiyo-main-tab-page-target')
-    ) {
-      return true
-    }
-    if ((current as HTMLElement).inert === true) return true
-    if (
-      current.classList.contains('yachiyo-shared-standard-chrome') &&
-      current.getAttribute('data-active') === 'false'
-    ) {
-      return true
-    }
-    if (current instanceof HTMLElement && current.style.opacity !== '') {
-      const inlineOpacity = Number.parseFloat(current.style.opacity)
-      if (Number.isFinite(inlineOpacity) && inlineOpacity < 0.95) return true
-    }
-    current = current.parentElement
-  }
-  return false
 }
 
 interface VisibleElementMeasurement {
@@ -310,16 +400,15 @@ interface VisibleElementMeasurement {
 
 function isElementVisibleInViewport(
   element: Element,
-  windowRef: Window | undefined,
+  frameCache: MeasureFrameCache,
   viewport: VisualViewportMetrics,
   minDimensionPx = 2
 ): VisibleElementMeasurement | null {
   if (!element.isConnected) return null
-  if (hasHiddenOrInertAncestor(element)) return null
+  if (frameCache.hasHiddenOrInertAncestor(element)) return null
 
-  let style: CSSStyleDeclaration | undefined
-  if (windowRef && typeof windowRef.getComputedStyle === 'function') {
-    style = windowRef.getComputedStyle(element)
+  const style = frameCache.getStyle(element)
+  if (style) {
     if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') {
       return null
     }
@@ -329,7 +418,7 @@ function isElementVisibleInViewport(
     }
   }
 
-  const rect = element.getBoundingClientRect()
+  const rect = frameCache.getRect(element)
   if (
     !Number.isFinite(rect.left) ||
     !Number.isFinite(rect.top) ||
@@ -394,7 +483,7 @@ function isInsideClippedViewport(
   element: Element,
   measured: VisibleElementMeasurement,
   viewport: VisualViewportMetrics,
-  windowRef: Window | undefined
+  frameCache: MeasureFrameCache
 ): boolean {
   const right = measured.left + measured.width
   const bottom = measured.top + measured.height
@@ -404,58 +493,37 @@ function isInsideClippedViewport(
     }
   }
 
-  if (!windowRef || typeof windowRef.getComputedStyle !== 'function') return true
+  if (!frameCache.canReadStyle) return true
 
   let ancestor = element.parentElement
   while (ancestor && ancestor !== element.ownerDocument?.documentElement) {
-    const ancestorStyle = windowRef.getComputedStyle(ancestor)
-    const clipsX =
-      ancestorStyle.overflowX === 'hidden' ||
-      ancestorStyle.overflowX === 'clip' ||
-      ancestorStyle.overflowX === 'auto' ||
-      ancestorStyle.overflowX === 'scroll'
-    const clipsY =
-      ancestorStyle.overflowY === 'hidden' ||
-      ancestorStyle.overflowY === 'clip' ||
-      ancestorStyle.overflowY === 'auto' ||
-      ancestorStyle.overflowY === 'scroll'
-    if (clipsX || clipsY) {
-      const aRect = ancestor.getBoundingClientRect()
-      if (aRect.width > 0 && aRect.height > 0) {
-        const aLeft = aRect.left - viewport.offsetLeft
-        const aTop = aRect.top - viewport.offsetTop
-        const aRight = aLeft + aRect.width
-        const aBottom = aTop + aRect.height
-        if (clipsX && (measured.left < aLeft - 1 || right > aRight + 1)) return false
-        if (clipsY && (measured.top < aTop - 1 || bottom > aBottom + 1)) return false
+    const ancestorStyle = frameCache.getStyle(ancestor)
+    if (ancestorStyle) {
+      const clipsX =
+        ancestorStyle.overflowX === 'hidden' ||
+        ancestorStyle.overflowX === 'clip' ||
+        ancestorStyle.overflowX === 'auto' ||
+        ancestorStyle.overflowX === 'scroll'
+      const clipsY =
+        ancestorStyle.overflowY === 'hidden' ||
+        ancestorStyle.overflowY === 'clip' ||
+        ancestorStyle.overflowY === 'auto' ||
+        ancestorStyle.overflowY === 'scroll'
+      if (clipsX || clipsY) {
+        const aRect = frameCache.getRect(ancestor)
+        if (aRect.width > 0 && aRect.height > 0) {
+          const aLeft = aRect.left - viewport.offsetLeft
+          const aTop = aRect.top - viewport.offsetTop
+          const aRight = aLeft + aRect.width
+          const aBottom = aTop + aRect.height
+          if (clipsX && (measured.left < aLeft - 1 || right > aRight + 1)) return false
+          if (clipsY && (measured.top < aTop - 1 || bottom > aBottom + 1)) return false
+        }
       }
     }
     ancestor = ancestor.parentElement
   }
   return true
-}
-
-function isElementInScrollableFlow(element: Element, windowRef: Window | undefined): boolean {
-  if (element.closest(STATIONARY_CHROME_ANCESTOR_SELECTOR)) return false
-  if (!windowRef || typeof windowRef.getComputedStyle !== 'function') return false
-  const ownStyle = windowRef.getComputedStyle(element)
-  if (ownStyle.position === 'fixed') return false
-
-  let ancestor = element.parentElement
-  while (ancestor && !ancestor.classList.contains('yachiyo-mobile-shell')) {
-    const style = windowRef.getComputedStyle(ancestor)
-    if (style.position === 'fixed') return false
-    const scrollableY = style.overflowY === 'auto' || style.overflowY === 'scroll'
-    const scrollableX = style.overflowX === 'auto' || style.overflowX === 'scroll'
-    if (
-      (scrollableY && ancestor.scrollHeight > ancestor.clientHeight + 1) ||
-      (scrollableX && ancestor.scrollWidth > ancestor.clientWidth + 1)
-    ) {
-      return true
-    }
-    ancestor = ancestor.parentElement
-  }
-  return false
 }
 
 function parseDeclarativeRole(raw: string | null): NativeLiquidGlassRole | null {
@@ -530,9 +598,10 @@ export function hasBlockingLiquidGlassOverlay(root?: ParentNode | null, windowRe
   if (!queryRoot) return false
   if (hasOpenAndroidPagerBlockingLayer(queryRoot)) return true
   const viewport = readVisualViewportMetrics(windowRef)
+  const frameCache = createMeasureFrameCache(windowRef)
   const extras = Array.from(queryRoot.querySelectorAll(EXTRA_BLOCKING_OVERLAY_SELECTOR))
   for (const element of extras) {
-    if (isElementVisibleInViewport(element, windowRef, viewport)) return true
+    if (isElementVisibleInViewport(element, frameCache, viewport)) return true
   }
   return false
 }
@@ -561,6 +630,7 @@ export function measureNativeLiquidGlassChrome(options?: {
     return { regions: [], observedElements: [], hasScrollCoupledRegions: false }
   }
 
+  const frameCache = createMeasureFrameCache(windowRef)
   const regions: NativeLiquidGlassRegion[] = []
   const observedElements: Element[] = []
   const seenElements = new Set<Element>()
@@ -577,7 +647,7 @@ export function measureNativeLiquidGlassChrome(options?: {
 
   const recordStationaryExclusion = (element: Element | null | undefined) => {
     if (!element) return
-    const measured = isElementVisibleInViewport(element, windowRef, viewport)
+    const measured = isElementVisibleInViewport(element, frameCache, viewport)
     if (!measured) return
     stationaryExclusionRects.push({
       left: measured.left,
@@ -612,13 +682,13 @@ export function measureNativeLiquidGlassChrome(options?: {
     if (isInsideAcceptedRegion(element)) return false
 
     const autoScrollCoupled =
-      optionsArg?.scrollCoupled ?? isElementInScrollableFlow(element, windowRef)
+      optionsArg?.scrollCoupled ?? frameCache.isInScrollableFlow(element)
     if (autoScrollCoupled) {
       if (scrolling || scrollCoupledCount >= MAX_SCROLL_COUPLED_FOCUS_REGIONS) return false
     }
 
     const minDim = optionsArg?.minDimensionPx ?? (role === 'card' ? MIN_FOCUS_CARD_SIZE_PX : 2)
-    const measured = isElementVisibleInViewport(element, windowRef, viewport, minDim)
+    const measured = isElementVisibleInViewport(element, frameCache, viewport, minDim)
     if (!measured) return false
     if (isOversizedViewportContainer(measured, viewport)) return false
     if (optionsArg?.rejectFullWidthTopBar && isFullWidthFlushTopBar(measured, viewport)) {
@@ -626,7 +696,7 @@ export function measureNativeLiquidGlassChrome(options?: {
     }
 
     if (autoScrollCoupled) {
-      if (!isInsideClippedViewport(element, measured, viewport, windowRef)) return false
+      if (!isInsideClippedViewport(element, measured, viewport, frameCache)) return false
       const box: RectBox = {
         left: measured.left,
         top: measured.top,
@@ -732,17 +802,6 @@ export function measureNativeLiquidGlassChrome(options?: {
     }
   }
 
-  const connectionStatus = headerScope.querySelector('.yachiyo-mobile-header .yachiyo-connection-status')
-  if (
-    connectionStatus &&
-    pushRegion(connectionStatus, 'header-status', 'control', 'capsule', undefined, {
-      scrollCoupled: false,
-      recordAsStationaryChrome: true,
-    })
-  ) {
-    measuredInnerHeaderSurface = true
-  }
-
   const interactiveHeaderControls = Array.from(
     headerScope.querySelectorAll(
       [
@@ -772,7 +831,7 @@ export function measureNativeLiquidGlassChrome(options?: {
     }
   }
 
-  if (headerDrawer && !measuredInnerHeaderSurface && hasPaintedGlassSurface(headerDrawer, windowRef)) {
+  if (headerDrawer && !measuredInnerHeaderSurface && hasPaintedGlassSurface(headerDrawer, frameCache)) {
     pushRegion(headerDrawer, 'header', 'header', 'capsule', undefined, {
       scrollCoupled: false,
       recordAsStationaryChrome: true,
@@ -987,28 +1046,22 @@ export function measureNativeLiquidGlassChrome(options?: {
     })
   }
 
-  // 5c. Develop page floating workspace controls, mode switcher, symbol bar & preview/editor toolbars.
-  const codingProjectHeader = root.querySelector('.coding-project-header')
-  if (codingProjectHeader) {
-    const addedHeader = pushRegion(codingProjectHeader, 'coding-header', 'header', 'rounded-rect', 18, {
+  // 5c. Develop page floating workspace controls, segmented switchers, symbol bar & composer shell.
+  const codingFallbackHeader = root.querySelector('.coding-fallback-header')
+  if (codingFallbackHeader) {
+    pushRegion(codingFallbackHeader, 'coding-header', 'header', 'rounded-rect', 18, {
       rejectFullWidthTopBar: true,
     })
-    if (!addedHeader) {
-      const codingBack = codingProjectHeader.querySelector('.coding-back-button')
-      if (codingBack) {
-        pushRegion(codingBack, 'coding-back', 'control', 'circle')
-      }
-      const codingStatusPill = codingProjectHeader.querySelector('.coding-status-pill')
-      if (codingStatusPill) {
-        pushRegion(codingStatusPill, 'coding-status', 'control', 'capsule')
-      }
-    }
   }
 
-  const codingTabsList =
-    root.querySelector('.coding-workspace-tabs') ?? root.querySelector('.coding-tabs .mantine-Tabs-list')
-  if (codingTabsList) {
-    pushRegion(codingTabsList, 'coding-tabs', 'control', 'capsule', 18)
+  const codingWorkspaceSegmented = root.querySelector('.coding-workspace-segmented')
+  if (codingWorkspaceSegmented) {
+    pushRegion(codingWorkspaceSegmented, 'coding-workspace-segmented', 'control', 'capsule', 18)
+  }
+
+  const codingSubSegmented = root.querySelector('.coding-sub-segmented')
+  if (codingSubSegmented) {
+    pushRegion(codingSubSegmented, 'coding-sub-segmented', 'control', 'capsule', 16)
   }
 
   const codingSymbolBar = root.querySelector('.coding-symbol-bar')
@@ -1024,14 +1077,9 @@ export function measureNativeLiquidGlassChrome(options?: {
     pushRegion(codingPreviewToolbar, 'coding-preview-toolbar', 'header', 'rounded-rect', 16)
   }
 
-  const codingEditorToolbar = root.querySelector('.coding-editor-toolbar')
-  if (codingEditorToolbar) {
-    pushRegion(codingEditorToolbar, 'coding-editor-toolbar', 'header', 'rounded-rect', 16)
-  }
-
-  const codingComposerRow = root.querySelector('.coding-composer-row')
-  if (codingComposerRow) {
-    pushRegion(codingComposerRow, 'coding-composer', 'composer', 'rounded-rect', 22, {
+  const codingComposerShell = root.querySelector('.coding-composer-shell')
+  if (codingComposerShell) {
+    pushRegion(codingComposerShell, 'coding-composer', 'composer', 'rounded-rect', 22, {
       scrollCoupled: false,
       recordAsStationaryChrome: true,
     })
@@ -1042,20 +1090,13 @@ export function measureNativeLiquidGlassChrome(options?: {
     pushRegion(codingStreamStatus, 'coding-stream-status', 'control', 'capsule')
   }
 
-  const codingAiFixBanner = root.querySelector('.coding-ai-fix-banner')
-  if (codingAiFixBanner) {
-    pushRegion(codingAiFixBanner, 'coding-ai-fix', 'card', 'rounded-rect', 18)
+  const codingAiFixFab = root.querySelector('.coding-ai-fix-fab')
+  if (codingAiFixFab) {
+    pushRegion(codingAiFixFab, 'coding-ai-fix', 'control', 'capsule')
   }
 
-  // 5d. Tasks page top toolbar, segmented filter capsules & primary action button.
-  const taskToolbar = root.querySelector('.yachiyo-task-toolbar')
-  if (taskToolbar) {
-    pushRegion(taskToolbar, 'tasks-toolbar', 'header', 'rounded-rect', 20)
-  }
-
-  const taskFilter = root.querySelector(
-    '.yachiyo-schedule-workspace .mantine-SegmentedControl-root, .yachiyo-task-filter-bar, .schedule-filter-pills'
-  )
+  // 5d. Tasks page segmented filter capsules & primary action button.
+  const taskFilter = root.querySelector('.yachiyo-schedule-workspace .mantine-SegmentedControl-root')
   if (taskFilter) {
     pushRegion(taskFilter, 'tasks-filter', 'control', 'capsule')
   }
@@ -1138,7 +1179,7 @@ export function measureNativeLiquidGlassChrome(options?: {
     }
 
     const settingsFocusCards = Array.from(
-      root.querySelectorAll('.settings-nav-group, .yachiyo-settings-list, .yachiyo-settings-panel, .yachiyo-about-brand')
+      root.querySelectorAll('.settings-nav-group, .yachiyo-settings-panel, .yachiyo-about-brand')
     )
     let settingsCardIdx = 0
     for (const card of settingsFocusCards) {
@@ -1152,7 +1193,7 @@ export function measureNativeLiquidGlassChrome(options?: {
       }
     }
 
-    // 6c. Develop landing filter capsules, CTA capsules & top visible project cards.
+    // 6c. Develop landing filter capsules, glass secondary CTA & top visible project cards.
     const codingFilterPills = root.querySelector('.coding-filter-pills')
     if (codingFilterPills) {
       pushRegion(codingFilterPills, 'coding-filter-pills', 'control', 'capsule', undefined, {
@@ -1160,14 +1201,7 @@ export function measureNativeLiquidGlassChrome(options?: {
       })
     }
 
-    const codingCapabilityBand = root.querySelector('.coding-capability-band')
-    if (codingCapabilityBand) {
-      pushRegion(codingCapabilityBand, 'coding-capability', 'card', 'rounded-rect', 20, {
-        scrollCoupled: true,
-      })
-    }
-
-    const codingHomeActions = Array.from(root.querySelectorAll('.coding-home-action'))
+    const codingHomeActions = Array.from(root.querySelectorAll('.coding-home-action-secondary'))
     let codingActionIdx = 0
     for (const action of codingHomeActions) {
       if (codingActionIdx >= 2 || scrollCoupledCount >= MAX_SCROLL_COUPLED_FOCUS_REGIONS) break
@@ -1469,9 +1503,13 @@ export function createNativeLiquidGlassRegionTracker(
             hasScrollCoupledRegions = false
             lastSignature = ''
             setNativeLiquidGlassRegionsActiveAttribute(doc, false)
+            if (outcome.activeTier === 'SURFACE_FALLBACK') {
+              setNativeLiquidGlassThermalAttribute(doc, true)
+            }
             return
           }
         }
+        setNativeLiquidGlassThermalAttribute(doc, false)
         setNativeLiquidGlassRegionsActiveAttribute(doc, true)
       })
       .catch(() => {

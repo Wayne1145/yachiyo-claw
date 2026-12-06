@@ -45,6 +45,7 @@
   min-height: 0;
   width: 100%;
   overflow: hidden;
+  isolation: isolate;
 }
 
 .yachiyo-interactive-backdrop {
@@ -54,9 +55,54 @@
   bottom: 0;
   left: 0;
   z-index: 0;
+  background-color: var(--yachiyo-surface-soft);
   background-position: center;
   background-size: cover;
   background-repeat: no-repeat;
+}
+
+/* Full-bleed Live2D WebGL stage & canvas host — MUST stay absolutely inset so PixiJS gets full viewport bounds. */
+.yachiyo-live2d-stage {
+  position: absolute;
+  z-index: 1;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  overflow: hidden;
+}
+
+.yachiyo-live2d-stage[data-editing="true"] {
+  z-index: 5;
+  cursor: grab;
+  touch-action: none;
+}
+
+.yachiyo-live2d-stage[data-editing="true"]:active {
+  cursor: grabbing;
+}
+
+.yachiyo-live2d-stage[data-ready="false"][data-error="false"]::after {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 30px;
+  height: 30px;
+  border: 3px solid rgba(128, 138, 152, 0.24);
+  border-color: color-mix(in srgb, var(--flow-blue, var(--yachiyo-accent, #007aff)) 22%, transparent);
+  border-top-color: var(--flow-blue, var(--yachiyo-accent, #007aff));
+  border-radius: 50%;
+  content: '';
+  transform: translate(-50%, -50%);
+  animation: yachiyo-live2d-loading 720ms linear infinite;
+}
+
+.yachiyo-live2d-canvas-host {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
 }
 
 .yachiyo-interactive-loading {
@@ -144,11 +190,14 @@ html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-header .yachiyo-
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
   max-width: 100%;
   font-size: 15px;
   font-weight: 650;
   line-height: 1.25;
+}
+
+.yachiyo-interactive-header .yachiyo-interactive-title strong > * + * {
+  margin-left: 5px;
 }
 
 .yachiyo-interactive-title-name {
@@ -160,7 +209,6 @@ html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-header .yachiyo-
 .yachiyo-interactive-title-sub {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
   font-size: 11px;
   line-height: 1.3;
   color: var(--flow-text-secondary, var(--yachiyo-text-muted));
@@ -169,6 +217,7 @@ html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-header .yachiyo-
 .yachiyo-interactive-title-dot {
   width: 6px;
   height: 6px;
+  margin-right: 5px;
   border-radius: 50%;
   background: var(--flow-text-secondary, var(--yachiyo-text-muted));
   opacity: 0.5;
@@ -332,7 +381,6 @@ html[data-yachiyo-appearance="moon-paper"] .yachiyo-interactive-mode-option[data
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 4px;
   min-width: 0;
   min-height: 44px;
   padding: 0 10px;
@@ -345,6 +393,10 @@ html[data-yachiyo-appearance="moon-paper"] .yachiyo-interactive-mode-option[data
   font-weight: 550;
   cursor: pointer;
   transition: background-color 140ms ease, color 140ms ease;
+}
+
+.yachiyo-interactive-model-shortcut > * + * {
+  margin-left: 4px;
 }
 
 .yachiyo-interactive-model-shortcut:active {
@@ -439,10 +491,13 @@ html[data-yachiyo-appearance="moon-paper"] .yachiyo-interactive-mode-option[data
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
   color: var(--flow-text-secondary, var(--yachiyo-text-muted));
   font-size: 12px;
   padding-left: 8px;
+}
+
+.yachiyo-realtime-status > * + * {
+  margin-left: 8px;
 }
 
 .yachiyo-realtime-fold {
@@ -479,7 +534,10 @@ html[data-yachiyo-appearance="moon-paper"] .yachiyo-interactive-mode-option[data
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
+}
+
+.yachiyo-realtime-actions > * + * {
+  margin-left: 8px;
 }
 
 .yachiyo-realtime-actions > button {
@@ -504,7 +562,6 @@ html[data-yachiyo-appearance="moon-paper"] .yachiyo-interactive-mode-option[data
 
 .yachiyo-realtime-actions > .yachiyo-realtime-call {
   flex: 1 1 auto;
-  gap: 8px;
   max-width: 240px;
   padding: 0 14px;
   font-size: 13px;
@@ -514,6 +571,10 @@ html[data-yachiyo-appearance="moon-paper"] .yachiyo-interactive-mode-option[data
   border-color: transparent;
   box-shadow: inset 0 1px 0.5px rgba(255, 255, 255, 0.34), 0 4px 14px rgba(0, 122, 255, 0.3);
   box-shadow: inset 0 1px 0.5px rgba(255, 255, 255, 0.34), 0 4px 14px color-mix(in srgb, var(--flow-blue, var(--chatbox-tint-brand)) 30%, transparent);
+}
+
+.yachiyo-realtime-actions > .yachiyo-realtime-call > * + * {
+  margin-left: 8px;
 }
 
 .yachiyo-realtime-call[data-active="true"] {
@@ -556,8 +617,11 @@ html[data-theme="dark"] .yachiyo-realtime-actions > button[aria-pressed="false"]
 .yachiyo-realtime-config-actions {
   display: flex;
   justify-content: flex-end;
-  gap: 8px;
   margin-top: 20px;
+}
+
+.yachiyo-realtime-config-actions > * + * {
+  margin-left: 8px;
 }
 
 .yachiyo-vad-control {
@@ -569,8 +633,11 @@ html[data-theme="dark"] .yachiyo-realtime-actions > button[aria-pressed="false"]
 .yachiyo-vad-control label {
   display: flex;
   justify-content: space-between;
-  gap: 10px;
   font-size: 13px;
+}
+
+.yachiyo-vad-control label > * + * {
+  margin-left: 10px;
 }
 
 .yachiyo-vad-control small {
@@ -642,7 +709,35 @@ html[data-theme="dark"] .yachiyo-realtime-actions > button[aria-pressed="false"]
   cursor: pointer;
 }
 
-/* Camera picture-in-picture controls. */
+/* Camera picture-in-picture floating container & controls. */
+.yachiyo-camera-preview {
+  position: absolute;
+  z-index: 6;
+  top: calc(var(--interactive-stage-top, var(--yachiyo-header-height, var(--flow-header-height, 64px))) + 10px);
+  right: calc(14px + var(--mobile-safe-area-inset-right, 0px));
+  width: clamp(112px, 28vw, 170px);
+  height: clamp(149px, 37.33vw, 226px);
+  aspect-ratio: 3 / 4;
+  overflow: hidden;
+  border: 2px solid rgba(255, 255, 255, 0.88);
+  border-radius: var(--yachiyo-r-surface, 22px);
+  background: #1c1f24;
+  box-shadow: 0 10px 28px rgba(15, 28, 46, 0.24);
+  touch-action: none;
+}
+
+html[data-theme="dark"] .yachiyo-camera-preview {
+  border-color: rgba(255, 255, 255, 0.24);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.46);
+}
+
+.yachiyo-camera-preview video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
 .yachiyo-camera-preview-close {
   position: absolute;
   top: 6px;
@@ -728,7 +823,6 @@ html[data-theme="dark"] .yachiyo-realtime-actions > button[aria-pressed="false"]
 .yachiyo-interactive-setting-row {
   display: flex;
   align-items: center;
-  gap: 12px;
   width: 100%;
   min-height: 54px;
   padding: 10px 16px;
@@ -739,6 +833,10 @@ html[data-theme="dark"] .yachiyo-realtime-actions > button[aria-pressed="false"]
   font-size: 14px;
   text-align: left;
   transition: background-color 140ms ease;
+}
+
+.yachiyo-interactive-setting-row > * + * {
+  margin-left: 12px;
 }
 
 .yachiyo-interactive-setting-row + .yachiyo-interactive-setting-row {
@@ -770,7 +868,6 @@ button.yachiyo-interactive-setting-row:active {
 .yachiyo-interactive-settings .yachiyo-interactive-llm-selector {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
   width: auto;
   min-width: 44px;
   min-height: 38px;
@@ -783,13 +880,27 @@ button.yachiyo-interactive-setting-row:active {
   font-weight: 550;
 }
 
+.yachiyo-interactive-settings .yachiyo-interactive-llm-selector > * + * {
+  margin-left: 6px;
+}
+
 .yachiyo-interactive-settings .yachiyo-interactive-llm-selector span {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
 
-/* Model picker grouped list */
+/* Model picker modal container & grouped list */
+.yachiyo-live2d-picker {
+  display: grid;
+  gap: 12px;
+}
+
+.yachiyo-live2d-picker-description {
+  margin: 0;
+  line-height: 1.5;
+}
+
 .yachiyo-live2d-model-list {
   overflow: hidden;
   border: 1px solid var(--flow-divider, var(--yachiyo-border));
@@ -800,10 +911,13 @@ button.yachiyo-interactive-setting-row:active {
 .yachiyo-live2d-model-row {
   display: flex;
   align-items: center;
-  gap: 8px;
   min-height: 60px;
   padding: 8px 12px;
   transition: background-color 140ms ease;
+}
+
+.yachiyo-live2d-model-row > * + * {
+  margin-left: 8px;
 }
 
 .yachiyo-live2d-model-row + .yachiyo-live2d-model-row {
@@ -818,7 +932,6 @@ button.yachiyo-interactive-setting-row:active {
 .yachiyo-live2d-model-select {
   display: flex;
   align-items: center;
-  gap: 12px;
   flex: 1 1 auto;
   min-width: 0;
   min-height: 44px;
@@ -829,6 +942,10 @@ button.yachiyo-interactive-setting-row:active {
   font: inherit;
   text-align: left;
   cursor: pointer;
+}
+
+.yachiyo-live2d-model-select > * + * {
+  margin-left: 12px;
 }
 
 .yachiyo-live2d-model-select img,
@@ -897,15 +1014,17 @@ html[data-yachiyo-appearance="moon-paper"] .yachiyo-interactive-response {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
   min-height: 44px;
   padding: 2px 8px 2px 4px;
+}
+
+.yachiyo-interactive-response-header > * + * {
+  margin-left: 6px;
 }
 
 .yachiyo-interactive-response-toggle {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
   flex: 1 1 auto;
   min-width: 0;
   min-height: 44px;
@@ -920,10 +1039,15 @@ html[data-yachiyo-appearance="moon-paper"] .yachiyo-interactive-response {
   cursor: pointer;
 }
 
+.yachiyo-interactive-response-toggle > svg {
+  margin-left: 6px;
+}
+
 .yachiyo-interactive-response-status {
   flex: 0 0 auto;
   width: 7px;
   height: 7px;
+  margin-right: 7px;
   border-radius: 50%;
   background: var(--flow-text-secondary, var(--yachiyo-text-muted));
   opacity: 0.45;
@@ -939,7 +1063,10 @@ html[data-yachiyo-appearance="moon-paper"] .yachiyo-interactive-response {
   display: flex;
   align-items: center;
   flex: 0 0 auto;
-  gap: 4px;
+}
+
+.yachiyo-interactive-response-actions > * + * {
+  margin-left: 4px;
 }
 
 .yachiyo-interactive-response-action {
@@ -995,6 +1122,90 @@ html[data-yachiyo-appearance="moon-paper"] .yachiyo-interactive-response {
   -webkit-overflow-scrolling: touch;
 }
 
+/* Floating live speech transcript & transient status notice (aligned above dock in both themes). */
+.yachiyo-live-transcript {
+  position: absolute;
+  z-index: 10;
+  left: 50%;
+  bottom: calc(var(--interactive-stage-bottom, calc(var(--yachiyo-dock-height, var(--flow-nav-height, 74px)) + 166px)) + 12px);
+  width: fit-content;
+  max-width: min(86%, 520px);
+  max-height: 84px;
+  padding: 10px 16px;
+  overflow-y: auto;
+  border: 1px solid var(--flow-divider, var(--yachiyo-border));
+  border-radius: var(--yachiyo-r-control, 14px);
+  color: var(--flow-text, var(--yachiyo-text));
+  background: var(--flow-control-fill, var(--yachiyo-surface));
+  box-shadow: var(--flow-shadow-control, 0 8px 24px rgba(15, 28, 46, 0.11));
+  transform: translateX(-50%);
+  animation: yachiyo-live-transcript-in 180ms ease-out;
+  backdrop-filter: blur(16px) saturate(1.35);
+  -webkit-backdrop-filter: blur(16px) saturate(1.35);
+  font-size: 14px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  contain: layout style;
+}
+
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-live-transcript {
+  border: 0;
+  background: var(--flow-control-fill);
+  background-image: var(--flow-glass-sheen, none);
+  box-shadow: var(--flow-glass-ring-control), var(--flow-shadow-control);
+  backdrop-filter: var(--flow-glass-backdrop);
+  -webkit-backdrop-filter: var(--flow-glass-backdrop);
+}
+
+html[data-yachiyo-appearance="moon-paper"] .yachiyo-live-transcript {
+  border: 1px solid var(--moon-line, var(--yachiyo-border));
+  background: var(--moon-field, var(--yachiyo-surface));
+}
+
+.yachiyo-interactive-notice {
+  position: absolute;
+  z-index: 12;
+  right: calc(14px + var(--mobile-safe-area-inset-right, 0px));
+  bottom: calc(var(--interactive-stage-bottom, calc(var(--yachiyo-dock-height, var(--flow-nav-height, 74px)) + 166px)) + 12px);
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  max-width: calc(100% - 28px);
+  padding: 8px 14px;
+  border: 1px solid var(--flow-divider, var(--chatbox-border-brand, var(--yachiyo-border)));
+  border-radius: var(--yachiyo-r-pill, 999px);
+  color: var(--flow-text, var(--yachiyo-text));
+  background: var(--flow-control-fill, var(--yachiyo-surface));
+  box-shadow: var(--flow-shadow-control, 0 8px 24px rgba(15, 28, 46, 0.12));
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 550;
+  line-height: 1.4;
+  text-align: left;
+  cursor: pointer;
+  contain: layout style;
+}
+
+.yachiyo-interactive-notice > svg {
+  flex: 0 0 auto;
+  margin-left: 7px;
+  color: var(--flow-text-secondary, var(--yachiyo-text-muted));
+}
+
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-notice {
+  border: 0;
+  background: var(--flow-control-fill);
+  background-image: var(--flow-glass-sheen, none);
+  box-shadow: var(--flow-glass-ring-control), var(--flow-shadow-control);
+  backdrop-filter: var(--flow-glass-backdrop);
+  -webkit-backdrop-filter: var(--flow-glass-backdrop);
+}
+
+html[data-yachiyo-appearance="moon-paper"] .yachiyo-interactive-notice {
+  border: 1px solid var(--moon-line, var(--yachiyo-border));
+  background: var(--moon-field, var(--yachiyo-surface));
+}
+
 /* Quick Expression & Motion collapsible HUD pill (identical top alignment across both themes). */
 .yachiyo-live2d-action-hud {
   position: absolute;
@@ -1013,7 +1224,6 @@ html[data-yachiyo-appearance="moon-paper"] .yachiyo-interactive-response {
   pointer-events: auto;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
   min-height: 44px;
   padding: 0 14px;
   border: 1px solid var(--flow-divider, var(--yachiyo-border));
@@ -1026,6 +1236,14 @@ html[data-yachiyo-appearance="moon-paper"] .yachiyo-interactive-response {
   cursor: pointer;
   box-shadow: var(--flow-shadow-control, 0 4px 14px rgba(15, 28, 46, 0.08));
   transition: transform 140ms ease, background-color 140ms ease;
+}
+
+.yachiyo-live2d-action-toggle > svg:first-child {
+  margin-right: 6px;
+}
+
+.yachiyo-live2d-action-toggle > svg:last-child {
+  margin-left: 6px;
 }
 
 .yachiyo-live2d-action-toggle:active {
@@ -1083,15 +1301,15 @@ html[data-yachiyo-appearance="flow-glass"] .yachiyo-live2d-action-tray {
 .yachiyo-live2d-action-chips {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  margin: -3px;
 }
 
 .yachiyo-live2d-action-chip {
   position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
   min-height: 38px;
+  margin: 3px;
   padding: 0 12px;
   border: 1px solid var(--flow-divider, var(--yachiyo-border));
   border-radius: var(--yachiyo-r-pill, 999px);
@@ -1102,6 +1320,10 @@ html[data-yachiyo-appearance="flow-glass"] .yachiyo-live2d-action-tray {
   font-weight: 550;
   cursor: pointer;
   transition: color 140ms ease, border-color 140ms ease;
+}
+
+.yachiyo-live2d-action-chip > svg {
+  margin-right: 4px;
 }
 
 .yachiyo-live2d-action-chip::after {
@@ -1211,8 +1433,11 @@ html[data-yachiyo-appearance="moon-paper"] .yachiyo-interactive-page .yachiyo-li
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
   min-width: 0;
+}
+
+.yachiyo-live2d-move-header > * + * {
+  margin-left: 10px;
 }
 
 .yachiyo-live2d-move-copy {
@@ -1376,7 +1601,6 @@ html[data-theme="dark"] .yachiyo-live2d-preset-indicator {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
   min-height: 44px;
   padding: 0 20px;
   margin-top: 4px;
@@ -1390,17 +1614,159 @@ html[data-theme="dark"] .yachiyo-live2d-preset-indicator {
   cursor: pointer;
 }
 
-/* Live2D error panel buttons */
+.yachiyo-interactive-error-retry > svg {
+  margin-right: 6px;
+}
+
+/* Live2D diagnostic error panel rendered inside .yachiyo-live2d-stage. */
+.yachiyo-live2d-error-panel {
+  display: grid;
+  gap: 8px;
+  width: min(100%, 480px);
+  padding: 16px;
+  border: 1px solid var(--flow-divider, var(--yachiyo-border));
+  border-radius: var(--yachiyo-r-surface, 22px);
+  color: var(--flow-text, var(--yachiyo-text));
+  background: var(--flow-group-fill, var(--yachiyo-surface));
+  box-shadow: var(--flow-shadow-control, 0 12px 32px rgba(15, 28, 46, 0.14));
+  text-align: left;
+  backdrop-filter: blur(20px) saturate(1.12);
+  -webkit-backdrop-filter: blur(20px) saturate(1.12);
+  contain: layout style;
+}
+
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-live2d-error-panel {
+  border: 0;
+  background: var(--flow-chrome-fill);
+  background-image: var(--flow-glass-sheen, none);
+  box-shadow: var(--flow-glass-ring-chrome), var(--flow-shadow-chrome);
+  backdrop-filter: var(--flow-glass-backdrop);
+  -webkit-backdrop-filter: var(--flow-glass-backdrop);
+}
+
+html[data-yachiyo-appearance="moon-paper"] .yachiyo-live2d-error-panel {
+  border: 1px solid var(--moon-line, var(--yachiyo-border));
+  background: var(--moon-field, var(--yachiyo-surface));
+}
+
+.yachiyo-live2d-stage > .yachiyo-live2d-error-panel {
+  position: absolute;
+  z-index: 10;
+  top: 50%;
+  left: 50%;
+  width: min(calc(100% - 28px), 480px);
+  transform: translate(-50%, -50%);
+}
+
+.yachiyo-live2d-error-panel strong {
+  font-size: 15px;
+  font-weight: 650;
+}
+
+.yachiyo-live2d-error-panel p {
+  margin: 0;
+  color: var(--flow-text-secondary, var(--yachiyo-text-muted));
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.yachiyo-live2d-error-panel .yachiyo-live2d-error-resolution {
+  color: var(--flow-text, var(--yachiyo-text));
+}
+
+.yachiyo-live2d-error-panel > code {
+  width: fit-content;
+  padding: 3px 8px;
+  border-radius: var(--yachiyo-r-xs, 8px);
+  color: var(--flow-blue, var(--yachiyo-accent));
+  background: var(--flow-field-fill, var(--yachiyo-surface-soft));
+  background: color-mix(in srgb, var(--flow-blue, var(--yachiyo-accent)) 10%, transparent);
+  font-size: 12px;
+}
+
+.yachiyo-live2d-error-actions,
+.yachiyo-live2d-error-actions details {
+  display: grid;
+  gap: 8px;
+}
+
+.yachiyo-live2d-error-actions button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: fit-content;
+  min-height: 44px;
+  padding: 0 14px;
+  border: 1px solid var(--flow-divider, var(--yachiyo-border));
+  border-radius: var(--yachiyo-r-pill, 999px);
+  color: var(--flow-text, var(--yachiyo-text));
+  background: var(--flow-field-fill, var(--yachiyo-surface-soft));
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.yachiyo-live2d-error-actions button > svg {
+  margin-right: 6px;
+}
+
+.yachiyo-live2d-error-actions summary {
+  min-height: 44px;
+  padding-top: 12px;
+  padding-bottom: 12px;
+  color: var(--flow-text-secondary, var(--yachiyo-text-muted));
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.yachiyo-live2d-error-actions pre {
+  max-height: 160px;
+  margin: 0;
+  padding: 10px;
+  overflow: auto;
+  border-radius: var(--yachiyo-r-control, 14px);
+  color: var(--flow-text, var(--yachiyo-text));
+  background: var(--flow-field-fill, var(--yachiyo-surface-muted));
+  font-size: 11px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
 .yachiyo-live2d-error-button-row {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  margin: -4px;
+}
+
+.yachiyo-live2d-error-button-row > button {
+  margin: 4px;
 }
 
 .yachiyo-live2d-error-actions .yachiyo-live2d-error-primary {
   border-color: transparent;
   background: var(--flow-blue, var(--chatbox-tint-brand));
   color: #fff;
+}
+
+@keyframes yachiyo-live2d-loading {
+  to {
+    transform: translate(-50%, -50%) rotate(360deg);
+  }
+}
+
+@keyframes yachiyo-live-transcript-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 6px);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
 }
 
 @keyframes yachiyo-live2d-pulse {
@@ -1425,42 +1791,168 @@ html[data-theme="dark"] .yachiyo-live2d-preset-indicator {
   }
 }
 
-/* High-density phones can be only ~550 CSS px wide in landscape. */
+/* Inline delete confirmation card inside Model Picker sheet (eliminates nested double Vaul drawers). */
+.yachiyo-live2d-delete-confirm {
+  display: grid;
+  gap: 12px;
+  padding: 14px 16px;
+  border: 1px solid rgba(215, 0, 21, 0.28);
+  border-color: color-mix(in srgb, var(--flow-red, #d70015) 30%, var(--flow-divider, var(--yachiyo-border)));
+  border-radius: var(--yachiyo-r-surface, 22px);
+  background: rgba(215, 0, 21, 0.06);
+  background: color-mix(in srgb, var(--flow-red, #d70015) 7%, var(--flow-group-fill, var(--yachiyo-surface)));
+}
+
+.yachiyo-live2d-delete-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.yachiyo-live2d-delete-confirm-actions > * + * {
+  margin-left: 8px;
+}
+
+/* Unified Landscape & Wide Split Layout (single source of truth; merged from landscape-workspace.css with zero stage/dock overlap). */
+html .yachiyo-mobile-shell[data-shell-layout="wide"][data-history-docked="true"] .yachiyo-shared-interactive-chrome-host > .yachiyo-interactive-header {
+  grid-template-columns: minmax(0, 1fr) 44px;
+}
+
+html .yachiyo-mobile-shell:not([data-shell-layout="portrait"]) .yachiyo-interactive-page {
+  display: block;
+  position: relative;
+  isolation: isolate;
+}
+
+html .yachiyo-mobile-shell:not([data-shell-layout="portrait"]) .yachiyo-interactive-scene {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  overflow: hidden;
+}
+
+html .yachiyo-mobile-shell:not([data-shell-layout="portrait"]) .yachiyo-interactive-page .yachiyo-live2d-stage {
+  left: 0;
+  right: 44%;
+  top: var(--interactive-stage-top, var(--yachiyo-header-height, var(--flow-header-height, 64px)));
+  bottom: var(--yachiyo-dock-height, var(--flow-nav-height, 0px));
+}
+
+html .yachiyo-mobile-shell:not([data-shell-layout="portrait"]) .yachiyo-interactive-page .yachiyo-live2d-action-hud {
+  right: calc(44% + 12px);
+}
+
+html .yachiyo-mobile-shell:not([data-shell-layout="portrait"]) .yachiyo-interactive-page .yachiyo-interactive-controls {
+  position: absolute;
+  left: auto;
+  right: calc(12px + var(--mobile-safe-area-inset-right, 0px));
+  bottom: calc(10px + var(--yachiyo-dock-height, var(--flow-nav-height, 0px)));
+  width: min(42%, 380px);
+  margin: 0;
+  box-sizing: border-box;
+  padding: 8px;
+  gap: 6px;
+}
+
+html .yachiyo-mobile-shell:not([data-shell-layout="portrait"]) .yachiyo-interactive-page .yachiyo-interactive-response,
+html .yachiyo-mobile-shell:not([data-shell-layout="portrait"]) .yachiyo-interactive-page .yachiyo-live2d-move-panel {
+  left: auto;
+  right: calc(12px + var(--mobile-safe-area-inset-right, 0px));
+  width: min(42%, 380px);
+  margin: 0;
+  bottom: var(--interactive-stage-bottom, 120px);
+}
+
+html .yachiyo-mobile-shell:not([data-shell-layout="portrait"]) .yachiyo-interactive-page .yachiyo-live-transcript {
+  left: auto;
+  right: calc(12px + var(--mobile-safe-area-inset-right, 0px));
+  transform: none;
+  max-width: min(42%, 380px);
+  bottom: calc(var(--interactive-stage-bottom, 120px) + 12px);
+}
+
+html .yachiyo-mobile-shell:not([data-shell-layout="portrait"]) .yachiyo-interactive-composer-toolbar {
+  gap: 4px;
+}
+
+html .yachiyo-mobile-shell:not([data-shell-layout="portrait"]) .yachiyo-interactive-composer-toolbar .yachiyo-interactive-mode-control {
+  width: 100%;
+}
+
+@media (max-width: 950px) {
+  html .yachiyo-mobile-shell:not([data-shell-layout="portrait"]) .yachiyo-interactive-composer-toolbar {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  html .yachiyo-mobile-shell:not([data-shell-layout="portrait"]) .yachiyo-interactive-model-shortcut {
+    justify-content: center;
+    min-height: 44px;
+  }
+}
+
+html[dir="rtl"] .yachiyo-mobile-shell:not([data-shell-layout="portrait"]) .yachiyo-interactive-page .yachiyo-live2d-stage {
+  left: 44%;
+  right: 0;
+}
+
+html[dir="rtl"] .yachiyo-mobile-shell:not([data-shell-layout="portrait"]) .yachiyo-interactive-page .yachiyo-live2d-action-hud {
+  left: calc(44% + 12px);
+  right: auto;
+  align-items: flex-start;
+}
+
+html[dir="rtl"] .yachiyo-mobile-shell:not([data-shell-layout="portrait"]) .yachiyo-interactive-page .yachiyo-interactive-controls,
+html[dir="rtl"] .yachiyo-mobile-shell:not([data-shell-layout="portrait"]) .yachiyo-interactive-page .yachiyo-interactive-response,
+html[dir="rtl"] .yachiyo-mobile-shell:not([data-shell-layout="portrait"]) .yachiyo-interactive-page .yachiyo-live2d-move-panel,
+html[dir="rtl"] .yachiyo-mobile-shell:not([data-shell-layout="portrait"]) .yachiyo-interactive-page .yachiyo-live-transcript {
+  left: calc(12px + var(--mobile-safe-area-inset-left, 0px));
+  right: auto;
+}
+
+/* High-density phones fallback when shell-layout attribute is not yet switched from portrait. */
 @media (orientation: landscape) and (min-width: 480px) {
   .yachiyo-interactive-page .yachiyo-live2d-stage {
-    right: 52%;
-    bottom: calc(var(--yachiyo-dock-height, var(--flow-nav-height, 0px)) + 8px);
+    right: 44%;
+    bottom: calc(var(--yachiyo-dock-height, var(--flow-nav-height, 0px)) + 4px);
   }
 
   .yachiyo-interactive-page .yachiyo-interactive-controls {
-    left: 48%;
-    bottom: calc(var(--yachiyo-dock-height, var(--flow-nav-height, 0px)) + 12px);
+    left: auto;
+    right: calc(12px + var(--mobile-safe-area-inset-right, 0px));
+    width: min(42%, 380px);
+    margin: 0;
+    bottom: calc(var(--yachiyo-dock-height, var(--flow-nav-height, 0px)) + 10px);
   }
 
   .yachiyo-interactive-page .yachiyo-live2d-action-hud {
-    right: calc(52% + 12px);
+    right: calc(44% + 12px);
   }
 
-  .yachiyo-interactive-response {
-    left: 49%;
-    right: 16px;
-  }
-
+  .yachiyo-interactive-response,
   .yachiyo-interactive-page .yachiyo-live2d-move-panel {
-    left: 49%;
-    right: 16px;
+    left: auto;
+    right: calc(12px + var(--mobile-safe-area-inset-right, 0px));
+    width: min(42%, 380px);
+    margin: 0;
   }
 }
 
 /* Reduced glass quality & thermal throttle crisp solid fallbacks with hairline border. */
 html[data-yachiyo-liquid-glass-quality="reduced"] .yachiyo-interactive-page .yachiyo-interactive-controls,
 html[data-yachiyo-liquid-glass-quality="reduced"] .yachiyo-interactive-response,
+html[data-yachiyo-liquid-glass-quality="reduced"] .yachiyo-live-transcript,
+html[data-yachiyo-liquid-glass-quality="reduced"] .yachiyo-interactive-notice,
+html[data-yachiyo-liquid-glass-quality="reduced"] .yachiyo-live2d-error-panel,
 html[data-yachiyo-liquid-glass-quality="reduced"] .yachiyo-live2d-action-toggle,
 html[data-yachiyo-liquid-glass-quality="reduced"] .yachiyo-live2d-action-tray,
 html[data-yachiyo-liquid-glass-quality="reduced"] .yachiyo-interactive-header .yachiyo-interactive-title,
 html[data-yachiyo-liquid-glass-quality="reduced"] .yachiyo-interactive-header .yachiyo-interactive-chrome-icon,
 html[data-yachiyo-liquid-glass-thermal="throttled"] .yachiyo-interactive-page .yachiyo-interactive-controls,
 html[data-yachiyo-liquid-glass-thermal="throttled"] .yachiyo-interactive-response,
+html[data-yachiyo-liquid-glass-thermal="throttled"] .yachiyo-live-transcript,
+html[data-yachiyo-liquid-glass-thermal="throttled"] .yachiyo-interactive-notice,
+html[data-yachiyo-liquid-glass-thermal="throttled"] .yachiyo-live2d-error-panel,
 html[data-yachiyo-liquid-glass-thermal="throttled"] .yachiyo-live2d-action-toggle,
 html[data-yachiyo-liquid-glass-thermal="throttled"] .yachiyo-live2d-action-tray,
 html[data-yachiyo-liquid-glass-thermal="throttled"] .yachiyo-interactive-header .yachiyo-interactive-title,
@@ -1474,6 +1966,7 @@ html[data-yachiyo-liquid-glass-thermal="throttled"] .yachiyo-interactive-header 
 @media (prefers-reduced-motion: reduce) {
   .yachiyo-interactive-response-status[data-active="true"],
   .yachiyo-interactive-title[data-live="true"] .yachiyo-interactive-title-dot,
+  .yachiyo-live-transcript,
   .yachiyo-live2d-tap-ripple {
     animation: none;
   }
@@ -1490,11 +1983,17 @@ html[data-yachiyo-liquid-glass-thermal="throttled"] .yachiyo-interactive-header 
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-page .yachiyo-interactive-controls,
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-response,
+  html[data-yachiyo-appearance="flow-glass"] .yachiyo-live-transcript,
+  html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-notice,
+  html[data-yachiyo-appearance="flow-glass"] .yachiyo-live2d-error-panel,
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-live2d-action-toggle,
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-live2d-action-tray,
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-header .yachiyo-interactive-title,
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-header .yachiyo-interactive-chrome-icon,
   .yachiyo-interactive-response,
+  .yachiyo-live-transcript,
+  .yachiyo-interactive-notice,
+  .yachiyo-live2d-error-panel,
   .yachiyo-live2d-action-toggle,
   .yachiyo-live2d-action-tray,
   .yachiyo-interactive-settings-group {
@@ -1508,11 +2007,17 @@ html[data-yachiyo-liquid-glass-thermal="throttled"] .yachiyo-interactive-header 
 @media (forced-colors: active) {
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-page .yachiyo-interactive-controls,
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-response,
+  html[data-yachiyo-appearance="flow-glass"] .yachiyo-live-transcript,
+  html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-notice,
+  html[data-yachiyo-appearance="flow-glass"] .yachiyo-live2d-error-panel,
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-live2d-action-toggle,
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-live2d-action-tray,
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-header .yachiyo-interactive-title,
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-header .yachiyo-interactive-chrome-icon,
   .yachiyo-interactive-response,
+  .yachiyo-live-transcript,
+  .yachiyo-interactive-notice,
+  .yachiyo-live2d-error-panel,
   .yachiyo-live2d-action-toggle,
   .yachiyo-live2d-action-tray,
   .yachiyo-live2d-preset-pill,

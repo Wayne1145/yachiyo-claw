@@ -38,7 +38,18 @@ import {
 } from '@tabler/icons-react'
 import { useNavigate } from '@tanstack/react-router'
 import { AnimatePresence, LayoutGroup, motion, useReducedMotion } from 'framer-motion'
-import { Component, type ErrorInfo, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  Component,
+  type ErrorInfo,
+  lazy,
+  type ReactNode,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 import { useTranslation } from 'react-i18next'
 import { AdaptiveSelect } from '@/components/AdaptiveSelect'
 import { AdaptiveModal } from '@/components/common/AdaptiveModal'
@@ -109,12 +120,9 @@ import { useAndroidRetainedState } from './android-retained-state'
 import type { AndroidTabPageActivity } from './android-tab-page-activity'
 import { CharacterSelector } from './CharacterSelector'
 import { Live2DErrorPanel } from './Live2DErrorPanel'
-import {
-  type Live2DCompanionMood,
-  Live2DStage,
-  type Live2DStageHandle,
-  type Live2DTapReaction,
-} from './Live2DStage'
+import type { Live2DCompanionMood, Live2DStageHandle, Live2DTapReaction } from './Live2DStage'
+
+const LazyLive2DStage = lazy(() => import('./Live2DStage').then((module) => ({ default: module.Live2DStage })))
 import {
   LAYOUT_GROUPS,
   LAYOUT_IDS,
@@ -255,7 +263,6 @@ function AndroidInteractiveContent({
   const [historyOpen, setHistoryOpen] = useState(false)
   const [muted, setMuted] = useState(false)
   const [ttsSpeaking, setTtsSpeaking] = useState(false)
-  const [ttsAudioLevel, setTtsAudioLevel] = useState<number | undefined>(undefined)
   const [bubbleVisible, setBubbleVisible] = useState(false)
   const [bubblePinned, setBubblePinned] = useState(false)
   const [bubbleCopied, setBubbleCopied] = useState(false)
@@ -293,6 +300,7 @@ function AndroidInteractiveContent({
   const streamedActionTimerRef = useRef<number>()
   const lastStreamedActionAtRef = useRef(0)
   const stageRef = useRef<Live2DStageHandle>(null)
+  const latestAudioLevelRef = useRef<number | undefined>(undefined)
   const pageRef = useRef<HTMLElement>(null)
   const controlsRef = useRef<HTMLElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
@@ -328,6 +336,11 @@ function AndroidInteractiveContent({
   const defaultChatModel = useSettingsStore((state) => state.defaultChatModel)
   const cameraActive = cameraEnabled && activity !== 'inactive'
 
+  const pushStageAudioLevel = useCallback((level: number | undefined) => {
+    latestAudioLevelRef.current = level
+    stageRef.current?.setAudioLevel?.(level)
+  }, [])
+
   const realtime = useInteractiveRealtime({
     sessionId,
     taskId,
@@ -339,6 +352,7 @@ function AndroidInteractiveContent({
     vadThreshold,
     onTaskId: setTaskId,
     onError: setNotice,
+    onOutputLevel: pushStageAudioLevel,
   })
 
   activityRef.current = activity
@@ -382,12 +396,17 @@ function AndroidInteractiveContent({
     if (activity === 'inactive') return
     const page = pageRef.current
     const controls = controlsRef.current
-    const header = document.querySelector('.yachiyo-interactive-header')
-    if (!page || !controls || !header || typeof ResizeObserver === 'undefined') return
+    if (!page || !controls || typeof ResizeObserver === 'undefined') return
+
+    let disposed = false
+    let observedHeader: Element | null = null
+    let rafId = 0
+
     const measure = () => {
+      const header = observedHeader || document.querySelector('.yachiyo-interactive-header')
       const bounds = page.getBoundingClientRect()
       if (!(bounds.width > 0) || !(bounds.height > 0)) return
-      let top = Math.max(0, header.getBoundingClientRect().bottom - bounds.top) + 12
+      let top = header ? Math.max(0, header.getBoundingClientRect().bottom - bounds.top) + 12 : 76
       let bottom = Math.max(0, bounds.bottom - controls.getBoundingClientRect().top) + 12
       const minStageHeight = Math.min(MIN_STAGE_HEIGHT_PX, Math.floor(bounds.height * 0.45))
       const maxInsetTotal = Math.max(0, bounds.height - minStageHeight)
@@ -401,10 +420,46 @@ function AndroidInteractiveContent({
       page.style.setProperty('--interactive-stage-top', `${Math.round(top)}px`)
       page.style.setProperty('--interactive-stage-bottom', `${Math.round(bottom)}px`)
     }
+
     const observer = new ResizeObserver(measure)
-    for (const element of [page, controls, header]) observer.observe(element)
-    measure()
-    return () => observer.disconnect()
+    observer.observe(page)
+    observer.observe(controls)
+
+    let mutationObserver: MutationObserver | undefined
+    const attachHeaderIfMounted = (): boolean => {
+      if (disposed || observedHeader) return Boolean(observedHeader)
+      const header = document.querySelector('.yachiyo-interactive-header')
+      if (!header) return false
+      observedHeader = header
+      observer.observe(header)
+      mutationObserver?.disconnect()
+      mutationObserver = undefined
+      measure()
+      return true
+    }
+
+    if (!attachHeaderIfMounted()) {
+      measure()
+      if (typeof MutationObserver !== 'undefined') {
+        const portalHost = document.querySelector('.yachiyo-shared-interactive-chrome-host') || document.body
+        mutationObserver = new MutationObserver(() => {
+          attachHeaderIfMounted()
+        })
+        mutationObserver.observe(portalHost, { childList: true, subtree: true })
+      }
+      if (typeof requestAnimationFrame === 'function') {
+        rafId = requestAnimationFrame(() => {
+          attachHeaderIfMounted()
+        })
+      }
+    }
+
+    return () => {
+      disposed = true
+      if (rafId && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafId)
+      mutationObserver?.disconnect()
+      observer.disconnect()
+    }
   }, [activity])
 
   useEffect(() => {
@@ -540,7 +595,6 @@ function AndroidInteractiveContent({
   const bubbleText = selectedModel ? hideValidLive2DMarkers(visibleText, selectedModel.actions).trim() : visibleText
   const generating = Boolean(latestAssistant?.generating)
   const stageSpeaking = realtime.state !== 'disconnected' ? realtime.speaking : ttsSpeaking
-  const stageAudioLevel = realtime.state !== 'disconnected' ? realtime.outputLevel : ttsAudioLevel
   const stageMood: Live2DCompanionMood = stageSpeaking
     ? 'speaking'
     : generating || submitting
@@ -551,24 +605,36 @@ function AndroidInteractiveContent({
 
   const activeConversationMode = realtimeMode ? 'realtime' : agentMode ? 'agent' : 'chat'
 
+  // Forward optional static outputLevel (e.g. test mocks) without introducing root re-renders in production.
+  const realtimeCompatOutputLevel = (realtime as { outputLevel?: number }).outputLevel
   useEffect(() => {
-    if (
-      !latestAssistant ||
-      latestAssistant.id.startsWith('rt-') ||
-      muted ||
-      activity !== 'active' ||
-      realtime.state !== 'disconnected'
-    ) {
+    if (realtime.state !== 'disconnected' && typeof realtimeCompatOutputLevel === 'number') {
+      pushStageAudioLevel(muted ? 0 : realtimeCompatOutputLevel)
+    }
+  }, [muted, pushStageAudioLevel, realtime.state, realtimeCompatOutputLevel])
+
+  useEffect(() => {
+    if (!latestAssistant || latestAssistant.id.startsWith('rt-')) {
+      return
+    }
+    const visible = selectedModel ? hideValidLive2DMarkers(latestText, selectedModel.actions) : latestText
+    // Sync spoken cursor while muted or in Realtime so unmuting/hanging up never replays stale history messages.
+    if (muted || realtime.state !== 'disconnected') {
+      if (!generating) {
+        spokenRef.current = { id: latestAssistant.id, length: visible.length }
+      }
+      return
+    }
+    if (activity !== 'active') {
       return
     }
     if (spokenRef.current.id !== latestAssistant.id) {
       spokenRef.current = { id: latestAssistant.id, length: 0 }
       speechGenerationRef.current += 1
       setTtsSpeaking(false)
-      setTtsAudioLevel(undefined)
+      pushStageAudioLevel(undefined)
       speechQueueRef.current = stopSpeaking().catch(() => undefined)
     }
-    const visible = selectedModel ? hideValidLive2DMarkers(latestText, selectedModel.actions) : latestText
     const pending = visible.slice(spokenRef.current.length)
     let consumed = 0
     const queueSpeech = (segment: string) => {
@@ -581,12 +647,12 @@ function AndroidInteractiveContent({
               if (generation === speechGenerationRef.current) setTtsSpeaking(true)
             },
             onAudioLevel: (level) => {
-              if (generation === speechGenerationRef.current) setTtsAudioLevel(level)
+              if (generation === speechGenerationRef.current) pushStageAudioLevel(level)
             },
             onEnd: () => {
               if (generation === speechGenerationRef.current) {
                 setTtsSpeaking(false)
-                setTtsAudioLevel(undefined)
+                pushStageAudioLevel(undefined)
               }
             },
           })
@@ -594,7 +660,7 @@ function AndroidInteractiveContent({
         .catch(() => {
           if (generation === speechGenerationRef.current) {
             setTtsSpeaking(false)
-            setTtsAudioLevel(undefined)
+            pushStageAudioLevel(undefined)
           }
         })
     }
@@ -609,16 +675,16 @@ function AndroidInteractiveContent({
       spokenRef.current.length = visible.length
       if (tail) queueSpeech(tail)
     }
-  }, [activity, generating, latestAssistant, latestText, muted, selectedModel, realtime.state])
+  }, [activity, generating, latestAssistant, latestText, muted, pushStageAudioLevel, selectedModel, realtime.state])
 
   useEffect(() => {
     if (!muted) return
     speechGenerationRef.current += 1
     speechQueueRef.current = Promise.resolve()
     setTtsSpeaking(false)
-    setTtsAudioLevel(undefined)
+    pushStageAudioLevel(undefined)
     if (wasEverActiveRef.current) void stopSpeaking()
-  }, [muted])
+  }, [muted, pushStageAudioLevel])
 
   const latestAssistantId = latestAssistant?.id
   const actionTurnId =
@@ -672,7 +738,7 @@ function AndroidInteractiveContent({
     speechGenerationRef.current += 1
     speechQueueRef.current = Promise.resolve()
     setTtsSpeaking(false)
-    setTtsAudioLevel(undefined)
+    pushStageAudioLevel(undefined)
     if (wasEverActiveRef.current) {
       void stopSpeaking()
     }
@@ -685,7 +751,7 @@ function AndroidInteractiveContent({
       void stopAndroidSpeechRecognition()
     }
     setCameraEnabled(false)
-  }, [])
+  }, [pushStageAudioLevel])
 
   useEffect(() => {
     if (activity !== 'inactive') return
@@ -895,7 +961,7 @@ function AndroidInteractiveContent({
       setInputFocused(false)
       speechGenerationRef.current += 1
       setTtsSpeaking(false)
-      setTtsAudioLevel(undefined)
+      pushStageAudioLevel(undefined)
       if (wasEverActiveRef.current) void stopSpeaking()
       voiceRecognitionAttemptRef.current += 1
       interactiveRecognitionActiveRef.current = false
@@ -1040,7 +1106,7 @@ function AndroidInteractiveContent({
       speechGenerationRef.current += 1
       speechQueueRef.current = Promise.resolve()
       setTtsSpeaking(false)
-      setTtsAudioLevel(undefined)
+      pushStageAudioLevel(undefined)
       void stopSpeaking()
       return
     }
@@ -1055,12 +1121,12 @@ function AndroidInteractiveContent({
             if (generation === speechGenerationRef.current) setTtsSpeaking(true)
           },
           onAudioLevel: (level) => {
-            if (generation === speechGenerationRef.current) setTtsAudioLevel(level)
+            if (generation === speechGenerationRef.current) pushStageAudioLevel(level)
           },
           onEnd: () => {
             if (generation === speechGenerationRef.current) {
               setTtsSpeaking(false)
-              setTtsAudioLevel(undefined)
+              pushStageAudioLevel(undefined)
             }
           },
         })
@@ -1068,10 +1134,10 @@ function AndroidInteractiveContent({
       .catch(() => {
         if (generation === speechGenerationRef.current) {
           setTtsSpeaking(false)
-          setTtsAudioLevel(undefined)
+          pushStageAudioLevel(undefined)
         }
       })
-  }, [bubbleText, muted, realtime.state, ttsSpeaking])
+  }, [bubbleText, muted, pushStageAudioLevel, realtime.state, ttsSpeaking])
 
   const formatActionLabel = useCallback(
     (action: Live2DAction) => {
@@ -1244,25 +1310,33 @@ function AndroidInteractiveContent({
           className="yachiyo-interactive-backdrop"
           style={background ? { backgroundImage: `url(${background})` } : undefined}
         />
-        <Live2DStage
-          ref={stageRef}
-          model={selectedModel}
-          speaking={stageSpeaking}
-          mood={stageMood}
-          audioLevel={stageAudioLevel}
-          activeExpressionToken={activeExpressionToken}
-          muted={muted}
-          lowPower={inputFocused && !stageSpeaking}
-          quality={renderQuality}
-          onRenderInfo={setRenderInfo}
-          onTransformChange={setLive2dDraftTransform}
-          onTapReaction={handleTapReaction}
-          onExpressionReset={handleExpressionReset}
-          onFallbackToBuiltIn={() => chooseModel(BUILT_IN_YACHIYO_MODEL)}
-          activity={activity === 'active' && (settingsOpen || modelPickerOpen) ? 'preview' : activity}
-          transform={live2dTransform}
-          editMode={live2dMoveMode}
-        />
+        <Suspense
+          fallback={<div className="yachiyo-live2d-stage" data-ready="false" data-error="false" aria-hidden="true" />}
+        >
+          <LazyLive2DStage
+            ref={stageRef}
+            model={selectedModel}
+            speaking={stageSpeaking}
+            mood={stageMood}
+            activeExpressionToken={activeExpressionToken}
+            muted={muted}
+            lowPower={inputFocused && !stageSpeaking}
+            quality={renderQuality}
+            onReady={() => {
+              if (latestAudioLevelRef.current !== undefined) {
+                stageRef.current?.setAudioLevel?.(latestAudioLevelRef.current)
+              }
+            }}
+            onRenderInfo={setRenderInfo}
+            onTransformChange={setLive2dDraftTransform}
+            onTapReaction={handleTapReaction}
+            onExpressionReset={handleExpressionReset}
+            onFallbackToBuiltIn={() => chooseModel(BUILT_IN_YACHIYO_MODEL)}
+            activity={activity === 'active' && (settingsOpen || modelPickerOpen) ? 'preview' : activity}
+            transform={live2dTransform}
+            editMode={live2dMoveMode}
+          />
+        </Suspense>
 
         {hasQuickActions && !live2dMoveMode && (
           <div
@@ -1681,7 +1755,8 @@ function AndroidInteractiveContent({
             microphoneMuted={microphoneMuted}
             cameraEnabled={cameraEnabled}
             muted={muted}
-            level={realtime.inputLevel}
+            level={(realtime as { inputLevel?: number }).inputLevel}
+            subscribeLevel={realtime.subscribeInputLevel}
             onCall={() => void toggleRealtimeCall()}
             onMicrophone={() => setMicrophoneMuted(!microphoneMuted)}
             onCamera={toggleRealtimeCamera}
@@ -1846,7 +1921,8 @@ function AndroidInteractiveContent({
                 <h3>{t('实时通话设置')}</h3>
                 <RealtimeVadControl
                   value={vadThreshold}
-                  level={realtime.inputLevel}
+                  level={(realtime as { inputLevel?: number }).inputLevel}
+                  subscribeLevel={realtime.subscribeInputLevel}
                   connected={realtime.state !== 'disconnected'}
                   onChange={(value) => {
                     setVadThreshold(value)
@@ -2010,7 +2086,10 @@ function AndroidInteractiveContent({
 
       <AdaptiveModal
         opened={modelPickerOpen}
-        onClose={() => setModelPickerOpen(false)}
+        onClose={() => {
+          setDeleteModelTarget(null)
+          setModelPickerOpen(false)
+        }}
         withCloseButton={false}
         title={
           <div className="yachiyo-interactive-sheet-heading">
@@ -2020,7 +2099,10 @@ function AndroidInteractiveContent({
               radius="xl"
               variant="subtle"
               aria-label={String(t('关闭形象设置'))}
-              onClick={() => setModelPickerOpen(false)}
+              onClick={() => {
+                setDeleteModelTarget(null)
+                setModelPickerOpen(false)
+              }}
             >
               <IconX size={20} />
             </ActionIcon>
@@ -2030,6 +2112,38 @@ function AndroidInteractiveContent({
         centered
       >
         <div className="yachiyo-live2d-picker">
+          {deleteModelTarget && (
+            <section className="yachiyo-live2d-delete-confirm" role="alertdialog" aria-label={String(t('确认删除'))}>
+              <Text size="sm" fw={600}>
+                {t('确认删除')}
+              </Text>
+              <Text size="sm">
+                {t('确定要删除自定义形象“{{name}}”吗？删除后无法恢复。', { name: deleteModelTarget.name })}
+              </Text>
+              <div className="yachiyo-live2d-delete-confirm-actions">
+                <Button variant="subtle" color="gray" onClick={() => setDeleteModelTarget(null)}>
+                  {t('取消')}
+                </Button>
+                <Button
+                  color="red"
+                  onClick={() => {
+                    const target = deleteModelTarget
+                    setDeleteModelTarget(null)
+                    void deleteLive2DModel(target.id).then(async () => {
+                      const remaining = await listLive2DModels()
+                      setModels(remaining)
+                      if (target.id === selectedModelId) {
+                        setSelectedModelId(BUILT_IN_YACHIYO_MODEL.id)
+                        setSelectedLive2DModelId(BUILT_IN_YACHIYO_MODEL.id)
+                      }
+                    })
+                  }}
+                >
+                  {t('删除')}
+                </Button>
+              </div>
+            </section>
+          )}
           <Text size="sm" c="dimmed" className="yachiyo-live2d-picker-description">
             {t('选择内置模型，或导入包含 .model3.json 的 ZIP 模型包。')}
           </Text>
@@ -2143,40 +2257,6 @@ function AndroidInteractiveContent({
               {t('恢复默认背景')}
             </Button>
           )}
-        </div>
-      </AdaptiveModal>
-
-      <AdaptiveModal
-        opened={Boolean(deleteModelTarget)}
-        onClose={() => setDeleteModelTarget(null)}
-        title={String(t('确认删除'))}
-        centered
-      >
-        <Text size="sm">
-          {t('确定要删除自定义形象“{{name}}”吗？删除后无法恢复。', { name: deleteModelTarget?.name ?? '' })}
-        </Text>
-        <div className="yachiyo-realtime-config-actions">
-          <Button variant="subtle" color="gray" onClick={() => setDeleteModelTarget(null)}>
-            {t('取消')}
-          </Button>
-          <Button
-            color="red"
-            onClick={() => {
-              const target = deleteModelTarget
-              setDeleteModelTarget(null)
-              if (!target) return
-              void deleteLive2DModel(target.id).then(async () => {
-                const remaining = await listLive2DModels()
-                setModels(remaining)
-                if (target.id === selectedModelId) {
-                  setSelectedModelId(BUILT_IN_YACHIYO_MODEL.id)
-                  setSelectedLive2DModelId(BUILT_IN_YACHIYO_MODEL.id)
-                }
-              })
-            }}
-          >
-            {t('删除')}
-          </Button>
         </div>
       </AdaptiveModal>
     </main>

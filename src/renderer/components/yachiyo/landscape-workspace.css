@@ -131,41 +131,4 @@ html .yachiyo-mobile-shell:not([data-shell-layout='portrait']) .yachiyo-agent-he
 [dir='rtl'] .yachiyo-history-sidebar .yachiyo-history-overflow { right: auto; left: 0; }
 .yachiyo-history-sidebar .yachiyo-history-actions { max-width: 100%; grid-template-columns: repeat(var(--yachiyo-history-action-count),minmax(0,1fr)); gap: 1px; }
 .yachiyo-history-sidebar .yachiyo-history-actions button { width: 100%; min-width: 0; }
-html .yachiyo-mobile-shell[data-shell-layout='wide'][data-history-docked='true'] .yachiyo-shared-interactive-chrome-host > .yachiyo-interactive-header {
-  grid-template-columns: minmax(0,1fr) 44px;
-}
-html[data-yachiyo-appearance] .yachiyo-mobile-shell:not([data-shell-layout='portrait']) .yachiyo-interactive-page {
-  display: block;
-  position: relative;
-  isolation: isolate;
-}
-html[data-yachiyo-appearance] .yachiyo-mobile-shell:not([data-shell-layout='portrait']) .yachiyo-interactive-scene {
-  position: absolute;
-  top: 0; right: 0; bottom: 0; left: 0;
-  overflow: hidden;
-}
-html .yachiyo-mobile-shell:not([data-shell-layout='portrait']) .yachiyo-interactive-page .yachiyo-live2d-stage {
-  left: 1%; right: 36%; top: var(--interactive-stage-top, var(--flow-header-height)); bottom: var(--flow-nav-height);
-}
-html[data-yachiyo-appearance] .yachiyo-mobile-shell:not([data-shell-layout='portrait']) .yachiyo-interactive-page > .yachiyo-interactive-controls {
-  position: absolute;
-  left: auto; right: 8px;
-  bottom: calc(6px + var(--flow-nav-height));
-  width: min(42%, 370px);
-  margin: 0;
-  box-sizing: border-box;
-  padding: 5px;
-  gap: 4px;
-}
-html[data-yachiyo-appearance] .yachiyo-mobile-shell:not([data-shell-layout='portrait']) .yachiyo-interactive-page .yachiyo-interactive-response {
-  left: auto; right: 8px; width: min(42%, 370px); bottom: var(--interactive-stage-bottom, 110px);
-}
-html[dir='rtl'] .yachiyo-mobile-shell:not([data-shell-layout='portrait']) .yachiyo-interactive-page .yachiyo-live2d-stage { left: 36%; right: 1%; }
-html[dir='rtl'][data-yachiyo-appearance] .yachiyo-mobile-shell:not([data-shell-layout='portrait']) .yachiyo-interactive-page > .yachiyo-interactive-controls,
-html[dir='rtl'][data-yachiyo-appearance] .yachiyo-mobile-shell:not([data-shell-layout='portrait']) .yachiyo-interactive-page .yachiyo-interactive-response { left: 8px; right: auto; }
-.yachiyo-mobile-shell:not([data-shell-layout='portrait']) .yachiyo-interactive-composer-toolbar { gap: 2px; }
-.yachiyo-mobile-shell:not([data-shell-layout='portrait']) .yachiyo-interactive-composer-toolbar .yachiyo-interactive-mode-control { width: 100%; }
-@media (max-width: 950px) {
-  .yachiyo-mobile-shell:not([data-shell-layout='portrait']) .yachiyo-interactive-composer-toolbar { grid-template-columns: minmax(0,1fr); }
-  .yachiyo-mobile-shell:not([data-shell-layout='portrait']) .yachiyo-interactive-model-shortcut { justify-content: center; min-height: 28px; }
-}
+/* Interactive landscape layout rules live exclusively in interactive-layout.css. */

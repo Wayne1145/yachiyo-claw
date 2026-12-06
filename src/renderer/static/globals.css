@@ -258,10 +258,13 @@
   display: inline-block;
 }
 
-/* Hide scrollbar for inline math */
+/* Allow long inline math to scroll cleanly on narrow viewports instead of clipping */
 .katex:not(.katex-display) {
-  /* max-width: 100%; */
-  overflow: hidden;
+  display: inline-block;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  vertical-align: bottom;
 }
 
 /* Style scrollbar for displayed math equations */

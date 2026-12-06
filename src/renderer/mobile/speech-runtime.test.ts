@@ -37,6 +37,7 @@ import {
   getSpeechRecognitionErrorMessage,
   installAndroidOfflineAsrModel,
   recognizeAndroidSpeech,
+  speakText,
   stopAndroidSpeechRecognition,
 } from './speech-runtime'
 import { getSpeechSettings } from './speech-settings'
@@ -223,5 +224,33 @@ describe('Android speech runtime', () => {
     await expect(installAndroidOfflineAsrModel('/data/user/0/io.github.yachiyoclaw/cache/broken')).rejects.toThrow(
       '离线语音模型文件不完整'
     )
+  })
+
+  it('passes language and utteranceId to Android system TTS, ignores foreign utterance events, and emits cadence levels on ttsRangeStart', async () => {
+    vi.mocked(getSpeechSettings).mockReturnValue({
+      asrProvider: 'yachiyo-offline',
+      ttsProvider: 'android-system',
+      language: 'en-US',
+    } as never)
+    const onStart = vi.fn()
+    const onEnd = vi.fn()
+    const onAudioLevel = vi.fn()
+    native.speak.mockImplementationOnce(async ({ utteranceId }: { utteranceId: string }) => {
+      // Foreign utterance finish must be ignored.
+      listeners.get('ttsStateChanged')?.({ active: true, utteranceId } as never)
+      listeners.get('ttsStateChanged')?.({ active: false, utteranceId: 'stale-previous-id' } as never)
+      expect(onEnd).not.toHaveBeenCalled()
+      listeners.get('ttsRangeStart')?.({ utteranceId, start: 0, end: 5, frame: 0 } as never)
+      listeners.get('ttsStateChanged')?.({ active: false, utteranceId } as never)
+    })
+
+    await speakText('Hello world', { onStart, onEnd, onAudioLevel })
+    expect(native.speak).toHaveBeenCalledWith(
+      expect.objectContaining({ text: 'Hello world', language: 'en-US', utteranceId: expect.any(String) })
+    )
+    expect(onStart).toHaveBeenCalledTimes(1)
+    expect(onEnd).toHaveBeenCalledTimes(1)
+    expect(onAudioLevel).toHaveBeenCalledWith(expect.any(Number))
+    expect(onAudioLevel.mock.calls.some(([v]) => v > 0.3)).toBe(true)
   })
 })

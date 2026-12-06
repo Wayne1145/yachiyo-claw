@@ -11,11 +11,15 @@ package io.github.yachiyoclaw.model;
  * begins directly with reasoning followed by an orphan closing tag.
  */
 final class ThinkingStreamSplitter {
+    static final String KIND_RESET = "reset";
+
     interface DeltaConsumer {
         void accept(String kind, String chunk);
     }
 
     record Result(String reasoning, String text) {}
+
+    private static final int MAX_PRE_OPENED_BUFFER_CHARS = 65_536;
 
     private static final String[] OPEN_TAGS = {
         "<|channel>thought",
@@ -48,17 +52,33 @@ final class ThinkingStreamSplitter {
 
     private final boolean emitReasoning;
     private final StringBuilder buffer = new StringBuilder();
+    private final StringBuilder emittedBeforeFirstTag = new StringBuilder();
     private boolean inThinking;
-    private boolean trimNextReasoningLeadingNewline = false;
+    private boolean sawAnyTag;
+    private boolean emittedVisibleBeforeFirstTag = false;
+    private boolean preOpenedTrackingOverflow = false;
+    private boolean trimNextReasoningLeadingNewline;
     private boolean trimNextVisibleLeading = false;
+    private int suppressedThinkingChars = 0;
+    private int suppressedThinkingChunks = 0;
 
     ThinkingStreamSplitter(boolean emitReasoning) {
         this(emitReasoning, false);
     }
 
-    ThinkingStreamSplitter(boolean emitReasoning, boolean initiallyThinking) {
+    ThinkingStreamSplitter(boolean emitReasoning, boolean startsPreOpened) {
         this.emitReasoning = emitReasoning;
-        this.inThinking = initiallyThinking;
+        this.inThinking = startsPreOpened;
+        this.sawAnyTag = startsPreOpened;
+        this.trimNextReasoningLeadingNewline = startsPreOpened;
+    }
+
+    int suppressedThinkingChars() {
+        return suppressedThinkingChars;
+    }
+
+    int suppressedThinkingChunks() {
+        return suppressedThinkingChunks;
     }
 
     void push(String chunk, DeltaConsumer consumer) {
@@ -72,19 +92,26 @@ final class ThinkingStreamSplitter {
     }
 
     static Result split(String raw, boolean emitReasoning) {
+        return split(raw, emitReasoning, false);
+    }
+
+    static Result split(String raw, boolean emitReasoning, boolean forceStartsPreOpened) {
         if (raw == null || raw.isEmpty()) return new Result("", "");
         String lower = asciiLower(raw);
         TagMatch earliestOpen = findEarliestTag(lower, OPEN_TAGS);
         TagMatch earliestClose = findEarliestTag(lower, CLOSE_TAGS);
         // Handle DeepSeek-R1 / QwQ templates that pre-open <think> at the end of the prompt
         // so output starts immediately with reasoning followed by an orphan </think> or <channel|>.
-        boolean startsPreOpened = earliestClose != null
-            && (earliestOpen == null || earliestClose.index < earliestOpen.index);
+        boolean startsPreOpened = forceStartsPreOpened
+            || (earliestClose != null && (earliestOpen == null || earliestClose.index < earliestOpen.index));
         StringBuilder reasoning = new StringBuilder();
         StringBuilder text = new StringBuilder();
         ThinkingStreamSplitter splitter = new ThinkingStreamSplitter(emitReasoning, startsPreOpened);
         DeltaConsumer collector = (kind, chunk) -> {
-            if (StreamDeltaBatcher.KIND_REASONING.equals(kind)) {
+            if (KIND_RESET.equals(kind)) {
+                reasoning.setLength(0);
+                text.setLength(0);
+            } else if (StreamDeltaBatcher.KIND_REASONING.equals(kind)) {
                 reasoning.append(chunk);
             } else {
                 text.append(chunk);
@@ -103,15 +130,35 @@ final class ThinkingStreamSplitter {
                 TagMatch open = findEarliestTag(lower, OPEN_TAGS);
                 TagMatch orphanClose = findEarliestTag(lower, CLOSE_TAGS);
                 if (orphanClose != null && (open == null || orphanClose.index < open.index)) {
-                    // Stray closing tag from a pre-opened template: emit prior text if any and strip the raw tag.
-                    if (orphanClose.index > 0) {
-                        emitVisible(current.substring(0, orphanClose.index), consumer);
+                    if (!sawAnyTag && !preOpenedTrackingOverflow) {
+                        // First tag ever seen is a closing tag: this output came from a pre-opened
+                        // thinking template (e.g. DeepSeek-R1 / QwQ). Reset any prematurely streamed
+                        // visible text and reclassify it cleanly as reasoning.
+                        sawAnyTag = true;
+                        String inlinePrefix = orphanClose.index > 0 ? current.substring(0, orphanClose.index) : "";
+                        String recovered = emittedBeforeFirstTag.toString() + inlinePrefix;
+                        emittedBeforeFirstTag.setLength(0);
+                        if (emittedVisibleBeforeFirstTag) {
+                            emittedVisibleBeforeFirstTag = false;
+                            consumer.accept(KIND_RESET, "");
+                        }
+                        trimNextReasoningLeadingNewline = true;
+                        emitReasoningChunk(recovered, consumer);
+                        trimNextReasoningLeadingNewline = false;
+                    } else {
+                        // Stray closing tag after a prior block: preserve visible prefix and strip raw tag.
+                        if (orphanClose.index > 0) {
+                            emitVisible(current.substring(0, orphanClose.index), consumer);
+                        }
                     }
                     buffer.delete(0, orphanClose.index + orphanClose.length);
                     trimNextVisibleLeading = true;
                     continue;
                 }
                 if (open != null) {
+                    sawAnyTag = true;
+                    emittedBeforeFirstTag.setLength(0);
+                    emittedVisibleBeforeFirstTag = false;
                     if (open.index > 0) {
                         emitVisible(current.substring(0, open.index), consumer);
                     }
@@ -159,8 +206,12 @@ final class ThinkingStreamSplitter {
             }
             trimNextReasoningLeadingNewline = false;
         }
-        if (emitReasoning && !value.isEmpty()) {
+        if (value.isEmpty()) return;
+        if (emitReasoning) {
             consumer.accept(StreamDeltaBatcher.KIND_REASONING, value);
+        } else {
+            suppressedThinkingChars += value.length();
+            suppressedThinkingChunks++;
         }
     }
 
@@ -179,6 +230,15 @@ final class ThinkingStreamSplitter {
             trimNextVisibleLeading = false;
         }
         if (!value.isEmpty()) {
+            if (!sawAnyTag && !preOpenedTrackingOverflow) {
+                if (emittedBeforeFirstTag.length() + value.length() <= MAX_PRE_OPENED_BUFFER_CHARS) {
+                    emittedBeforeFirstTag.append(value);
+                } else {
+                    emittedBeforeFirstTag.setLength(0);
+                    preOpenedTrackingOverflow = true;
+                }
+                emittedVisibleBeforeFirstTag = true;
+            }
             consumer.accept(StreamDeltaBatcher.KIND_TEXT, value);
         }
     }

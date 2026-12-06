@@ -56,6 +56,7 @@ export interface Live2DTapReaction {
 export interface Live2DStageHandle {
   perform: (action: Live2DAction) => Promise<void>
   resetExpression: () => Promise<void>
+  setAudioLevel: (level: number | undefined) => void
   getTransform: () => Live2DTransform
   setTransform: (transform: Live2DTransform, options?: { animate?: boolean }) => void
   resetTransform: (options?: { animate?: boolean }) => void
@@ -703,6 +704,34 @@ function assertTextureLimits(
   }
 }
 
+function destroyPixiApplication(
+  app: Application,
+  options?: { children?: boolean; texture?: boolean; baseTexture?: boolean }
+): void {
+  let gl: WebGLRenderingContext | null = null
+  try {
+    const renderer = app.renderer as unknown as { gl?: WebGLRenderingContext | null } | undefined
+    if (renderer?.gl) {
+      gl = renderer.gl
+    } else if (typeof app.view?.getContext === 'function') {
+      gl = (app.view.getContext('webgl2') || app.view.getContext('webgl')) as WebGLRenderingContext | null
+    }
+  } catch {
+    gl = null
+  }
+  try {
+    app.destroy(true, options)
+  } catch {
+    // WebGL may already be lost while the WebView is being torn down.
+  } finally {
+    try {
+      gl?.getExtension?.('WEBGL_lose_context')?.loseContext?.()
+    } catch {
+      // Ignore if context is already lost or extension is unavailable.
+    }
+  }
+}
+
 export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(function Live2DStage(
   {
     model: descriptor,
@@ -748,6 +777,7 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
   const speakingRef = useRef(effectiveSpeaking)
   const moodRef = useRef<Live2DCompanionMood>(effectiveMood)
   const audioLevelRef = useRef(audioLevel)
+  const prevAudioLevelPropRef = useRef(audioLevel)
   const activeExpressionTokenRef = useRef<string | undefined>(activeExpressionToken)
   const prevActiveExpressionPropRef = useRef<string | undefined>(activeExpressionToken)
   const contextRecoveryCountRef = useRef(0)
@@ -804,7 +834,10 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
   if (activity === 'inactive') hasRetainedInstanceRef.current = false
   speakingRef.current = effectiveSpeaking
   moodRef.current = effectiveMood
-  audioLevelRef.current = audioLevel
+  if (prevAudioLevelPropRef.current !== audioLevel) {
+    prevAudioLevelPropRef.current = audioLevel
+    audioLevelRef.current = audioLevel
+  }
   if (prevActiveExpressionPropRef.current !== activeExpressionToken) {
     prevActiveExpressionPropRef.current = activeExpressionToken
     activeExpressionTokenRef.current = activeExpressionToken
@@ -924,6 +957,9 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
   useImperativeHandle(ref, () => ({
     perform: (action) => performAction(action, 'force'),
     resetExpression,
+    setAudioLevel: (level) => {
+      audioLevelRef.current = level
+    },
     getTransform: () => ({ ...transformRef.current }),
     setTransform: (next, options) => applyTransform(next, { animate: options?.animate }),
     resetTransform: (options) => applyTransform(DEFAULT_LIVE2D_TRANSFORM, { animate: options?.animate }),
@@ -1225,11 +1261,7 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
       appRef.current = undefined
       modelRef.current = undefined
       if (app) {
-        try {
-          app.destroy(true, { children: true, texture: true, baseTexture: true })
-        } catch {
-          // WebGL may already be lost while the WebView is being torn down.
-        }
+        destroyPixiApplication(app, { children: true, texture: true, baseTexture: true })
       } else {
         try {
           instance?.destroy()
@@ -1427,7 +1459,7 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
             revokeAttemptBlob()
             if (appRef.current === app) {
               appRef.current = undefined
-              app.destroy(true)
+              destroyPixiApplication(app)
             }
             return
           }
@@ -1547,11 +1579,6 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
               const rawDelta = resumed ? 16.67 : app?.ticker.deltaMS || 16.67
               const deltaMS = Math.min(Math.max(1, rawDelta), 100)
               activeElapsedMsRef.current += deltaMS
-              const timedInstance = loadedInstance as unknown as { elapsedTime?: number }
-              if (resumed && typeof timedInstance.elapsedTime === 'number') {
-                // Keep Live2DModel's elapsed clock aligned with our continuous active timeline after pause/resume.
-                timedInstance.elapsedTime = activeElapsedMsRef.current
-              }
 
               // Smoothly ease framing presets without mutating the committed target transform.
               if (animatingTransformRef.current) {
@@ -1619,6 +1646,15 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
           else {
             tickerPausedRef.current = true
             app.ticker.stop()
+            // Paint one initial frame when rebuilt behind a transparent sheet (e.g. changing Display Quality in preview).
+            if (activityRef.current === 'preview' && isDocumentVisible()) {
+              try {
+                if (typeof loadedInstance.update === 'function') loadedInstance.update(16.67)
+                if (typeof app.render === 'function') app.render()
+              } catch {
+                // Guard transient WebGL errors during preview paint.
+              }
+            }
           }
 
           if (typeof ResizeObserver !== 'undefined') {
@@ -1704,11 +1740,7 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
             }
           }
           if (app) {
-            try {
-              app.destroy(true, { children: instanceAdded, texture: true, baseTexture: true })
-            } catch {
-              // Ignore a renderer that failed while its WebGL context was being lost.
-            }
+            destroyPixiApplication(app, { children: instanceAdded, texture: true, baseTexture: true })
           }
           if (reason instanceof YachiyoLive2DError && reason.diagnostic.code === 'L2D-TEX-002') {
             break

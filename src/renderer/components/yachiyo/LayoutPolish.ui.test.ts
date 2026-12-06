@@ -119,7 +119,8 @@ describe('Round 3 Layout, Typography & Android 11 CSS Contracts', () => {
 
     // Chromium 83 vh fallback before every dvh in owned stylesheets & zero inline 100dvh in PictureDialog
     const scheduleCss = readRenderer('components/yachiyo/schedule-agenda.css')
-    expect(scheduleCss).toContain('max-height: clamp(14rem, 44vh, 32rem);')
+    expect(scheduleCss).not.toMatch(/\d+dvh/)
+    expect(scheduleCss).toContain('.schedule-day li::before')
     const modelSheetCss = readRenderer('components/ModelSelector/mobile-model-selector.css')
     expect(modelSheetCss).toContain('height: min(64vh, 680px);')
     expect(modelSheetCss).toContain('height: min(88vh, 780px);')

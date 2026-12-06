@@ -2,8 +2,10 @@ import { ActionIcon, Alert, Button, Switch, Textarea, TextInput } from '@mantine
 import {
   IconAlertTriangle,
   IconCalendarPlus,
+  IconCheck,
   IconChevronRight,
   IconClock,
+  IconCopy,
   IconHistory,
   IconPencil,
   IconPlayerPlay,
@@ -19,6 +21,7 @@ import {
   createScheduledAgentTask,
   deleteScheduledAgentTask,
   executeScheduledAgentTask,
+  getHeadlessBackgroundAvailability,
   installScheduledAgentTaskRunner,
   type ScheduledAgentTask,
   type ScheduledTaskRepeat,
@@ -30,6 +33,7 @@ import { useAndroidRetainedState } from './android-retained-state'
 import { LAYOUT_GROUPS, LAYOUT_IDS, resolveMobileTransition, SPRING_SNAPPY } from './mobile-motion'
 import {
   createSafeDateTimeFormatter,
+  describeScheduleError,
   formatScheduleResult,
   groupHeading,
   groupScheduleAgenda,
@@ -286,16 +290,35 @@ function ScheduleDetail({
   busy: string | null
 }) {
   const { t } = useTranslation()
+  const [copiedError, setCopiedError] = useState(false)
   const fullDate = useMemo(
     () => createSafeDateTimeFormatter(locale, { dateStyle: 'medium', timeStyle: 'short' }),
     [locale]
   )
+  const formattedResult = formatScheduleResult(task.lastResult)
+  const errorDiagnosis = describeScheduleError(task.lastError)
+  const headlessAvailability =
+    typeof getHeadlessBackgroundAvailability === 'function' ? getHeadlessBackgroundAvailability() : 'supported'
+  const showForegroundOnlyHint =
+    task.nativeStatus === 'awaiting-foreground' ||
+    (task.enabled && !isInactiveSchedule(task) && headlessAvailability !== 'supported')
   const hasHistory = Boolean(
-    isValidScheduleTimestamp(task.lastRunAt) || task.lastSessionId || task.lastResult || task.lastError
+    isValidScheduleTimestamp(task.lastRunAt) || task.lastSessionId || formattedResult || errorDiagnosis
   )
   const running = task.status === 'running' || task.nativeStatus === 'claimed' || busy === task.id
   const status = scheduleStatusLabel(task)
   const lastRunIso = safeTimestampToIso(task.lastRunAt)
+
+  const copyErrorDetail = async () => {
+    if (!task.lastError) return
+    try {
+      await navigator.clipboard?.writeText(task.lastError)
+      setCopiedError(true)
+      window.setTimeout(() => setCopiedError(false), 1600)
+    } catch {
+      setCopiedError(false)
+    }
+  }
 
   return (
     <>
@@ -385,6 +408,20 @@ function ScheduleDetail({
           <IconTrash size={18} />
         </ActionIcon>
       </div>
+      {showForegroundOnlyHint && (
+        <aside className="schedule-headless-hint" role="note">
+          <strong>{t('当前任务将在打开应用后自动运行')}</strong>
+          <span>
+            {headlessAvailability === 'unsupported-protocol'
+              ? t('当前默认模型不是 OpenAI 兼容协议，暂不支持锁屏后台静默执行；如需后台执行请切换为 OpenAI 兼容模型。')
+              : headlessAvailability === 'missing-credentials'
+                ? t('当前默认模型尚未配置 API 密钥，后台静默执行不可用；配置密钥后即可自动后台运行。')
+                : headlessAvailability === 'insecure-host'
+                  ? t('当前默认模型接口未使用 HTTPS，后台静默执行已自动转为前台打开后运行。')
+                  : t('任务已到期，正在等待前台环境就绪后继续执行。')}
+          </span>
+        </aside>
+      )}
       {hasHistory && (
         <section className="schedule-run-history">
           <h3>
@@ -394,8 +431,33 @@ function ScheduleDetail({
           {isValidScheduleTimestamp(task.lastRunAt) && (
             <time dateTime={lastRunIso}>{fullDate.format(task.lastRunAt)}</time>
           )}
-          {task.lastError && <p className="schedule-last-error">{t(task.lastError)}</p>}
-          {task.lastResult && <p>{formatScheduleResult(task.lastResult)}</p>}
+          {errorDiagnosis && (
+            <div className="schedule-error-card" role="status">
+              <p className="schedule-last-error">{t(errorDiagnosis.summary)}</p>
+              {errorDiagnosis.hint && <p className="schedule-error-hint">{t(errorDiagnosis.hint)}</p>}
+              {errorDiagnosis.rawCode && <code className="schedule-error-code">{errorDiagnosis.rawCode}</code>}
+              <div className="schedule-error-actions">
+                <Button
+                  variant="light"
+                  size="compact-sm"
+                  leftSection={copiedError ? <IconCheck size={14} /> : <IconCopy size={14} />}
+                  onClick={() => void copyErrorDetail()}
+                >
+                  {copiedError ? t('已复制') : t('复制错误详情')}
+                </Button>
+                <Button
+                  variant="subtle"
+                  size="compact-sm"
+                  leftSection={<IconRefresh size={14} />}
+                  disabled={Boolean(busy) || running}
+                  onClick={onRun}
+                >
+                  {t('重试')}
+                </Button>
+              </div>
+            </div>
+          )}
+          {formattedResult && <p>{formattedResult}</p>}
           {task.lastSessionId && (
             <Button
               variant="subtle"
@@ -521,7 +583,6 @@ function AndroidScheduledTasksContent() {
               <LayoutGroup id={LAYOUT_GROUPS.tasksFilters}>
                 <div
                   className="schedule-filter-bar"
-                  data-glass="chrome"
                   role="tablist"
                   aria-label={String(t('筛选任务'))}
                 >

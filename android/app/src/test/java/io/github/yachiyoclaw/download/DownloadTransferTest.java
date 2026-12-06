@@ -304,6 +304,59 @@ public class DownloadTransferTest {
         assertFalse(corruptPart.exists());
     }
 
+    @Test public void reconcileStalePartPromotesVerifiedPartAndReclaimsOrphanSpaceBeforeFreeSpaceCheck() throws Exception {
+        // 1. Complete verified .part left after crash right before final rename -> promoted immediately & remainingBytes == 0.
+        File validTarget = new File(folder.getRoot(), "reconcile-valid.bin");
+        File validPart = new File(validTarget.getPath() + ".part");
+        File validSegments = new File(validTarget.getPath() + ".segments");
+        assertTrue(validSegments.mkdirs());
+        Files.write(new File(validSegments, "000.part").toPath(), new byte[32]);
+        Files.write(validPart.toPath(), payload);
+
+        assertTrue(DownloadTransfer.reconcileStalePart(validTarget, payload.length, sha));
+        assertTrue(validTarget.isFile());
+        assertArrayEquals(payload, Files.readAllBytes(validTarget.toPath()));
+        assertFalse("promoted .part must no longer occupy space", validPart.exists());
+        assertFalse("leftover .segments must be cleaned up on promotion", validSegments.exists());
+        assertEquals(0L, DownloadTransfer.remainingBytes(validTarget, payload.length));
+
+        // 2. Truncated orphan .part from mid-merge crash -> deleted immediately to free space before StatFs.
+        File truncatedTarget = new File(folder.getRoot(), "reconcile-truncated.bin");
+        File truncatedPart = new File(truncatedTarget.getPath() + ".part");
+        Files.write(truncatedPart.toPath(), new byte[4096]);
+
+        assertFalse(DownloadTransfer.reconcileStalePart(truncatedTarget, payload.length, sha));
+        assertFalse("truncated orphan .part must be deleted before StatFs check", truncatedPart.exists());
+        assertFalse(truncatedTarget.exists());
+        assertEquals(payload.length, DownloadTransfer.remainingBytes(truncatedTarget, payload.length));
+
+        // 3. Full-size .part with wrong SHA-256 -> rejected and deleted immediately.
+        File tamperedTarget = new File(folder.getRoot(), "reconcile-tampered.bin");
+        File tamperedPart = new File(tamperedTarget.getPath() + ".part");
+        byte[] tampered = payload.clone();
+        tampered[0] ^= 0x55;
+        Files.write(tamperedPart.toPath(), tampered);
+
+        assertFalse(DownloadTransfer.reconcileStalePart(tamperedTarget, payload.length, sha));
+        assertFalse("tampered .part must be deleted before StatFs check", tamperedPart.exists());
+        assertFalse(tamperedTarget.exists());
+
+        // 4. Already-published target with stray .part -> keeps target and removes stray .part.
+        File publishedTarget = new File(folder.getRoot(), "reconcile-published.bin");
+        File strayPart = new File(publishedTarget.getPath() + ".part");
+        Files.write(publishedTarget.toPath(), payload);
+        Files.write(strayPart.toPath(), new byte[128]);
+
+        assertTrue(DownloadTransfer.reconcileStalePart(publishedTarget, payload.length, sha));
+        assertFalse("stray .part alongside valid target must be removed", strayPart.exists());
+        assertArrayEquals(payload, Files.readAllBytes(publishedTarget.toPath()));
+
+        // 5. Merge peak scales with full artifact size / threads (not remaining / threads).
+        assertEquals(0L, DownloadTransfer.mergePeakBytes(4_000_000_000L, 1));
+        assertEquals(500_000_000L, DownloadTransfer.mergePeakBytes(4_000_000_000L, 8));
+        assertEquals(0L, DownloadTransfer.mergePeakBytes(0L, 8));
+    }
+
     // --- helpers ---
 
     private static String sha256(byte[] data) throws Exception {

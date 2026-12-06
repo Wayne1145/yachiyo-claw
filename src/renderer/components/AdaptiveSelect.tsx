@@ -3,6 +3,7 @@ import {
   type ComboboxItem,
   Input,
   Popover,
+  type PopoverProps,
   type SelectProps as MantineSelectProps,
   Text,
 } from '@mantine/core'
@@ -255,6 +256,15 @@ export function AdaptiveSelect({
   const position = comboboxProps?.position ?? 'bottom-start'
   const popoverWidth = comboboxProps?.width ?? 'target'
 
+  const [resolvedPosition, setResolvedPosition] = useState<NonNullable<PopoverProps['position']>>(position)
+  useEffect(() => {
+    setResolvedPosition(position)
+  }, [position])
+
+  const isOpened = opened && !disabled
+  const isTopPlacement = resolvedPosition.startsWith('top')
+  const verticalOffset = isTopPlacement ? 4 : -4
+
   let flatCursor = -1
 
   return (
@@ -272,19 +282,25 @@ export function AdaptiveSelect({
     >
       {name && <input type="hidden" name={name} value={currentValue ?? ''} />}
       <Popover
-        opened={opened && !disabled}
+        opened={isOpened}
         onChange={(next) => {
           if (disabled) return
           setOpened(next)
         }}
         position={position}
+        onPositionChange={setResolvedPosition}
         width={popoverWidth}
         offset={6}
         withinPortal={withinPortal}
         zIndex={zIndex}
         trapFocus={false}
         returnFocus={false}
-        transitionProps={{ duration: 0 }}
+        transitionProps={{
+          transition: 'fade',
+          duration: 0,
+          exitDuration: reducedMotion ? 0 : 120,
+          timingFunction: 'ease-out',
+        }}
         middlewares={{ flip: true, shift: { padding: 10 } }}
       >
         <Popover.Target>
@@ -337,15 +353,26 @@ export function AdaptiveSelect({
         <Popover.Dropdown
           className={`yachiyo-select-dropdown pointer-events-auto ${extraDropdownClass}`.trim()}
           data-glass="sheet"
+          data-position={resolvedPosition}
           data-yachiyo-tab-swipe="block"
           onKeyDown={handleKeyDown}
         >
           <motion.div
             className="yachiyo-select-panel"
-            initial={reducedMotion ? { opacity: 1 } : { opacity: 0, scale: 0.96, y: -4 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            transition={resolveMobileTransition(SPRING_SNAPPY, reducedMotion)}
-            style={{ transformOrigin: 'top center' }}
+            initial={reducedMotion ? { opacity: 1 } : { opacity: 0, scale: 0.96, y: verticalOffset }}
+            animate={
+              isOpened
+                ? { opacity: 1, scale: 1, y: 0 }
+                : reducedMotion
+                  ? { opacity: 0 }
+                  : { opacity: 0, scale: 0.97, y: verticalOffset }
+            }
+            transition={
+              isOpened
+                ? resolveMobileTransition(SPRING_SNAPPY, reducedMotion)
+                : { duration: reducedMotion ? 0.01 : 0.11, ease: 'easeOut' }
+            }
+            style={{ transformOrigin: isTopPlacement ? 'bottom center' : 'top center' }}
           >
             {showSearch && (
               <div className="yachiyo-select-search">

@@ -29,7 +29,7 @@ interface YachiyoVoicePlugin {
     preferOnDevice?: boolean
   }): Promise<{ text: string }>
   stopListening(): Promise<void>
-  speak(options: { text: string }): Promise<void>
+  speak(options: { text: string; language?: string; utteranceId?: string }): Promise<void>
   stopSpeaking(): Promise<void>
   addListener(
     eventName: 'speechPartialResult',
@@ -42,6 +42,10 @@ interface YachiyoVoicePlugin {
   addListener(
     eventName: 'ttsStateChanged',
     listener: (event: { active: boolean; utteranceId?: string }) => void
+  ): Promise<PluginListenerHandle>
+  addListener(
+    eventName: 'ttsRangeStart',
+    listener: (event: { utteranceId?: string; start: number; end: number; frame?: number }) => void
   ): Promise<PluginListenerHandle>
 }
 

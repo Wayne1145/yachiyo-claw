@@ -161,6 +161,11 @@ export const yachiyoCodingEnglish: Record<string, string> = {
     'The preview server exited unexpectedly. Inspect the build log below.',
   '本地预览服务启动超时，请查看下方日志后重试。':
     'Local preview server timed out starting. Check the log below and try again.',
+  '已取消预览启动。': 'Preview startup was cancelled.',
+  '文件在变更后已被修改，为避免覆盖手动改动已中止撤销。':
+    'Files were modified after applying this change set. Revert was aborted to avoid overwriting manual edits.',
+  '文件在等待审批期间已发生变化，请重新检查变更集。':
+    'Files changed while awaiting approval. Please review the change set again.',
   '开发对话会话尚未就绪，请稍后重试。': 'The coding chat session is not ready yet. Please try again.',
 
   // Flagship IDE Header, Tabs & Banners
@@ -244,6 +249,9 @@ export const yachiyoCodingEnglish: Record<string, string> = {
   放弃修改并继续: 'Discard and continue',
   插入缩进: 'Insert indent',
   加载子目录: 'Load folder',
+  重做: 'Redo',
+  '仅显示最近 {{limit}} 行（共 {{total}} 行），复制或发送给 AI 仍使用完整日志。':
+    'Showing latest {{limit}} of {{total}} lines. Copy and AI fix still use the full log.',
 
   // Unified Diff Viewer
   新增: 'Added',
@@ -450,6 +458,11 @@ export const yachiyoCodingTraditionalChinese: Record<string, string> = {
     '此專案的外部目錄授權已失效，請重新匯入目錄後再寫回。',
   '预览服务启动后异常退出，请查看下方日志。': '預覽服務啟動後異常退出，請檢視下方日誌。',
   '本地预览服务启动超时，请查看下方日志后重试。': '本機預覽服務啟動逾時，請檢視下方日誌後重試。',
+  '已取消预览启动。': '已取消預覽啟動。',
+  '文件在变更后已被修改，为避免覆盖手动改动已中止撤销。':
+    '檔案在套用變更後已被修改，為避免覆蓋手動改動已中止還原。',
+  '文件在等待审批期间已发生变化，请重新检查变更集。':
+    '檔案在等待核准期間已發生變化，請重新檢查變更集。',
   '开发对话会话尚未就绪，请稍后重试。': '開發對話工作階段尚未就緒，請稍後重試。',
 
   // Flagship IDE Header, Tabs & Banners
@@ -532,6 +545,9 @@ export const yachiyoCodingTraditionalChinese: Record<string, string> = {
   放弃修改并继续: '放棄修改並繼續',
   插入缩进: '插入縮排',
   加载子目录: '載入子目錄',
+  重做: '重做',
+  '仅显示最近 {{limit}} 行（共 {{total}} 行），复制或发送给 AI 仍使用完整日志。':
+    '僅顯示最近 {{limit}} 行（共 {{total}} 行），複製或傳送給 AI 仍使用完整日誌。',
 
   // Unified Diff Viewer
   新增: '新增',

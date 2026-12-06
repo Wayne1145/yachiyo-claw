@@ -8,6 +8,7 @@ import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.function.IntSupplier;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -177,20 +178,42 @@ public final class DownloadTaskStore {
         return "paused".equals(status) || "cancelled".equals(status);
     }
 
-    /** Extracts WorkManager stopReason safely across API levels (returns -512 on API < 31). */
+    /** Sentinel returned on Android < 12 (API < 31) where WorkManager lacks getStopReason(). */
+    public static final int STOP_REASON_LEGACY_UNKNOWN = -1;
+    /** WorkInfo.STOP_REASON_CANCELLED_BY_APP (1): our app explicitly replaced/cancelled this worker. */
+    public static final int STOP_REASON_CANCELLED_BY_APP = 1;
+    /** WorkInfo.STOP_REASON_USER (13): user force-stopped or revoked work via system UI. */
+    public static final int STOP_REASON_USER = 13;
+    /** WorkInfo.STOP_REASON_UNKNOWN (-512): uninitialized or unavailable worker handle. */
+    public static final int STOP_REASON_UNKNOWN = -512;
+
+    /**
+     * Extracts WorkManager stopReason safely across API levels. On Android 11 (API 30) and below,
+     * returns {@link #STOP_REASON_LEGACY_UNKNOWN} so OS-preempted active downloads retry cleanly
+     * instead of being swallowed as app-replaced workers.
+     */
     public static int stopReasonOf(ListenableWorker worker) {
-        if (worker == null || Build.VERSION.SDK_INT < 31) return -512;
+        if (worker == null) return STOP_REASON_UNKNOWN;
+        if (Build.VERSION.SDK_INT < 31) return STOP_REASON_LEGACY_UNKNOWN;
+        return resolveStopReason(Build.VERSION.SDK_INT, worker::getStopReason);
+    }
+
+    /** Pure-JVM helper for SDK-branched stopReason resolution. */
+    static int resolveStopReason(int sdkInt, IntSupplier reasonSupplier) {
+        if (sdkInt < 31) return STOP_REASON_LEGACY_UNKNOWN;
+        if (reasonSupplier == null) return STOP_REASON_UNKNOWN;
         try {
-            return worker.getStopReason();
+            return reasonSupplier.getAsInt();
         } catch (RuntimeException ignored) {
-            return -512;
+            return STOP_REASON_LEGACY_UNKNOWN;
         }
     }
 
     /**
      * Pure-JVM policy identifying OS-initiated recoverable stops (timeout, quota, network/constraint
-     * changes, system preemption, Android 15+ FGS timeout) as distinct from app-initiated worker
-     * replacement (`STOP_REASON_CANCELLED_BY_APP == 1`) or explicit user pause/cancel.
+     * changes, system preemption, Android 15+ FGS timeout, and Android 11 legacy unknown OS stops)
+     * as distinct from app-initiated worker replacement ({@link #STOP_REASON_CANCELLED_BY_APP}) or
+     * explicit user pause/cancel.
      */
     public static boolean shouldRetrySystemStop(String storedStatus, boolean workerStopped, int stopReason) {
         if (!workerStopped) return false;
@@ -200,9 +223,12 @@ public final class DownloadTaskStore {
             || "failed".equals(storedStatus)) {
             return false;
         }
+        // Android 11 (API < 31) does not expose JobParameters stop reasons; since explicit user
+        // pause/cancel already persisted "paused"/"cancelled" above, retry still-active downloads.
+        if (stopReason == STOP_REASON_LEGACY_UNKNOWN) return true;
         // STOP_REASON_CANCELLED_BY_APP (1) means our own app replaced/cancelled the worker;
         // STOP_REASON_USER (13) or non-positive sentinel values are not OS constraint/timeout stops.
-        if (stopReason <= 1 || stopReason == 13) return false;
+        if (stopReason <= STOP_REASON_CANCELLED_BY_APP || stopReason == STOP_REASON_USER) return false;
         // Recoverable Android JobParameters / WorkInfo OS stops:
         // 2=PREEMPT, 3=TIMEOUT, 4=DEVICE_STATE, 5..9=CONSTRAINTS (7=CONNECTIVITY, 9=STORAGE),
         // 10=QUOTA, 11=BACKGROUND_RESTRICTION, 12=APP_STANDBY, 14=SYSTEM_PROCESSING,
@@ -211,14 +237,14 @@ public final class DownloadTaskStore {
     }
 
     /**
-     * A worker explicitly replaced by a newer successor (`STOP_REASON_CANCELLED_BY_APP`) must not
-     * overwrite the queued/downloading state owned by its successor, whereas recoverable OS stops
-     * MUST NOT be swallowed here so the worker can return `Result.retry()`.
+     * A worker explicitly replaced by a newer successor ({@link #STOP_REASON_CANCELLED_BY_APP})
+     * must not overwrite the queued/downloading state owned by its successor, whereas recoverable
+     * OS stops (including Android 11 legacy stops) MUST NOT be swallowed here.
      */
     public static boolean shouldIgnoreReplacedWorker(String storedStatus, boolean workerStopped, int stopReason) {
         if (!workerStopped) return false;
         if ("paused".equals(storedStatus) || "cancelled".equals(storedStatus)) return false;
-        return !shouldRetrySystemStop(storedStatus, workerStopped, stopReason);
+        return stopReason == STOP_REASON_CANCELLED_BY_APP;
     }
 
     /** A replaced Worker must not overwrite the queued/downloading state owned by its successor. */

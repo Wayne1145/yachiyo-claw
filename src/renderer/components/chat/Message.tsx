@@ -1,6 +1,5 @@
 import NiceModal from '@ebay/nice-modal-react'
 import { ActionIcon, type ActionIconProps, Flex, Image as Img, Text, Tooltip as Tooltip1 } from '@mantine/core'
-import { Box, Grid, useTheme } from '@mui/material'
 import type { Message, MessagePicture, MessageToolCallPart, SessionType } from '@shared/types'
 import { getMessageText } from '@shared/utils/message'
 import {
@@ -82,6 +81,8 @@ interface Props {
   readOnly?: boolean
 }
 
+const EMPTY_ACTION_MENU_ITEMS: ActionMenuItemProps[] = []
+
 const _Message: FC<Props> = (props) => {
   const {
     sessionId,
@@ -96,7 +97,6 @@ const _Message: FC<Props> = (props) => {
   } = props
 
   const { t } = useTranslation()
-  const theme = useTheme()
   const isSmallScreen = useIsSmallScreen()
   const inAndroidAppShell = useInAndroidAppShell()
   const {
@@ -133,8 +133,8 @@ const _Message: FC<Props> = (props) => {
   const renderLeftAvatar = (showAvatar ?? true) && !hideAssistantAvatarOnMobile
 
   const contentLength = useMemo(() => {
-    return getMessageText(msg).length
-  }, [msg])
+    return collapseThreshold != null ? getMessageText(msg).length : 0
+  }, [collapseThreshold, msg])
 
   const needCollapse =
     collapseThreshold &&
@@ -333,8 +333,12 @@ const _Message: FC<Props> = (props) => {
     })
   }
 
-  const actionMenuItems = useMemo<ActionMenuItemProps[]>(
-    () => [
+  const needsActionMenu = !readOnly && buttonGroup !== 'none' && buttonGroup !== 'copy-only' && !msg.generating
+  const actionMenuItems = useMemo<ActionMenuItemProps[]>(() => {
+    if (!needsActionMenu) {
+      return EMPTY_ACTION_MENU_ITEMS
+    }
+    return [
       ...(isSmallScreen
         ? [
             msg.role !== 'assistant' && {
@@ -379,20 +383,20 @@ const _Message: FC<Props> = (props) => {
         icon: IconTrash,
         onClick: onDelMsg,
       },
-    ],
-    [
-      t,
-      msg.role,
-      onReport,
-      quoteMsg,
-      onDelMsg,
-      onViewMessageJson,
-      isSmallScreen,
-      onGenerateMore,
-      onEditClick,
-      props.sessionType,
     ]
-  )
+  }, [
+    needsActionMenu,
+    t,
+    msg.role,
+    onReport,
+    quoteMsg,
+    onDelMsg,
+    onViewMessageJson,
+    isSmallScreen,
+    onGenerateMore,
+    onEditClick,
+    props.sessionType,
+  ])
   const [actionMenuOpened, setActionMenuOpened] = useState(false)
 
   const isUserBubble = usesBubblePresentation && msg.role === 'user'
@@ -421,6 +425,7 @@ const _Message: FC<Props> = (props) => {
       {!usesBubblePresentation && statusElements}
       <div
         className={cn(
+          msg.role === 'assistant' && 'yachiyo-assistant-body',
           usesBubblePresentation ? 'inline-block max-w-full' : msg.role === 'assistant' ? 'w-full' : 'inline-block',
           usesBubblePresentation
             ? cn(
@@ -430,7 +435,9 @@ const _Message: FC<Props> = (props) => {
                   : msg.role === 'assistant'
                     ? msg.error
                       ? 'bg-chatbox-background-error-secondary border border-solid border-chatbox-border-error'
-                      : 'bg-chatbox-background-secondary'
+                      : inAndroidAppShell
+                        ? 'px-0 bg-transparent'
+                        : 'bg-chatbox-background-secondary'
                     : 'bg-chatbox-background-secondary rounded-lg'
               )
             : msg.role !== 'assistant'
@@ -439,10 +446,7 @@ const _Message: FC<Props> = (props) => {
         )}
       >
         {usesBubblePresentation && statusElements}
-        <Box
-          className={cn('msg-content', { 'msg-content-small': small })}
-          sx={small ? { fontSize: theme.typography.body2.fontSize } : {}}
-        >
+        <div className={cn('msg-content', small && 'msg-content-small text-sm')}>
           {msg.reasoningContent && <ReasoningContentUI message={msg} onCopyReasoningContent={onCopyReasoningContent} />}
           {groupedContentParts.length > 0 && (
             <div>
@@ -545,7 +549,7 @@ const _Message: FC<Props> = (props) => {
               )}
             </div>
           )}
-        </Box>
+        </div>
         {inAndroidAppShell && msg.role === 'assistant' && <MessageProjectCards message={msg} sessionName={props.sessionName} />}
         {props.sessionType === 'picture' && contentParts.filter((p) => p.type === 'image').length > 0 && (
           <PictureGallery
@@ -697,7 +701,7 @@ const _Message: FC<Props> = (props) => {
 
   if (isUserBubble) {
     return (
-      <Box
+      <div
         ref={ref}
         id={props.id}
         key={msg.id}
@@ -706,19 +710,12 @@ const _Message: FC<Props> = (props) => {
           'msg-block',
           'bubble-user-msg',
           inAndroidAppShell && 'yachiyo-android-user-message',
-          'px-2 py-1.5',
+          'pt-1.5 pb-[0.1rem] px-[0.3rem] sm:px-4',
           msg.generating ? 'rendering' : 'render-done',
           'user-msg',
           className,
           'w-full'
         )}
-        sx={{
-          paddingBottom: '0.1rem',
-          paddingX: '1rem',
-          [theme.breakpoints.down('sm')]: {
-            paddingX: '0.3rem',
-          },
-        }}
       >
         <Flex justify="flex-end" gap="xs" className="w-full">
           <Flex
@@ -732,78 +729,67 @@ const _Message: FC<Props> = (props) => {
             {actionButtons}
           </Flex>
           {(showAvatar ?? true) && !inAndroidAppShell && (
-            <Box className="mt-1 shrink-0">
+            <div className="mt-1 shrink-0">
               <UserAvatar avatarKey={userAvatarKey} onClick={() => navigateToSettings('/chat')} />
-            </Box>
+            </div>
           )}
         </Flex>
-      </Box>
+      </div>
     )
   }
 
   return (
-    <Box
+    <div
       ref={ref}
       id={props.id}
       key={msg.id}
       className={cn(
         'group/message',
         'msg-block',
-        'px-2 py-1.5',
+        'pt-1.5 pb-[0.1rem] px-[0.3rem] sm:px-4',
         msg.generating ? 'rendering' : 'render-done',
         { user: 'user-msg', system: 'system-msg', assistant: 'assistant-msg', tool: 'tool-msg' }[msg.role || 'user'],
         className,
         'w-full'
       )}
-      sx={{
-        paddingBottom: '0.1rem',
-        paddingX: '1rem',
-        [theme.breakpoints.down('sm')]: {
-          paddingX: '0.3rem',
-        },
-      }}
     >
-      <Grid container wrap="nowrap" spacing={renderLeftAvatar ? 1.5 : 0}>
+      <div className="flex w-full flex-nowrap items-start">
         {renderLeftAvatar && (
-          <Grid item>
-            <Box className={cn('relative', msg.role !== 'assistant' ? 'mt-1' : 'mt-2')}>
+          <div className={cn('relative mr-3 shrink-0', msg.role !== 'assistant' ? 'mt-1' : 'mt-2')}>
+            {
               {
-                {
-                  assistant: (
-                    <AssistantAvatar
-                      avatarKey={assistantAvatarKey}
-                      picUrl={sessionPicUrl}
-                      sessionType={props.sessionType}
-                      onClick={readOnly ? undefined : onClickAssistantAvatar}
-                    />
-                  ),
-                  user: !usesBubblePresentation ? (
-                    <UserAvatar avatarKey={userAvatarKey} onClick={() => navigateToSettings('/chat')} />
-                  ) : null,
-                  system: (
-                    <SystemAvatar
-                      sessionType={props.sessionType}
-                      onClick={readOnly ? undefined : onClickAssistantAvatar}
-                    />
-                  ),
-                  tool: null,
-                }[msg.role]
-              }
-            </Box>
-          </Grid>
+                assistant: (
+                  <AssistantAvatar
+                    avatarKey={assistantAvatarKey}
+                    picUrl={sessionPicUrl}
+                    sessionType={props.sessionType}
+                    onClick={readOnly ? undefined : onClickAssistantAvatar}
+                  />
+                ),
+                user: !usesBubblePresentation ? (
+                  <UserAvatar avatarKey={userAvatarKey} onClick={() => navigateToSettings('/chat')} />
+                ) : null,
+                system: (
+                  <SystemAvatar
+                    sessionType={props.sessionType}
+                    onClick={readOnly ? undefined : onClickAssistantAvatar}
+                  />
+                ),
+                tool: null,
+              }[msg.role]
+            }
+          </div>
         )}
-        <Grid item xs sm container sx={{ width: '0px', paddingRight: renderLeftAvatar ? '15px' : '0px' }}>
-          <Grid item xs>
-            {messageContent}
-            {(msg.files || msg.links) && (
-              <MessageAttachmentGrid files={msg.files} links={msg.links} align={isUserBubble ? 'end' : 'start'} />
-            )}
-            {meta}
-            {actionButtons}
-          </Grid>
-        </Grid>
-      </Grid>
-    </Box>
+        <div className={cn('min-w-0 flex-1', renderLeftAvatar && 'pr-[15px]')}>
+          {messageContent}
+          {(msg.files || msg.links) && (
+            <MessageAttachmentGrid files={msg.files} links={msg.links} align={isUserBubble ? 'end' : 'start'} />
+          )}
+          {meta}
+          {actionButtons}
+        </div>
+      </div>
+    </div>
   )
 }
 

@@ -41,6 +41,7 @@ public class YachiyoVoicePlugin extends Plugin {
     private TextToSpeech tts;
     private boolean ttsReady;
     private boolean ttsInitializing;
+    private String activeTtsLanguageTag = "";
     private final java.util.List<PendingTtsRequest> pendingTtsInitQueue = new ArrayList<>();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final ExecutorService offlineAsrExecutor = Executors.newSingleThreadExecutor();
@@ -49,10 +50,14 @@ public class YachiyoVoicePlugin extends Plugin {
     private static final class PendingTtsRequest {
         private final PluginCall call;
         private final String text;
+        private final String language;
+        private final String utteranceId;
 
-        private PendingTtsRequest(PluginCall call, String text) {
+        private PendingTtsRequest(PluginCall call, String text, String language, String utteranceId) {
             this.call = call;
             this.text = text;
+            this.language = language;
+            this.utteranceId = utteranceId;
         }
     }
 
@@ -472,23 +477,48 @@ public class YachiyoVoicePlugin extends Plugin {
         }
     }
 
+    static Locale resolveTtsLocale(String languageTag) {
+        if (languageTag != null) {
+            String trimmed = languageTag.trim().replace('_', '-');
+            if (!trimmed.isEmpty()) {
+                Locale parsed = Locale.forLanguageTag(trimmed);
+                if (parsed != null && !parsed.getLanguage().isEmpty() && !"und".equals(parsed.getLanguage())) {
+                    return parsed;
+                }
+            }
+        }
+        Locale deviceLocale = Locale.getDefault();
+        return deviceLocale != null ? deviceLocale : Locale.SIMPLIFIED_CHINESE;
+    }
+
     @PluginMethod public void speak(PluginCall call) {
         String text = call.getString("text", "").trim();
         if (text.isEmpty()) { call.resolve(); return; }
-        getActivity().runOnUiThread(() -> ensureTts(call, text));
-    }
-
-    private void ensureTts(PluginCall call, String text) {
-        if (tts != null && ttsReady) {
-            speakNow(call, text);
+        String language = call.getString("language", "");
+        String requestedId = call.getString("utteranceId", "");
+        String utteranceId = requestedId != null && !requestedId.trim().isEmpty()
+            ? requestedId.trim()
+            : "yachiyo-" + System.nanoTime();
+        android.app.Activity activity = getActivity();
+        if (activity == null) {
+            call.reject("tts_activity_unavailable");
             return;
         }
-        pendingTtsInitQueue.add(new PendingTtsRequest(call, text));
+        activity.runOnUiThread(() -> ensureTts(call, text, language, utteranceId));
+    }
+
+    private void ensureTts(PluginCall call, String text, String language, String utteranceId) {
+        if (tts != null && ttsReady) {
+            speakNow(call, text, language, utteranceId);
+            return;
+        }
+        pendingTtsInitQueue.add(new PendingTtsRequest(call, text, language, utteranceId));
         if (ttsInitializing) {
             return;
         }
         ttsInitializing = true;
         ttsReady = false;
+        activeTtsLanguageTag = "";
         final TextToSpeech[] holder = new TextToSpeech[1];
         TextToSpeech created = new TextToSpeech(getContext(), status -> mainHandler.post(() -> {
             TextToSpeech engine = holder[0];
@@ -512,42 +542,67 @@ public class YachiyoVoicePlugin extends Plugin {
                 }
                 return;
             }
-            tts.setLanguage(Locale.SIMPLIFIED_CHINESE);
             tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
-                @Override public void onStart(String utteranceId) {
+                @Override public void onStart(String id) {
                     JSObject state = new JSObject();
                     state.put("active", true);
-                    state.put("utteranceId", utteranceId);
+                    state.put("utteranceId", id);
                     notifyListeners("ttsStateChanged", state);
                 }
 
-                @Override public void onDone(String utteranceId) {
-                    finishSpeaking(utteranceId, null);
+                @Override public void onRangeStart(String id, int start, int end, int frame) {
+                    JSObject range = new JSObject();
+                    range.put("utteranceId", id);
+                    range.put("start", start);
+                    range.put("end", end);
+                    range.put("frame", frame);
+                    notifyListeners("ttsRangeStart", range);
                 }
 
-                @Override public void onError(String utteranceId) {
-                    finishSpeaking(utteranceId, "tts_playback_failed");
+                @Override public void onDone(String id) {
+                    finishSpeaking(id, null);
                 }
 
-                @Override public void onError(String utteranceId, int errorCode) {
-                    finishSpeaking(utteranceId, "tts_playback_failed_" + errorCode);
+                @Override public void onError(String id) {
+                    finishSpeaking(id, "tts_playback_failed");
                 }
 
-                @Override public void onStop(String utteranceId, boolean interrupted) {
-                    finishSpeaking(utteranceId, null);
+                @Override public void onError(String id, int errorCode) {
+                    finishSpeaking(id, "tts_playback_failed_" + errorCode);
+                }
+
+                @Override public void onStop(String id, boolean interrupted) {
+                    finishSpeaking(id, null);
                 }
             });
             ttsReady = true;
             for (PendingTtsRequest item : queued) {
-                speakNow(item.call, item.text);
+                speakNow(item.call, item.text, item.language, item.utteranceId);
             }
         }));
         holder[0] = created;
         tts = created;
     }
 
-    private void speakNow(PluginCall call, String text) {
-        String utteranceId = "yachiyo-" + System.nanoTime();
+    private void applyTtsLanguage(String language) {
+        Locale target = resolveTtsLocale(language);
+        String tag = target.toLanguageTag();
+        if (tag.equals(activeTtsLanguageTag)) return;
+        int status = tts.setLanguage(target);
+        if (status == TextToSpeech.LANG_MISSING_DATA || status == TextToSpeech.LANG_NOT_SUPPORTED) {
+            Locale fallback = Locale.getDefault();
+            if (fallback != null && !fallback.equals(target)) {
+                status = tts.setLanguage(fallback);
+            }
+            if (status == TextToSpeech.LANG_MISSING_DATA || status == TextToSpeech.LANG_NOT_SUPPORTED) {
+                tts.setLanguage(Locale.SIMPLIFIED_CHINESE);
+            }
+        }
+        activeTtsLanguageTag = tag;
+    }
+
+    private void speakNow(PluginCall call, String text, String language, String utteranceId) {
+        applyTtsLanguage(language);
         pendingSpeakCalls.put(utteranceId, call);
         int result = tts.speak(text, TextToSpeech.QUEUE_ADD, null, utteranceId);
         if (result == TextToSpeech.ERROR) finishSpeaking(utteranceId, "tts_enqueue_failed");

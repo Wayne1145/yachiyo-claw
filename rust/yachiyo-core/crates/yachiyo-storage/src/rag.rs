@@ -15,7 +15,10 @@ use crate::text::{
     build_fts5_match_query, build_fts_indexed_text, character_ngrams, extract_query_terms,
     ngram_dedup_overlap, ngram_query_overlap, normalize_text, now_millis,
 };
-use crate::vector::{cosine_similarity_le_blob, encode_f32_le, rrf_fuse, validate_embedding};
+use crate::vector::{
+    cosine_similarity_le_blob_precomputed, encode_f32_le, rrf_fuse, validate_embedding,
+    vector_norm, TopKHeap,
+};
 
 pub const DEFAULT_CHUNK_SIZE: usize = 1_200;
 pub const DEFAULT_CHUNK_OVERLAP: usize = 160;
@@ -372,6 +375,8 @@ impl StorageEngine {
         }
 
         tx.commit().map_err(map_sql_err)?;
+        drop(conn);
+        self.invalidate_stats_cache();
 
         Ok(RagDocumentSummary {
             id: doc_id,
@@ -446,65 +451,66 @@ impl StorageEngine {
             .map(str::trim)
             .filter(|s| !s.is_empty());
 
-        let conn = self.conn.lock();
-        let mut results = Vec::with_capacity(req.selectors.len());
-        let mut stmt = if kb_filter.is_some() {
-            conn.prepare(
-                "SELECT c.document_id, d.title, c.id, c.chunk_index, c.content
-                 FROM rag_chunks c
-                 JOIN rag_documents d ON d.id = c.document_id
-                 WHERE c.document_id = ?1 AND c.chunk_index = ?2 AND c.knowledge_base_id = ?3",
-            )
-            .map_err(map_sql_err)?
-        } else {
-            conn.prepare(
-                "SELECT c.document_id, d.title, c.id, c.chunk_index, c.content
-                 FROM rag_chunks c
-                 JOIN rag_documents d ON d.id = c.document_id
-                 WHERE c.document_id = ?1 AND c.chunk_index = ?2",
-            )
-            .map_err(map_sql_err)?
-        };
-
-        for sel in &req.selectors {
-            let doc_id = sel.document_id.trim();
-            if doc_id.is_empty() {
-                continue;
-            }
-            let row_opt = if let Some(kb) = kb_filter {
-                stmt.query_row(params![doc_id, sel.chunk_index as i64, kb], |row| {
-                    Ok(RagStoredChunk {
-                        document_id: row.get(0)?,
-                        document_title: row.get(1)?,
-                        chunk_id: row.get(2)?,
-                        chunk_index: row.get::<_, i64>(3)?.max(0) as usize,
-                        content: row.get(4)?,
-                    })
-                })
-                .optional()
+        self.with_read_conn(|conn| {
+            let mut results = Vec::with_capacity(req.selectors.len());
+            let mut stmt = if kb_filter.is_some() {
+                conn.prepare(
+                    "SELECT c.document_id, d.title, c.id, c.chunk_index, c.content
+                     FROM rag_chunks c
+                     JOIN rag_documents d ON d.id = c.document_id
+                     WHERE c.document_id = ?1 AND c.chunk_index = ?2 AND c.knowledge_base_id = ?3",
+                )
                 .map_err(map_sql_err)?
             } else {
-                stmt.query_row(params![doc_id, sel.chunk_index as i64], |row| {
-                    Ok(RagStoredChunk {
-                        document_id: row.get(0)?,
-                        document_title: row.get(1)?,
-                        chunk_id: row.get(2)?,
-                        chunk_index: row.get::<_, i64>(3)?.max(0) as usize,
-                        content: row.get(4)?,
-                    })
-                })
-                .optional()
+                conn.prepare(
+                    "SELECT c.document_id, d.title, c.id, c.chunk_index, c.content
+                     FROM rag_chunks c
+                     JOIN rag_documents d ON d.id = c.document_id
+                     WHERE c.document_id = ?1 AND c.chunk_index = ?2",
+                )
                 .map_err(map_sql_err)?
             };
-            if let Some(chunk) = row_opt {
-                results.push(chunk);
+
+            for sel in &req.selectors {
+                let doc_id = sel.document_id.trim();
+                if doc_id.is_empty() {
+                    continue;
+                }
+                let row_opt = if let Some(kb) = kb_filter {
+                    stmt.query_row(params![doc_id, sel.chunk_index as i64, kb], |row| {
+                        Ok(RagStoredChunk {
+                            document_id: row.get(0)?,
+                            document_title: row.get(1)?,
+                            chunk_id: row.get(2)?,
+                            chunk_index: row.get::<_, i64>(3)?.max(0) as usize,
+                            content: row.get(4)?,
+                        })
+                    })
+                    .optional()
+                    .map_err(map_sql_err)?
+                } else {
+                    stmt.query_row(params![doc_id, sel.chunk_index as i64], |row| {
+                        Ok(RagStoredChunk {
+                            document_id: row.get(0)?,
+                            document_title: row.get(1)?,
+                            chunk_id: row.get(2)?,
+                            chunk_index: row.get::<_, i64>(3)?.max(0) as usize,
+                            content: row.get(4)?,
+                        })
+                    })
+                    .optional()
+                    .map_err(map_sql_err)?
+                };
+                if let Some(chunk) = row_opt {
+                    results.push(chunk);
+                }
             }
-        }
-        Ok(results)
+            Ok(results)
+        })
     }
 
-    /// Hybrid FTS5 BM25 + character n-gram + optional dense vector cosine RRF search
-    /// over SQLite-backed RAG chunks with near-duplicate result suppression.
+    /// Hybrid FTS5 BM25 + character n-gram + optional zero-copy dense vector cosine RRF search
+    /// over SQLite-backed RAG chunks using the WAL read-only connection pool.
     pub fn rag_search(&self, query: RagSearchQuery) -> YachiyoResult<Vec<RagSearchHit>> {
         if query.limit == 0 {
             return Ok(Vec::new());
@@ -531,174 +537,179 @@ impl StorageEngine {
         let lowered_query = trimmed_query.to_lowercase();
         let candidate_limit = (limit * 10).clamp(64, 512) as i64;
 
-        let conn = self.conn.lock();
+        self.with_read_conn(|conn| {
+            // 1. Lexical FTS5 BM25 + character n-gram + phrase bonus retrieval
+            let mut lexical_ranked: Vec<(String, f64)> = Vec::new();
+            let mut chunk_cache: HashMap<String, LoadedChunk> = HashMap::new();
 
-        // 1. Lexical FTS5 BM25 + character n-gram + phrase bonus retrieval
-        let mut lexical_ranked: Vec<(String, f64)> = Vec::new();
-        let mut chunk_cache: HashMap<String, LoadedChunk> = HashMap::new();
+            if let Some(fts_match) = build_fts5_match_query(&query_terms) {
+                let mut sql = String::from(
+                    "SELECT c.id, c.document_id, c.knowledge_base_id, d.title, c.chunk_index,
+                            c.content, c.ngrams_json, d.metadata_json,
+                            bm25(rag_chunks_fts) AS bm25_rank
+                     FROM rag_chunks_fts
+                     JOIN rag_chunks c ON c.rowid = rag_chunks_fts.rowid
+                     JOIN rag_documents d ON d.id = c.document_id
+                     WHERE rag_chunks_fts MATCH ?",
+                );
+                let mut params: Vec<Value> = vec![Value::Text(fts_match)];
+                if let Some(kb) = kb_filter {
+                    sql.push_str(" AND c.knowledge_base_id = ?");
+                    params.push(Value::Text(kb.to_string()));
+                }
+                sql.push_str(" ORDER BY bm25_rank ASC, c.chunk_index ASC LIMIT ?");
+                params.push(Value::Integer(candidate_limit));
 
-        if let Some(fts_match) = build_fts5_match_query(&query_terms) {
-            let mut sql = String::from(
-                "SELECT c.id, c.document_id, c.knowledge_base_id, d.title, c.chunk_index,
-                        c.content, c.ngrams_json, d.metadata_json,
-                        bm25(rag_chunks_fts) AS bm25_rank
-                 FROM rag_chunks_fts
-                 JOIN rag_chunks c ON c.rowid = rag_chunks_fts.rowid
-                 JOIN rag_documents d ON d.id = c.document_id
-                 WHERE rag_chunks_fts MATCH ?",
-            );
-            let mut params: Vec<Value> = vec![Value::Text(fts_match)];
-            if let Some(kb) = kb_filter {
-                sql.push_str(" AND c.knowledge_base_id = ?");
-                params.push(Value::Text(kb.to_string()));
+                let mut stmt = conn.prepare(&sql).map_err(map_sql_err)?;
+                let rows = stmt
+                    .query_map(params_from_iter(params.iter()), |row| {
+                        let chunk_id: String = row.get(0)?;
+                        let document_id: String = row.get(1)?;
+                        let knowledge_base_id: String = row.get(2)?;
+                        let document_title: String = row.get(3)?;
+                        let chunk_index: i64 = row.get(4)?;
+                        let content: String = row.get(5)?;
+                        let ngrams_json: String = row.get(6)?;
+                        let metadata_json: Option<String> = row.get(7)?;
+                        let bm25_raw: f64 = row.get(8)?;
+                        Ok((
+                            LoadedChunk {
+                                chunk_id,
+                                document_id,
+                                knowledge_base_id,
+                                document_title,
+                                chunk_index: chunk_index.max(0) as usize,
+                                content,
+                                ngrams: serde_json::from_str(&ngrams_json).unwrap_or_default(),
+                                metadata: metadata_json
+                                    .as_deref()
+                                    .and_then(|s| serde_json::from_str(s).ok()),
+                            },
+                            bm25_raw,
+                        ))
+                    })
+                    .map_err(map_sql_err)?;
+
+                for row_res in rows {
+                    let (chunk, bm25_raw) = row_res.map_err(map_sql_err)?;
+                    let bm25_pos = (-bm25_raw).max(0.0);
+                    let bm25_norm = bm25_pos / (bm25_pos + 2.0);
+                    let ngram_sim = ngram_query_overlap(&query_grams, &chunk.ngrams);
+                    let phrase_bonus = if lowered_query.chars().count() >= 2
+                        && chunk.content.to_lowercase().contains(&lowered_query)
+                    {
+                        0.08
+                    } else {
+                        0.0
+                    };
+                    let lexical_score = (bm25_norm * 0.65 + ngram_sim * 0.35 + phrase_bonus)
+                        .clamp(0.0, 1.0);
+                    if lexical_score > 0.0 {
+                        let id = chunk.chunk_id.clone();
+                        lexical_ranked.push((id.clone(), lexical_score));
+                        chunk_cache.insert(id, chunk);
+                    }
+                }
+
+                lexical_ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
             }
-            sql.push_str(" ORDER BY bm25_rank ASC, c.chunk_index ASC LIMIT ?");
-            params.push(Value::Integer(candidate_limit));
 
-            let mut stmt = conn.prepare(&sql).map_err(map_sql_err)?;
-            let rows = stmt
-                .query_map(params_from_iter(params.iter()), |row| {
-                    let chunk_id: String = row.get(0)?;
-                    let document_id: String = row.get(1)?;
-                    let knowledge_base_id: String = row.get(2)?;
-                    let document_title: String = row.get(3)?;
-                    let chunk_index: i64 = row.get(4)?;
-                    let content: String = row.get(5)?;
-                    let ngrams_json: String = row.get(6)?;
-                    let metadata_json: Option<String> = row.get(7)?;
-                    let bm25_raw: f64 = row.get(8)?;
-                    Ok((
-                        LoadedChunk {
-                            chunk_id,
-                            document_id,
-                            knowledge_base_id,
-                            document_title,
-                            chunk_index: chunk_index.max(0) as usize,
-                            content,
-                            ngrams: serde_json::from_str(&ngrams_json).unwrap_or_default(),
-                            metadata: metadata_json
-                                .as_deref()
-                                .and_then(|s| serde_json::from_str(s).ok()),
-                        },
-                        bm25_raw,
-                    ))
-                })
-                .map_err(map_sql_err)?;
+            // 2. Optional dense vector cosine similarity scan (true zero-copy BLOB + Top-K min-heap)
+            let mut vector_ranked: Vec<(String, f64)> = Vec::new();
+            let has_query_vector = query.embedding.is_some();
 
-            for row_res in rows {
-                let (chunk, bm25_raw) = row_res.map_err(map_sql_err)?;
-                let bm25_pos = (-bm25_raw).max(0.0);
-                let bm25_norm = bm25_pos / (bm25_pos + 2.0);
-                let ngram_sim = ngram_query_overlap(&query_grams, &chunk.ngrams);
-                let phrase_bonus = if lowered_query.chars().count() >= 2
-                    && chunk.content.to_lowercase().contains(&lowered_query)
-                {
-                    0.08
-                } else {
-                    0.0
-                };
-                let lexical_score = (bm25_norm * 0.65 + ngram_sim * 0.35 + phrase_bonus)
-                    .clamp(0.0, 1.0);
-                if lexical_score > 0.0 {
-                    let id = chunk.chunk_id.clone();
-                    lexical_ranked.push((id.clone(), lexical_score));
-                    chunk_cache.insert(id, chunk);
+            if let Some(ref query_emb) = query.embedding {
+                let query_norm = vector_norm(query_emb);
+                if query_norm > 0.0 {
+                    let mut sql = String::from(
+                        "SELECT c.id, c.embedding
+                         FROM rag_chunks c
+                         WHERE c.embedding IS NOT NULL AND c.embedding_dim = ?",
+                    );
+                    let mut params: Vec<Value> = vec![Value::Integer(query_emb.len() as i64)];
+                    if let Some(kb) = kb_filter {
+                        sql.push_str(" AND c.knowledge_base_id = ?");
+                        params.push(Value::Text(kb.to_string()));
+                    }
+
+                    let mut top_k = TopKHeap::new(candidate_limit as usize);
+                    let mut stmt = conn.prepare(&sql).map_err(map_sql_err)?;
+                    let mut rows = stmt
+                        .query(params_from_iter(params.iter()))
+                        .map_err(map_sql_err)?;
+
+                    while let Some(row) = rows.next().map_err(map_sql_err)? {
+                        // Borrow BLOB directly from SQLite without heap-allocating Vec<u8>.
+                        let blob = row
+                            .get_ref(1)
+                            .map_err(map_sql_err)?
+                            .as_blob()
+                            .map_err(|e| YachiyoError::Storage(format!("sqlite_blob_error: {e}")))?;
+                        let sim = cosine_similarity_le_blob_precomputed(query_emb, query_norm, blob);
+                        if !top_k.might_enter(sim) {
+                            continue;
+                        }
+                        let id: String = row.get(0).map_err(map_sql_err)?;
+                        top_k.push(id, sim);
+                    }
+                    vector_ranked = top_k.into_sorted_desc();
                 }
             }
 
-            lexical_ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        }
+            // 3. Hybrid Reciprocal Rank Fusion
+            let fused = rrf_fuse(&lexical_ranked, &vector_ranked, has_query_vector, 0.60, 0.40);
+            let min_score = query.min_score.filter(|v| v.is_finite()).unwrap_or(0.0);
 
-        // 2. Optional dense vector cosine similarity scan (zero-copy LE f32 BLOB)
-        let mut vector_ranked: Vec<(String, f64)> = Vec::new();
-        let has_query_vector = query.embedding.is_some();
+            // 4. Hydrate, apply min_score, and suppress near-duplicate chunks
+            let mut hits: Vec<RagSearchHit> = Vec::with_capacity(limit);
+            let mut selected_norms: Vec<String> = Vec::with_capacity(limit);
+            let mut selected_ngrams: Vec<Vec<String>> = Vec::with_capacity(limit);
 
-        if let Some(ref query_emb) = query.embedding {
-            let mut sql = String::from(
-                "SELECT c.id, c.embedding
-                 FROM rag_chunks c
-                 WHERE c.embedding IS NOT NULL AND c.embedding_dim = ?",
-            );
-            let mut params: Vec<Value> = vec![Value::Integer(query_emb.len() as i64)];
-            if let Some(kb) = kb_filter {
-                sql.push_str(" AND c.knowledge_base_id = ?");
-                params.push(Value::Text(kb.to_string()));
-            }
-
-            let mut stmt = conn.prepare(&sql).map_err(map_sql_err)?;
-            let rows = stmt
-                .query_map(params_from_iter(params.iter()), |row| {
-                    let id: String = row.get(0)?;
-                    let blob: Vec<u8> = row.get(1)?;
-                    Ok((id, blob))
-                })
-                .map_err(map_sql_err)?;
-
-            for row_res in rows {
-                let (id, blob) = row_res.map_err(map_sql_err)?;
-                let sim = cosine_similarity_le_blob(query_emb, &blob);
-                if sim > 0.0 {
-                    vector_ranked.push((id, sim));
+            for cand in fused {
+                if cand.fused_score < min_score {
+                    continue;
                 }
-            }
-
-            vector_ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-            vector_ranked.truncate(candidate_limit as usize);
-        }
-
-        // 3. Hybrid Reciprocal Rank Fusion
-        let fused = rrf_fuse(&lexical_ranked, &vector_ranked, has_query_vector, 0.60, 0.40);
-        let min_score = query.min_score.filter(|v| v.is_finite()).unwrap_or(0.0);
-
-        // 4. Hydrate, apply min_score, and suppress near-duplicate chunks
-        let mut hits: Vec<RagSearchHit> = Vec::with_capacity(limit);
-        let mut selected_norms: Vec<String> = Vec::with_capacity(limit);
-        let mut selected_ngrams: Vec<Vec<String>> = Vec::with_capacity(limit);
-
-        for cand in fused {
-            if cand.fused_score < min_score {
-                continue;
-            }
-            let chunk = match chunk_cache.remove(&cand.id) {
-                Some(c) => c,
-                None => match fetch_chunk_by_id(&conn, &cand.id)? {
+                let chunk = match chunk_cache.remove(&cand.id) {
                     Some(c) => c,
-                    None => continue,
-                },
-            };
+                    None => match fetch_chunk_by_id(conn, &cand.id)? {
+                        Some(c) => c,
+                        None => continue,
+                    },
+                };
 
-            let norm_text = normalize_text(&chunk.content);
-            let is_duplicate = selected_norms
-                .iter()
-                .zip(selected_ngrams.iter())
-                .any(|(existing_text, existing_grams)| {
-                    existing_text == &norm_text
-                        || ngram_dedup_overlap(existing_grams, &chunk.ngrams) >= 0.92
+                let norm_text = normalize_text(&chunk.content);
+                let is_duplicate = selected_norms
+                    .iter()
+                    .zip(selected_ngrams.iter())
+                    .any(|(existing_text, existing_grams)| {
+                        existing_text == &norm_text
+                            || ngram_dedup_overlap(existing_grams, &chunk.ngrams) >= 0.92
+                    });
+                if is_duplicate {
+                    continue;
+                }
+
+                selected_norms.push(norm_text);
+                selected_ngrams.push(chunk.ngrams);
+                hits.push(RagSearchHit {
+                    document_id: chunk.document_id,
+                    knowledge_base_id: chunk.knowledge_base_id,
+                    document_title: chunk.document_title,
+                    chunk_id: chunk.chunk_id,
+                    chunk_index: chunk.chunk_index,
+                    content: chunk.content,
+                    score: cand.fused_score,
+                    lexical_score: cand.lexical_score,
+                    vector_score: cand.vector_score,
+                    metadata: chunk.metadata,
                 });
-            if is_duplicate {
-                continue;
+                if hits.len() >= limit {
+                    break;
+                }
             }
 
-            selected_norms.push(norm_text);
-            selected_ngrams.push(chunk.ngrams);
-            hits.push(RagSearchHit {
-                document_id: chunk.document_id,
-                knowledge_base_id: chunk.knowledge_base_id,
-                document_title: chunk.document_title,
-                chunk_id: chunk.chunk_id,
-                chunk_index: chunk.chunk_index,
-                content: chunk.content,
-                score: cand.fused_score,
-                lexical_score: cand.lexical_score,
-                vector_score: cand.vector_score,
-                metadata: chunk.metadata,
-            });
-            if hits.len() >= limit {
-                break;
-            }
-        }
-
-        Ok(hits)
+            Ok(hits)
+        })
     }
 
     /// Cleanly deletes a RAG document, all its chunks, and all corresponding FTS5 index rows
@@ -725,6 +736,10 @@ impl StorageEngine {
             .map_err(map_sql_err)?;
 
         tx.commit().map_err(map_sql_err)?;
+        drop(conn);
+        if deleted_docs > 0 || deleted_chunks > 0 {
+            self.invalidate_stats_cache();
+        }
 
         Ok(RagDeleteDocumentResult {
             deleted: deleted_docs > 0,

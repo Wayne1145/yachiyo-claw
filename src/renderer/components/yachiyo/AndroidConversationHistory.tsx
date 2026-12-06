@@ -1,6 +1,7 @@
 import { ActionIcon, Badge, Button, Flex, Loader, Menu, Stack, Text, TextInput } from '@mantine/core'
 import type { Session } from '@shared/types'
 import {
+  IconArrowLeft,
   IconDots,
   IconGitFork,
   IconMessageCircle,
@@ -12,7 +13,7 @@ import {
   IconTrash,
   IconX,
 } from '@tabler/icons-react'
-import { animate, motion, useMotionValue, useReducedMotion } from 'framer-motion'
+import { AnimatePresence, animate, motion, useMotionValue, useReducedMotion } from 'framer-motion'
 import { type CSSProperties, type PointerEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
@@ -79,6 +80,7 @@ export function AndroidConversationHistory({
   dock?: HTMLElement | null
 }) {
   const { t, i18n } = useTranslation()
+  const sheetReducedMotion = Boolean(useReducedMotion())
   const [search, setSearch] = useState('')
   const [openingId, setOpeningId] = useState<string>()
   const [renameTarget, setRenameTarget] = useState<HistoryRecord | null>(null)
@@ -498,7 +500,11 @@ export function AndroidConversationHistory({
     )
   }
 
+  const activeSheetView = renameTarget ? 'rename' : deleteTarget ? 'delete' : 'list'
   const activeSheetTitle = renameTarget ? t('重命名会话') : deleteTarget ? t('确认删除') : t('会话记录')
+  const sheetTransition = sheetReducedMotion
+    ? REDUCED_TRANSITION
+    : { duration: 0.12, ease: [0.22, 1, 0.36, 1] as const }
   const handleSheetClose = () => {
     if (renameTarget) {
       setRenameTarget(null)
@@ -520,7 +526,39 @@ export function AndroidConversationHistory({
       size="lg"
       className="settings-surface"
     >
-      {renameTarget ? renameContent : deleteTarget ? deleteContent : historyContent}
+      <AnimatePresence mode="wait" initial={false}>
+        <motion.div
+          key={activeSheetView}
+          className="yachiyo-history-sheet-view"
+          initial={
+            sheetReducedMotion
+              ? { opacity: 1, x: 0 }
+              : { opacity: 0, x: activeSheetView === 'list' ? -10 : 12 }
+          }
+          animate={{ opacity: 1, x: 0 }}
+          exit={
+            sheetReducedMotion
+              ? { opacity: 1, x: 0 }
+              : { opacity: 0, x: activeSheetView === 'list' ? -8 : 10 }
+          }
+          transition={sheetTransition}
+        >
+          {activeSheetView !== 'list' && (
+            <button
+              type="button"
+              className="yachiyo-history-subview-back"
+              onClick={() => {
+                setRenameTarget(null)
+                setDeleteTarget(null)
+              }}
+            >
+              <IconArrowLeft size={16} aria-hidden="true" />
+              <span>{t('返回列表')}</span>
+            </button>
+          )}
+          {renameTarget ? renameContent : deleteTarget ? deleteContent : historyContent}
+        </motion.div>
+      </AnimatePresence>
     </AdaptiveModal>
   )
 }

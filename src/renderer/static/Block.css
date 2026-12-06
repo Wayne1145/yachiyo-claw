@@ -210,6 +210,25 @@ html[data-yachiyo-appearance="flow-glass"][data-theme="dark"] .bubble-user-msg .
   color: #8cc8ff;
 }
 
+html[data-yachiyo-appearance="moon-paper"]:not([data-theme="dark"]) .bubble-user-msg .msg-content a,
+html[data-yachiyo-appearance="moon-paper"]:not([data-theme="dark"]) .bubble-user-msg .msg-content a:visited,
+html[data-yachiyo-appearance="moon-paper"]:not([data-theme="dark"]) .bubble-user-msg .msg-content a:hover {
+  color: var(--moon-cinnabar, var(--chatbox-tint-brand));
+}
+
+html[data-yachiyo-appearance="moon-paper"][data-theme="dark"] .bubble-user-msg .msg-content a,
+html[data-yachiyo-appearance="moon-paper"][data-theme="dark"] .bubble-user-msg .msg-content a:visited,
+html[data-yachiyo-appearance="moon-paper"][data-theme="dark"] .bubble-user-msg .msg-content a:hover {
+  color: #f1aca4;
+}
+
+/* Keep Moon Paper assistant prose clean and borderless inside the Android chat stream. */
+html[data-yachiyo-appearance="moon-paper"] .yachiyo-android-message-list .assistant-msg .yachiyo-assistant-body {
+  background: transparent;
+  padding-left: 0;
+  padding-right: 0;
+}
+
 /* Responsive horizontal-scroll Markdown tables */
 .yachiyo-md-table-scroll {
   width: 100%;
@@ -223,7 +242,8 @@ html[data-yachiyo-appearance="flow-glass"][data-theme="dark"] .bubble-user-msg .
 }
 
 .msg-block table {
-  width: 100%;
+  width: max-content;
+  min-width: 100%;
   margin: 0.75rem 0;
   border-collapse: collapse;
   border-spacing: 0;
@@ -247,6 +267,11 @@ html[data-yachiyo-appearance="flow-glass"][data-theme="dark"] .bubble-user-msg .
   border-right: 1px solid var(--flow-divider, var(--chatbox-border-primary));
   text-align: start;
   vertical-align: top;
+}
+
+.msg-block table td {
+  min-width: 72px;
+  overflow-wrap: break-word;
 }
 
 .msg-block table th:last-child,
@@ -871,13 +896,13 @@ html[data-yachiyo-appearance="flow-glass"][data-theme="dark"] .yachiyo-welcome-p
 }
 
 html[data-yachiyo-appearance="moon-paper"] .yachiyo-welcome-prompt-pill {
-  background-color: var(--moon-card, var(--chatbox-background-primary));
+  background-color: var(--moon-field, var(--chatbox-background-primary));
   border-color: var(--moon-line, var(--chatbox-border-primary));
   box-shadow: 0 1px 2px rgba(40, 30, 18, 0.04);
 }
 
 html[data-yachiyo-appearance="moon-paper"][data-theme="dark"] .yachiyo-welcome-prompt-pill {
-  background-color: var(--moon-card, var(--chatbox-background-primary));
+  background-color: var(--moon-field, var(--chatbox-background-primary));
   border-color: var(--moon-line, var(--chatbox-border-primary));
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.24);
 }
@@ -912,6 +937,19 @@ html[data-yachiyo-appearance="moon-paper"][data-theme="dark"] .yachiyo-welcome-p
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+@media (max-width: 420px) {
+  .yachiyo-code-btn-label {
+    display: none;
+  }
+
+  .yachiyo-code-lines {
+    flex-shrink: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
 }
 
 @media (max-width: 340px) {

@@ -1,5 +1,6 @@
 package io.github.yachiyoclaw.rustcore
 
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.nio.file.Files
 import org.junit.Assert.assertArrayEquals
@@ -333,6 +334,73 @@ class RustCoreRuntimeTest {
             )
         } finally {
             appRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun contentUriStreamingWritesBoundedImportTempFileEnforcesCapAndCleansStaleFiles() {
+        val cacheDir = Files.createTempDirectory("yachiyo-stream-import-test").toFile()
+        try {
+            // 1. Valid stream lands in cacheDir/document-imports/ and passes canonical sandbox check.
+            val payload = "Hello streaming Rust document extractor!".repeat(64).toByteArray()
+            val staged = YachiyoRustCorePlugin.streamInputToBoundedImportFile(
+                ByteArrayInputStream(payload),
+                cacheDir,
+                maxBytes = 10_000L,
+            )
+            assertNotNull(staged)
+            assertArrayEquals(payload, staged!!.readBytes())
+            val allowed = YachiyoRustCorePlugin.resolveAllowedDocumentPath(staged.absolutePath, cacheDir)
+            assertEquals(staged.canonicalFile, allowed)
+            assertTrue(staged.delete())
+
+            // 2. Empty stream returns null and leaves zero files behind.
+            assertNull(
+                YachiyoRustCorePlugin.streamInputToBoundedImportFile(
+                    ByteArrayInputStream(ByteArray(0)),
+                    cacheDir,
+                    maxBytes = 10_000L,
+                )
+            )
+            val importDir = File(cacheDir, "document-imports")
+            assertEquals(0, importDir.listFiles()?.size ?: 0)
+
+            // 3. Oversized stream aborts and deletes partial temp file immediately.
+            val oversized = ByteArray(2048) { 0x41 }
+            assertNull(
+                YachiyoRustCorePlugin.streamInputToBoundedImportFile(
+                    ByteArrayInputStream(oversized),
+                    cacheDir,
+                    maxBytes = 1024L,
+                )
+            )
+            assertEquals(0, importDir.listFiles()?.size ?: 0)
+
+            // 4. Stale cleanup deletes only expired content-import-*.tmp files, preserving fresh + user files.
+            val now = 1_700_000_000_000L
+            val staleTemp = File(importDir, "content-import-stale.tmp").apply {
+                writeText("stale")
+                setLastModified(now - YachiyoRustCorePlugin.STALE_IMPORT_MAX_AGE_MS - 5_000L)
+            }
+            val freshTemp = File(importDir, "content-import-fresh.tmp").apply {
+                writeText("fresh")
+                setLastModified(now - 10_000L)
+            }
+            val userFile = File(importDir, "user-report.pdf").apply {
+                writeText("keep")
+                setLastModified(now - YachiyoRustCorePlugin.STALE_IMPORT_MAX_AGE_MS - 60_000L)
+            }
+            val removed = YachiyoRustCorePlugin.cleanupStaleDocumentImports(
+                cacheDir,
+                maxAgeMs = YachiyoRustCorePlugin.STALE_IMPORT_MAX_AGE_MS,
+                nowMs = now,
+            )
+            assertEquals(1, removed)
+            assertFalse(staleTemp.exists())
+            assertTrue(freshTemp.exists())
+            assertTrue(userFile.exists())
+        } finally {
+            cacheDir.deleteRecursively()
         }
     }
 

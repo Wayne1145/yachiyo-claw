@@ -76,6 +76,7 @@ const UPDATE_ERROR_KEYS: Record<string, string> = {
   verified_update_missing: '已下载的更新包不存在或已失效，请重新下载。',
   update_storage_unavailable: '无法写入更新包，请检查设备剩余空间。',
   update_install_failed: '无法启动 Android 安装程序，请检查安装权限后重试。',
+  update_permission_settings_unavailable: '当前系统无法打开安装权限设置页，请在系统设置中手动允许安装未知应用。',
   update_download_failed: '更新下载失败，请检查网络或镜像设置后重试。',
   update_metadata_missing: '更新下载信息已失效，请重新检查更新。',
   update_check_timeout: '检查更新超时，请检查网络或切换国内加速后重试。',
@@ -101,12 +102,40 @@ function isZhLanguage(language?: string): boolean {
   return !lang || lang.startsWith('zh')
 }
 
+const TRUSTED_UPDATE_REPO_PREFIX = '/wayne1145/yachiyo-claw'
+
+/**
+ * Only allow direct external navigation to official Yachiyo Claw GitHub repository HTTPS URLs.
+ * Prevents hijacked mirrors from injecting phishing links or arbitrary schemes into release notes.
+ */
 export function sanitizeUpdateExternalHref(href?: string | null): string | null {
   if (!href) return null
   try {
     const parsed = new URL(href.trim())
-    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return null
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.port) return null
+    if (parsed.hostname.toLowerCase() !== 'github.com') return null
+    const lowerPath = parsed.pathname.toLowerCase()
+    if (lowerPath.includes('/../') || lowerPath.endsWith('/..') || lowerPath.includes('%2e%2e')) return null
+    if (lowerPath !== TRUSTED_UPDATE_REPO_PREFIX && !lowerPath.startsWith(`${TRUSTED_UPDATE_REPO_PREFIX}/`)) {
+      return null
+    }
     return parsed.toString()
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Parses non-allowlisted https:// URLs so UI can show an explicit full-host confirmation
+ * before opening external links; rejects all non-https schemes (intent:, javascript:, file:, http:).
+ */
+export function parseUntrustedHttpsHref(href?: string | null): { url: string; host: string } | null {
+  if (!href) return null
+  if (sanitizeUpdateExternalHref(href)) return null
+  try {
+    const parsed = new URL(href.trim())
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password || !parsed.hostname) return null
+    return { url: parsed.toString(), host: parsed.host }
   } catch {
     return null
   }
@@ -233,6 +262,12 @@ export function getUpdateDialogCopy(language?: string) {
     verifiedFooter: zh
       ? '安装包将在完整性与官方签名校验通过后才允许安装'
       : 'Packages are installed only after integrity and official signature checks pass',
+    externalLinkConfirmTitle: zh ? '确认访问外部网站' : 'Confirm external website',
+    externalLinkConfirmHint: zh
+      ? '该链接不属于官方仓库域名，请核对完整域名后再打开：'
+      : 'This link points outside the official repository. Verify the host before opening:',
+    externalLinkOpenAction: zh ? '继续打开' : 'Open Link',
+    externalLinkCancelAction: zh ? '取消' : 'Cancel',
     genericError: zh ? '更新操作失败，请稍后重试。' : 'Update failed. Please try again later.',
   }
 }

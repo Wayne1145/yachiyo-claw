@@ -6,6 +6,7 @@ import {
   buildPreviewCommand,
   classifyBuildLogLine,
   deterministicPreviewPort,
+  waitForLocalPreviewReady,
 } from './coding-builds'
 import { buildOperationUnifiedDiff } from './coding-changes'
 import { codingTemplateFiles, sanitizePackageSlug } from './coding-templates'
@@ -155,5 +156,18 @@ describe('coding templates hygiene and runtime coverage', () => {
 
     const py = codingTemplateFiles('python', 'My Script', 'com.example.py')
     expect(py.map((file) => file.path)).toEqual(['main.py', 'tests/test_main.py', 'README.md'])
+  })
+})
+
+describe('waitForLocalPreviewReady AbortSignal cancellation', () => {
+  it('returns preview_cancelled immediately when signal is already aborted', async () => {
+    const controller = new AbortController()
+    controller.abort()
+    const result = await waitForLocalPreviewReady({
+      port: 4173,
+      timeoutMs: 40_000,
+      signal: controller.signal,
+    })
+    expect(result).toEqual({ ready: false, error: 'preview_cancelled' })
   })
 })

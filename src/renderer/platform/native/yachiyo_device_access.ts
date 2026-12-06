@@ -198,7 +198,13 @@ interface YachiyoDeviceAccessNativePlugin {
   getPermissionStatus(): Promise<DevicePermissionStatus>
   openPermissionSettings(options: { target: PermissionTarget }): Promise<void>
   requestShizukuPermission(): Promise<{ granted: boolean }>
-  execShizuku(options: { command: string; timeout: number }): Promise<RootCommandResult>
+  execShizuku(options: {
+    command: string
+    timeout: number
+    approvalNonce?: string
+    executionId?: string
+  }): Promise<RootCommandResult>
+  cancelShizukuExecution?(options?: { executionId?: string }): Promise<{ killed: boolean; killedCount?: number }>
   execShizukuSkillScript(options: NativeSkillScriptOptions): Promise<RootCommandResult>
   requestSkillScriptAuthorization(options: NativeSkillScriptOptions): Promise<{ approvalNonce?: string; expiresAt?: number }>
   cancelShizukuScript(options: { executionId: string }): Promise<{ killed: boolean }>
@@ -240,7 +246,21 @@ export const yachiyoDeviceAccessNative = {
   getPermissionStatus: () => nativeAccess.getPermissionStatus(),
   openPermissionSettings: (target: PermissionTarget) => nativeAccess.openPermissionSettings({ target }),
   requestShizukuPermission: () => nativeAccess.requestShizukuPermission(),
-  execShizuku: (command: string, timeout = 120_000) => nativeAccess.execShizuku({ command, timeout }),
+  execShizuku: (
+    command: string,
+    timeout = 120_000,
+    options?: { approvalNonce?: string; executionId?: string },
+  ) =>
+    nativeAccess.execShizuku({
+      command,
+      timeout,
+      ...(options?.approvalNonce ? { approvalNonce: options.approvalNonce } : {}),
+      ...(options?.executionId ? { executionId: options.executionId } : {}),
+    }),
+  cancelShizukuExecution: (executionId?: string) =>
+    nativeAccess.cancelShizukuExecution
+      ? nativeAccess.cancelShizukuExecution(executionId ? { executionId } : {})
+      : Promise.resolve({ killed: false }),
   execShizukuSkillScript: (options: NativeSkillScriptOptions) => nativeAccess.execShizukuSkillScript(options),
   requestSkillScriptAuthorization: (options: NativeSkillScriptOptions) => nativeAccess.requestSkillScriptAuthorization(options),
   cancelShizukuScript: (executionId: string) => nativeAccess.cancelShizukuScript({ executionId }),

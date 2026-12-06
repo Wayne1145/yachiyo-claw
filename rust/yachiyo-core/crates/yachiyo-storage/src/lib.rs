@@ -1233,4 +1233,451 @@ mod tests {
             .iter()
             .any(|w| w == "pdf_multi_font_cmap_requires_fallback"));
     }
+
+    // ========================================================================
+    // 6. Round-4 Performance & Robustness: WAL Read Pool, Zero-Copy Top-K,
+    //    category_blind Index, Cached stats(), and Direct Boot Lazy Retry
+    // ========================================================================
+
+    #[test]
+    fn wal_read_pool_serves_concurrent_reads_while_writer_locked_and_survives_vacuum() {
+        let temp_db = TempDbPath::new("wal-pool-concurrency");
+        let engine = Arc::new(StorageEngine::open(temp_db.as_str()).expect("open wal db"));
+        assert_eq!(engine.read_pool_size(), 3);
+        assert_eq!(StorageEngine::open_in_memory().unwrap().read_pool_size(), 0);
+
+        engine
+            .memory_upsert(MemoryUpsertRequest {
+                id: Some("wal-mem-1".into()),
+                content: "Concurrent WAL reader verification entry".into(),
+                category: Some("perf".into()),
+                embedding: Some(vec![1.0, 0.0, 0.0, 0.0]),
+                ..Default::default()
+            })
+            .expect("seed memory");
+
+        let mut doc = rag_doc("kb-wal", "wal.md", "WAL mode allows concurrent readers.");
+        doc.id = Some("wal-doc-1".into());
+        doc.embeddings = Some(vec![vec![1.0, 0.0, 0.0, 0.0]]);
+        engine.rag_index_document(doc).expect("seed rag");
+
+        // Prime stats once, then invalidate to prove uncached stats() ALSO uses the read pool.
+        engine.invalidate_stats_cache();
+
+        // Hold the EXCLUSIVE writer lock on the main thread while 4 concurrent reader threads
+        // run memory_search, rag_search, memory_list, and uncached stats(). If any read path
+        // touched `engine.conn`, these threads would deadlock forever!
+        {
+            let _writer_hold = engine.conn.lock();
+            let mut handles = Vec::new();
+            for i in 0..4 {
+                let eng = Arc::clone(&engine);
+                handles.push(std::thread::spawn(move || {
+                    let hits = eng
+                        .memory_search(MemorySearchQuery {
+                            embedding: Some(vec![1.0, 0.0, 0.0, 0.0]),
+                            ..search_q("Concurrent WAL reader")
+                        })
+                        .expect("memory_search while writer locked");
+                    assert_eq!(hits.len(), 1);
+
+                    let rag_hits = eng
+                        .rag_search(RagSearchQuery {
+                            embedding: Some(vec![1.0, 0.0, 0.0, 0.0]),
+                            ..rag_q(Some("kb-wal"), "concurrent readers")
+                        })
+                        .expect("rag_search while writer locked");
+                    assert_eq!(rag_hits.len(), 1);
+
+                    let listed = eng
+                        .memory_list(MemoryListRequest::default())
+                        .expect("memory_list while writer locked");
+                    assert_eq!(listed.len(), 1);
+
+                    let st = eng.stats().expect("stats while writer locked");
+                    assert_eq!(st.memory_count, 1);
+                    assert_eq!(st.rag_document_count, 1);
+                    assert_eq!(st.rag_chunk_count, 1);
+                    i
+                }));
+            }
+            for h in handles {
+                h.join().expect("reader thread joined cleanly");
+            }
+        }
+
+        // Now hammer concurrent readers + concurrent writers + VACUUM (via attach_keystore
+        // upgrading the legacy plaintext row) to verify zero SQLITE_BUSY/LOCKED or deadlocks.
+        let keystore = MockKeystoreHost::new();
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut readers = Vec::new();
+        for _ in 0..3 {
+            let eng = Arc::clone(&engine);
+            let stop_flag = Arc::clone(&stop);
+            readers.push(std::thread::spawn(move || {
+                while !stop_flag.load(Ordering::Acquire) {
+                    let _ = eng.rag_search(rag_q(Some("kb-wal"), "concurrent"));
+                    let _ = eng.stats();
+                }
+            }));
+        }
+
+        engine
+            .attach_keystore(keystore.clone())
+            .expect("attach_keystore + VACUUM succeeds under concurrent readers");
+        assert_eq!(engine.read_pool_size(), 3);
+
+        for i in 0..12 {
+            engine
+                .memory_upsert(MemoryUpsertRequest {
+                    content: format!("Post-vacuum encrypted concurrent write #{i}"),
+                    category: Some("perf".into()),
+                    ..Default::default()
+                })
+                .expect("write after vacuum");
+        }
+
+        stop.store(true, Ordering::Release);
+        for r in readers {
+            r.join().expect("concurrent reader finished cleanly");
+        }
+
+        assert_eq!(engine.stats().expect("final stats").memory_count, 13);
+        engine.verify_integrity().expect("integrity after concurrency + vacuum");
+    }
+
+    #[test]
+    fn zero_copy_vector_scan_and_bounded_top_k_heap_match_exact_ranking() {
+        // 1. Direct TopKHeap determinism + tie-breaking (score DESC, id ASC)
+        let mut heap = vector::TopKHeap::new(3);
+        heap.push("id-z".into(), 0.8);
+        heap.push("id-a".into(), 0.8);
+        heap.push("id-m".into(), 0.95);
+        heap.push("id-low".into(), 0.2);
+        heap.push("id-b".into(), 0.8);
+        assert!(!heap.might_enter(0.5));
+        assert!(heap.might_enter(0.8));
+        assert!(heap.might_enter(0.99));
+        let top = heap.into_sorted_desc();
+        assert_eq!(
+            top,
+            vec![
+                ("id-m".into(), 0.95),
+                ("id-a".into(), 0.8),
+                ("id-b".into(), 0.8),
+            ]
+        );
+
+        // 2. End-to-end RAG + Memory zero-copy BLOB scan across 200 64-dim embeddings
+        let engine = StorageEngine::open_in_memory().expect("open db");
+        let query_vec: Vec<f32> = (0..64).map(|d| if d == 0 { 1.0 } else { 0.0 }).collect();
+
+        let topics = [
+            "astronomy", "botany", "chemistry", "geology", "linguistics",
+            "musicology", "oceanography", "robotics", "typography", "zoology",
+        ];
+        for i in 0..200usize {
+            let angle = (i as f32) * 0.007;
+            let mut emb = vec![0.0_f32; 64];
+            emb[0] = angle.cos();
+            emb[1] = angle.sin();
+            let distinct_text = format!(
+                "{}-{:03} section-{} record-{} token-{}",
+                topics[i % topics.len()],
+                i,
+                (i * 17) % 97,
+                (i * 31) % 89,
+                (i * 53) % 101
+            );
+            let mut doc = rag_doc("kb-vec", &format!("doc-{i}.txt"), &distinct_text);
+            doc.id = Some(format!("doc-{i:03}"));
+            doc.embeddings = Some(vec![emb.clone()]);
+            engine.rag_index_document(doc).expect("index vec doc");
+
+            engine
+                .memory_upsert(MemoryUpsertRequest {
+                    id: Some(format!("mem-{i:03}")),
+                    content: format!("Memory {distinct_text}"),
+                    embedding: Some(emb),
+                    ..Default::default()
+                })
+                .expect("upsert vec mem");
+        }
+
+        let rag_hits = engine
+            .rag_search(RagSearchQuery {
+                knowledge_base_id: Some("kb-vec".into()),
+                query: String::new(),
+                limit: 5,
+                embedding: Some(query_vec.clone()),
+                min_score: None,
+            })
+            .expect("rag vector top-5");
+        assert_eq!(rag_hits.len(), 5);
+        let rag_ids: Vec<&str> = rag_hits.iter().map(|h| h.document_id.as_str()).collect();
+        assert_eq!(rag_ids, vec!["doc-000", "doc-001", "doc-002", "doc-003", "doc-004"]);
+
+        let mem_hits = engine
+            .memory_search(MemorySearchQuery {
+                query: String::new(),
+                limit: 5,
+                embedding: Some(query_vec),
+                ..search_q("")
+            })
+            .expect("memory vector top-5");
+        assert_eq!(mem_hits.len(), 5);
+        let mem_ids: Vec<&str> = mem_hits.iter().map(|h| h.item.id.as_str()).collect();
+        assert_eq!(mem_ids, vec!["mem-000", "mem-001", "mem-002", "mem-003", "mem-004"]);
+    }
+
+    #[test]
+    fn encrypted_category_blind_uses_sql_index_pagination_and_backfills_legacy_v2_rows() {
+        let temp_db = TempDbPath::new("category-blind");
+        let keystore = MockKeystoreHost::new();
+        let engine = StorageEngine::open_with_keystore(temp_db.as_str(), keystore.clone())
+            .expect("open encrypted db");
+
+        for i in 0..6 {
+            engine
+                .memory_upsert(MemoryUpsertRequest {
+                    id: Some(format!("work-{i}")),
+                    content: format!("Work roadmap milestone item {i}"),
+                    category: Some(if i % 2 == 0 { "Work".into() } else { "WORK".into() }),
+                    now: Some(10_000 + i),
+                    ..Default::default()
+                })
+                .expect("upsert work");
+        }
+        for i in 0..4 {
+            engine
+                .memory_upsert(MemoryUpsertRequest {
+                    id: Some(format!("hobby-{i}")),
+                    content: format!("Personal photography hobby note {i}"),
+                    category: Some("hobby".into()),
+                    now: Some(20_000 + i),
+                    ..Default::default()
+                })
+                .expect("upsert hobby");
+        }
+
+        // Verify raw `category_blind` is opaque (no plaintext) and SQLite uses idx_memories_category_blind.
+        {
+            let conn = engine.conn.lock();
+            let raw_blind: String = conn
+                .query_row(
+                    "SELECT category_blind FROM memories WHERE id = 'work-0'",
+                    [],
+                    |row| row.get(0),
+                )
+                .expect("read category_blind");
+            assert!(raw_blind.starts_with(db::MEMORY_CATEGORY_BLIND_PREFIX));
+            assert!(!raw_blind.to_lowercase().contains("work"));
+
+            let mut plan_stmt = conn
+                .prepare("EXPLAIN QUERY PLAN SELECT id FROM memories WHERE category_blind = ?1 LIMIT 2")
+                .expect("prepare explain");
+            let plan_details: Vec<String> = plan_stmt
+                .query_map(rusqlite::params![raw_blind], |row| row.get::<_, String>(3))
+                .expect("run explain")
+                .map(|r| r.unwrap())
+                .collect();
+            assert!(
+                plan_details
+                    .iter()
+                    .any(|line| line.contains("idx_memories_category_blind")),
+                "expected SQLite query plan to use idx_memories_category_blind, got: {plan_details:?}"
+            );
+        }
+
+        // Case-insensitive encrypted category list with SQL LIMIT/OFFSET pagination.
+        let page = engine
+            .memory_list(MemoryListRequest {
+                limit: 2,
+                offset: 1,
+                category: Some("work".into()),
+                ..Default::default()
+            })
+            .expect("list work page");
+        assert_eq!(page.len(), 2);
+        assert_eq!(page[0].id, "work-4");
+        assert_eq!(page[1].id, "work-3");
+
+        // Simulate pre-v3 encrypted row (`category` encrypted, `category_blind = NULL`) and verify
+        // reopen + attach_keystore backfills `category_blind` cleanly.
+        {
+            let conn = engine.conn.lock();
+            conn.execute(
+                "UPDATE memories SET category_blind = NULL WHERE id = 'work-0'",
+                [],
+            )
+            .expect("simulate v2 encrypted row");
+        }
+        drop(engine);
+
+        let reopened = StorageEngine::open_with_keystore(temp_db.as_str(), keystore)
+            .expect("reopen and backfill category_blind");
+        let all_work = reopened
+            .memory_list(MemoryListRequest {
+                limit: 20,
+                category: Some("work".into()),
+                ..Default::default()
+            })
+            .expect("list all work after backfill");
+        assert_eq!(all_work.len(), 6);
+        assert!(all_work.iter().any(|r| r.id == "work-0"));
+    }
+
+    #[test]
+    fn lightweight_stats_caches_counts_and_invalidates_on_mutations() {
+        let temp_db = TempDbPath::new("stats-cache");
+        let engine = StorageEngine::open(temp_db.as_str()).expect("open db");
+
+        assert_eq!(engine.stats_sql_query_count(), 0);
+        let s1 = engine.stats().expect("stats 1");
+        assert_eq!(s1.memory_count, 0);
+        assert_eq!(s1.schema_version, db::CURRENT_SCHEMA_VERSION);
+        assert_eq!(engine.stats_sql_query_count(), 1);
+
+        // Repeated polling serves from O(1) cache with ZERO SQLite queries.
+        for _ in 0..5 {
+            let cached = engine.stats().expect("cached stats");
+            assert_eq!(cached.memory_count, 0);
+        }
+        assert_eq!(engine.stats_sql_query_count(), 1);
+
+        // Memory upsert invalidates cache.
+        let m = engine
+            .memory_upsert(MemoryUpsertRequest {
+                content: "Cache invalidation check".into(),
+                ..Default::default()
+            })
+            .expect("upsert");
+        assert_eq!(engine.stats().expect("after upsert").memory_count, 1);
+        assert_eq!(engine.stats_sql_query_count(), 2);
+        assert_eq!(engine.stats().expect("cached again").memory_count, 1);
+        assert_eq!(engine.stats_sql_query_count(), 2);
+
+        // RAG index + delete invalidate cache accurately.
+        let summary = engine
+            .rag_index_document(rag_doc("kb-s", "s.txt", "Cached stats RAG chunk"))
+            .expect("index rag");
+        let after_rag = engine.stats().expect("after rag index");
+        assert_eq!(after_rag.rag_document_count, 1);
+        assert_eq!(after_rag.rag_chunk_count, summary.chunk_count);
+        assert_eq!(engine.stats_sql_query_count(), 3);
+
+        engine.memory_delete(&m.id).expect("delete mem");
+        engine.rag_delete_document(&summary.id).expect("delete rag");
+        let after_del = engine.stats().expect("after deletes");
+        assert_eq!(after_del.memory_count, 0);
+        assert_eq!(after_del.rag_document_count, 0);
+        assert_eq!(after_del.rag_chunk_count, 0);
+        assert_eq!(engine.stats_sql_query_count(), 4);
+    }
+
+    #[test]
+    fn direct_boot_throttled_lazy_retry_heals_after_unlock_and_fails_closed_while_locked() {
+        use std::sync::atomic::AtomicBool;
+        use std::time::Duration;
+
+        struct DirectBootKeystore {
+            locked: AtomicBool,
+            attempts: AtomicUsize,
+            inner: Arc<MockKeystoreHost>,
+        }
+
+        impl KeystoreHost for DirectBootKeystore {
+            fn encrypt(&self, key_alias: &str, plaintext: &str) -> YachiyoResult<String> {
+                self.attempts.fetch_add(1, Ordering::SeqCst);
+                if self.locked.load(Ordering::Acquire) {
+                    return Err(YachiyoError::Storage("direct_boot_keystore_locked".into()));
+                }
+                self.inner.encrypt(key_alias, plaintext)
+            }
+
+            fn decrypt(&self, key_alias: &str, ciphertext: &str) -> YachiyoResult<String> {
+                self.attempts.fetch_add(1, Ordering::SeqCst);
+                if self.locked.load(Ordering::Acquire) {
+                    return Err(YachiyoError::Storage("direct_boot_keystore_locked".into()));
+                }
+                self.inner.decrypt(key_alias, ciphertext)
+            }
+        }
+
+        let temp_db = TempDbPath::new("direct-boot-heal");
+        let ks = Arc::new(DirectBootKeystore {
+            locked: AtomicBool::new(true),
+            attempts: AtomicUsize::new(0),
+            inner: MockKeystoreHost::new(),
+        });
+
+        // 1. Direct Boot open fails while locked; register pending keystore with default 3s throttle.
+        assert!(StorageEngine::open_with_keystore(temp_db.as_str(), ks.clone()).is_err());
+        let engine = StorageEngine::open(temp_db.as_str()).expect("fallback open");
+        engine.register_pending_keystore(ks.clone());
+        assert!(!engine.is_memory_encryption_active());
+        assert!(engine.is_encryption_required());
+
+        let attempts_after_init = ks.attempts.load(Ordering::SeqCst);
+
+        // 2. Immediate calls within the 3s throttle window MUST fail closed AND NOT hammer Keystore!
+        let err1 = engine
+            .memory_upsert(MemoryUpsertRequest {
+                content: "Locked write 1".into(),
+                ..Default::default()
+            })
+            .expect_err("must fail closed while locked");
+        assert!(err1.to_string().contains("memory_encrypted_keystore_required"));
+        let err2 = engine
+            .memory_search(search_q("Locked"))
+            .expect_err("search must fail closed while locked");
+        assert!(err2.to_string().contains("memory_encrypted_keystore_required"));
+        assert_eq!(
+            ks.attempts.load(Ordering::SeqCst),
+            attempts_after_init,
+            "throttled retries must not hammer Keystore within retry interval"
+        );
+
+        // 3. After throttle interval while STILL locked, retries once and remains strictly fail-closed.
+        engine.set_keystore_retry_interval_ms(15);
+        std::thread::sleep(Duration::from_millis(25));
+        let err3 = engine
+            .memory_upsert(MemoryUpsertRequest {
+                content: "Still locked write".into(),
+                ..Default::default()
+            })
+            .expect_err("still locked must fail closed");
+        assert!(err3.to_string().contains("memory_encrypted_keystore_required"));
+        assert!(ks.attempts.load(Ordering::SeqCst) > attempts_after_init);
+        assert!(!engine.is_memory_encryption_active());
+
+        // 4. User unlocks device -> after throttle window, memory_upsert automatically self-heals!
+        ks.locked.store(false, Ordering::Release);
+        std::thread::sleep(Duration::from_millis(25));
+        let saved = engine
+            .memory_upsert(MemoryUpsertRequest {
+                content: "Self-healed encrypted memory after unlock".into(),
+                category: Some("boot".into()),
+                ..Default::default()
+            })
+            .expect("upsert must self-heal after unlock");
+        assert!(engine.is_memory_encryption_active());
+
+        // 5. Reopen locked and verify memory_search ALSO self-heals upon unlock!
+        drop(engine);
+        ks.locked.store(true, Ordering::Release);
+        let reopened = StorageEngine::open(temp_db.as_str()).expect("reopen locked");
+        reopened.register_pending_keystore(ks.clone());
+        reopened.set_keystore_retry_interval_ms(15);
+        assert!(reopened.memory_search(search_q("Self-healed")).is_err());
+
+        ks.locked.store(false, Ordering::Release);
+        std::thread::sleep(Duration::from_millis(25));
+        let hits = reopened
+            .memory_search(search_q("Self-healed"))
+            .expect("memory_search must self-heal after unlock");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].item.id, saved.id);
+        assert!(reopened.is_memory_encryption_active());
+    }
 }

@@ -190,8 +190,10 @@ export function createNativeModelDownloadSink() {
 }
 
 /** Markup openers that must never leak into the live stream as partial text when tools are enabled. */
-const TOOL_MARKUP_OPENERS = ['<tool_call>', '<start_function_call>'] as const
+const TOOL_MARKUP_OPENERS = ['<tool_call>', '<start_function_call>', '<|call>'] as const
 const MAX_TOOL_MARKUP_OPENER_LENGTH = Math.max(...TOOL_MARKUP_OPENERS.map((opener) => opener.length))
+/** Conservative default token cap for ephemeral utility calls so native runtimes preserve main KV cache. */
+const DEFAULT_EPHEMERAL_MAX_TOKENS = 384
 
 /**
  * Length of the prefix of `text` that is safe to show immediately: everything
@@ -460,7 +462,7 @@ export class NativeLocalInferenceAdapter implements LocalInferenceAdapter {
       requestId,
       messages: serializeLocalModelMessages(input.messages),
       tools: serializedTools,
-      maxTokens: input.maxTokens,
+      maxTokens: input.maxTokens ?? (input.ephemeral ? DEFAULT_EPHEMERAL_MAX_TOKENS : undefined),
       ...(input.maxContextTokens !== undefined ? { maxContextTokens: input.maxContextTokens } : {}),
       ...(input.sessionId ? { sessionId: input.sessionId } : {}),
       ...(input.enableThinking !== undefined ? { enableThinking: input.enableThinking } : {}),

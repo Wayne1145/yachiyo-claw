@@ -1,10 +1,27 @@
 import { describe, expect, it } from 'vitest'
-import i18n from './index'
+import i18n, { changelog, ensureLocaleLoaded } from './index'
 import { yachiyoResources } from './yachiyo-resources'
 
 const YACHIYO_SAMPLE_KEYS = ['聊天设置', '主题外观', '通用设置', '设置', '聊天']
 
 describe('yachiyo i18n resources (issue #6)', () => {
+  it('only bundles zh-Hans and en synchronously at init and lazy-loads other locales on demand', async () => {
+    expect(i18n.hasResourceBundle('zh-Hans', 'translation')).toBe(true)
+    expect(i18n.hasResourceBundle('en', 'translation')).toBe(true)
+    expect(i18n.hasResourceBundle('zh-Hant', 'translation')).toBe(false)
+    expect(i18n.hasResourceBundle('ja', 'translation')).toBe(false)
+
+    await ensureLocaleLoaded('zh-Hant')
+    expect(i18n.hasResourceBundle('zh-Hant', 'translation')).toBe(true)
+    await i18n.changeLanguage('zh-Hant')
+    expect(i18n.t('General Settings')).not.toBe('General Settings')
+
+    const enChangelog = await changelog('en')
+    const zhChangelog = await changelog('zh-Hans')
+    expect(enChangelog.length).toBeGreaterThan(0)
+    expect(zhChangelog.length).toBeGreaterThan(0)
+  })
+
   it('keeps Chinese keys intact for zh-Hans', async () => {
     await i18n.changeLanguage('zh-Hans')
     for (const key of YACHIYO_SAMPLE_KEYS) {

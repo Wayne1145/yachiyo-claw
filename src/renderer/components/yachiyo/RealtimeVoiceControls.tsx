@@ -12,6 +12,49 @@ import {
   IconVolume,
   IconVolumeOff,
 } from '@tabler/icons-react'
+import type { AudioLevelSubscriber } from './useInteractiveRealtime'
+
+/** Imperatively updates the volume bar width so 10-30Hz level ticks never re-render parent React trees. */
+function RealtimeVolumeBar({
+  label,
+  level = 0,
+  subscribeLevel,
+}: {
+  label: string
+  level?: number
+  subscribeLevel?: AudioLevelSubscriber
+}) {
+  const meterRef = useRef<HTMLDivElement>(null)
+  const fillRef = useRef<HTMLSpanElement>(null)
+
+  useEffect(() => {
+    const apply = (next: number) => {
+      const clamped = Math.max(0, Math.min(1, Number.isFinite(next) ? next : 0))
+      const pct = Math.round(clamped * 100)
+      if (meterRef.current) meterRef.current.setAttribute('aria-valuenow', String(pct))
+      if (fillRef.current) fillRef.current.style.width = `${clamped * 100}%`
+    }
+    if (subscribeLevel) {
+      return subscribeLevel(apply)
+    }
+    apply(level)
+    return undefined
+  }, [level, subscribeLevel])
+
+  return (
+    <div
+      ref={meterRef}
+      className="yachiyo-realtime-volume"
+      role="meter"
+      aria-label={label}
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={Math.round(level * 100)}
+    >
+      <span ref={fillRef} style={{ width: `${level * 100}%` }} />
+    </div>
+  )
+}
 
 export function RealtimeVoiceControls(props: {
   state: 'disconnected' | 'connecting' | 'connected'
@@ -19,7 +62,8 @@ export function RealtimeVoiceControls(props: {
   microphoneMuted: boolean
   cameraEnabled: boolean
   muted: boolean
-  level: number
+  level?: number
+  subscribeLevel?: AudioLevelSubscriber
   onCall(): void
   onMicrophone(): void
   onCamera(): void
@@ -52,16 +96,11 @@ export function RealtimeVoiceControls(props: {
         </button>
       </div>
       {!compact && (
-        <div
-          className="yachiyo-realtime-volume"
-          role="meter"
-          aria-label={String(t('麦克风收音音量'))}
-          aria-valuemin={0}
-          aria-valuemax={100}
-          aria-valuenow={Math.round(props.level * 100)}
-        >
-          <span style={{ width: `${props.level * 100}%` }} />
-        </div>
+        <RealtimeVolumeBar
+          label={String(t('麦克风收音音量'))}
+          level={props.level}
+          subscribeLevel={props.subscribeLevel}
+        />
       )}
       <div className="yachiyo-realtime-actions">
         <button
@@ -107,12 +146,14 @@ export function RealtimeVoiceControls(props: {
 /** Preview never runs alongside native call capture; stopping it releases every track. */
 export function RealtimeVadControl({
   value,
-  level,
+  level = 0,
+  subscribeLevel,
   connected,
   onChange,
 }: {
   value: number
-  level: number
+  level?: number
+  subscribeLevel?: AudioLevelSubscriber
   connected: boolean
   onChange(value: number): void
 }) {
@@ -169,7 +210,6 @@ export function RealtimeVadControl({
       setPreviewLevel(0)
     }
   }, [preview, connected])
-  const current = connected ? level : previewLevel
   return (
     <div className="yachiyo-vad-control">
       <label htmlFor="yachiyo-vad-threshold">
@@ -177,16 +217,11 @@ export function RealtimeVadControl({
         <strong>{Math.round(value * 100)}%</strong>
       </label>
       <div className="yachiyo-vad-track">
-        <div
-          className="yachiyo-realtime-volume"
-          role="meter"
-          aria-label={String(t('当前收音音量'))}
-          aria-valuemin={0}
-          aria-valuemax={100}
-          aria-valuenow={Math.round(current * 100)}
-        >
-          <span style={{ width: `${current * 100}%` }} />
-        </div>
+        <RealtimeVolumeBar
+          label={String(t('当前收音音量'))}
+          level={connected ? level : previewLevel}
+          subscribeLevel={connected ? subscribeLevel : undefined}
+        />
         <input
           id="yachiyo-vad-threshold"
           aria-label={String(t('麦克风自动激活阈值'))}

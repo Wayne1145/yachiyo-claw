@@ -2,12 +2,15 @@ import { Button, Slider, Text } from '@mantine/core'
 import { useState } from 'react'
 import { Theme } from '@shared/types'
 import { IconDeviceMobile, IconMoon, IconSun } from '@tabler/icons-react'
+import { LayoutGroup, motion, useReducedMotion } from 'framer-motion'
 import { useTranslation } from 'react-i18next'
+import { resolveMobileTransition, SPRING_SNAPPY } from '@/components/yachiyo/mobile-motion'
 import { useSettingsStore } from '@/stores/settingsStore'
 import { SettingsSection } from './SettingsPage'
 
 export function AppearanceSettings() {
   const { t } = useTranslation()
+  const reducedMotion = useReducedMotion()
   const theme = useSettingsStore((state) => state.theme)
   const fontSize = useSettingsStore((state) => state.fontSize)
   const setSettings = useSettingsStore((state) => state.setSettings)
@@ -15,24 +18,40 @@ export function AppearanceSettings() {
   const displayedFont = fontPreview ?? fontSize ?? 14
   return (
     <SettingsSection title={t('Display Settings')}>
-      <div className="settings-appearance-options" role="group" aria-label={String(t('Theme'))}>
-        {[
-          { value: Theme.System, label: 'Follow System', icon: IconDeviceMobile },
-          { value: Theme.Light, label: 'Light Mode', icon: IconSun },
-          { value: Theme.Dark, label: 'Dark Mode', icon: IconMoon },
-        ].map(({ value, label, icon: Icon }) => (
-          <button
-            key={value}
-            type="button"
-            className="settings-appearance-option"
-            aria-pressed={theme === value}
-            onClick={() => setSettings({ theme: value })}
-          >
-            <Icon size={24} stroke={1.6} aria-hidden="true" />
-            <span>{t(label)}</span>
-          </button>
-        ))}
-      </div>
+      <LayoutGroup id="yachiyo-appearance-mode">
+        <div className="settings-appearance-options" role="group" aria-label={String(t('Theme'))}>
+          {[
+            { value: Theme.System, label: 'Follow System', icon: IconDeviceMobile },
+            { value: Theme.Light, label: 'Light Mode', icon: IconSun },
+            { value: Theme.Dark, label: 'Dark Mode', icon: IconMoon },
+          ].map(({ value, label, icon: Icon }) => {
+            const pressed = theme === value
+            return (
+              <button
+                key={value}
+                type="button"
+                className="settings-appearance-option"
+                data-animated-pill="true"
+                aria-pressed={pressed}
+                onClick={() => setSettings({ theme: value })}
+              >
+                {pressed && (
+                  <motion.span
+                    layoutId="yachiyo-appearance-mode-pill"
+                    className="settings-appearance-pill"
+                    aria-hidden="true"
+                    transition={resolveMobileTransition(SPRING_SNAPPY, reducedMotion)}
+                  />
+                )}
+                <span className="settings-appearance-option-content">
+                  <Icon size={24} stroke={1.6} aria-hidden="true" />
+                  <span>{t(label)}</span>
+                </span>
+              </button>
+            )
+          })}
+        </div>
+      </LayoutGroup>
       <div className="settings-font-control">
         <div className="settings-font-header">
           <Text size="sm" fw={600}>

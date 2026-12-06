@@ -5,6 +5,8 @@ import { describe, expect, it } from 'vitest'
 import {
   buildHeadlessRuntimeSnapshot,
   calculateNextScheduledRunAt,
+  getHeadlessBackgroundAvailability,
+  projectNativeSchedule,
   recoverInterruptedScheduledTasks,
 } from './scheduled-agent-tasks'
 import { settingsStore } from '@/stores/settingsStore'
@@ -77,5 +79,29 @@ describe('scheduled agent tasks', () => {
       providers: { yachiyo: { apiKey: '' } },
     })
     expect(buildHeadlessRuntimeSnapshot('task')).toBeUndefined()
+    expect(getHeadlessBackgroundAvailability()).toBe('missing-credentials')
+  })
+
+  it('recovers lastSessionId and lastRunAt from persisted native lastResult JSON after cold restart', () => {
+    const projected = projectNativeSchedule({
+      id: 'cold-restart-task',
+      schemaVersion: 1,
+      title: 'Morning brief',
+      prompt: 'Summarize notifications',
+      runAt: 1_900_000_000_000,
+      nextRunAt: 1_900_086_400_000,
+      repeat: 'daily',
+      enabled: true,
+      exact: false,
+      requiresNetwork: true,
+      timezone: 'Asia/Shanghai',
+      status: 'succeeded',
+      currentExecutionId: 'exec-1',
+      createdAt: 1_899_000_000_000,
+      updatedAt: 1_900_000_010_000,
+      lastResult: JSON.stringify({ sessionId: 'task-session-42', completedAt: 1_900_000_005_000 }),
+    })
+    expect(projected.lastSessionId).toBe('task-session-42')
+    expect(projected.lastRunAt).toBe(1_900_000_005_000)
   })
 })

@@ -447,13 +447,16 @@ async function extractAudioLevelEnvelope(blob: Blob, sampleRateHz = 25): Promise
   }
 }
 
+const ENVELOPE_PREDECODE_TIMEOUT_MS = 80
+let androidUtteranceSequence = 0
+
 function attachAudioLevelEnvelope(
   audio: HTMLAudioElement,
   blob: Blob,
   onAudioLevel?: (level: number) => void
-): { start: () => void; stop: () => void } {
+): { ready: Promise<void>; start: () => void; stop: () => void } {
   if (!onAudioLevel || typeof requestAnimationFrame !== 'function') {
-    return { start: () => undefined, stop: () => undefined }
+    return { ready: Promise.resolve(), start: () => undefined, stop: () => undefined }
   }
   const sampleRateHz = 25
   let disposed = false
@@ -463,9 +466,11 @@ function attachAudioLevelEnvelope(
   let lastEmitAt = 0
   let envelope: Float32Array | null = null
 
-  void extractAudioLevelEnvelope(blob, sampleRateHz).then((result) => {
-    if (!disposed) envelope = result
-  })
+  const ready = extractAudioLevelEnvelope(blob, sampleRateHz)
+    .then((result) => {
+      if (!disposed) envelope = result
+    })
+    .catch(() => undefined)
 
   const tick = (now: number) => {
     if (disposed || !running) return
@@ -480,6 +485,7 @@ function attachAudioLevelEnvelope(
   }
 
   return {
+    ready,
     start: () => {
       if (disposed || running) return
       running = true
@@ -498,59 +504,75 @@ function attachAudioLevelEnvelope(
 async function speakWithBing(text: string, voice: string, callbacks: SpeechPlaybackCallbacks, generation: number) {
   const chunks = await synthesizeWithBing(text, voice)
   if (generation !== playbackGeneration || chunks.length === 0) return
-
-  stopActiveWebAudio()
-  const blob = new Blob(chunks as BlobPart[], { type: 'audio/mpeg' })
-  const url = URL.createObjectURL(blob)
-  const audio = new Audio(url)
-  activeAudio = audio
-  activeAudioUrl = url
-  const levelTracker = attachAudioLevelEnvelope(audio, blob, callbacks.onAudioLevel)
-
-  await new Promise<void>((resolve, reject) => {
-    let started = false
-    let finished = false
-    const finish = (error?: Error) => {
-      if (finished) return
-      finished = true
-      levelTracker.stop()
-      if (activeAudio === audio) activeAudio = undefined
-      if (activeAudioUrl === url) activeAudioUrl = undefined
-      if (activeAudioCancel === cancel) activeAudioCancel = undefined
-      URL.revokeObjectURL(url)
-      if (started) callbacks.onEnd?.()
-      error ? reject(error) : resolve()
-    }
-    const cancel = () => finish()
-    activeAudioCancel = cancel
-    audio.onplaying = () => {
-      levelTracker.start()
-      if (!started) {
-        started = true
-        callbacks.onStart?.()
-      }
-    }
-    audio.onended = () => finish()
-    audio.onerror = () => finish(new Error('bing_tts_playback_failed'))
-    void audio.play().catch((error) => finish(error instanceof Error ? error : new Error(String(error))))
-  })
+  await playAudioBlob(
+    new Blob(chunks as BlobPart[], { type: 'audio/mpeg' }),
+    callbacks,
+    'bing_tts_playback_failed',
+    generation
+  )
 }
 
-async function speakWithAndroid(text: string, callbacks: SpeechPlaybackCallbacks) {
+async function speakWithAndroid(text: string, callbacks: SpeechPlaybackCallbacks, language?: string) {
   let started = false
-  const listener = await yachiyoVoiceNative.addListener('ttsStateChanged', ({ active }) => {
+  let rangePulseActive = false
+  let rangeDecayTimer: ReturnType<typeof setTimeout> | undefined
+  const utteranceId = `yachiyo-tts-${++androidUtteranceSequence}-${Date.now()}`
+
+  const clearRangeDecay = () => {
+    if (rangeDecayTimer !== undefined) {
+      globalThis.clearTimeout(rangeDecayTimer)
+      rangeDecayTimer = undefined
+    }
+  }
+
+  const listener = await yachiyoVoiceNative.addListener('ttsStateChanged', ({ active, utteranceId: eventId }) => {
+    // Isolate utterance events so a delayed onDone from the previous sentence cannot close the current mouth.
+    if (eventId && eventId !== utteranceId) return
     if (active && !started) {
       started = true
       callbacks.onStart?.()
     } else if (!active && started) {
       started = false
+      clearRangeDecay()
+      if (rangePulseActive) {
+        rangePulseActive = false
+        callbacks.onAudioLevel?.(0)
+      }
       callbacks.onEnd?.()
     }
   })
+
+  let rangeListener: { remove: () => Promise<void> } | undefined
+  if (callbacks.onAudioLevel) {
+    try {
+      rangeListener = await yachiyoVoiceNative.addListener('ttsRangeStart', (event) => {
+        if (event.utteranceId && event.utteranceId !== utteranceId) return
+        const span = Math.max(1, (event.end ?? 0) - (event.start ?? 0))
+        const intensity = Math.min(0.88, 0.42 + Math.min(span, 8) * 0.055)
+        rangePulseActive = true
+        callbacks.onAudioLevel?.(intensity)
+        clearRangeDecay()
+        rangeDecayTimer = globalThis.setTimeout(() => {
+          rangeDecayTimer = undefined
+          if (started) callbacks.onAudioLevel?.(0.16)
+        }, Math.min(260, 95 + span * 18))
+      })
+    } catch {
+      // Older test mocks or engines may not expose ttsRangeStart; Live2DStage falls back smoothly.
+      rangeListener = undefined
+    }
+  }
+
   try {
-    await yachiyoVoiceNative.speak({ text })
+    await yachiyoVoiceNative.speak({ text, language, utteranceId })
   } finally {
+    clearRangeDecay()
     await listener.remove()
+    await rangeListener?.remove()
+    if (rangePulseActive) {
+      rangePulseActive = false
+      callbacks.onAudioLevel?.(0)
+    }
     if (started) callbacks.onEnd?.()
   }
 }
@@ -580,16 +602,44 @@ async function speakWithRemote(text: string, callbacks: SpeechPlaybackCallbacks,
   if (!response.ok) throw new Error(`speech_tts_http_${response.status}`)
   const audioData = await response.arrayBuffer()
   if (generation !== playbackGeneration || audioData.byteLength === 0) return
-  await playAudioBlob(new Blob([audioData], { type: response.headers.get('content-type') || 'audio/mpeg' }), callbacks)
+  await playAudioBlob(
+    new Blob([audioData], { type: response.headers.get('content-type') || 'audio/mpeg' }),
+    callbacks,
+    'speech_playback_failed',
+    generation
+  )
 }
 
-async function playAudioBlob(blob: Blob, callbacks: SpeechPlaybackCallbacks) {
+async function playAudioBlob(
+  blob: Blob,
+  callbacks: SpeechPlaybackCallbacks,
+  errorCode = 'speech_playback_failed',
+  generation = playbackGeneration
+) {
   stopActiveWebAudio()
   const url = URL.createObjectURL(blob)
   const audio = new Audio(url)
   activeAudio = audio
   activeAudioUrl = url
   const levelTracker = attachAudioLevelEnvelope(audio, blob, callbacks.onAudioLevel)
+
+  // Brief bounded pre-decode eliminates first-syllable synthetic-wave jump when decodeAudioData finishes quickly.
+  if (callbacks.onAudioLevel) {
+    await Promise.race([
+      levelTracker.ready,
+      new Promise<void>((resolve) => {
+        globalThis.setTimeout(resolve, ENVELOPE_PREDECODE_TIMEOUT_MS)
+      }),
+    ])
+    if (generation !== playbackGeneration) {
+      levelTracker.stop()
+      if (activeAudio === audio) activeAudio = undefined
+      if (activeAudioUrl === url) activeAudioUrl = undefined
+      URL.revokeObjectURL(url)
+      return
+    }
+  }
+
   await new Promise<void>((resolve, reject) => {
     let started = false
     let finished = false
@@ -614,7 +664,7 @@ async function playAudioBlob(blob: Blob, callbacks: SpeechPlaybackCallbacks) {
       }
     }
     audio.onended = () => finish()
-    audio.onerror = () => finish(new Error('speech_playback_failed'))
+    audio.onerror = () => finish(new Error(errorCode))
     void audio.play().catch((error) => finish(error instanceof Error ? error : new Error(String(error))))
   })
 }
@@ -644,7 +694,7 @@ export async function speakText(text: string, callbacks: SpeechPlaybackCallbacks
   }
 
   if (generation === playbackGeneration) {
-    await speakWithAndroid(normalized, callbacks)
+    await speakWithAndroid(normalized, callbacks, settings.language)
   }
 }
 

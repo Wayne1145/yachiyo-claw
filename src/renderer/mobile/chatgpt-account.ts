@@ -1,5 +1,9 @@
 import { ApiError } from '@shared/models/errors'
 import {
+  normalizeResponsesToolChoice,
+  sanitizeResponsesInput,
+} from '@shared/oauth/openai-oauth-fetch'
+import {
   CHATGPT_ACCOUNT_API_HOST,
   getCodexFallbackModels,
   listChatGptAccountModels,
@@ -136,6 +140,57 @@ function publicErrorCode(code: unknown): string | undefined {
   return typeof code === 'string' && publicErrorCodes.has(code) ? code : undefined
 }
 
+const MAX_UPSTREAM_DIAGNOSTIC_LENGTH = 240
+
+function sanitizeUpstreamDiagnostic(raw: unknown, maxLength = MAX_UPSTREAM_DIAGNOSTIC_LENGTH): string | undefined {
+  if (typeof raw !== 'string') return undefined
+  const cleaned = raw
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [redacted]')
+    .replace(/\bsk-[A-Za-z0-9_-]{8,}\b/g, '[redacted-key]')
+    .replace(/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{4,}\b/g, '[redacted-jwt]')
+    .replace(/([?&](?:access_token|refresh_token|id_token|token|api_key|key|secret|auth|signature)=)[^&\s"'<>]+/gi, '$1[redacted]')
+    .replace(/\b(https?:\/\/[^\s?#"<>]+)\?[^\s#"<>]*/gi, '$1')
+    .replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, '[redacted-email]')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (!cleaned) return undefined
+  if (cleaned.length <= maxLength) return cleaned
+  return `${cleaned.slice(0, maxLength - 1).trimEnd()}…`
+}
+
+function extractUpstreamDiagnostic(
+  payload: unknown,
+  providerError: Record<string, unknown> | undefined,
+  detailObject: Record<string, unknown> | undefined,
+  detailString: string | undefined
+): { message?: string; param?: string } {
+  let rawMessage: unknown = providerError?.message ?? detailObject?.message ?? detailString
+  let rawParam: unknown = providerError?.param ?? detailObject?.param
+
+  // FastAPI / Pydantic validation errors often return `{ detail: [{ loc: [...], msg: "..." }] }`.
+  if (rawMessage === undefined && isObject(payload) && Array.isArray(payload.detail)) {
+    const firstIssue = payload.detail.find((entry): entry is Record<string, unknown> => isObject(entry))
+    if (firstIssue) {
+      const loc = Array.isArray(firstIssue.loc)
+        ? firstIssue.loc.filter((seg) => typeof seg === 'string' || typeof seg === 'number').join('.')
+        : undefined
+      if (typeof firstIssue.msg === 'string') {
+        rawMessage = loc ? `${loc}: ${firstIssue.msg}` : firstIssue.msg
+      }
+      if (rawParam === undefined && loc) {
+        rawParam = loc
+      }
+    }
+  }
+
+  const message = sanitizeUpstreamDiagnostic(rawMessage)
+  const param = sanitizeUpstreamDiagnostic(rawParam, 120)
+  return {
+    ...(message ? { message } : {}),
+    ...(param ? { param } : {}),
+  }
+}
+
 function requestError(status: number | undefined, errorBody: string | undefined): ApiError {
   const payload = parseJson(errorBody)
   const providerError = isObject(payload) && isObject(payload.error) ? payload.error : undefined
@@ -144,7 +199,26 @@ function requestError(status: number | undefined, errorBody: string | undefined)
   const code = publicErrorCode(
     providerError?.code ?? providerError?.type ?? detailObject?.code ?? detailObject?.type ?? detailString
   )
-  return new ApiError(code ?? 'chatgpt_account_request_failed', code && JSON.stringify({ error: { code } }), status)
+
+  // Preserve strict minimal body for documented account/quota/auth codes; attach sanitized upstream
+  // diagnostics for invalid-request / unrecognized 4xx/5xx failures so schema or parameter rejections are actionable.
+  if (code && code !== 'invalid_request_error') {
+    return new ApiError(code, JSON.stringify({ error: { code } }), status)
+  }
+
+  const resolvedCode = code ?? 'chatgpt_account_request_failed'
+  const diagnostic = extractUpstreamDiagnostic(payload, providerError, detailObject, detailString)
+  const responsePayload =
+    code || diagnostic.message || diagnostic.param
+      ? JSON.stringify({
+          error: {
+            code: resolvedCode,
+            ...diagnostic,
+          },
+        })
+      : undefined
+
+  return new ApiError(resolvedCode, responsePayload, status)
 }
 
 function extractAccountIdFromJwt(token: string): string | undefined {
@@ -179,13 +253,8 @@ function normalizeResponsesBody(parsed: Record<string, unknown>, authMode: ChatG
   const input = body.input as unknown[]
   // Sign in with ChatGPT and Codex Responses require inline, stateless input and streaming.
   for (const field of unsupportedResponseFields) delete body[field]
-  const filteredInput =
-    authMode === 'codex'
-      ? input.filter((item: unknown) => !(isObject(item) && item.type === 'item_reference'))
-      : input
-  body.input = filteredInput.map((item: unknown) =>
-    isObject(item) && item.role === 'system' ? { ...item, role: 'developer' } : item
-  )
+  body.input = sanitizeResponsesInput(input, authMode)
+  normalizeResponsesToolChoice(body, authMode)
   if (authMode === 'codex' && (typeof body.instructions !== 'string' || !body.instructions.trim())) {
     body.instructions = CODEX_DEFAULT_INSTRUCTIONS
   }

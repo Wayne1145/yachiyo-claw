@@ -7,7 +7,10 @@ import { basename, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const MAX_APK_BYTES = 512 * 1024 * 1024
+const OFFICIAL_RELEASES_BASE = 'https://github.com/Wayne1145/yachiyo-claw/releases'
 const OFFICIAL_DOWNLOAD_PREFIX = 'https://github.com/wayne1145/yachiyo-claw/releases/download/'
+const ALLOWED_MANIFEST_ABIS = new Set(['arm64-v8a', 'x86_64', 'armeabi-v7a', 'universal'])
+const ALLOWED_MANIFEST_VARIANTS = new Set(['slim', 'standard'])
 
 function fail(message) {
   throw new Error(message)
@@ -153,6 +156,72 @@ function verifyReleaseJson(file, version, apkName, digest) {
   }
 }
 
+export function verifyUpdateManifest(file, expected) {
+  const manifest = JSON.parse(readFileSync(file, 'utf8'))
+  if (manifest.schemaVersion !== 1) fail(`Unsupported update manifest schemaVersion: ${manifest.schemaVersion}`)
+  const tagName = String(manifest.tagName || '').trim()
+  if (tagName !== expected.version && tagName !== `v${expected.version}`) {
+    fail(`Manifest tagName ${tagName} does not match ${expected.version}`)
+  }
+  if (manifest.version !== expected.version) {
+    fail(`Manifest version ${manifest.version} does not match ${expected.version}`)
+  }
+  if (manifest.versionCode !== expected.versionCode) {
+    fail(`Manifest versionCode ${manifest.versionCode} does not match ${expected.versionCode}`)
+  }
+  if (!manifest.publishedAt || Number.isNaN(Date.parse(String(manifest.publishedAt)))) {
+    fail('Manifest publishedAt must be a valid ISO timestamp')
+  }
+  const releasePageUrl = String(manifest.releasePageUrl || '').trim()
+  const lowerReleasePage = releasePageUrl.toLowerCase()
+  if (!lowerReleasePage.startsWith(`${OFFICIAL_RELEASES_BASE.toLowerCase()}/`) || lowerReleasePage.includes('..')) {
+    fail(`Manifest releasePageUrl is not under the official GitHub releases page: ${releasePageUrl}`)
+  }
+  const assets = Array.isArray(manifest.assets) ? manifest.assets : []
+  if (assets.length === 0) fail('Manifest must list at least one verified APK asset')
+
+  for (const item of assets) {
+    const name = String(item?.name || '').trim()
+    if (!name || !/\.apk$/i.test(name) || /debug/i.test(name)) {
+      fail(`Manifest asset name is invalid: ${name}`)
+    }
+    const expectedUrl = `${OFFICIAL_RELEASES_BASE}/download/${tagName}/${name}`
+    if (String(item.canonicalUrl || '').trim() !== expectedUrl) {
+      fail(`Manifest asset canonicalUrl is not bound to tag ${tagName} and file ${name}`)
+    }
+    const size = Number(item.size)
+    if (!Number.isInteger(size) || size <= 0 || size > MAX_APK_BYTES) {
+      fail(`Manifest asset size is invalid for ${name}`)
+    }
+    const sha256 = String(item.sha256 || '').trim().toLowerCase()
+    if (!/^[0-9a-f]{64}$/.test(sha256)) {
+      fail(`Manifest asset sha256 is invalid for ${name}`)
+    }
+    if (item.sha256SidecarUrl !== undefined) {
+      const expectedSidecar = `${OFFICIAL_RELEASES_BASE}/download/${tagName}/${name}.sha256`
+      if (String(item.sha256SidecarUrl || '').trim() !== expectedSidecar) {
+        fail(`Manifest asset sha256SidecarUrl is not bound to tag ${tagName} for ${name}`)
+      }
+    }
+    if (!ALLOWED_MANIFEST_ABIS.has(String(item.abi || ''))) {
+      fail(`Manifest asset abi is invalid for ${name}: ${item.abi}`)
+    }
+    if (!ALLOWED_MANIFEST_VARIANTS.has(String(item.variant || ''))) {
+      fail(`Manifest asset variant is invalid for ${name}: ${item.variant}`)
+    }
+  }
+
+  const matched = assets.find((item) => item.name === expected.apkName)
+  if (!matched) fail(`Manifest does not contain ${expected.apkName}`)
+  if (matched.size !== expected.apkSize) {
+    fail(`Manifest asset size ${matched.size} does not match local APK size ${expected.apkSize}`)
+  }
+  if (String(matched.sha256).toLowerCase() !== expected.digest) {
+    fail(`Manifest asset sha256 does not match local APK ${expected.apkName}`)
+  }
+  return manifest
+}
+
 export function verifyAndroidUpdateRelease(options) {
   const projectRoot = resolve(options.projectRoot || process.cwd())
   const apk = resolve(projectRoot, options.apk || '')
@@ -206,6 +275,15 @@ export function verifyAndroidUpdateRelease(options) {
   }
 
   if (options.releaseJson) verifyReleaseJson(resolve(projectRoot, options.releaseJson), versionName, apkName, digest)
+  if (options.manifest) {
+    verifyUpdateManifest(resolve(projectRoot, options.manifest), {
+      version: versionName,
+      versionCode,
+      apkName,
+      apkSize,
+      digest,
+    })
+  }
   return { applicationId, version: versionName, versionCode, apkName, apkSize, sha256: digest }
 }
 

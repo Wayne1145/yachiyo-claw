@@ -74,7 +74,7 @@ export const CompactionStatus = memo(function CompactionStatus({ sessionId }: Co
 
   if (compactionState.status === 'failed') {
     return (
-      <Box className="rounded-xl bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-800 shadow-sm p-3">
+      <Box className="rounded-xl border border-solid border-chatbox-border-error bg-chatbox-background-error-secondary shadow-sm p-3">
         <Flex align="flex-start" justify="space-between" gap="xs">
           <Flex
             align="flex-start"
@@ -82,15 +82,15 @@ export const CompactionStatus = memo(function CompactionStatus({ sessionId }: Co
             className="flex-1 min-w-0 cursor-pointer"
             onClick={() => isTruncated && setExpanded(!expanded)}
           >
-            <ScalableIcon icon={IconAlertCircle} size={16} className="text-red-500 flex-shrink-0 mt-0.5" />
+            <ScalableIcon icon={IconAlertCircle} size={16} className="text-chatbox-tint-error flex-shrink-0 mt-0.5" />
             {isTruncated ? (
-              <ActionIcon variant="transparent" size="xs" c="red" p={0} className="mt-0.5">
+              <ActionIcon variant="transparent" size="xs" c="chatbox-error" p={0} className="mt-0.5">
                 {expanded ? <IconChevronUp size={14} /> : <IconChevronDown size={14} />}
               </ActionIcon>
             ) : null}
             <Text
               size="sm"
-              c="red"
+              c="chatbox-error"
               className={`min-w-0 ${isTruncated && !expanded ? 'truncate' : 'whitespace-pre-wrap break-all'}`}
             >
               {isTruncated && !expanded ? getTruncatedText(errorText) : errorText}
@@ -101,7 +101,7 @@ export const CompactionStatus = memo(function CompactionStatus({ sessionId }: Co
               size={isSmallScreen ? 'sm' : 'xs'}
               mih={isSmallScreen ? 44 : undefined}
               variant="light"
-              color="red"
+              color="chatbox-error"
               onClick={handleRetry}
             >
               {t('Retry')}
@@ -110,7 +110,7 @@ export const CompactionStatus = memo(function CompactionStatus({ sessionId }: Co
               <ActionIcon
                 size={isSmallScreen ? 44 : 'xs'}
                 variant="subtle"
-                color="red"
+                color="chatbox-error"
                 aria-label={String(t('Dismiss'))}
                 onClick={handleDismiss}
               >
@@ -119,26 +119,24 @@ export const CompactionStatus = memo(function CompactionStatus({ sessionId }: Co
             </Tooltip>
           </Flex>
         </Flex>
-        {(expanded || !isTruncated) && (
-          <Collapse in={expanded || !isTruncated}>
-            <Flex justify="flex-end" mt="xs">
-              <Tooltip label={t('Copy')} withArrow openDelay={1000} disabled={isSmallScreen}>
-                <ActionIcon
-                  variant="subtle"
-                  size={isSmallScreen ? 44 : 'sm'}
-                  color="red"
-                  aria-label={String(t('Copy'))}
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    copy()
-                  }}
-                >
-                  {copied ? <IconCheck size={isSmallScreen ? 18 : 14} /> : <IconCopy size={isSmallScreen ? 18 : 14} />}
-                </ActionIcon>
-              </Tooltip>
-            </Flex>
-          </Collapse>
-        )}
+        <Collapse in={expanded || !isTruncated}>
+          <Flex justify="flex-end" mt="xs">
+            <Tooltip label={t('Copy')} withArrow openDelay={1000} disabled={isSmallScreen}>
+              <ActionIcon
+                variant="subtle"
+                size={isSmallScreen ? 44 : 'sm'}
+                color="chatbox-error"
+                aria-label={String(t('Copy'))}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  copy()
+                }}
+              >
+                {copied ? <IconCheck size={isSmallScreen ? 18 : 14} /> : <IconCopy size={isSmallScreen ? 18 : 14} />}
+              </ActionIcon>
+            </Tooltip>
+          </Flex>
+        </Collapse>
       </Box>
     )
   }

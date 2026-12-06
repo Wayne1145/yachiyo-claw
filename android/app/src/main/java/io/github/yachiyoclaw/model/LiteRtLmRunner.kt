@@ -32,6 +32,8 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import org.json.JSONArray
 import org.json.JSONObject
@@ -43,6 +45,8 @@ object LiteRtLmRunner {
   private const val CACHE_ROOT_NAME = "litert-cache"
   private const val INFERENCE_AWAIT_TIMEOUT_MS = 20L * 60L * 1000L
   private const val POST_TRUNCATE_DRAIN_MS = 10_000L
+  private const val MAX_RECENT_CANCELLED_IDS = 32
+  private const val DISABLED_THINKING_BUDGET_TOKENS = 384
   private val cancelExecutor = Executors.newSingleThreadExecutor { runnable ->
     Thread(runnable, "litert-cancel").apply { isDaemon = true }
   }
@@ -141,6 +145,8 @@ object LiteRtLmRunner {
   private val activeConversation = AtomicReference<Conversation?>(null)
   private val activeRequestId = AtomicReference<String>("")
   private val cancelled = AtomicBoolean(false)
+  private val requestCancelLock = Any()
+  private val recentCancelledRequestIds = ArrayDeque<String>()
   private val speculativeSupportCache = ConcurrentHashMap<String, Boolean>()
 
   private data class BenchmarkSample(
@@ -209,8 +215,10 @@ object LiteRtLmRunner {
     ephemeral: Boolean = false,
     deltaListener: DeltaListener? = null,
   ): JSONObject {
-    activeRequestId.set(requestId)
-    cancelled.set(false)
+    if (beginRequest(requestId)) {
+      finishRequest(requestId)
+      throw IllegalStateException("local_inference_cancelled")
+    }
     try {
       require(File(modelPath).isFile) { "local_model_file_missing" }
 
@@ -303,15 +311,22 @@ object LiteRtLmRunner {
         )
 
       val complete = CountDownLatch(1)
+      val stateLock = Any()
       val text = StringBuilder()
       val reasoning = StringBuilder()
       val toolCalls = mutableListOf<ToolCall>()
       val effectiveTextMaxTokens = if (maxTokens > 0) maxTokens.coerceAtMost(targetContextTokens) else 0
-      val effectiveThinkingMaxTokens = if (effectiveTextMaxTokens > 0) {
-        maxOf(effectiveTextMaxTokens, 2048).coerceAtMost(targetContextTokens)
-      } else 0
+      val effectiveThinkingMaxTokens = if (enableThinking) {
+        if (effectiveTextMaxTokens > 0) {
+          maxOf(effectiveTextMaxTokens, 2048).coerceAtMost(targetContextTokens)
+        } else 0
+      } else {
+        DISABLED_THINKING_BUDGET_TOKENS.coerceAtMost(targetContextTokens)
+      }
       val truncatedByMaxTokens = AtomicBoolean(false)
+      val truncatedAtMs = AtomicLong(0L)
       val thinkingSplitter = ThinkingStreamSplitter(enableThinking)
+      var splitterFinished = false
       var firstTokenMs: Long? = null
       var firstTextMs: Long? = null
       var lastTokenMs: Long? = null
@@ -330,7 +345,14 @@ object LiteRtLmRunner {
         // Measure TTFT from sendMessageAsync so cold OpenCL/engine init time never inflates firstTokenMs.
         val sendStartedAt = SystemClock.elapsedRealtime()
         val emitSplitterPiece = { now: Long, elapsed: Long, kind: String, piece: String ->
-          if (piece.isNotEmpty()) {
+          if (ThinkingStreamSplitter.KIND_RESET == kind) {
+            text.setLength(0)
+            textChunks = 0
+            firstTextMs = null
+            if (deltaListener != null) {
+              runCatching { deltaListener.onDelta(ThinkingStreamSplitter.KIND_RESET, "") }
+            }
+          } else if (piece.isNotEmpty()) {
             if (StreamDeltaBatcher.KIND_REASONING == kind) {
               if (enableThinking) {
                 thinkingChunks++
@@ -358,36 +380,48 @@ object LiteRtLmRunner {
               if (cancelled.get() || truncatedByMaxTokens.get()) return
               val now = SystemClock.elapsedRealtime()
               val elapsed = (now - sendStartedAt).coerceAtLeast(0L)
-              if (firstTokenMs == null) firstTokenMs = elapsed
-              lastTokenMs = elapsed
-              streamedChunks++
               adpfSession.onDecodeToken()
 
-              val thought = message.channels["thought"]
-              if (!thought.isNullOrEmpty()) {
-                thinkingChunks++
-                if (enableThinking) {
-                  reasoning.append(thought)
-                  if (deltaListener != null) {
-                    runCatching { deltaListener.onDelta(StreamDeltaBatcher.KIND_REASONING, thought) }
+              var shouldCancelForBudget = false
+              synchronized(stateLock) {
+                if (cancelled.get() || truncatedByMaxTokens.get()) return
+                if (firstTokenMs == null) firstTokenMs = elapsed
+                lastTokenMs = elapsed
+                streamedChunks++
+
+                val thought = message.channels["thought"]
+                if (!thought.isNullOrEmpty()) {
+                  thinkingChunks++
+                  if (enableThinking) {
+                    reasoning.append(thought)
+                    if (deltaListener != null) {
+                      runCatching { deltaListener.onDelta(StreamDeltaBatcher.KIND_REASONING, thought) }
+                    }
                   }
                 }
-              }
 
-              val chunk = message.contents.contents.filterIsInstance<Content.Text>().joinToString("") { it.text }
-              if (chunk.isNotEmpty()) {
-                synchronized(thinkingSplitter) {
+                val chunk = message.contents.contents.filterIsInstance<Content.Text>().joinToString("") { it.text }
+                if (chunk.isNotEmpty()) {
                   thinkingSplitter.push(chunk) { kind, piece ->
                     emitSplitterPiece(now, elapsed, kind, piece)
                   }
                 }
+                if (message.toolCalls.isNotEmpty() && toolCalls.size < 4) {
+                  toolCalls += message.toolCalls.take(4 - toolCalls.size)
+                }
+                val suppressedThinkingBudgetUsed = maxOf(
+                  thinkingSplitter.suppressedThinkingChunks(),
+                  (thinkingSplitter.suppressedThinkingChars() + 3) / 4,
+                )
+                val totalThinkingUsed = thinkingChunks + suppressedThinkingBudgetUsed
+                val hitTextBudget = effectiveTextMaxTokens > 0 && textChunks >= effectiveTextMaxTokens
+                val hitThinkingBudget = effectiveThinkingMaxTokens > 0 && textChunks == 0 && totalThinkingUsed >= effectiveThinkingMaxTokens
+                if ((hitTextBudget || hitThinkingBudget) && truncatedByMaxTokens.compareAndSet(false, true)) {
+                  truncatedAtMs.set(now)
+                  shouldCancelForBudget = true
+                }
               }
-              if (message.toolCalls.isNotEmpty() && toolCalls.size < 4) {
-                toolCalls += message.toolCalls.take(4 - toolCalls.size)
-              }
-              val hitTextBudget = effectiveTextMaxTokens > 0 && textChunks >= effectiveTextMaxTokens
-              val hitThinkingBudget = effectiveThinkingMaxTokens > 0 && textChunks == 0 && thinkingChunks >= effectiveThinkingMaxTokens
-              if ((hitTextBudget || hitThinkingBudget) && truncatedByMaxTokens.compareAndSet(false, true)) {
+              if (shouldCancelForBudget) {
                 // Dispatch cancelProcess() off the JNI callback thread to avoid re-entrant native lock deadlocks.
                 cancelExecutor.execute { runCatching { conversation.cancelProcess() } }
               }
@@ -396,8 +430,11 @@ object LiteRtLmRunner {
             override fun onDone() {
               val now = SystemClock.elapsedRealtime()
               val elapsed = (now - sendStartedAt).coerceAtLeast(0L)
-              synchronized(thinkingSplitter) {
-                thinkingSplitter.finish { kind, piece -> emitSplitterPiece(now, elapsed, kind, piece) }
+              synchronized(stateLock) {
+                if (!splitterFinished) {
+                  splitterFinished = true
+                  thinkingSplitter.finish { kind, piece -> emitSplitterPiece(now, elapsed, kind, piece) }
+                }
               }
               adpfSession.finishAndClose()
               runCatching { fileWriter?.flushNow() }
@@ -407,12 +444,15 @@ object LiteRtLmRunner {
             override fun onError(throwable: Throwable) {
               val now = SystemClock.elapsedRealtime()
               val elapsed = (now - sendStartedAt).coerceAtLeast(0L)
-              synchronized(thinkingSplitter) {
-                thinkingSplitter.finish { kind, piece -> emitSplitterPiece(now, elapsed, kind, piece) }
+              synchronized(stateLock) {
+                if (!splitterFinished) {
+                  splitterFinished = true
+                  thinkingSplitter.finish { kind, piece -> emitSplitterPiece(now, elapsed, kind, piece) }
+                }
+                error = throwable
               }
               adpfSession.finishAndClose()
               runCatching { fileWriter?.flushNow() }
-              error = throwable
               complete.countDown()
             }
           },
@@ -421,12 +461,14 @@ object LiteRtLmRunner {
         val deadlineAt = SystemClock.elapsedRealtime() + INFERENCE_AWAIT_TIMEOUT_MS
         var finished = false
         while (!finished) {
-          val remainingMs = deadlineAt - SystemClock.elapsedRealtime()
-          if (remainingMs <= 0L) break
-          val sliceMs = if (truncatedByMaxTokens.get()) minOf(remainingMs, POST_TRUNCATE_DRAIN_MS) else minOf(remainingMs, 1_000L)
+          val now = SystemClock.elapsedRealtime()
+          val sliceMs = computeAwaitSliceMs(now, deadlineAt, truncatedAtMs.get(), POST_TRUNCATE_DRAIN_MS)
+          if (sliceMs <= 0L) break
           finished = complete.await(sliceMs, TimeUnit.MILLISECONDS)
-          if (!finished && truncatedByMaxTokens.get()) {
-            // Native cancelProcess() finished truncating; break out after drain window even if callback was suppressed.
+          if (!finished && truncatedByMaxTokens.get() &&
+            hasPostTruncateDrainElapsed(SystemClock.elapsedRealtime(), truncatedAtMs.get(), POST_TRUNCATE_DRAIN_MS)
+          ) {
+            // Native cancelProcess() finished truncating; break out only after the full drain window elapses.
             break
           }
         }
@@ -435,45 +477,61 @@ object LiteRtLmRunner {
           complete.await(3_000L, TimeUnit.MILLISECONDS)
           throw IllegalStateException("local_inference_timeout")
         }
-        if (!finished) {
-          val now = SystemClock.elapsedRealtime()
-          val elapsed = (now - sendStartedAt).coerceAtLeast(0L)
-          synchronized(thinkingSplitter) {
+
+        val answer: String
+        val reasoningText: String
+        val toolCallsSnapshot: List<ToolCall>
+        val errorSnapshot: Throwable?
+        val firstTokenMsSnapshot: Long?
+        val firstTextMsSnapshot: Long?
+        val lastTokenMsSnapshot: Long?
+        val streamedChunksSnapshot: Int
+        synchronized(stateLock) {
+          if (!finished && !splitterFinished) {
+            val now = SystemClock.elapsedRealtime()
+            val elapsed = (now - sendStartedAt).coerceAtLeast(0L)
+            splitterFinished = true
             thinkingSplitter.finish { kind, piece -> emitSplitterPiece(now, elapsed, kind, piece) }
           }
+          answer = text.toString()
+          reasoningText = reasoning.toString()
+          toolCallsSnapshot = toolCalls.toList()
+          errorSnapshot = error
+          firstTokenMsSnapshot = firstTokenMs
+          firstTextMsSnapshot = firstTextMs
+          lastTokenMsSnapshot = lastTokenMs
+          streamedChunksSnapshot = streamedChunks
         }
 
         if (cancelled.get()) throw IllegalStateException("local_inference_cancelled")
-        error?.let { err ->
+        errorSnapshot?.let { err ->
           val ignoreTruncationCancel = truncatedByMaxTokens.get() &&
-            (isCancellationThrowable(err) || text.isNotEmpty() || toolCalls.isNotEmpty())
+            (isCancellationThrowable(err) || answer.isNotEmpty() || toolCallsSnapshot.isNotEmpty())
           if (!ignoreTruncationCancel) throw err
         }
 
-        val answer = text.toString()
-        val reasoningText = reasoning.toString()
         val bench = runCatching { conversation.getBenchmarkInfo() }.getOrNull()
         val resolvedFirstTokenMs = bench?.timeToFirstTokenInSecond
           ?.takeIf { it.isFinite() && it > 0.0 }
           ?.times(1000.0)
           ?.toLong()
-          ?: firstTokenMs
+          ?: firstTokenMsSnapshot
           ?: 0L
-        val resolvedFirstTextMs = firstTextMs ?: resolvedFirstTokenMs
+        val resolvedFirstTextMs = firstTextMsSnapshot ?: resolvedFirstTokenMs
         val prefillTps = bench?.lastPrefillTokensPerSecond?.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
         val inputTokens = bench?.lastPrefillTokenCount?.coerceAtLeast(0) ?: 0
-        val outputTokens = bench?.lastDecodeTokenCount?.takeIf { it > 0 } ?: streamedChunks
+        val outputTokens = bench?.lastDecodeTokenCount?.takeIf { it > 0 } ?: streamedChunksSnapshot
         val decodeTps = bench?.lastDecodeTokensPerSecond?.takeIf { it.isFinite() && it > 0.0 }
           ?: run {
-            val decodeMs = ((lastTokenMs ?: 0L) - resolvedFirstTokenMs).coerceAtLeast(0L)
+            val decodeMs = ((lastTokenMsSnapshot ?: 0L) - resolvedFirstTokenMs).coerceAtLeast(0L)
             if (outputTokens > 1 && decodeMs > 0L) ((outputTokens - 1) * 1000.0) / decodeMs else 0.0
           }
 
-        if (reusable && !truncatedByMaxTokens.get() && conversation.isAlive && (answer.isNotEmpty() || toolCalls.isNotEmpty())) {
+        if (reusable && !truncatedByMaxTokens.get() && conversation.isAlive && (answer.isNotEmpty() || toolCallsSnapshot.isNotEmpty())) {
           val modelTurnKey = LiteRtSessionPolicy.normalizeTurnKey(
             Role.MODEL.value,
             answer,
-            toolCallsSignature(toolCalls),
+            toolCallsSignature(toolCallsSnapshot),
           )
           cachedConversation = CachedConversation(
             conversation = conversation,
@@ -486,7 +544,7 @@ object LiteRtLmRunner {
         }
 
         return JSONObject()
-          .put("events", responseEvents(answer, reasoningText, toolCalls, toolDefinitions, requestId))
+          .put("events", responseEvents(answer, reasoningText, toolCallsSnapshot, toolDefinitions, requestId))
           .put("firstTokenMs", resolvedFirstTokenMs)
           .put("firstTextMs", resolvedFirstTextMs)
           .put("prefillTokensPerSecond", prefillTps)
@@ -504,7 +562,52 @@ object LiteRtLmRunner {
         }
       }
     } finally {
-      activeRequestId.compareAndSet(requestId, "")
+      finishRequest(requestId)
+    }
+  }
+
+  /** Computes the next await slice, waiting the full post-truncate drain window before breaking out. */
+  @JvmStatic
+  fun computeAwaitSliceMs(
+    nowMs: Long,
+    deadlineAtMs: Long,
+    truncatedAtMs: Long,
+    postTruncateDrainMs: Long = POST_TRUNCATE_DRAIN_MS,
+  ): Long {
+    val remainingMs = deadlineAtMs - nowMs
+    if (remainingMs <= 0L) return 0L
+    if (truncatedAtMs > 0L) {
+      val drainRemainingMs = (truncatedAtMs + postTruncateDrainMs) - nowMs
+      if (drainRemainingMs <= 0L) return 0L
+      return minOf(remainingMs, drainRemainingMs)
+    }
+    return minOf(remainingMs, 1_000L)
+  }
+
+  @JvmStatic
+  fun hasPostTruncateDrainElapsed(
+    nowMs: Long,
+    truncatedAtMs: Long,
+    postTruncateDrainMs: Long = POST_TRUNCATE_DRAIN_MS,
+  ): Boolean = truncatedAtMs > 0L && (nowMs - truncatedAtMs) >= postTruncateDrainMs
+
+  /** Records request start and returns true if this requestId was already pre-cancelled. */
+  @JvmStatic
+  fun beginRequest(requestId: String): Boolean {
+    val normalized = requestId.trim()
+    synchronized(requestCancelLock) {
+      activeRequestId.set(normalized)
+      val wasPreCancelled = normalized.isNotEmpty() && recentCancelledRequestIds.remove(normalized)
+      cancelled.set(wasPreCancelled)
+      return wasPreCancelled
+    }
+  }
+
+  @JvmStatic
+  fun finishRequest(requestId: String) {
+    val normalized = requestId.trim()
+    synchronized(requestCancelLock) {
+      activeRequestId.compareAndSet(normalized, "")
     }
   }
 
@@ -512,14 +615,25 @@ object LiteRtLmRunner {
   @JvmStatic
   @JvmOverloads
   fun cancel(requestId: String = "") {
-    val currentRequest = activeRequestId.get()
-    if (requestId.isNotEmpty() && currentRequest.isNotEmpty() && requestId != currentRequest) {
-      return
+    val normalized = requestId.trim()
+    val conversationToCancel: Conversation?
+    synchronized(requestCancelLock) {
+      val currentRequest = activeRequestId.get()
+      if (normalized.isNotEmpty() && normalized != currentRequest && !recentCancelledRequestIds.contains(normalized)) {
+        if (recentCancelledRequestIds.size >= MAX_RECENT_CANCELLED_IDS) {
+          recentCancelledRequestIds.removeFirst()
+        }
+        recentCancelledRequestIds.addLast(normalized)
+      }
+      val matchesActive = normalized.isEmpty() || currentRequest.isEmpty() || normalized == currentRequest
+      if (!matchesActive) {
+        return
+      }
+      cancelled.set(true)
+      conversationToCancel = activeConversation.get()
     }
-    cancelled.set(true)
-    val current = activeConversation.get()
-    if (current != null) {
-      cancelExecutor.execute { runCatching { current.cancelProcess() } }
+    if (conversationToCancel != null) {
+      cancelExecutor.execute { runCatching { conversationToCancel.cancelProcess() } }
     }
   }
 
@@ -738,22 +852,23 @@ object LiteRtLmRunner {
     )
     val complete = CountDownLatch(1)
     val startedAt = SystemClock.elapsedRealtime()
-    var firstTokenMs: Long? = null
-    var lastTokenMs: Long? = null
-    var chunks = 0
-    var failed = false
+    val firstTokenMs = AtomicLong(-1L)
+    val lastTokenMs = AtomicLong(-1L)
+    val chunks = AtomicInteger(0)
+    val failed = AtomicBoolean(false)
+    val cancelRequested = AtomicBoolean(false)
     try {
       conversation.sendMessageAsync(
         Message.user(prompt),
         object : MessageCallback {
           override fun onMessage(message: Message) {
             val now = SystemClock.elapsedRealtime()
-            val elapsed = now - startedAt
-            if (firstTokenMs == null) firstTokenMs = elapsed
-            lastTokenMs = elapsed
-            chunks++
-            if (chunks >= maxChunks) {
-              runCatching { conversation.cancelProcess() }
+            val elapsed = (now - startedAt).coerceAtLeast(0L)
+            firstTokenMs.compareAndSet(-1L, elapsed)
+            lastTokenMs.set(elapsed)
+            val currentChunks = chunks.incrementAndGet()
+            if (currentChunks >= maxChunks && cancelRequested.compareAndSet(false, true)) {
+              cancelExecutor.execute { runCatching { conversation.cancelProcess() } }
             }
           }
 
@@ -762,28 +877,32 @@ object LiteRtLmRunner {
           }
 
           override fun onError(throwable: Throwable) {
-            failed = chunks < 4
+            failed.set(chunks.get() < 4)
             complete.countDown()
           }
         },
         mapOf("enable_thinking" to false),
       )
       if (!complete.await(30L, TimeUnit.SECONDS)) {
-        runCatching { conversation.cancelProcess() }
+        if (cancelRequested.compareAndSet(false, true)) {
+          cancelExecutor.execute { runCatching { conversation.cancelProcess() } }
+        }
         if (!complete.await(3L, TimeUnit.SECONDS)) return null
       }
-      if (failed) return null
+      if (failed.get()) return null
       val bench = runCatching { conversation.getBenchmarkInfo() }.getOrNull()
-      val decodeTokens = bench?.lastDecodeTokenCount ?: chunks
+      val decodeTokens = bench?.lastDecodeTokenCount ?: chunks.get()
       if (decodeTokens < 4) return null
+      val observedFirstTokenMs = firstTokenMs.get().takeIf { it > 0L }
+      val observedLastTokenMs = lastTokenMs.get().takeIf { it >= 0L }
       val ttftMs = bench?.timeToFirstTokenInSecond?.takeIf { it.isFinite() && it > 0.0 }?.times(1000.0)
-        ?: firstTokenMs?.takeIf { it > 0L }?.toDouble()
+        ?: observedFirstTokenMs?.toDouble()
         ?: return null
       val prefillTps = bench?.lastPrefillTokensPerSecond?.takeIf { it.isFinite() && it > 0.0 }
         ?: (16_000.0 / ttftMs.coerceAtLeast(1.0))
       val decodeTps = bench?.lastDecodeTokensPerSecond?.takeIf { it.isFinite() && it > 0.0 }
         ?: run {
-          val decodeMs = ((lastTokenMs ?: 0L) - (firstTokenMs ?: 0L)).coerceAtLeast(1L)
+          val decodeMs = ((observedLastTokenMs ?: 0L) - (observedFirstTokenMs ?: 0L)).coerceAtLeast(1L)
           if (decodeTokens > 1) ((decodeTokens - 1) * 1000.0) / decodeMs else 0.0
         }
       if (!decodeTps.isFinite() || decodeTps <= 0.0) return null

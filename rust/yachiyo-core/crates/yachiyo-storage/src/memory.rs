@@ -19,7 +19,8 @@ use crate::text::{
     find_matched_terms, normalize_for_dedup, normalize_tags, normalize_text, now_millis,
 };
 use crate::vector::{
-    cosine_similarity_le_blob, decode_f32_le, encode_f32_le, rrf_fuse, validate_embedding,
+    cosine_similarity_le_blob_precomputed, decode_f32_le, encode_f32_le, rrf_fuse,
+    validate_embedding, vector_norm, TopKHeap,
 };
 
 const MAX_MEMORY_CONTENT_CHARS: usize = 8_000;
@@ -178,16 +179,71 @@ pub(crate) fn encrypt_legacy_plaintext_rows(
     Ok(upgraded)
 }
 
+/// Populates `category_blind` for any pre-v3 encrypted rows where `category IS NOT NULL`
+/// and `category_blind IS NULL`, enabling indexed SQL category filtering without full-table decrypt.
+pub(crate) fn backfill_missing_category_blind(
+    conn: &mut Connection,
+    cipher: &MemoryCipher,
+) -> YachiyoResult<usize> {
+    let needs_backfill: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM memories WHERE category IS NOT NULL AND category_blind IS NULL)",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .map_err(map_sql_err)?
+        != 0;
+    if !needs_backfill {
+        return Ok(0);
+    }
+
+    let tx = conn.transaction().map_err(map_sql_err)?;
+    let updates: Vec<(String, String)> = {
+        let mut stmt = tx
+            .prepare("SELECT id, category FROM memories WHERE category IS NOT NULL AND category_blind IS NULL")
+            .map_err(map_sql_err)?;
+        let mapped = stmt
+            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+            .map_err(map_sql_err)?;
+        let mut out = Vec::new();
+        for row_res in mapped {
+            let (id, raw_cat) = row_res.map_err(map_sql_err)?;
+            let plain_cat = decrypt_stored_field(Some(cipher), &id, "category", &raw_cat)?;
+            let trimmed = plain_cat.trim();
+            if !trimmed.is_empty() {
+                out.push((id, cipher.blind_index_category(trimmed)));
+            }
+        }
+        out
+    };
+
+    let updated = updates.len();
+    {
+        let mut stmt = tx
+            .prepare_cached("UPDATE memories SET category_blind = ?1 WHERE id = ?2")
+            .map_err(map_sql_err)?;
+        for (id, blind) in updates {
+            stmt.execute(params![blind, id]).map_err(map_sql_err)?;
+        }
+    }
+    tx.commit().map_err(map_sql_err)?;
+    Ok(updated)
+}
+
 impl StorageEngine {
-    /// Fetches a single memory record by primary key ID in O(1) time.
+    /// Fetches a single memory record by primary key ID in O(1) time via the WAL read pool.
     pub fn memory_get(&self, id: &str) -> YachiyoResult<MemoryGetResult> {
         let trimmed = id.trim();
         if trimmed.is_empty() {
             return Err(YachiyoError::InvalidArgument("memory_id_is_empty".into()));
         }
-        let cipher = self.active_cipher();
-        let conn = self.conn.lock();
-        let item = fetch_memory_by_id(&conn, trimmed, cipher.as_deref())?;
+        let cipher = self.resolve_cipher_with_lazy_retry();
+        if self.is_encryption_required() && cipher.is_none() {
+            return Err(YachiyoError::Storage(
+                "memory_encrypted_keystore_required".into(),
+            ));
+        }
+        let item = self.with_read_conn(|conn| fetch_memory_by_id(conn, trimmed, cipher.as_deref()))?;
         Ok(MemoryGetResult {
             found: item.is_some(),
             item,
@@ -202,6 +258,8 @@ impl StorageEngine {
             .execute("DELETE FROM memories", [])
             .map_err(map_sql_err)?;
         tx.commit().map_err(map_sql_err)?;
+        drop(conn);
+        self.invalidate_stats_cache();
         Ok(MemoryClearResult { cleared })
     }
 
@@ -252,7 +310,7 @@ impl StorageEngine {
             .filter(|v| v.is_finite())
             .map(|v| v.clamp(0.0, 1.0));
 
-        let cipher = self.active_cipher();
+        let cipher = self.resolve_cipher_with_lazy_retry();
         if self.is_encryption_required() && cipher.is_none() {
             return Err(YachiyoError::Storage(
                 "memory_encrypted_keystore_required".into(),
@@ -320,6 +378,8 @@ impl StorageEngine {
 
             upsert_memory_row(&tx, &record, &content_norm, cipher.as_deref())?;
             tx.commit().map_err(map_sql_err)?;
+            drop(conn);
+            self.invalidate_stats_cache();
             return Ok(record);
         }
 
@@ -353,6 +413,8 @@ impl StorageEngine {
                 dup.updated_at = req.updated_at.unwrap_or(now);
                 upsert_memory_row(&tx, &dup, &content_norm, cipher.as_deref())?;
                 tx.commit().map_err(map_sql_err)?;
+                drop(conn);
+                self.invalidate_stats_cache();
             }
             return Ok(dup);
         }
@@ -383,11 +445,13 @@ impl StorageEngine {
 
         upsert_memory_row(&tx, &record, &content_norm, cipher.as_deref())?;
         tx.commit().map_err(map_sql_err)?;
+        drop(conn);
+        self.invalidate_stats_cache();
         Ok(record)
     }
 
-    /// Hybrid FTS5 BM25 (CJK bigram + Unicode, blind-indexed when encrypted) + dense vector
-    /// cosine Reciprocal Rank Fusion search across 50,000+ memories in sub-millisecond time.
+    /// Hybrid FTS5 BM25 (CJK bigram + Unicode, blind-indexed when encrypted) + zero-copy dense
+    /// vector cosine Reciprocal Rank Fusion search over the WAL read-only connection pool.
     pub fn memory_search(&self, query: MemorySearchQuery) -> YachiyoResult<Vec<MemorySearchHit>> {
         if query.limit == 0 {
             return Ok(Vec::new());
@@ -410,8 +474,12 @@ impl StorageEngine {
         let lowered_query = trimmed_query.to_lowercase();
         let candidate_limit = (limit * 10).clamp(64, 512) as i64;
 
-        let cipher = self.active_cipher();
-        let conn = self.conn.lock();
+        let cipher = self.resolve_cipher_with_lazy_retry();
+        if self.is_encryption_required() && cipher.is_none() {
+            return Err(YachiyoError::Storage(
+                "memory_encrypted_keystore_required".into(),
+            ));
+        }
 
         // When encryption is active, query blind-indexed tokens using the O(1) cached migration
         // flag (never performing a full-table `NOT LIKE` scan on every search).
@@ -428,186 +496,190 @@ impl StorageEngine {
             query_terms.clone()
         };
 
-        let sql_category_filter = if cipher.is_some() {
-            None
-        } else {
-            required_category.as_deref()
-        };
+        let category_sql_filter = build_category_sql_filter(
+            required_category.as_deref(),
+            cipher.as_deref(),
+            self.has_legacy_plaintext_memories(),
+        );
 
-        // 1. Lexical retrieval via SQLite FTS5 BM25
-        let mut lexical_ranked: Vec<(String, f64)> = Vec::new();
-        let mut record_cache: HashMap<String, MemoryRecord> = HashMap::new();
-        let mut matched_terms_map: HashMap<String, Vec<String>> = HashMap::new();
+        self.with_read_conn(|conn| {
+            // 1. Lexical retrieval via SQLite FTS5 BM25
+            let mut lexical_ranked: Vec<(String, f64)> = Vec::new();
+            let mut record_cache: HashMap<String, MemoryRecord> = HashMap::new();
+            let mut matched_terms_map: HashMap<String, Vec<String>> = HashMap::new();
 
-        if let Some(fts_match) = build_fts5_match_query(&fts_query_terms) {
-            let mut sql = String::from(
-                "SELECT m.id, m.schema_version, m.kind, m.content, m.source_session_id,
-                        m.source_message_id, m.confidence, m.sensitivity, m.tags_json,
-                        m.created_at, m.updated_at, m.expires_at, m.user_edited,
-                        m.embedding, m.category, m.importance,
-                        bm25(memories_fts, 1.0, 0.4) AS bm25_rank
-                 FROM memories_fts
-                 JOIN memories m ON m.rowid = memories_fts.rowid
-                 WHERE memories_fts MATCH ?",
-            );
-            let mut params: Vec<Value> = vec![Value::Text(fts_match)];
-            append_memory_filters(
-                &mut sql,
-                &mut params,
-                "m",
-                query.include_sensitive,
-                now,
-                query.kinds.as_deref(),
-                sql_category_filter,
-                query.min_confidence,
-                query.min_importance,
-            );
-            sql.push_str(" ORDER BY bm25_rank ASC, m.updated_at DESC LIMIT ?");
-            params.push(Value::Integer(candidate_limit));
+            if let Some(fts_match) = build_fts5_match_query(&fts_query_terms) {
+                let mut sql = String::from(
+                    "SELECT m.id, m.schema_version, m.kind, m.content, m.source_session_id,
+                            m.source_message_id, m.confidence, m.sensitivity, m.tags_json,
+                            m.created_at, m.updated_at, m.expires_at, m.user_edited,
+                            m.embedding, m.category, m.importance,
+                            bm25(memories_fts, 1.0, 0.4) AS bm25_rank
+                     FROM memories_fts
+                     JOIN memories m ON m.rowid = memories_fts.rowid
+                     WHERE memories_fts MATCH ?",
+                );
+                let mut params: Vec<Value> = vec![Value::Text(fts_match)];
+                append_memory_filters(
+                    &mut sql,
+                    &mut params,
+                    "m",
+                    query.include_sensitive,
+                    now,
+                    query.kinds.as_deref(),
+                    &category_sql_filter,
+                    query.min_confidence,
+                    query.min_importance,
+                );
+                sql.push_str(" ORDER BY bm25_rank ASC, m.updated_at DESC LIMIT ?");
+                params.push(Value::Integer(candidate_limit));
 
-            let mut stmt = conn.prepare(&sql).map_err(map_sql_err)?;
-            let rows = stmt
-                .query_map(params_from_iter(params.iter()), |row| {
-                    let raw = RawMemoryRow::from_row(row, 0)?;
-                    let bm25_raw: f64 = row.get(16)?;
-                    Ok((raw, bm25_raw))
-                })
-                .map_err(map_sql_err)?;
+                let mut stmt = conn.prepare(&sql).map_err(map_sql_err)?;
+                let rows = stmt
+                    .query_map(params_from_iter(params.iter()), |row| {
+                        let raw = RawMemoryRow::from_row(row, 0)?;
+                        let bm25_raw: f64 = row.get(16)?;
+                        Ok((raw, bm25_raw))
+                    })
+                    .map_err(map_sql_err)?;
 
-            for row_res in rows {
-                let (raw, bm25_raw) = row_res.map_err(map_sql_err)?;
-                let rec = raw.decrypt(cipher.as_deref())?;
-                if !record_matches_tags(&rec, &required_tags)
-                    || !record_matches_category(&rec, required_category.as_deref())
-                {
-                    continue;
-                }
-                let matched = find_matched_terms(&query_terms, &rec.content, &rec.tags);
-                let coverage = if query_terms.is_empty() {
-                    0.0
-                } else {
-                    matched.len() as f64 / query_terms.len() as f64
-                };
-                let bm25_pos = (-bm25_raw).max(0.0);
-                let bm25_norm = bm25_pos / (bm25_pos + 2.0);
-                let phrase_bonus = if lowered_query.chars().count() >= 2
-                    && rec.content.to_lowercase().contains(&lowered_query)
-                {
-                    0.10
-                } else {
-                    0.0
-                };
-                let lexical_score = (bm25_norm * 0.55 + coverage * 0.45 + phrase_bonus)
-                    .clamp(0.0, 1.0);
-                if lexical_score > 0.0 {
-                    let id = rec.id.clone();
-                    lexical_ranked.push((id.clone(), lexical_score));
-                    matched_terms_map.insert(id.clone(), matched);
-                    record_cache.insert(id, rec);
-                }
-            }
-            lexical_ranked.sort_by(|a, b| {
-                b.1.total_cmp(&a.1).then_with(|| {
-                    let ua = record_cache.get(&a.0).map_or(0, |r| r.updated_at);
-                    let ub = record_cache.get(&b.0).map_or(0, |r| r.updated_at);
-                    ub.cmp(&ua).then_with(|| a.0.cmp(&b.0))
-                })
-            });
-        }
-
-        // 2. Optional dense vector cosine similarity retrieval
-        let mut vector_ranked: Vec<(String, f64)> = Vec::new();
-        let has_query_vector = query.embedding.is_some();
-
-        if let Some(ref query_emb) = query.embedding {
-            let mut sql = String::from(
-                "SELECT m.id, m.embedding, m.tags_json, m.category
-                 FROM memories m
-                 WHERE m.embedding IS NOT NULL AND m.embedding_dim = ?",
-            );
-            let mut params: Vec<Value> = vec![Value::Integer(query_emb.len() as i64)];
-            append_memory_filters(
-                &mut sql,
-                &mut params,
-                "m",
-                query.include_sensitive,
-                now,
-                query.kinds.as_deref(),
-                sql_category_filter,
-                query.min_confidence,
-                query.min_importance,
-            );
-
-            let mut stmt = conn.prepare(&sql).map_err(map_sql_err)?;
-            let rows = stmt
-                .query_map(params_from_iter(params.iter()), |row| {
-                    let id: String = row.get(0)?;
-                    let blob: Vec<u8> = row.get(1)?;
-                    let tags_json: String = row.get(2)?;
-                    let category: Option<String> = row.get(3)?;
-                    Ok((id, blob, tags_json, category))
-                })
-                .map_err(map_sql_err)?;
-
-            for row_res in rows {
-                let (id, blob, tags_json, category) = row_res.map_err(map_sql_err)?;
-                if !required_tags.is_empty() {
-                    let tags_plain = decrypt_stored_field(cipher.as_deref(), &id, "tags", &tags_json)?;
-                    let tags: Vec<String> = serde_json::from_str(&tags_plain).unwrap_or_default();
-                    if !tags_match_required(&tags, &required_tags) {
+                for row_res in rows {
+                    let (raw, bm25_raw) = row_res.map_err(map_sql_err)?;
+                    let rec = raw.decrypt(cipher.as_deref())?;
+                    if !record_matches_tags(&rec, &required_tags)
+                        || !record_matches_category(&rec, required_category.as_deref())
+                    {
                         continue;
                     }
-                }
-                if required_category.is_some() && cipher.is_some() {
-                    let dec_cat = decrypt_optional_field(cipher.as_deref(), &id, "category", category)?;
-                    if !category_matches(dec_cat.as_deref(), required_category.as_deref()) {
-                        continue;
+                    let matched = find_matched_terms(&query_terms, &rec.content, &rec.tags);
+                    let coverage = if query_terms.is_empty() {
+                        0.0
+                    } else {
+                        matched.len() as f64 / query_terms.len() as f64
+                    };
+                    let bm25_pos = (-bm25_raw).max(0.0);
+                    let bm25_norm = bm25_pos / (bm25_pos + 2.0);
+                    let phrase_bonus = if lowered_query.chars().count() >= 2
+                        && rec.content.to_lowercase().contains(&lowered_query)
+                    {
+                        0.10
+                    } else {
+                        0.0
+                    };
+                    let lexical_score = (bm25_norm * 0.55 + coverage * 0.45 + phrase_bonus)
+                        .clamp(0.0, 1.0);
+                    if lexical_score > 0.0 {
+                        let id = rec.id.clone();
+                        lexical_ranked.push((id.clone(), lexical_score));
+                        matched_terms_map.insert(id.clone(), matched);
+                        record_cache.insert(id, rec);
                     }
                 }
-                let sim = cosine_similarity_le_blob(query_emb, &blob);
-                if sim > 0.0 {
-                    vector_ranked.push((id, sim));
+                lexical_ranked.sort_by(|a, b| {
+                    b.1.total_cmp(&a.1).then_with(|| {
+                        let ua = record_cache.get(&a.0).map_or(0, |r| r.updated_at);
+                        let ub = record_cache.get(&b.0).map_or(0, |r| r.updated_at);
+                        ub.cmp(&ua).then_with(|| a.0.cmp(&b.0))
+                    })
+                });
+            }
+
+            // 2. Optional dense vector cosine similarity retrieval (true zero-copy BLOB + Top-K min-heap)
+            let mut vector_ranked: Vec<(String, f64)> = Vec::new();
+            let has_query_vector = query.embedding.is_some();
+
+            if let Some(ref query_emb) = query.embedding {
+                let query_norm = vector_norm(query_emb);
+                if query_norm > 0.0 {
+                    let mut sql = String::from(
+                        "SELECT m.id, m.embedding, m.tags_json
+                         FROM memories m
+                         WHERE m.embedding IS NOT NULL AND m.embedding_dim = ?",
+                    );
+                    let mut params: Vec<Value> = vec![Value::Integer(query_emb.len() as i64)];
+                    append_memory_filters(
+                        &mut sql,
+                        &mut params,
+                        "m",
+                        query.include_sensitive,
+                        now,
+                        query.kinds.as_deref(),
+                        &category_sql_filter,
+                        query.min_confidence,
+                        query.min_importance,
+                    );
+
+                    let mut top_k = TopKHeap::new(candidate_limit as usize);
+                    let mut stmt = conn.prepare(&sql).map_err(map_sql_err)?;
+                    let mut rows = stmt
+                        .query(params_from_iter(params.iter()))
+                        .map_err(map_sql_err)?;
+
+                    while let Some(row) = rows.next().map_err(map_sql_err)? {
+                        // Borrow BLOB directly from SQLite page cache (zero Vec<u8> heap copy).
+                        let blob = row
+                            .get_ref(1)
+                            .map_err(map_sql_err)?
+                            .as_blob()
+                            .map_err(|e| YachiyoError::Storage(format!("sqlite_blob_error: {e}")))?;
+                        let sim = cosine_similarity_le_blob_precomputed(query_emb, query_norm, blob);
+                        if !top_k.might_enter(sim) {
+                            continue;
+                        }
+                        let id: String = row.get(0).map_err(map_sql_err)?;
+                        if !required_tags.is_empty() {
+                            let tags_json: String = row.get(2).map_err(map_sql_err)?;
+                            let tags_plain =
+                                decrypt_stored_field(cipher.as_deref(), &id, "tags", &tags_json)?;
+                            let tags: Vec<String> =
+                                serde_json::from_str(&tags_plain).unwrap_or_default();
+                            if !tags_match_required(&tags, &required_tags) {
+                                continue;
+                            }
+                        }
+                        top_k.push(id, sim);
+                    }
+                    vector_ranked = top_k.into_sorted_desc();
                 }
             }
 
-            vector_ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-            vector_ranked.truncate(candidate_limit as usize);
-        }
+            // 3. Reciprocal Rank Fusion (RRF) combining lexical BM25 + dense vector rankings
+            let fused = rrf_fuse(&lexical_ranked, &vector_ranked, has_query_vector, 0.55, 0.45);
 
-        // 3. Reciprocal Rank Fusion (RRF) combining lexical BM25 + dense vector rankings
-        let fused = rrf_fuse(&lexical_ranked, &vector_ranked, has_query_vector, 0.55, 0.45);
-
-        let mut hits = Vec::with_capacity(fused.len().min(limit));
-        for cand in fused.into_iter().take(limit) {
-            let record = match record_cache.remove(&cand.id) {
-                Some(r) => r,
-                None => match fetch_memory_by_id(&conn, &cand.id, cipher.as_deref())? {
+            let mut hits = Vec::with_capacity(fused.len().min(limit));
+            for cand in fused.into_iter().take(limit) {
+                let record = match record_cache.remove(&cand.id) {
                     Some(r) => r,
-                    None => continue,
-                },
-            };
-            let matched_terms = matched_terms_map
-                .remove(&cand.id)
-                .unwrap_or_else(|| find_matched_terms(&query_terms, &record.content, &record.tags));
+                    None => match fetch_memory_by_id(conn, &cand.id, cipher.as_deref())? {
+                        Some(r) => r,
+                        None => continue,
+                    },
+                };
+                let matched_terms = matched_terms_map
+                    .remove(&cand.id)
+                    .unwrap_or_else(|| {
+                        find_matched_terms(&query_terms, &record.content, &record.tags)
+                    });
 
-            hits.push(MemorySearchHit {
-                item: record,
-                score: cand.fused_score,
-                lexical_score: cand.lexical_score,
-                vector_score: cand.vector_score,
-                matched_terms,
+                hits.push(MemorySearchHit {
+                    item: record,
+                    score: cand.fused_score,
+                    lexical_score: cand.lexical_score,
+                    vector_score: cand.vector_score,
+                    matched_terms,
+                });
+            }
+
+            // Stable deterministic tie-breaking by score DESC, updated_at DESC, id ASC
+            hits.sort_by(|a, b| {
+                b.score
+                    .total_cmp(&a.score)
+                    .then_with(|| b.item.updated_at.cmp(&a.item.updated_at))
+                    .then_with(|| a.item.id.cmp(&b.item.id))
             });
-        }
 
-        // Stable deterministic tie-breaking by score DESC, updated_at DESC, id ASC
-        hits.sort_by(|a, b| {
-            b.score
-                .total_cmp(&a.score)
-                .then_with(|| b.item.updated_at.cmp(&a.item.updated_at))
-                .then_with(|| a.item.id.cmp(&b.item.id))
-        });
-
-        Ok(hits)
+            Ok(hits)
+        })
     }
 
     /// Deletes a single memory record by ID (FTS5 trigger cleans up the index atomically).
@@ -620,6 +692,10 @@ impl StorageEngine {
         let affected = conn
             .execute("DELETE FROM memories WHERE id = ?1", params![trimmed])
             .map_err(map_sql_err)?;
+        drop(conn);
+        if affected > 0 {
+            self.invalidate_stats_cache();
+        }
         Ok(MemoryDeleteResult {
             deleted: affected > 0,
             id: trimmed.to_string(),
@@ -627,6 +703,9 @@ impl StorageEngine {
     }
 
     /// Lists active memories matching optional kind/tag/category/sensitivity filters.
+    ///
+    /// Uses indexed `category_blind` + SQL `LIMIT`/`OFFSET` even when encryption is active,
+    /// avoiding full-table decryption for category-filtered queries.
     pub fn memory_list(&self, req: MemoryListRequest) -> YachiyoResult<Vec<MemoryRecord>> {
         if req.limit == 0 {
             return Ok(Vec::new());
@@ -636,76 +715,82 @@ impl StorageEngine {
         let required_tags = normalize_filter_tags(req.tags.as_deref());
         let required_category = normalize_filter_category(req.category.as_deref());
 
-        let cipher = self.active_cipher();
-        let needs_post_filter =
-            !required_tags.is_empty() || (cipher.is_some() && required_category.is_some());
-        let sql_category_filter = if cipher.is_some() {
-            None
-        } else {
-            required_category.as_deref()
-        };
-
-        let conn = self.conn.lock();
-        let mut sql = String::from(
-            "SELECT m.id, m.schema_version, m.kind, m.content, m.source_session_id,
-                    m.source_message_id, m.confidence, m.sensitivity, m.tags_json,
-                    m.created_at, m.updated_at, m.expires_at, m.user_edited,
-                    m.embedding, m.category, m.importance
-             FROM memories m
-             WHERE 1 = 1",
-        );
-        let mut params: Vec<Value> = Vec::new();
-        append_memory_filters(
-            &mut sql,
-            &mut params,
-            "m",
-            req.include_sensitive,
-            now,
-            req.kinds.as_deref(),
-            sql_category_filter,
-            None,
-            None,
-        );
-        sql.push_str(" ORDER BY m.updated_at DESC, m.id ASC");
-
-        if !needs_post_filter {
-            sql.push_str(" LIMIT ? OFFSET ?");
-            params.push(Value::Integer(limit as i64));
-            params.push(Value::Integer(req.offset as i64));
+        let cipher = self.resolve_cipher_with_lazy_retry();
+        if self.is_encryption_required() && cipher.is_none() {
+            return Err(YachiyoError::Storage(
+                "memory_encrypted_keystore_required".into(),
+            ));
         }
 
-        let mut stmt = conn.prepare(&sql).map_err(map_sql_err)?;
-        let rows = stmt
-            .query_map(params_from_iter(params.iter()), |row| {
-                RawMemoryRow::from_row(row, 0)
-            })
-            .map_err(map_sql_err)?;
+        let needs_post_filter = !required_tags.is_empty();
+        let category_sql_filter = build_category_sql_filter(
+            required_category.as_deref(),
+            cipher.as_deref(),
+            self.has_legacy_plaintext_memories(),
+        );
 
-        let mut results = Vec::new();
-        let mut skipped_for_offset = 0usize;
-        for row_res in rows {
-            let raw = row_res.map_err(map_sql_err)?;
-            let rec = raw.decrypt(cipher.as_deref())?;
-            if needs_post_filter {
-                if !record_matches_tags(&rec, &required_tags)
-                    || !record_matches_category(&rec, required_category.as_deref())
-                {
-                    continue;
-                }
-                if skipped_for_offset < req.offset {
-                    skipped_for_offset += 1;
-                    continue;
-                }
-                results.push(rec);
-                if results.len() >= limit {
-                    break;
-                }
-            } else {
-                results.push(rec);
+        self.with_read_conn(|conn| {
+            let mut sql = String::from(
+                "SELECT m.id, m.schema_version, m.kind, m.content, m.source_session_id,
+                        m.source_message_id, m.confidence, m.sensitivity, m.tags_json,
+                        m.created_at, m.updated_at, m.expires_at, m.user_edited,
+                        m.embedding, m.category, m.importance
+                 FROM memories m
+                 WHERE 1 = 1",
+            );
+            let mut params: Vec<Value> = Vec::new();
+            append_memory_filters(
+                &mut sql,
+                &mut params,
+                "m",
+                req.include_sensitive,
+                now,
+                req.kinds.as_deref(),
+                &category_sql_filter,
+                None,
+                None,
+            );
+            sql.push_str(" ORDER BY m.updated_at DESC, m.id ASC");
+
+            if !needs_post_filter {
+                sql.push_str(" LIMIT ? OFFSET ?");
+                params.push(Value::Integer(limit as i64));
+                params.push(Value::Integer(req.offset as i64));
             }
-        }
 
-        Ok(results)
+            let mut stmt = conn.prepare(&sql).map_err(map_sql_err)?;
+            let rows = stmt
+                .query_map(params_from_iter(params.iter()), |row| {
+                    RawMemoryRow::from_row(row, 0)
+                })
+                .map_err(map_sql_err)?;
+
+            let mut results = Vec::new();
+            let mut skipped_for_offset = 0usize;
+            for row_res in rows {
+                let raw = row_res.map_err(map_sql_err)?;
+                let rec = raw.decrypt(cipher.as_deref())?;
+                if needs_post_filter {
+                    if !record_matches_tags(&rec, &required_tags)
+                        || !record_matches_category(&rec, required_category.as_deref())
+                    {
+                        continue;
+                    }
+                    if skipped_for_offset < req.offset {
+                        skipped_for_offset += 1;
+                        continue;
+                    }
+                    results.push(rec);
+                    if results.len() >= limit {
+                        break;
+                    }
+                } else {
+                    results.push(rec);
+                }
+            }
+
+            Ok(results)
+        })
     }
 
     /// Atomically imports legacy JSON memory records (e.g., from `YachiyoMemoryPlugin`
@@ -772,7 +857,7 @@ impl StorageEngine {
             parsed_records.push((rec, content_norm));
         }
 
-        let cipher = self.active_cipher();
+        let cipher = self.resolve_cipher_with_lazy_retry();
         if self.is_encryption_required() && cipher.is_none() {
             return Err(YachiyoError::Storage(
                 "memory_encrypted_keystore_required".into(),
@@ -811,12 +896,12 @@ impl StorageEngine {
                         id, schema_version, kind, content, content_norm, fts_tokens,
                         source_session_id, source_message_id, confidence, sensitivity,
                         tags_json, tags_search, created_at, updated_at, expires_at,
-                        user_edited, embedding, embedding_dim, category, importance
+                        user_edited, embedding, embedding_dim, category, category_blind, importance
                      ) VALUES (
                         ?1, ?2, ?3, ?4, ?5, ?6,
                         ?7, ?8, ?9, ?10,
                         ?11, ?12, ?13, ?14, ?15,
-                        ?16, ?17, ?18, ?19, ?20
+                        ?16, ?17, ?18, ?19, ?20, ?21
                      )",
                 )
                 .map_err(map_sql_err)?;
@@ -860,6 +945,7 @@ impl StorageEngine {
                         emb_blob,
                         emb_dim,
                         encoded.category,
+                        encoded.category_blind,
                         rec.importance,
                     ])
                     .map_err(map_sql_err)?;
@@ -871,6 +957,8 @@ impl StorageEngine {
         }
 
         tx.commit().map_err(map_sql_err)?;
+        drop(conn);
+        self.invalidate_stats_cache();
         Ok(MemoryMigrateResult {
             imported,
             skipped,
@@ -881,33 +969,40 @@ impl StorageEngine {
     /// Exports all stored memory records as a canonical camelCase JSON array
     /// compatible with `MemoryItemSchema` and `memory_migrate_json`.
     pub fn memory_export_json(&self, include_sensitive: bool) -> YachiyoResult<String> {
-        let cipher = self.active_cipher();
-        let conn = self.conn.lock();
-        let sql = if include_sensitive {
-            "SELECT id, schema_version, kind, content, source_session_id,
-                    source_message_id, confidence, sensitivity, tags_json,
-                    created_at, updated_at, expires_at, user_edited,
-                    embedding, category, importance
-             FROM memories
-             ORDER BY created_at ASC, id ASC"
-        } else {
-            "SELECT id, schema_version, kind, content, source_session_id,
-                    source_message_id, confidence, sensitivity, tags_json,
-                    created_at, updated_at, expires_at, user_edited,
-                    embedding, category, importance
-             FROM memories
-             WHERE sensitivity != 'sensitive'
-             ORDER BY created_at ASC, id ASC"
-        };
-        let mut stmt = conn.prepare(sql).map_err(map_sql_err)?;
-        let rows = stmt
-            .query_map([], |row| RawMemoryRow::from_row(row, 0))
-            .map_err(map_sql_err)?;
-        let mut records = Vec::new();
-        for row_res in rows {
-            let raw = row_res.map_err(map_sql_err)?;
-            records.push(raw.decrypt(cipher.as_deref())?);
+        let cipher = self.resolve_cipher_with_lazy_retry();
+        if self.is_encryption_required() && cipher.is_none() {
+            return Err(YachiyoError::Storage(
+                "memory_encrypted_keystore_required".into(),
+            ));
         }
+        let records = self.with_read_conn(|conn| {
+            let sql = if include_sensitive {
+                "SELECT id, schema_version, kind, content, source_session_id,
+                        source_message_id, confidence, sensitivity, tags_json,
+                        created_at, updated_at, expires_at, user_edited,
+                        embedding, category, importance
+                 FROM memories
+                 ORDER BY created_at ASC, id ASC"
+            } else {
+                "SELECT id, schema_version, kind, content, source_session_id,
+                        source_message_id, confidence, sensitivity, tags_json,
+                        created_at, updated_at, expires_at, user_edited,
+                        embedding, category, importance
+                 FROM memories
+                 WHERE sensitivity != 'sensitive'
+                 ORDER BY created_at ASC, id ASC"
+            };
+            let mut stmt = conn.prepare(sql).map_err(map_sql_err)?;
+            let rows = stmt
+                .query_map([], |row| RawMemoryRow::from_row(row, 0))
+                .map_err(map_sql_err)?;
+            let mut records = Vec::new();
+            for row_res in rows {
+                let raw = row_res.map_err(map_sql_err)?;
+                records.push(raw.decrypt(cipher.as_deref())?);
+            }
+            Ok(records)
+        })?;
         serde_json::to_string(&records)
             .map_err(|e| YachiyoError::Internal(format!("memory_export_serialize_failed: {e}")))
     }
@@ -922,6 +1017,7 @@ struct EncodedMemoryColumns {
     tags_json: String,
     tags_search: String,
     category: Option<String>,
+    category_blind: Option<String>,
 }
 
 fn encode_memory_columns(
@@ -944,9 +1040,12 @@ fn encode_memory_columns(
             Some(v) => Some(active.encrypt_field(&rec.id, "source_message_id", v)?),
             None => None,
         };
-        let category = match rec.category.as_deref() {
-            Some(v) => Some(active.encrypt_field(&rec.id, "category", v)?),
-            None => None,
+        let (category, category_blind) = match rec.category.as_deref() {
+            Some(v) => (
+                Some(active.encrypt_field(&rec.id, "category", v)?),
+                Some(active.blind_index_category(v)),
+            ),
+            None => (None, None),
         };
         Ok(EncodedMemoryColumns {
             content,
@@ -957,6 +1056,7 @@ fn encode_memory_columns(
             tags_json,
             tags_search: active.blind_index_fts_text(&raw_tags_search),
             category,
+            category_blind,
         })
     } else {
         Ok(EncodedMemoryColumns {
@@ -968,6 +1068,7 @@ fn encode_memory_columns(
             tags_json: raw_tags_json,
             tags_search: raw_tags_search,
             category: rec.category.clone(),
+            category_blind: None,
         })
     }
 }
@@ -1016,12 +1117,12 @@ fn upsert_memory_row(
             id, schema_version, kind, content, content_norm, fts_tokens,
             source_session_id, source_message_id, confidence, sensitivity,
             tags_json, tags_search, created_at, updated_at, expires_at,
-            user_edited, embedding, embedding_dim, category, importance
+            user_edited, embedding, embedding_dim, category, category_blind, importance
          ) VALUES (
             ?1, ?2, ?3, ?4, ?5, ?6,
             ?7, ?8, ?9, ?10,
             ?11, ?12, ?13, ?14, ?15,
-            ?16, ?17, ?18, ?19, ?20
+            ?16, ?17, ?18, ?19, ?20, ?21
          )
          ON CONFLICT(id) DO UPDATE SET
             schema_version = excluded.schema_version,
@@ -1042,6 +1143,7 @@ fn upsert_memory_row(
             embedding = excluded.embedding,
             embedding_dim = excluded.embedding_dim,
             category = excluded.category,
+            category_blind = excluded.category_blind,
             importance = excluded.importance",
         params![
             rec.id,
@@ -1063,6 +1165,7 @@ fn upsert_memory_row(
             emb_blob,
             emb_dim,
             encoded.category,
+            encoded.category_blind,
             rec.importance,
         ],
     )
@@ -1139,6 +1242,34 @@ fn fetch_active_duplicate(
     }
 }
 
+enum CategorySqlFilter<'a> {
+    None,
+    Plain(&'a str),
+    Blind(String),
+    BlindOrPlain(String, &'a str),
+}
+
+fn build_category_sql_filter<'a>(
+    required_category: Option<&'a str>,
+    cipher: Option<&MemoryCipher>,
+    has_legacy_plaintext: bool,
+) -> CategorySqlFilter<'a> {
+    let Some(cat) = required_category.map(str::trim).filter(|s| !s.is_empty()) else {
+        return CategorySqlFilter::None;
+    };
+    match cipher {
+        Some(active) => {
+            let blind = active.blind_index_category(cat);
+            if has_legacy_plaintext {
+                CategorySqlFilter::BlindOrPlain(blind, cat)
+            } else {
+                CategorySqlFilter::Blind(blind)
+            }
+        }
+        None => CategorySqlFilter::Plain(cat),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn append_memory_filters(
     sql: &mut String,
@@ -1147,7 +1278,7 @@ fn append_memory_filters(
     include_sensitive: bool,
     now: i64,
     kinds: Option<&[MemoryKind]>,
-    category: Option<&str>,
+    category: &CategorySqlFilter<'_>,
     min_confidence: Option<f64>,
     min_importance: Option<f64>,
 ) {
@@ -1173,9 +1304,23 @@ fn append_memory_filters(
         }
     }
 
-    if let Some(cat) = category.map(str::trim).filter(|s| !s.is_empty()) {
-        sql.push_str(&format!(" AND LOWER({alias}.category) = LOWER(?)"));
-        params.push(Value::Text(cat.to_string()));
+    match category {
+        CategorySqlFilter::None => {}
+        CategorySqlFilter::Plain(cat) => {
+            sql.push_str(&format!(" AND LOWER({alias}.category) = LOWER(?)"));
+            params.push(Value::Text((*cat).to_string()));
+        }
+        CategorySqlFilter::Blind(blind) => {
+            sql.push_str(&format!(" AND {alias}.category_blind = ?"));
+            params.push(Value::Text(blind.clone()));
+        }
+        CategorySqlFilter::BlindOrPlain(blind, cat) => {
+            sql.push_str(&format!(
+                " AND ({alias}.category_blind = ? OR LOWER({alias}.category) = LOWER(?))"
+            ));
+            params.push(Value::Text(blind.clone()));
+            params.push(Value::Text((*cat).to_string()));
+        }
     }
 
     if let Some(min_c) = min_confidence.filter(|v| v.is_finite()) {

@@ -19,6 +19,7 @@ import { selectAndroidActiveTools } from '../../../agent/android-tool-stages'
 
 const DEFAULT_LOCAL_CONTEXT_TOKENS = 4096
 const SUB_1B_LOCAL_CONTEXT_TOKENS = 2048
+const DEFAULT_LOCAL_EPHEMERAL_MAX_OUTPUT_TOKENS = 384
 const MAX_LOCAL_SYSTEM_PROMPT_CHARS = 1600
 const MAX_LOCAL_AGENT_TOOLS = 8
 // Plain chat with memory (4) + web search (2) exposes 6 tools; keeping 6 avoids per-turn tool churn.
@@ -95,10 +96,18 @@ export default class LocalNativeModel implements ModelInterface {
   async chat(messages: ModelMessage[], options: CallChatCompletionOptions): Promise<StreamTextResult> {
     let text = ''
     // Auxiliary non-streaming utility calls (summary/OCR/model-test) without a sessionId run as
-    // ephemeral requests so native runtimes can preserve the active chat session's KV cache.
+    // ephemeral requests with a conservative output cap so native runtimes can preserve the active
+    // chat session's KV cache on seq_id=0 without evicting it for a 2048-token default reservation.
     const streamOptions: ChatStreamOptions & { ephemeral?: boolean } = {
       ...options,
-      ...(!options.sessionId ? { ephemeral: true } : {}),
+      ...(!options.sessionId
+        ? {
+            ephemeral: true,
+            ...(options.maxOutputTokens === undefined
+              ? { maxOutputTokens: DEFAULT_LOCAL_EPHEMERAL_MAX_OUTPUT_TOKENS }
+              : {}),
+          }
+        : {}),
     }
     for await (const event of this.chatStream(messages, streamOptions)) {
       if (event.type === 'text-delta') text += event.text
@@ -180,10 +189,12 @@ export default class LocalNativeModel implements ModelInterface {
 
         let responseText = ''
         const toolCalls: Array<{ name: string; arguments: unknown; callId: string }> = []
+        const effectiveMaxTokens =
+          options.maxOutputTokens ?? (options.ephemeral ? DEFAULT_LOCAL_EPHEMERAL_MAX_OUTPUT_TOKENS : undefined)
         for await (const event of adapter.stream(this.modelId, {
           messages: conversation,
           tools: visibleTools,
-          maxTokens: options.maxOutputTokens,
+          maxTokens: effectiveMaxTokens,
           ...(explicitMaxContextTokens !== undefined ? { maxContextTokens: explicitMaxContextTokens } : {}),
           sessionId: options.sessionId,
           enableThinking,
@@ -600,7 +611,7 @@ async function collectToolOutput(value: unknown): Promise<unknown> {
 
 function hasLocalToolCallMarkup(text: string): boolean {
   const lower = text.toLowerCase()
-  if (lower.includes('<tool_call>') || lower.includes('<start_function_call>')) return true
+  if (lower.includes('<tool_call>') || lower.includes('<start_function_call>') || lower.includes('<|call>')) return true
   if (
     text.includes('```') &&
     /"?name"?\s*:/.test(text) &&
@@ -1048,6 +1059,157 @@ function extractTsToolCallFromJson(
   return { callId, name, arguments: argsRecord }
 }
 
+const GEMMA4_STRING_DELIMITER = '<|"|>'
+
+function findMatchingBracketEnd(
+  source: string,
+  openIndex: number,
+  openChar: '{' | '[',
+  closeChar: '}' | ']',
+): number {
+  let depth = 0
+  let cursor = openIndex
+  while (cursor < source.length) {
+    if (source.startsWith(GEMMA4_STRING_DELIMITER, cursor)) {
+      const end = source.indexOf(GEMMA4_STRING_DELIMITER, cursor + GEMMA4_STRING_DELIMITER.length)
+      if (end < 0) return -1
+      cursor = end + GEMMA4_STRING_DELIMITER.length
+      continue
+    }
+    if (source.startsWith('<escape>', cursor)) {
+      const after = cursor + '<escape>'.length
+      const endSame = source.indexOf('<escape>', after)
+      const endXml = source.indexOf('</escape>', after)
+      if (endSame >= 0 && (endXml < 0 || endSame <= endXml)) {
+        cursor = endSame + '<escape>'.length
+        continue
+      }
+      if (endXml >= 0) {
+        cursor = endXml + '</escape>'.length
+        continue
+      }
+      return -1
+    }
+    const ch = source[cursor]
+    if (ch === '"' || ch === "'") {
+      const quote = ch
+      cursor += 1
+      while (cursor < source.length) {
+        if (source[cursor] === '\\') {
+          cursor += 2
+          continue
+        }
+        if (source[cursor] === quote) {
+          cursor += 1
+          break
+        }
+        cursor += 1
+      }
+      continue
+    }
+    if (ch === openChar) depth += 1
+    else if (ch === closeChar) {
+      depth -= 1
+      if (depth === 0) return cursor
+    }
+    cursor += 1
+  }
+  return -1
+}
+
+function parseGemmaArgValueTs(source: string, start: number): { value: unknown; next: number } | undefined {
+  let cursor = start
+  while (cursor < source.length && /\s/.test(source[cursor])) cursor += 1
+  if (cursor >= source.length) return undefined
+
+  if (source.startsWith(GEMMA4_STRING_DELIMITER, cursor)) {
+    const contentStart = cursor + GEMMA4_STRING_DELIMITER.length
+    const end = source.indexOf(GEMMA4_STRING_DELIMITER, contentStart)
+    if (end < 0) return undefined
+    return { value: source.slice(contentStart, end), next: end + GEMMA4_STRING_DELIMITER.length }
+  }
+
+  if (source.startsWith('<escape>', cursor)) {
+    const contentStart = cursor + '<escape>'.length
+    const endSame = source.indexOf('<escape>', contentStart)
+    const endXml = source.indexOf('</escape>', contentStart)
+    if (endSame >= 0 && (endXml < 0 || endSame <= endXml)) {
+      return { value: source.slice(contentStart, endSame), next: endSame + '<escape>'.length }
+    }
+    if (endXml >= 0) {
+      return { value: source.slice(contentStart, endXml), next: endXml + '</escape>'.length }
+    }
+    return undefined
+  }
+
+  if (source[cursor] === '{') {
+    const close = findMatchingBracketEnd(source, cursor, '{', '}')
+    if (close < 0) return undefined
+    const nested = parseFunctionGemmaArgsTs(source.slice(cursor + 1, close))
+    if (!nested) return undefined
+    return { value: nested, next: close + 1 }
+  }
+
+  if (source[cursor] === '[') {
+    const close = findMatchingBracketEnd(source, cursor, '[', ']')
+    if (close < 0) return undefined
+    const body = source.slice(cursor + 1, close)
+    const items: unknown[] = []
+    let itemCursor = 0
+    while (itemCursor < body.length) {
+      while (itemCursor < body.length && (body[itemCursor] === ',' || /\s/.test(body[itemCursor]))) itemCursor += 1
+      if (itemCursor >= body.length) break
+      const parsedItem = parseGemmaArgValueTs(body, itemCursor)
+      if (!parsedItem) return undefined
+      items.push(parsedItem.value)
+      itemCursor = parsedItem.next
+      while (itemCursor < body.length && /\s/.test(body[itemCursor])) itemCursor += 1
+      if (itemCursor < body.length && body[itemCursor] !== ',') return undefined
+    }
+    return { value: items, next: close + 1 }
+  }
+
+  let depth = 0
+  let inDouble = false
+  let inSingle = false
+  let escaped = false
+  let end = source.length
+  for (let i = cursor; i < source.length; i += 1) {
+    if (!inDouble && !inSingle && source.startsWith(GEMMA4_STRING_DELIMITER, i)) {
+      const delimEnd = source.indexOf(GEMMA4_STRING_DELIMITER, i + GEMMA4_STRING_DELIMITER.length)
+      if (delimEnd < 0) return undefined
+      i = delimEnd + GEMMA4_STRING_DELIMITER.length - 1
+      continue
+    }
+    const ch = source[i]
+    if (inDouble) {
+      if (escaped) escaped = false
+      else if (ch === '\\') escaped = true
+      else if (ch === '"') inDouble = false
+      continue
+    }
+    if (inSingle) {
+      if (escaped) escaped = false
+      else if (ch === '\\') escaped = true
+      else if (ch === "'") inSingle = false
+      continue
+    }
+    if (ch === '"') inDouble = true
+    else if (ch === "'") inSingle = true
+    else if (ch === '{' || ch === '[') depth += 1
+    else if (ch === '}' || ch === ']') depth = Math.max(0, depth - 1)
+    else if (ch === ',' && depth === 0) {
+      end = i
+      break
+    }
+  }
+  const rawVal = source.slice(cursor, end).trim()
+  if (!rawVal) return undefined
+  const parsed = parseTolerantJsonValue(rawVal)
+  if (parsed === undefined) return undefined
+  return { value: parsed, next: end }
+}
+
 function parseFunctionGemmaArgsTs(input: string): Record<string, unknown> | undefined {
   const value = input.trim()
   const result: Record<string, unknown> = {}
@@ -1057,68 +1219,83 @@ function parseFunctionGemmaArgsTs(input: string): Record<string, unknown> | unde
     if (cursor >= value.length) break
     const colon = value.indexOf(':', cursor)
     if (colon < 0) return undefined
-    const key = value.slice(cursor, colon).trim()
-    if (!/^[A-Za-z0-9._-]{1,120}$/.test(key)) return undefined
-    cursor = colon + 1
-    while (cursor < value.length && /\s/.test(value[cursor])) cursor += 1
-    if (cursor >= value.length) return undefined
-    if (value.startsWith('<escape>', cursor)) {
-      cursor += '<escape>'.length
-      const endSame = value.indexOf('<escape>', cursor)
-      const endXml = value.indexOf('</escape>', cursor)
-      let end = -1
-      let closeLen = 0
-      if (endSame >= 0 && (endXml < 0 || endSame <= endXml)) {
-        end = endSame
-        closeLen = '<escape>'.length
-      } else if (endXml >= 0) {
-        end = endXml
-        closeLen = '</escape>'.length
-      } else {
-        return undefined
-      }
-      result[key] = value.slice(cursor, end)
-      cursor = end + closeLen
-    } else {
-      let depth = 0
-      let inDouble = false
-      let inSingle = false
-      let escaped = false
-      let end = value.length
-      for (let i = cursor; i < value.length; i += 1) {
-        const ch = value[i]
-        if (inDouble) {
-          if (escaped) escaped = false
-          else if (ch === '\\') escaped = true
-          else if (ch === '"') inDouble = false
-          continue
-        }
-        if (inSingle) {
-          if (escaped) escaped = false
-          else if (ch === '\\') escaped = true
-          else if (ch === "'") inSingle = false
-          continue
-        }
-        if (ch === '"') inDouble = true
-        else if (ch === "'") inSingle = true
-        else if (ch === '{' || ch === '[') depth += 1
-        else if (ch === '}' || ch === ']') depth = Math.max(0, depth - 1)
-        else if (ch === ',' && depth === 0) {
-          end = i
-          break
-        }
-      }
-      const rawVal = value.slice(cursor, end).trim()
-      if (!rawVal) return undefined
-      const parsed = parseTolerantJsonValue(rawVal)
-      if (parsed === undefined) return undefined
-      result[key] = parsed
-      cursor = end
+    let key = value.slice(cursor, colon).trim()
+    if (
+      key.startsWith(GEMMA4_STRING_DELIMITER) &&
+      key.endsWith(GEMMA4_STRING_DELIMITER) &&
+      key.length > GEMMA4_STRING_DELIMITER.length * 2
+    ) {
+      key = key.slice(GEMMA4_STRING_DELIMITER.length, -GEMMA4_STRING_DELIMITER.length).trim()
+    } else if ((key.startsWith('"') && key.endsWith('"')) || (key.startsWith("'") && key.endsWith("'"))) {
+      key = key.slice(1, -1).trim()
     }
+    if (!/^[A-Za-z0-9._-]{1,120}$/.test(key)) return undefined
+    const parsed = parseGemmaArgValueTs(value, colon + 1)
+    if (!parsed) return undefined
+    result[key] = parsed.value
+    cursor = parsed.next
     while (cursor < value.length && /\s/.test(value[cursor])) cursor += 1
     if (cursor < value.length && value[cursor] !== ',') return undefined
   }
   return result
+}
+
+function resolveAllowedGemmaToolName(rawName: string, allowedSet: Set<string>): string | undefined {
+  const trimmed = rawName.trim()
+  if (allowedSet.has(trimmed)) return trimmed
+  if (trimmed.startsWith('default_api:')) {
+    const unqualified = trimmed.slice('default_api:'.length)
+    if (allowedSet.has(unqualified)) return unqualified
+  }
+  return undefined
+}
+
+function extractGemmaStyleCallsTs(
+  rawOutput: string,
+  openTag: string,
+  closeTag: string,
+  allowUnclosedCloseTag: boolean,
+  allowedSet: Set<string>,
+  reqId: string,
+  calls: RepairedLocalToolCall[],
+  cap: number,
+): void {
+  const lower = rawOutput.toLowerCase()
+  const openLower = openTag.toLowerCase()
+  const closeLower = closeTag.toLowerCase()
+  let searchFrom = 0
+  while (calls.length < cap) {
+    const pos = lower.indexOf(openLower, searchFrom)
+    if (pos < 0) break
+    let cursor = pos + openTag.length
+    while (cursor < rawOutput.length && /\s/.test(rawOutput[cursor])) cursor += 1
+    const headerMatch = /^call:([A-Za-z0-9._:-]{1,120})\s*\{/i.exec(rawOutput.slice(cursor))
+    if (!headerMatch) {
+      searchFrom = pos + openTag.length
+      continue
+    }
+    const braceStart = cursor + headerMatch[0].length - 1
+    const braceEnd = findMatchingBracketEnd(rawOutput, braceStart, '{', '}')
+    if (braceEnd < 0) {
+      searchFrom = pos + openTag.length
+      continue
+    }
+    let afterBrace = braceEnd + 1
+    while (afterBrace < rawOutput.length && /\s/.test(rawOutput[afterBrace])) afterBrace += 1
+    const hasCloseTag = lower.startsWith(closeLower, afterBrace)
+    if (!hasCloseTag && !(allowUnclosedCloseTag && afterBrace >= rawOutput.length)) {
+      searchFrom = braceEnd + 1
+      continue
+    }
+    const resolvedName = resolveAllowedGemmaToolName(headerMatch[1], allowedSet)
+    if (resolvedName) {
+      const args = parseFunctionGemmaArgsTs(rawOutput.slice(braceStart + 1, braceEnd))
+      if (args) {
+        calls.push({ callId: `${reqId}-tool-${calls.length + 1}`, name: resolvedName, arguments: args })
+      }
+    }
+    searchFrom = hasCloseTag ? afterBrace + closeTag.length : braceEnd + 1
+  }
 }
 
 /** Pure-TS fallback matching `yachiyo-local-ipc::repair_tool_calls` for multi-tool repair when `.so` is absent. */
@@ -1150,19 +1327,12 @@ export function repairLocalToolCallsTs(
   }
   if (calls.length > 0) return calls
 
-  // Pass 2: FunctionGemma <start_function_call>call:NAME{...}<end_function_call>.
-  const fgRe = /<start_function_call>\s*call:([A-Za-z0-9._:-]{1,120})\{([\s\S]*?)\}\s*<end_function_call>/gi
-  let fgMatch = fgRe.exec(rawOutput)
-  while (fgMatch && calls.length < cap) {
-    const name = fgMatch[1].trim()
-    if (allowedSet.has(name)) {
-      const args = parseFunctionGemmaArgsTs(fgMatch[2])
-      if (args) {
-        calls.push({ callId: `${reqId}-tool-${calls.length + 1}`, name, arguments: args })
-      }
-    }
-    fgMatch = fgRe.exec(rawOutput)
-  }
+  // Pass 2: FunctionGemma <start_function_call>call:NAME{...}<end_function_call>
+  // and Gemma 4 native <|call>call:NAME{...}<call|> (with <|"|> string delimiters).
+  extractGemmaStyleCallsTs(rawOutput, '<start_function_call>', '<end_function_call>', false, allowedSet, reqId, calls, cap)
+  if (calls.length > 0) return calls
+
+  extractGemmaStyleCallsTs(rawOutput, '<|call>', '<call|>', true, allowedSet, reqId, calls, cap)
   if (calls.length > 0) return calls
 
   // Pass 3: Standalone Markdown fenced JSON tool call block.

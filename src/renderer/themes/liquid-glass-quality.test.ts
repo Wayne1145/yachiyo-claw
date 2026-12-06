@@ -199,6 +199,44 @@ describe('Liquid Glass quality', () => {
       })
     ).toEqual({ quality: 'balanced', reason: 'thermal-throttled' })
 
+    // Explicit 'full' and 'balanced' must also honor native OS power-saver and severe thermal throttling
+    // so CSS never remains in ultra-thin hardware-agsl fill while the native AGSL overlay is disabled.
+    expect(
+      resolveLiquidGlassQualityDecision('full', {
+        ...capable,
+        nativeHardwareTier: 'HARDWARE_AGSL',
+        nativeSupportsAgsl: true,
+        nativePowerSaveMode: true,
+      })
+    ).toEqual({ quality: 'reduced', reason: 'power-saver' })
+
+    expect(
+      resolveLiquidGlassQualityDecision('balanced', {
+        ...capable,
+        nativeHardwareTier: 'HARDWARE_AGSL',
+        nativeSupportsAgsl: true,
+        nativePowerSaveMode: true,
+      })
+    ).toEqual({ quality: 'reduced', reason: 'power-saver' })
+
+    expect(
+      resolveLiquidGlassQualityDecision('full', {
+        ...capable,
+        nativeHardwareTier: 'HARDWARE_AGSL',
+        nativeSupportsAgsl: true,
+        nativeThermalThrottled: true,
+      })
+    ).toEqual({ quality: 'balanced', reason: 'thermal-throttled' })
+
+    expect(
+      resolveLiquidGlassQualityDecision('balanced', {
+        ...capable,
+        nativeHardwareTier: 'HARDWARE_AGSL',
+        nativeSupportsAgsl: true,
+        nativeThermalThrottled: true,
+      })
+    ).toEqual({ quality: 'balanced', reason: 'thermal-throttled' })
+
     setNativeLiquidGlassCapabilities({
       tier: 'HARDWARE_AGSL',
       supportsAgsl: true,
@@ -220,11 +258,30 @@ describe('Liquid Glass quality', () => {
 
     setNativeLiquidGlassCapabilities(undefined)
     expect(document.documentElement.dataset.yachiyoLiquidGlassHardware).toBeUndefined()
-    expect(document.documentElement.dataset.yachiyoLiquidGlassThermal).toBeUndefined()
   })
 
-  it('toggles data-yachiyo-liquid-glass-thermal="throttled" for live thermal fallback protection', () => {
+  it('tracks thermal throttle in quality snapshots without mutating data-yachiyo-liquid-glass-thermal owned by region tracker', () => {
     vi.stubGlobal('CSS', { supports: () => true })
+    // Simulate liquid-glass-regions.ts setting thermal attribute during power-saver / thermal degradation.
+    document.documentElement.dataset.yachiyoLiquidGlassThermal = 'throttled'
+
+    setNativeLiquidGlassCapabilities({
+      tier: 'HARDWARE_AGSL',
+      supportsAgsl: true,
+      supportsRenderEffect: true,
+      supportsCrossWindowBlur: true,
+      apiLevel: 35,
+      recommendedQuality: 'reduced',
+      powerSaveMode: true,
+      reducedMotion: false,
+      thermalThrottled: false,
+      shaderVersion: 'agsl-glisse-v1',
+    })
+    // Must not clear data-yachiyo-liquid-glass-thermal when powerSaveMode=true & thermalThrottled=false.
+    expect(document.documentElement.dataset.yachiyoLiquidGlassThermal).toBe('throttled')
+    expect(document.documentElement.dataset.yachiyoLiquidGlassQuality).toBe('reduced')
+
+    delete document.documentElement.dataset.yachiyoLiquidGlassThermal
     setNativeLiquidGlassCapabilities({
       tier: 'HARDWARE_AGSL',
       supportsAgsl: true,
@@ -240,7 +297,7 @@ describe('Liquid Glass quality', () => {
     expect(document.documentElement.dataset.yachiyoLiquidGlassThermal).toBeUndefined()
 
     expect(setLiquidGlassThermalThrottled(true)).toBe('balanced')
-    expect(document.documentElement.dataset.yachiyoLiquidGlassThermal).toBe('throttled')
+    expect(document.documentElement.dataset.yachiyoLiquidGlassThermal).toBeUndefined()
     expect(getLiquidGlassQualitySnapshot()).toMatchObject({
       quality: 'balanced',
       reason: 'thermal-throttled',

@@ -6,10 +6,12 @@ import com.getcapacitor.Plugin
 import com.getcapacitor.PluginCall
 import com.getcapacitor.PluginMethod
 import com.getcapacitor.annotation.CapacitorPlugin
-import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
+import java.io.InputStream
 import java.nio.file.Files
+import java.util.UUID
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingQueue
@@ -77,6 +79,7 @@ class YachiyoRustCorePlugin : Plugin() {
         rt.setStreamEventListener(streamListener)
         runtime = rt
         submitBackground {
+            cleanupStaleDocumentImports(ctx.cacheDir)
             if (rt.isAvailable()) {
                 rt.ensureInitialized()
             }
@@ -317,12 +320,33 @@ class YachiyoRustCorePlugin : Plugin() {
                         call.reject("Content URI targets private app storage.", "RUST_CORE_PATH_DENIED")
                         return@submitLocalCall
                     }
-                    val bytes = readBoundedContentUri(uri)
-                    if (bytes == null) {
+                    val stagedFile = streamContentUriToTempFile(uri)
+                    if (stagedFile == null) {
                         call.reject("Unable to read content URI or file exceeds 25 MB limit.", "RUST_CORE_INVALID_ARGUMENT")
                         return@submitLocalCall
                     }
-                    resolveRawEnvelope(call, rt, rt.rawExtractDocumentBytes(fileName, mimeType, bytes, maxChars))
+                    try {
+                        val allowedFile = resolveAllowedDocumentPath(
+                            stagedFile.absolutePath,
+                            context?.cacheDir,
+                            context?.externalCacheDir,
+                        )
+                        if (allowedFile == null) {
+                            call.reject(
+                                "Document filePath is outside allowed document import cache directories.",
+                                "RUST_CORE_PATH_DENIED",
+                            )
+                            return@submitLocalCall
+                        }
+                        val req = JSONObject()
+                            .put("fileName", fileName)
+                            .put("filePath", allowedFile.path)
+                        if (mimeType != null) req.put("mimeType", mimeType)
+                        if (maxChars > 0) req.put("maxChars", maxChars)
+                        resolveRawEnvelope(call, rt, rt.rawExtractDocumentText(req.toString()))
+                    } finally {
+                        stagedFile.delete()
+                    }
                 } else {
                     val localPath = if (filePath.startsWith("file://", ignoreCase = true)) {
                         Uri.parse(filePath).path.orEmpty()
@@ -369,21 +393,12 @@ class YachiyoRustCorePlugin : Plugin() {
         submitLocalCall(call) { rt -> resolveRawEnvelope(call, rt, rt.rawExtractDocumentText(sanitized.toString())) }
     }
 
-    private fun readBoundedContentUri(uri: Uri): ByteArray? {
+    private fun streamContentUriToTempFile(uri: Uri): File? {
         val ctx = context ?: return null
+        val cacheDir = ctx.cacheDir ?: return null
         return try {
             ctx.contentResolver.openInputStream(uri)?.use { input ->
-                val out = ByteArrayOutputStream(minOf(64 * 1024, MAX_DOCUMENT_RAW_BYTES))
-                val buffer = ByteArray(16 * 1024)
-                var total = 0
-                while (true) {
-                    val n = input.read(buffer)
-                    if (n < 0) break
-                    total += n
-                    if (total > MAX_DOCUMENT_RAW_BYTES) return null
-                    out.write(buffer, 0, n)
-                }
-                out.toByteArray()
+                streamInputToBoundedImportFile(input, cacheDir)
             }
         } catch (_: Exception) {
             null
@@ -469,6 +484,11 @@ class YachiyoRustCorePlugin : Plugin() {
         private const val IO_QUEUE_CAPACITY = 64
         private const val MAX_DOCUMENT_RAW_BYTES = 25 * 1024 * 1024
         private const val MAX_DOCUMENT_BASE64_PAYLOAD_CHARS = 8 * 1024 * 1024
+        private const val CONTENT_IMPORT_DIR_NAME = "document-imports"
+        private const val CONTENT_IMPORT_TEMP_PREFIX = "content-import-"
+        private const val CONTENT_IMPORT_TEMP_SUFFIX = ".tmp"
+        private const val CONTENT_STREAM_BUFFER_BYTES = 16 * 1024
+        internal const val STALE_IMPORT_MAX_AGE_MS = 30L * 60L * 1000L
         private const val ARRAY_KEY_HITS = "hits"
         private const val ARRAY_KEY_ITEMS = "items"
 
@@ -546,6 +566,85 @@ class YachiyoRustCorePlugin : Plugin() {
                 candidate.equals(ownPkg, ignoreCase = true) ||
                     candidate.startsWith("$ownPkg.", ignoreCase = true)
             }
+        }
+
+        /**
+         * Streams an external `content://` input stream directly into a unique bounded temporary
+         * file under `<cacheDir>/document-imports/` using a fixed 16 KB buffer instead of
+         * allocating up to ~50 MB on the JVM heap. Deletes partial files on overflow/empty/IO error.
+         */
+        internal fun streamInputToBoundedImportFile(
+            input: InputStream,
+            cacheDir: File,
+            maxBytes: Long = MAX_DOCUMENT_RAW_BYTES.toLong(),
+        ): File? {
+            if (maxBytes <= 0L) return null
+            val importDir = File(cacheDir, CONTENT_IMPORT_DIR_NAME)
+            if (Files.isSymbolicLink(importDir.toPath())) return null
+            if (!importDir.exists() && !importDir.mkdirs()) return null
+            if (!importDir.isDirectory || Files.isSymbolicLink(importDir.toPath())) return null
+
+            val tempFile = File(
+                importDir,
+                "$CONTENT_IMPORT_TEMP_PREFIX${UUID.randomUUID()}$CONTENT_IMPORT_TEMP_SUFFIX",
+            )
+            var succeeded = false
+            return try {
+                val buffer = ByteArray(CONTENT_STREAM_BUFFER_BYTES)
+                var total = 0L
+                FileOutputStream(tempFile).use { out ->
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        if (read == 0) continue
+                        total += read.toLong()
+                        if (total > maxBytes) {
+                            return null
+                        }
+                        out.write(buffer, 0, read)
+                    }
+                    out.flush()
+                }
+                if (total <= 0L) {
+                    return null
+                }
+                succeeded = true
+                tempFile
+            } catch (_: Exception) {
+                null
+            } finally {
+                if (!succeeded) {
+                    tempFile.delete()
+                }
+            }
+        }
+
+        /**
+         * Cleans up crash-stranded temporary `content-import-*.tmp` files under
+         * `<cacheDir>/document-imports/` older than [maxAgeMs] without touching fresh or user files.
+         */
+        internal fun cleanupStaleDocumentImports(
+            cacheDir: File?,
+            maxAgeMs: Long = STALE_IMPORT_MAX_AGE_MS,
+            nowMs: Long = System.currentTimeMillis(),
+        ): Int {
+            val root = cacheDir ?: return 0
+            val importDir = File(root, CONTENT_IMPORT_DIR_NAME)
+            if (!importDir.isDirectory || Files.isSymbolicLink(importDir.toPath())) return 0
+            val entries = importDir.listFiles() ?: return 0
+            var removed = 0
+            for (entry in entries) {
+                if (!entry.isFile || Files.isSymbolicLink(entry.toPath())) continue
+                val name = entry.name
+                if (!name.startsWith(CONTENT_IMPORT_TEMP_PREFIX) || !name.endsWith(CONTENT_IMPORT_TEMP_SUFFIX)) {
+                    continue
+                }
+                val ageMs = nowMs - entry.lastModified()
+                if (ageMs >= maxAgeMs && entry.delete()) {
+                    removed += 1
+                }
+            }
+            return removed
         }
     }
 }

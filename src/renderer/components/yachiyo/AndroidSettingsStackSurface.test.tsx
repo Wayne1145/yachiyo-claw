@@ -1,5 +1,5 @@
 /** @vitest-environment jsdom */
-import { act, cleanup, render } from '@testing-library/react'
+import { act, cleanup, render, waitFor } from '@testing-library/react'
 import { createContext, createRef, useContext, useEffect } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { router } from '@/router'
@@ -15,7 +15,7 @@ vi.mock('@/router', () => ({ router: { navigate: vi.fn() } }))
 afterEach(cleanup)
 
 describe('AndroidSettingsStackSurface', () => {
-  it('replaces the chrome immediately without waiting for Animation.finished on old WebViews', () => {
+  it('transitions the chrome smoothly with AnimatePresence without blocking on WAAPI Animation.finished', async () => {
     const { container, rerender } = render(
       <AndroidSettingsChromeTransition pathname="/settings" className="test-header">
         <span>Home title</span>
@@ -26,8 +26,35 @@ describe('AndroidSettingsStackSurface', () => {
         <span>Theme title</span>
       </AndroidSettingsChromeTransition>
     )
-    expect(container.querySelectorAll('.yachiyo-settings-chrome-layer')).toHaveLength(1)
-    expect(container.textContent).toBe('Theme title')
+    // Incoming title mounts immediately (never waits for exit to finish).
+    expect(container.textContent).toContain('Theme title')
+    await waitFor(() => {
+      expect(container.querySelectorAll('.yachiyo-settings-chrome-layer')).toHaveLength(1)
+      expect(container.textContent).toBe('Theme title')
+    })
+  })
+
+  it('aligns deep-link back direction with route depth when returning from a cold subpage entry', () => {
+    const page = (pathname: string) => (
+      <AndroidSettingsStackSurface pathname={pathname}>
+        <div />
+      </AndroidSettingsStackSurface>
+    )
+
+    // Cold deep-link into /settings/downloads, then back to /settings (existing === -1).
+    const { container, rerender } = render(page('/settings/downloads'))
+    rerender(page('/settings'))
+    expect(container.querySelector('.yachiyo-settings-stack')?.getAttribute('data-direction')).toBe('back')
+
+    // Cold deep-link into nested /settings/provider/openai, then back to /settings/provider.
+    cleanup()
+    const nested = render(page('/settings/provider/openai'))
+    nested.rerender(page('/settings/provider'))
+    expect(nested.container.querySelector('.yachiyo-settings-stack')?.getAttribute('data-direction')).toBe('back')
+
+    // Sibling switch keeps forward direction to match header depth check.
+    nested.rerender(page('/settings/general'))
+    expect(nested.container.querySelector('.yachiyo-settings-stack')?.getAttribute('data-direction')).toBe('forward')
   })
   it('mounts one live route tree so historical Outlets cannot duplicate current forms or effects', () => {
     const route = createContext('/settings')

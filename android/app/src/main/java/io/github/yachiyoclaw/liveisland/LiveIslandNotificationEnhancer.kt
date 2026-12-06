@@ -3,9 +3,16 @@ package io.github.yachiyoclaw.liveisland
 import android.app.Notification
 import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import androidx.core.app.NotificationCompat
+import java.io.File
+import java.nio.charset.StandardCharsets
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.util.UUID
 
 enum class LiveIslandScene(
     val wireValue: String,
@@ -129,22 +136,168 @@ data class LiveIslandSpec @JvmOverloads constructor(
 object LiveIslandNotificationEnhancer {
     const val EXTRA_REQUEST_PROMOTED_ONGOING = "android.requestPromotedOngoing"
     const val EXTRA_SHORT_CRITICAL_TEXT = "android.shortCriticalText"
+    const val ACTION_PREFERENCES_CHANGED = "io.github.yachiyoclaw.liveisland.PREFERENCES_CHANGED"
+    const val STATE_FILE_NAME = "yachiyo_live_island_state.v1"
     private const val PREFS_NAME = "yachiyo_live_island"
     private const val KEY_ENABLED = "enabled"
     private const val KEY_BACKGROUND_ONLY = "background_only"
+    private const val MAX_STATE_FILE_BYTES = 256
 
     private const val EXTRA_YACHIYO_PROTOCOL = "yachiyo.live_island.protocol"
     private const val EXTRA_YACHIYO_SCENE = "yachiyo.live_island.scene"
     private const val EXTRA_YACHIYO_SHORT_TEXT = "yachiyo.live_island.short_text"
 
     private val operationTracker = LiveIslandOperationTracker()
+    private val stateLock = Any()
+
+    data class LiveIslandPreferencesState(
+        val enabled: Boolean = true,
+        val backgroundOnly: Boolean = true,
+    )
+
+    @JvmStatic
+    fun readStateFile(file: File): LiveIslandPreferencesState? {
+        return try {
+            if (!file.isFile) return null
+            val size = file.length()
+            if (size <= 0L || size > MAX_STATE_FILE_BYTES) return null
+            val content = String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8)
+            var enabled: Boolean? = null
+            var backgroundOnly: Boolean? = null
+            for (rawLine in content.lineSequence()) {
+                val line = rawLine.trim()
+                if (line.isEmpty() || line.startsWith("#")) continue
+                val sep = line.indexOf('=')
+                if (sep <= 0) continue
+                val key = line.substring(0, sep).trim()
+                val value = line.substring(sep + 1).trim()
+                val parsed = when (value) {
+                    "1", "true" -> true
+                    "0", "false" -> false
+                    else -> null
+                } ?: continue
+                when (key) {
+                    KEY_ENABLED -> enabled = parsed
+                    KEY_BACKGROUND_ONLY -> backgroundOnly = parsed
+                }
+            }
+            if (enabled == null && backgroundOnly == null) return null
+            LiveIslandPreferencesState(
+                enabled = enabled ?: true,
+                backgroundOnly = backgroundOnly ?: true,
+            )
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    @JvmStatic
+    fun writeStateFileAtomically(file: File, state: LiveIslandPreferencesState): Boolean {
+        val parent = file.parentFile ?: return false
+        var tmpFile: File? = null
+        return try {
+            if (!parent.isDirectory && !parent.mkdirs()) return false
+            tmpFile = File(parent, "${file.name}.${UUID.randomUUID()}.tmp")
+            val payload = buildString(48) {
+                append(KEY_ENABLED).append('=').append(if (state.enabled) '1' else '0').append('\n')
+                append(KEY_BACKGROUND_ONLY).append('=').append(if (state.backgroundOnly) '1' else '0').append('\n')
+            }
+            Files.write(tmpFile.toPath(), payload.toByteArray(StandardCharsets.UTF_8))
+            try {
+                Files.move(
+                    tmpFile.toPath(),
+                    file.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                    StandardCopyOption.ATOMIC_MOVE,
+                )
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(tmpFile.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
+            tmpFile = null
+            true
+        } catch (_: Throwable) {
+            false
+        } finally {
+            if (tmpFile != null) {
+                try {
+                    tmpFile.delete()
+                } catch (_: Throwable) {
+                    // Best-effort temp cleanup.
+                }
+            }
+        }
+    }
+
+    private fun resolveStateFile(context: Context): File? {
+        return try {
+            val appContext = context.applicationContext ?: context
+            val dir = appContext.filesDir ?: return null
+            File(dir, STATE_FILE_NAME)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun readLegacyPrefsState(context: Context): LiveIslandPreferencesState {
+        return try {
+            val prefs = (context.applicationContext ?: context)
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            LiveIslandPreferencesState(
+                enabled = prefs.getBoolean(KEY_ENABLED, true),
+                backgroundOnly = prefs.getBoolean(KEY_BACKGROUND_ONLY, true),
+            )
+        } catch (_: Throwable) {
+            LiveIslandPreferencesState()
+        }
+    }
+
+    private fun readPreferencesState(context: Context): LiveIslandPreferencesState {
+        val stateFile = resolveStateFile(context)
+        if (stateFile != null) {
+            readStateFile(stateFile)?.let { return it }
+        }
+        return readLegacyPrefsState(context)
+    }
+
+    private fun persistPreferencesState(context: Context, nextState: LiveIslandPreferencesState) {
+        val appContext = context.applicationContext ?: context
+        resolveStateFile(appContext)?.let { stateFile ->
+            writeStateFileAtomically(stateFile, nextState)
+        }
+        try {
+            val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            prefs.edit()
+                .putBoolean(KEY_ENABLED, nextState.enabled)
+                .putBoolean(KEY_BACKGROUND_ONLY, nextState.backgroundOnly)
+                .apply()
+        } catch (_: Throwable) {
+            // Storage failure must never break preference persistence.
+        }
+        try {
+            val broadcast = Intent(ACTION_PREFERENCES_CHANGED).apply {
+                setPackage(appContext.packageName)
+                putExtra(KEY_ENABLED, nextState.enabled)
+                putExtra(KEY_BACKGROUND_ONLY, nextState.backgroundOnly)
+            }
+            appContext.sendBroadcast(broadcast)
+        } catch (_: Throwable) {
+            // Best-effort cross-process notification refresh signal.
+        }
+    }
+
+    @JvmStatic
+    fun syncPreferencesFileFromLegacyIfMissing(context: Context) {
+        synchronized(stateLock) {
+            val stateFile = resolveStateFile(context) ?: return
+            if (stateFile.isFile) return
+            writeStateFileAtomically(stateFile, readLegacyPrefsState(context))
+        }
+    }
 
     @JvmStatic
     fun isEnabled(context: Context): Boolean {
         return try {
-            val prefs = (context.applicationContext ?: context)
-                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            prefs.getBoolean(KEY_ENABLED, true)
+            readPreferencesState(context).enabled
         } catch (_: Throwable) {
             true
         }
@@ -152,21 +305,20 @@ object LiveIslandNotificationEnhancer {
 
     @JvmStatic
     fun setEnabled(context: Context, enabled: Boolean) {
-        try {
-            val prefs = (context.applicationContext ?: context)
-                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            prefs.edit().putBoolean(KEY_ENABLED, enabled).apply()
-        } catch (_: Throwable) {
-            // Storage failure must never break live notification rendering.
+        synchronized(stateLock) {
+            try {
+                val current = readPreferencesState(context)
+                persistPreferencesState(context, current.copy(enabled = enabled))
+            } catch (_: Throwable) {
+                // Storage failure must never break live notification rendering.
+            }
         }
     }
 
     @JvmStatic
     fun isBackgroundOnly(context: Context): Boolean {
         return try {
-            val prefs = (context.applicationContext ?: context)
-                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            prefs.getBoolean(KEY_BACKGROUND_ONLY, true)
+            readPreferencesState(context).backgroundOnly
         } catch (_: Throwable) {
             true
         }
@@ -174,12 +326,13 @@ object LiveIslandNotificationEnhancer {
 
     @JvmStatic
     fun setBackgroundOnly(context: Context, backgroundOnly: Boolean) {
-        try {
-            val prefs = (context.applicationContext ?: context)
-                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            prefs.edit().putBoolean(KEY_BACKGROUND_ONLY, backgroundOnly).apply()
-        } catch (_: Throwable) {
-            // Storage failure must never break preference persistence.
+        synchronized(stateLock) {
+            try {
+                val current = readPreferencesState(context)
+                persistPreferencesState(context, current.copy(backgroundOnly = backgroundOnly))
+            } catch (_: Throwable) {
+                // Storage failure must never break preference persistence.
+            }
         }
     }
 

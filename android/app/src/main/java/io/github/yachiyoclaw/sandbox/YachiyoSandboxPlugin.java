@@ -25,14 +25,18 @@ import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.security.MessageDigest;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -60,6 +64,8 @@ public final class YachiyoSandboxPlugin extends Plugin {
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     // Alpine commands may run for minutes. Ubuntu lifecycle requests must still answer plugin page polling.
     private final ExecutorService ubuntuExecutor = Executors.newSingleThreadExecutor();
+    // Bounded background pool keeps synchronous file I/O off the Capacitor WebView bridge thread.
+    private final ExecutorService fileExecutor = createBoundedFileExecutor();
     private final AtomicBoolean installRunning = new AtomicBoolean(false);
     private final AtomicReference<Process> activeProcess = new AtomicReference<>();
     private final AtomicReference<String> activeJobId = new AtomicReference<>();
@@ -69,6 +75,40 @@ public final class YachiyoSandboxPlugin extends Plugin {
     private volatile File workspace;
     private volatile String state = "not_installed";
     private volatile String lastError;
+
+    private static ExecutorService createBoundedFileExecutor() {
+        ThreadPoolExecutor pool = new ThreadPoolExecutor(
+            2,
+            4,
+            30L,
+            TimeUnit.SECONDS,
+            new LinkedBlockingQueue<>(128),
+            new ThreadPoolExecutor.CallerRunsPolicy()
+        );
+        pool.allowCoreThreadTimeOut(true);
+        return pool;
+    }
+
+    private static void writeAtomically(File target, byte[] bytes) throws IOException {
+        File parent = target.getParentFile();
+        if (parent == null || (!parent.isDirectory() && !parent.mkdirs())) {
+            throw new IOException("sandbox_parent_unavailable");
+        }
+        File temporary = new File(parent, "." + target.getName() + "." + UUID.randomUUID() + ".yachiyo.tmp");
+        boolean moved = false;
+        try {
+            try (FileOutputStream output = new FileOutputStream(temporary)) {
+                output.write(bytes);
+                output.getFD().sync();
+            }
+            Files.move(temporary.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            moved = true;
+        } finally {
+            if (!moved) {
+                try { Files.deleteIfExists(temporary.toPath()); } catch (IOException ignored) {}
+            }
+        }
+    }
 
     @Override
     public void load() {
@@ -375,16 +415,21 @@ public final class YachiyoSandboxPlugin extends Plugin {
         String id = call.getString("jobId", "");
         int stdoutOffset = Math.max(0, call.getInt("stdoutOffset", 0));
         int stderrOffset = Math.max(0, call.getInt("stderrOffset", 0));
-        try {
-            if (jobStore.get(id) == null) throw new IOException("sandbox_job_not_found");
-            OutputSlice stdout = readSlice(jobStore.stdout(id), stdoutOffset);
-            OutputSlice stderr = readSlice(jobStore.stderr(id), stderrOffset);
-            call.resolve(new JSObject()
-                .put("stdout", stdout.text).put("stderr", stderr.text)
-                .put("stdoutOffset", stdout.nextOffset).put("stderrOffset", stderr.nextOffset));
-        } catch (Exception error) {
-            call.reject(safeError(error, "sandbox_job_output_failed"));
-        }
+        fileExecutor.execute(() -> {
+            try {
+                SandboxJobStore.Job job = jobStore.get(id);
+                if (job == null) throw new IOException("sandbox_job_not_found");
+                boolean stillActive = SandboxJobStore.STATE_QUEUED.equals(job.state)
+                    || SandboxJobStore.STATE_RUNNING.equals(job.state);
+                OutputSlice stdout = readSlice(jobStore.stdout(id), stdoutOffset, stillActive);
+                OutputSlice stderr = readSlice(jobStore.stderr(id), stderrOffset, stillActive);
+                call.resolve(new JSObject()
+                    .put("stdout", stdout.text).put("stderr", stderr.text)
+                    .put("stdoutOffset", stdout.nextOffset).put("stderrOffset", stderr.nextOffset));
+            } catch (Exception error) {
+                call.reject(safeError(error, "sandbox_job_output_failed"));
+            }
+        });
     }
 
     @PluginMethod
@@ -433,126 +478,125 @@ public final class YachiyoSandboxPlugin extends Plugin {
 
     @PluginMethod
     public void read(PluginCall call) {
-        try {
-            File target = resolveWorkspace(call, call.getString("filePath", ""), false);
-            if (!target.isFile() || Files.isSymbolicLink(target.toPath())) throw new IOException("sandbox_file_not_found");
-            if (target.length() > MAX_FILE_BYTES) throw new IOException("sandbox_file_too_large");
-            byte[] raw = Files.readAllBytes(target.toPath());
-            if (isLikelyBinary(raw, raw.length)) throw new IOException("sandbox_binary_file");
-            String content = new String(raw, StandardCharsets.UTF_8);
-            call.resolve(new JSObject().put("success", true).put("content", content));
-        } catch (Exception error) {
-            call.resolve(fileError(error, "sandbox_read_failed"));
-        }
+        String filePath = call.getString("filePath", "");
+        fileExecutor.execute(() -> {
+            try {
+                File target = resolveWorkspace(call, filePath, false);
+                if (!target.isFile() || Files.isSymbolicLink(target.toPath())) throw new IOException("sandbox_file_not_found");
+                if (target.length() > MAX_FILE_BYTES) throw new IOException("sandbox_file_too_large");
+                byte[] raw = Files.readAllBytes(target.toPath());
+                if (isLikelyBinary(raw, raw.length)) throw new IOException("sandbox_binary_file");
+                String content = new String(raw, StandardCharsets.UTF_8);
+                call.resolve(new JSObject().put("success", true).put("content", content));
+            } catch (Exception error) {
+                call.resolve(fileError(error, "sandbox_read_failed"));
+            }
+        });
     }
 
     @PluginMethod
     public void write(PluginCall call) {
-        try {
-            File target = resolveWorkspace(call, call.getString("filePath", ""), true);
-            String content = call.getString("content", "");
-            byte[] bytes = content.getBytes(StandardCharsets.UTF_8);
-            if (bytes.length > MAX_FILE_BYTES) throw new IOException("sandbox_file_too_large");
-            File parent = target.getParentFile();
-            if (parent == null || (!parent.isDirectory() && !parent.mkdirs())) throw new IOException("sandbox_parent_unavailable");
-            File temporary = new File(parent, target.getName() + ".yachiyo.tmp");
-            try (FileOutputStream output = new FileOutputStream(temporary)) {
-                output.write(bytes);
-                output.getFD().sync();
+        String filePath = call.getString("filePath", "");
+        String content = call.getString("content", "");
+        fileExecutor.execute(() -> {
+            try {
+                File target = resolveWorkspace(call, filePath, true);
+                byte[] bytes = content.getBytes(StandardCharsets.UTF_8);
+                if (bytes.length > MAX_FILE_BYTES) throw new IOException("sandbox_file_too_large");
+                writeAtomically(target, bytes);
+                call.resolve(new JSObject().put("success", true));
+            } catch (Exception error) {
+                call.resolve(fileError(error, "sandbox_write_failed"));
             }
-            Files.move(temporary.toPath(), target.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-            call.resolve(new JSObject().put("success", true));
-        } catch (Exception error) {
-            call.resolve(fileError(error, "sandbox_write_failed"));
-        }
+        });
     }
 
     @PluginMethod
     public void delete(PluginCall call) {
-        try {
-            File target = resolveWorkspace(call, call.getString("filePath", ""), false);
-            if (!target.isFile() || Files.isSymbolicLink(target.toPath())) {
-                throw new IOException("sandbox_file_not_found");
+        String filePath = call.getString("filePath", "");
+        fileExecutor.execute(() -> {
+            try {
+                File target = resolveWorkspace(call, filePath, false);
+                if (!target.isFile() || Files.isSymbolicLink(target.toPath())) {
+                    throw new IOException("sandbox_file_not_found");
+                }
+                Files.delete(target.toPath());
+                call.resolve(new JSObject().put("success", true));
+            } catch (Exception error) {
+                call.resolve(fileError(error, "sandbox_delete_failed"));
             }
-            Files.delete(target.toPath());
-            call.resolve(new JSObject().put("success", true));
-        } catch (Exception error) {
-            call.resolve(fileError(error, "sandbox_delete_failed"));
-        }
+        });
     }
 
     @PluginMethod
     public void readPluginFile(PluginCall call) {
-        try {
-            File target = resolvePluginWorkspace(
-                requirePluginId(call.getString("pluginId", "")),
-                call.getString("filePath", "")
-            );
-            if (!target.isFile() || Files.isSymbolicLink(target.toPath())) {
-                throw new IOException("sandbox_file_not_found");
+        String rawPluginId = call.getString("pluginId", "");
+        String filePath = call.getString("filePath", "");
+        fileExecutor.execute(() -> {
+            try {
+                File target = resolvePluginWorkspace(requirePluginId(rawPluginId), filePath);
+                if (!target.isFile() || Files.isSymbolicLink(target.toPath())) {
+                    throw new IOException("sandbox_file_not_found");
+                }
+                if (target.length() > MAX_FILE_BYTES) throw new IOException("sandbox_file_too_large");
+                call.resolve(new JSObject()
+                    .put("success", true)
+                    .put("content", new String(Files.readAllBytes(target.toPath()), StandardCharsets.UTF_8)));
+            } catch (Exception error) {
+                call.resolve(fileError(error, "plugin_sandbox_read_failed"));
             }
-            if (target.length() > MAX_FILE_BYTES) throw new IOException("sandbox_file_too_large");
-            call.resolve(new JSObject()
-                .put("success", true)
-                .put("content", new String(Files.readAllBytes(target.toPath()), StandardCharsets.UTF_8)));
-        } catch (Exception error) {
-            call.resolve(fileError(error, "plugin_sandbox_read_failed"));
-        }
+        });
     }
 
     @PluginMethod
     public void writePluginFile(PluginCall call) {
-        try {
-            File target = resolvePluginWorkspace(
-                requirePluginId(call.getString("pluginId", "")),
-                call.getString("filePath", "")
-            );
-            byte[] bytes = call.getString("content", "").getBytes(StandardCharsets.UTF_8);
-            if (bytes.length > MAX_FILE_BYTES) throw new IOException("sandbox_file_too_large");
-            File parent = target.getParentFile();
-            if (parent == null || (!parent.isDirectory() && !parent.mkdirs())) {
-                throw new IOException("sandbox_parent_unavailable");
+        String rawPluginId = call.getString("pluginId", "");
+        String filePath = call.getString("filePath", "");
+        String content = call.getString("content", "");
+        fileExecutor.execute(() -> {
+            try {
+                File target = resolvePluginWorkspace(requirePluginId(rawPluginId), filePath);
+                byte[] bytes = content.getBytes(StandardCharsets.UTF_8);
+                if (bytes.length > MAX_FILE_BYTES) throw new IOException("sandbox_file_too_large");
+                writeAtomically(target, bytes);
+                call.resolve(new JSObject().put("success", true));
+            } catch (Exception error) {
+                call.resolve(fileError(error, "plugin_sandbox_write_failed"));
             }
-            File temporary = new File(parent, target.getName() + ".yachiyo.tmp");
-            try (FileOutputStream output = new FileOutputStream(temporary)) {
-                output.write(bytes);
-                output.getFD().sync();
-            }
-            Files.move(temporary.toPath(), target.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-            call.resolve(new JSObject().put("success", true));
-        } catch (Exception error) {
-            call.resolve(fileError(error, "plugin_sandbox_write_failed"));
-        }
+        });
     }
 
     /** Stops every job owned by a plugin and removes its private workspace during uninstall. */
     @PluginMethod
     public void cleanupPlugin(PluginCall call) {
-        try {
-            String pluginId = requirePluginId(call.getString("pluginId", ""));
-            File target = pluginWorkspace(pluginId).getCanonicalFile();
-            List<String> jobIds = SandboxJobStore.jobIdsForWorkspace(jobStore.list(), target.getCanonicalPath());
-            for (String jobId : jobIds) YachiyoSandboxService.stop(getContext(), jobId);
+        String rawPluginId = call.getString("pluginId", "");
+        fileExecutor.execute(() -> {
+            try {
+                String pluginId = requirePluginId(rawPluginId);
+                File target = pluginWorkspace(pluginId).getCanonicalFile();
+                List<String> jobIds = SandboxJobStore.jobIdsForWorkspace(jobStore.list(), target.getCanonicalPath());
+                for (String jobId : jobIds) YachiyoSandboxService.stop(getContext(), jobId);
 
-            boolean removed = !target.exists();
-            if (target.exists()) {
-                File quarantine = new File(target.getParentFile(), target.getName() + ".deleting-" + System.nanoTime());
-                try {
-                    Files.move(target.toPath(), quarantine.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE);
-                } catch (java.nio.file.AtomicMoveNotSupportedException ignored) {
-                    Files.move(target.toPath(), quarantine.toPath());
+                boolean removed = !target.exists();
+                if (target.exists()) {
+                    File quarantine = new File(target.getParentFile(), target.getName() + ".deleting-" + System.nanoTime());
+                    try {
+                        Files.move(target.toPath(), quarantine.toPath(), StandardCopyOption.ATOMIC_MOVE);
+                    } catch (java.nio.file.AtomicMoveNotSupportedException ignored) {
+                        Files.move(target.toPath(), quarantine.toPath());
+                    }
+                    deleteTree(quarantine);
+                    removed = !quarantine.exists();
                 }
-                deleteTree(quarantine);
-                removed = !quarantine.exists();
+                jobStore.removeJobs(jobIds);
+                call.resolve(new JSObject()
+                    .put("success", true)
+                    .put("stoppedJobs", jobIds.size())
+                    .put("removedWorkspace", removed));
+            } catch (Exception error) {
+                call.reject(safeError(error, "plugin_sandbox_cleanup_failed"));
             }
-            jobStore.removeJobs(jobIds);
-            call.resolve(new JSObject()
-                .put("success", true)
-                .put("stoppedJobs", jobIds.size())
-                .put("removedWorkspace", removed));
-        } catch (Exception error) {
-            call.reject(safeError(error, "plugin_sandbox_cleanup_failed"));
-        }
+        });
     }
 
     /** Stops active jobs and removes the on-disk directory for a deleted coding project workspace (internal or SAF mirror). */
@@ -590,6 +634,8 @@ public final class YachiyoSandboxPlugin extends Plugin {
                     deleteTree(quarantine);
                     removed = !quarantine.exists();
                 }
+                File safManifest = new File(target.getParentFile(), target.getName() + ".saf-manifest");
+                Files.deleteIfExists(safManifest.toPath());
                 if (jobStore != null && !jobIds.isEmpty()) jobStore.removeJobs(jobIds);
                 File currentWorkspace = workspace;
                 if (currentWorkspace != null && currentWorkspace.getCanonicalFile().equals(target)) {
@@ -607,93 +653,107 @@ public final class YachiyoSandboxPlugin extends Plugin {
 
     @PluginMethod
     public void edit(PluginCall call) {
-        try {
-            File target = resolveWorkspace(call, call.getString("filePath", ""), false);
-            if (!target.isFile() || Files.isSymbolicLink(target.toPath()) || target.length() > MAX_FILE_BYTES) {
-                throw new IOException("sandbox_file_unavailable");
+        String filePath = call.getString("filePath", "");
+        String search = call.getString("search", "");
+        String replacement = call.getString("replace", "");
+        fileExecutor.execute(() -> {
+            try {
+                File target = resolveWorkspace(call, filePath, false);
+                if (!target.isFile() || Files.isSymbolicLink(target.toPath()) || target.length() > MAX_FILE_BYTES) {
+                    throw new IOException("sandbox_file_unavailable");
+                }
+                if (search.isEmpty()) throw new IOException("sandbox_edit_search_empty");
+                String content = new String(Files.readAllBytes(target.toPath()), StandardCharsets.UTF_8);
+                int first = content.indexOf(search);
+                if (first < 0) throw new IOException("sandbox_edit_match_missing");
+                if (content.indexOf(search, first + search.length()) >= 0) throw new IOException("sandbox_edit_match_not_unique");
+                String updated = content.substring(0, first) + replacement + content.substring(first + search.length());
+                byte[] updatedBytes = updated.getBytes(StandardCharsets.UTF_8);
+                if (updatedBytes.length > MAX_FILE_BYTES) throw new IOException("sandbox_file_too_large");
+                writeAtomically(target, updatedBytes);
+                call.resolve(new JSObject().put("success", true));
+            } catch (Exception error) {
+                call.resolve(fileError(error, "sandbox_edit_failed"));
             }
-            String search = call.getString("search", "");
-            String replacement = call.getString("replace", "");
-            if (search.isEmpty()) throw new IOException("sandbox_edit_search_empty");
-            String content = new String(Files.readAllBytes(target.toPath()), StandardCharsets.UTF_8);
-            int first = content.indexOf(search);
-            if (first < 0) throw new IOException("sandbox_edit_match_missing");
-            if (content.indexOf(search, first + search.length()) >= 0) throw new IOException("sandbox_edit_match_not_unique");
-            String updated = content.substring(0, first) + replacement + content.substring(first + search.length());
-            if (updated.getBytes(StandardCharsets.UTF_8).length > MAX_FILE_BYTES) throw new IOException("sandbox_file_too_large");
-            Files.write(target.toPath(), updated.getBytes(StandardCharsets.UTF_8));
-            call.resolve(new JSObject().put("success", true));
-        } catch (Exception error) {
-            call.resolve(fileError(error, "sandbox_edit_failed"));
-        }
+        });
     }
 
     @PluginMethod
     public void list(PluginCall call) {
-        try {
-            File directory = resolveWorkspace(call, call.getString("dirPath", "."), false);
-            if (!directory.isDirectory()) throw new IOException("sandbox_directory_not_found");
-            StringBuilder output = new StringBuilder();
-            File[] children = directory.listFiles();
-            if (children != null) {
-                java.util.Arrays.sort(children, (left, right) -> left.getName().compareToIgnoreCase(right.getName()));
-                for (File child : children) {
-                    if (output.length() >= MAX_OUTPUT_BYTES) break;
-                    output.append(child.isDirectory() ? "d" : "-")
-                        .append('\t').append(child.length()).append('\t').append(child.getName()).append('\n');
+        String dirPath = call.getString("dirPath", ".");
+        fileExecutor.execute(() -> {
+            try {
+                File directory = resolveWorkspace(call, dirPath, false);
+                if (!directory.isDirectory()) throw new IOException("sandbox_directory_not_found");
+                StringBuilder output = new StringBuilder();
+                File[] children = directory.listFiles();
+                if (children != null) {
+                    java.util.Arrays.sort(children, (left, right) -> left.getName().compareToIgnoreCase(right.getName()));
+                    for (File child : children) {
+                        if (output.length() >= MAX_OUTPUT_BYTES) break;
+                        if (child.getName().endsWith(".yachiyo.tmp")) continue;
+                        output.append(child.isDirectory() ? "d" : "-")
+                            .append('\t').append(child.length()).append('\t').append(child.getName()).append('\n');
+                    }
                 }
+                call.resolve(new JSObject().put("success", true).put("content", output.toString()));
+            } catch (Exception error) {
+                call.resolve(fileError(error, "sandbox_list_failed"));
             }
-            call.resolve(new JSObject().put("success", true).put("content", output.toString()));
-        } catch (Exception error) {
-            call.resolve(fileError(error, "sandbox_list_failed"));
-        }
+        });
     }
 
     @PluginMethod
     public void grep(PluginCall call) {
-        try {
-            String patternText = call.getString("pattern", "");
-            if (patternText.length() > 4_096) throw new IOException("sandbox_pattern_too_large");
-            Pattern pattern = Pattern.compile(patternText);
-            String include = call.getString("include");
-            Pattern includePattern = include == null || include.trim().isEmpty() ? null : globPattern(include);
-            requireInstalled();
-            File workspaceRoot = resolveCallWorkspace(call, false);
-            File directory = SandboxPathPolicy.resolveWorkspace(workspaceRoot, call.getString("dirPath", "."));
-            StringBuilder output = new StringBuilder();
-            walkFiles(workspaceRoot, directory, false, (file, relative) -> {
-                if (includePattern != null && !includePattern.matcher(file.getName()).matches()) return;
-                if (file.length() > MAX_FILE_BYTES) return;
-                List<String> lines = Files.readAllLines(file.toPath(), StandardCharsets.UTF_8);
-                for (int index = 0; index < lines.size() && output.length() < MAX_OUTPUT_BYTES; index++) {
-                    if (pattern.matcher(lines.get(index)).find()) output.append(relative).append(':').append(index + 1).append(':').append(lines.get(index)).append('\n');
-                }
-            });
-            call.resolve(new JSObject().put("success", true).put("content", output.toString()));
-        } catch (PatternSyntaxException error) {
-            call.resolve(fileError(new IOException("sandbox_pattern_invalid"), "sandbox_grep_failed"));
-        } catch (Exception error) {
-            call.resolve(fileError(error, "sandbox_grep_failed"));
-        }
+        String patternText = call.getString("pattern", "");
+        String include = call.getString("include");
+        String dirPath = call.getString("dirPath", ".");
+        fileExecutor.execute(() -> {
+            try {
+                if (patternText.length() > 4_096) throw new IOException("sandbox_pattern_too_large");
+                Pattern pattern = Pattern.compile(patternText);
+                Pattern includePattern = include == null || include.trim().isEmpty() ? null : globPattern(include);
+                requireInstalled();
+                File workspaceRoot = resolveCallWorkspace(call, false);
+                File directory = SandboxPathPolicy.resolveWorkspace(workspaceRoot, dirPath);
+                StringBuilder output = new StringBuilder();
+                walkFiles(workspaceRoot, directory, false, (file, relative) -> {
+                    if (includePattern != null && !includePattern.matcher(file.getName()).matches()) return;
+                    if (file.length() > MAX_FILE_BYTES) return;
+                    List<String> lines = Files.readAllLines(file.toPath(), StandardCharsets.UTF_8);
+                    for (int index = 0; index < lines.size() && output.length() < MAX_OUTPUT_BYTES; index++) {
+                        if (pattern.matcher(lines.get(index)).find()) output.append(relative).append(':').append(index + 1).append(':').append(lines.get(index)).append('\n');
+                    }
+                });
+                call.resolve(new JSObject().put("success", true).put("content", output.toString()));
+            } catch (PatternSyntaxException error) {
+                call.resolve(fileError(new IOException("sandbox_pattern_invalid"), "sandbox_grep_failed"));
+            } catch (Exception error) {
+                call.resolve(fileError(error, "sandbox_grep_failed"));
+            }
+        });
     }
 
     @PluginMethod
     public void find(PluginCall call) {
-        try {
-            String rawPattern = call.getString("pattern", "*");
-            boolean apkScan = rawPattern != null && rawPattern.toLowerCase(Locale.ROOT).endsWith(".apk");
-            Pattern pattern = globPattern(rawPattern);
-            requireInstalled();
-            File workspaceRoot = resolveCallWorkspace(call, false);
-            File directory = SandboxPathPolicy.resolveWorkspace(workspaceRoot, call.getString("dirPath", "."));
-            StringBuilder output = new StringBuilder();
-            walkFiles(workspaceRoot, directory, apkScan, (file, relative) -> {
-                if (pattern.matcher(file.getName()).matches() && output.length() < MAX_OUTPUT_BYTES) output.append(relative).append('\n');
-            });
-            call.resolve(new JSObject().put("success", true).put("content", output.toString()));
-        } catch (Exception error) {
-            call.resolve(fileError(error, "sandbox_find_failed"));
-        }
+        String rawPattern = call.getString("pattern", "*");
+        String dirPath = call.getString("dirPath", ".");
+        fileExecutor.execute(() -> {
+            try {
+                boolean apkScan = rawPattern != null && rawPattern.toLowerCase(Locale.ROOT).endsWith(".apk");
+                Pattern pattern = globPattern(rawPattern);
+                requireInstalled();
+                File workspaceRoot = resolveCallWorkspace(call, false);
+                File directory = SandboxPathPolicy.resolveWorkspace(workspaceRoot, dirPath);
+                StringBuilder output = new StringBuilder();
+                walkFiles(workspaceRoot, directory, apkScan, (file, relative) -> {
+                    if (pattern.matcher(file.getName()).matches() && output.length() < MAX_OUTPUT_BYTES) output.append(relative).append('\n');
+                });
+                call.resolve(new JSObject().put("success", true).put("content", output.toString()));
+            } catch (Exception error) {
+                call.resolve(fileError(error, "sandbox_find_failed"));
+            }
+        });
     }
 
     @PluginMethod
@@ -1004,8 +1064,8 @@ public final class YachiyoSandboxPlugin extends Plugin {
             SandboxJobStore.Job job = jobStore.get(id);
             if (job == null) throw new IOException("sandbox_job_not_found");
             if (!SandboxJobStore.STATE_QUEUED.equals(job.state) && !SandboxJobStore.STATE_RUNNING.equals(job.state)) {
-                String stdout = readSlice(jobStore.stdout(id), 0).text;
-                String stderr = readSlice(jobStore.stderr(id), 0).text;
+                String stdout = readSlice(jobStore.stdout(id), 0, false).text;
+                String stderr = readSlice(jobStore.stderr(id), 0, false).text;
                 int exitCode = job.exitCode == null ? 1 : job.exitCode;
                 return new CommandResult(stdout, stderr, exitCode);
             }
@@ -1015,11 +1075,31 @@ public final class YachiyoSandboxPlugin extends Plugin {
         return new CommandResult("", "sandbox_job_wait_timeout", 124);
     }
 
-    private static OutputSlice readSlice(File file, int offset) throws Exception {
+    /** Trims any incomplete trailing multi-byte UTF-8 sequence so incremental log slices never emit U+FFFD mojibake. */
+    static int utf8SafeLength(byte[] bytes, int total) {
+        if (bytes == null || total <= 0) return 0;
+        int len = Math.min(bytes.length, total);
+        if ((bytes[len - 1] & 0x80) == 0) return len;
+        int lead = len - 1;
+        int minLead = Math.max(0, len - 4);
+        while (lead > minLead && (bytes[lead] & 0xC0) == 0x80) {
+            lead -= 1;
+        }
+        int first = bytes[lead] & 0xFF;
+        int expectedLen;
+        if ((first & 0xE0) == 0xC0) expectedLen = 2;
+        else if ((first & 0xF0) == 0xE0) expectedLen = 3;
+        else if ((first & 0xF8) == 0xF0) expectedLen = 4;
+        else return len;
+        return (len - lead) < expectedLen ? lead : len;
+    }
+
+    static OutputSlice readSlice(File file, int offset, boolean trimAtEof) throws Exception {
         if (!file.isFile()) return new OutputSlice("", offset);
         long length = file.length();
         int safeOffset = (int) Math.min(Math.max(0, offset), length);
         int amount = (int) Math.min(MAX_OUTPUT_BYTES, length - safeOffset);
+        if (amount <= 0) return new OutputSlice("", safeOffset);
         byte[] bytes = new byte[amount];
         try (FileInputStream input = new FileInputStream(file)) {
             long skipped = input.skip(safeOffset);
@@ -1030,7 +1110,9 @@ public final class YachiyoSandboxPlugin extends Plugin {
                 if (read < 0) break;
                 total += read;
             }
-            return new OutputSlice(new String(bytes, 0, total, StandardCharsets.UTF_8), safeOffset + total);
+            boolean hitChunkCap = (safeOffset + total) < length;
+            int validLen = (hitChunkCap || trimAtEof) ? utf8SafeLength(bytes, total) : total;
+            return new OutputSlice(new String(bytes, 0, validLen, StandardCharsets.UTF_8), safeOffset + validLen);
         }
     }
 
@@ -1091,6 +1173,7 @@ public final class YachiyoSandboxPlugin extends Plugin {
         // Persistent jobs belong to YachiyoSandboxService, not the transient WebView plugin.
         executor.shutdownNow();
         ubuntuExecutor.shutdown();
+        fileExecutor.shutdownNow();
         super.handleOnDestroy();
     }
 
@@ -1156,6 +1239,10 @@ public final class YachiyoSandboxPlugin extends Plugin {
             public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
                 if (++entries[0] > MAX_WALK_ENTRIES) throw new IOException("sandbox_walk_limit");
                 if (attrs.isRegularFile() && !attrs.isSymbolicLink()) {
+                    Path fileName = file.getFileName();
+                    if (fileName != null && fileName.toString().endsWith(".yachiyo.tmp")) {
+                        return FileVisitResult.CONTINUE;
+                    }
                     try {
                         consumer.accept(file.toFile(), root.relativize(file.toAbsolutePath()).toString().replace(File.separatorChar, '/'));
                     } catch (IOException error) {
@@ -1189,7 +1276,7 @@ public final class YachiyoSandboxPlugin extends Plugin {
     }
 
     private record CommandResult(String stdout, String stderr, int exitCode) {}
-    private record OutputSlice(String text, int nextOffset) {}
+    static record OutputSlice(String text, int nextOffset) {}
 
     private static final class StreamCollector implements Runnable {
         private final InputStream input;

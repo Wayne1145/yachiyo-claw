@@ -5,6 +5,8 @@ import { describe, expect, it } from 'vitest'
 const flowStyles = fs.readFileSync(path.join(__dirname, 'flow-glass.css'), 'utf8')
 const shellStyles = fs.readFileSync(path.join(__dirname, 'android-app-shell.css'), 'utf8')
 const moonPaperStyles = fs.readFileSync(path.join(__dirname, '../../themes/moon-paper.css'), 'utf8')
+const settingsStyles = fs.readFileSync(path.join(__dirname, '../settings/settings.css'), 'utf8')
+const shikiStyles = fs.readFileSync(path.join(__dirname, '../shiki-code.css'), 'utf8')
 const modelSheetStyles = fs.readFileSync(
   path.join(__dirname, '../ModelSelector/mobile-model-selector.css'),
   'utf8'
@@ -14,6 +16,7 @@ const indexStyles = fs.readFileSync(path.join(__dirname, '../../static/index.css
 const blockStyles = fs.readFileSync(path.join(__dirname, '../../static/Block.css'), 'utf8')
 const flowEnvironmentSource = fs.readFileSync(path.join(__dirname, 'AndroidFlowGlassEnvironment.tsx'), 'utf8')
 const adaptiveSelectSource = fs.readFileSync(path.join(__dirname, '../AdaptiveSelect.tsx'), 'utf8')
+const actionMenuSource = fs.readFileSync(path.join(__dirname, '../ActionMenu.tsx'), 'utf8')
 const adaptiveModalSource = fs.readFileSync(path.join(__dirname, '../common/AdaptiveModal.tsx'), 'utf8')
 const mobileMotionSource = fs.readFileSync(path.join(__dirname, 'mobile-motion.ts'), 'utf8')
 const assetGeneratorSource = fs.readFileSync(
@@ -124,7 +127,6 @@ const forcedColorSelectors = [
   '.yachiyo-interactive-header .yachiyo-interactive-mode-control',
   '.yachiyo-code-card',
   '.yachiyo-md-table-scroll',
-  '.yachiyo-settings-list',
   '.yachiyo-settings-panel',
   '.yachiyo-theme-card',
   '.yachiyo-adaptive-surface',
@@ -185,7 +187,16 @@ describe('Flow Glass & Shared Mobile Design System contracts', () => {
     expect(moonPaperStyles).toMatch(/\.yachiyo-message-list-header-clearance\s*\{[^}]*height:\s*var\(--yachiyo-message-header-clearance/s)
     expect(moonPaperStyles).toMatch(/\.yachiyo-settings-detail\s*\{[^}]*padding-top:\s*calc\(var\(--yachiyo-header-height\) \+ 10px\);/s)
     expect(moonPaperStyles).toMatch(
-      /\.yachiyo-plugin-page-host,\s*html\[data-yachiyo-appearance='moon-paper'\] \.coding-tab-preview\s*\{[^}]*min-height:\s*100%;/s
+      /html\[data-yachiyo-appearance='moon-paper'\] \.coding-tab-preview\s*\{[^}]*min-height:\s*100%;/s
+    )
+    expect(moonPaperStyles).toContain(".assistant-msg .inline-block.max-w-full:not(.border-chatbox-border-error)")
+    expect(moonPaperStyles).toMatch(/\.yachiyo-live-transcript\s*\{[^}]*bottom:\s*var\(--interactive-stage-bottom/s)
+    expect(moonPaperStyles).toMatch(
+      /html\[data-yachiyo-appearance='moon-paper'\]\[data-theme='dark'\] \.yachiyo-bottom-nav-lens-inner\s*\{[^}]*rgba\(241, 172, 164, 0\.28\)/s
+    )
+    expect(flowStyles).toContain('html[data-yachiyo-appearance][data-yachiyo-keyboard="open"] .yachiyo-onboarding')
+    expect(flowStyles).toMatch(
+      /@media \(orientation:\s*landscape\) and \(max-height:\s*540px\)\s*\{[\s\S]*?html\[data-yachiyo-appearance\] \.yachiyo-agent-header-controls\s*\{\s*display:\s*none;\s*\}/
     )
 
     // User bubble alignment & padding are theme-shared (never Flow Glass only).
@@ -227,6 +238,17 @@ describe('Flow Glass & Shared Mobile Design System contracts', () => {
 
     // Settings header must NOT be forced transparent.
     expect(flowStyles).not.toContain('.yachiyo-mobile-header[data-shell-tab="settings"]')
+
+    // Conversation tools capsule keeps inner ActionIcons transparent at higher specificity than header ActionIcon fill (#468).
+    expect(flowStyles).toMatch(
+      /html\[data-yachiyo-appearance="flow-glass"\] \.yachiyo-mobile-header:not\(\[data-shell-tab="interactive"\]\) \.yachiyo-mobile-conversation-tools \.mantine-ActionIcon-root,\s*html\[data-yachiyo-appearance="flow-glass"\]\[data-theme="dark"\] \.yachiyo-mobile-header:not\(\[data-shell-tab="interactive"\]\) \.yachiyo-mobile-conversation-tools \.mantine-ActionIcon-root\s*\{[^}]*background:\s*transparent;/s
+    )
+    expect(moonPaperStyles).toMatch(
+      /html\[data-yachiyo-appearance='moon-paper'\] \.yachiyo-mobile-conversation-tools\s*\{[^}]*background:\s*transparent;[^}]*box-shadow:\s*none;/s
+    )
+    expect(moonPaperStyles).toMatch(
+      /html\[data-yachiyo-appearance='moon-paper'\] \.yachiyo-mobile-header:not\(\[data-shell-tab='interactive'\]\) \.yachiyo-mobile-conversation-tools \.mantine-ActionIcon-root\s*\{[^}]*background:\s*transparent;/s
+    )
   })
 
   it('eliminates native blue tap highlights, focus boxes, nested Vaul select drawers, and floating sheet gaps', () => {
@@ -242,13 +264,35 @@ describe('Flow Glass & Shared Mobile Design System contracts', () => {
     expect(flowStyles).toContain('[data-glass="card"]')
     expect(flowStyles).toContain('[data-glass="sheet"]')
 
-    // AdaptiveSelect uses in-place anchored Liquid Glass Popover (zero Vaul Drawer.NestedRoot).
+    // AdaptiveSelect uses in-place anchored Liquid Glass Popover (zero Vaul Drawer.NestedRoot),
+    // supports top-flip transform origin and soft exit fade.
     expect(adaptiveSelectSource).not.toContain('Drawer.NestedRoot')
     expect(adaptiveSelectSource).not.toContain("from 'vaul'")
     expect(adaptiveSelectSource).toContain('<Popover')
+    expect(adaptiveSelectSource).toContain('onPositionChange={setResolvedPosition}')
+    expect(adaptiveSelectSource).toContain('data-position={resolvedPosition}')
+    expect(adaptiveSelectSource).toContain("isTopPlacement ? 'bottom center' : 'top center'")
+    expect(adaptiveSelectSource).toContain('exitDuration: reducedMotion ? 0 : 120')
     expect(adaptiveSelectSource).toContain('useAndroidPagerGestureLock(opened)')
     expect(adaptiveSelectSource).toContain('data-yachiyo-tab-swipe="block"')
     expect(adaptiveSelectSource).toContain('data-glass="sheet"')
+
+    // ActionMenu removes dead scroll padding, avoids 2px armed border jump, and provides Drawer.Title.
+    expect(actionMenuSource).not.toContain('px-2 pb-[calc(14px+var(--mobile-safe-area-inset-bottom,0px))]')
+    expect(actionMenuSource).toContain('border-transparent')
+    expect(actionMenuSource).toContain('<Drawer.Title')
+
+    // Dark-mode contrast coverage for clear buttons, sheet handles, highlighted options, and opaque code header.
+    expect(flowStyles).toContain('html[data-theme="dark"] .yachiyo-select-clear')
+    expect(flowStyles).toContain('html[data-theme="dark"] .yachiyo-adaptive-handle')
+    expect(flowStyles).toContain('html[data-theme="dark"] .yachiyo-select-option[data-highlighted="true"]')
+    expect(moonPaperStyles).toContain("html[data-yachiyo-appearance='moon-paper'][data-theme='dark'] .yachiyo-adaptive-handle")
+    expect(moonPaperStyles).toContain(
+      "html[data-yachiyo-appearance='moon-paper'][data-theme='dark'] .yachiyo-select-option[data-highlighted='true']"
+    )
+    expect(shikiStyles).toContain('rgba(247, 250, 254, 0.98)')
+    expect(shikiStyles).toContain('rgba(25, 31, 41, 0.98)')
+    expect(shikiStyles).toContain('calc(var(--yachiyo-r-control, 14px) - 1px)')
 
     // AdaptiveModal uses flush-bottom rounded-top sheet + protects portaled popovers from dismissing parent sheet.
     expect(adaptiveModalSource).toContain('data-glass="sheet"')
@@ -344,6 +388,46 @@ describe('Flow Glass & Shared Mobile Design System contracts', () => {
     expect(flowStyles).toContain('.yachiyo-preset-glass-orb')
     expect(flowStyles).toContain('.yachiyo-preset-glass-nav')
 
+    // ThemeCenter optical switcher lives solely in settings.css (zero dark-mode double-pill ghost in flow-glass.css).
+    expect(flowStyles).not.toContain('.yachiyo-glass-quality-option')
+    expect(flowStyles).not.toContain('.yachiyo-glass-quality-panel')
+    expect(flowStyles).toContain('.yachiyo-glass-quality-pill { border: 2px solid var(--flow-blue)')
+    expect(flowStyles).toContain('.yachiyo-glass-quality-pill { border: 1px solid Highlight !important;')
+    expect(settingsStyles).toContain('.yachiyo-glass-quality-pill')
+    expect(settingsStyles).not.toContain('rgba(0, 122, 255, 0.24)')
+
+    // Prune all verified 0-JSX dead CSS classes across design-system stylesheets.
+    const deadClasses = [
+      '.yachiyo-bottom-nav-label',
+      '.yachiyo-live-bubble',
+      '.yachiyo-plugin-page-host',
+      '.yachiyo-scheduled-task-list',
+      '.yachiyo-scheduled-task-row',
+      '.yachiyo-settings-subpage',
+      '.yachiyo-subpage-heading',
+      '.yachiyo-subpage-icon',
+      '.yachiyo-task-message-list',
+      '.yachiyo-connection-status',
+      '.yachiyo-settings-list',
+      '.yachiyo-task-toolbar',
+    ]
+    for (const dead of deadClasses) {
+      expect(flowStyles, `flow-glass.css must drop ${dead}`).not.toContain(dead)
+      expect(moonPaperStyles, `moon-paper.css must drop ${dead}`).not.toContain(dead)
+      expect(settingsStyles, `settings.css must drop ${dead}`).not.toContain(dead)
+    }
+    expect(moonPaperStyles).not.toContain('.yachiyo-interactive-composer-toolbar .mantine-SegmentedControl-indicator')
+    expect(moonPaperStyles).not.toContain('.coding-home-intro')
+    expect(moonPaperStyles).not.toContain('.coding-project-row')
+    expect(moonPaperStyles).not.toContain('.coding-run-row')
+    expect(moonPaperStyles).not.toContain('.coding-log-panel')
+
+    // Unified press-scale CSS tokens match mobile-motion.ts.
+    expect(flowStyles).toContain('--yachiyo-press-scale: 0.98;')
+    expect(flowStyles).toContain('--yachiyo-press-icon-scale: 0.94;')
+    expect(settingsStyles).toContain('var(--yachiyo-press-scale, 0.98)')
+    expect(shikiStyles).toContain('var(--yachiyo-press-scale, 0.98)')
+
     // Keep flow-glass.css concise (< 1,200 lines, down from 3,050) and !important disciplined (a11y/reduced/swap only + composer clearance).
     expect(flowStyles.split('\n').length).toBeLessThanOrEqual(1200)
     const importantCount = (flowStyles.match(/!important/g) ?? []).length
@@ -390,6 +474,8 @@ describe('Flow Glass & Shared Mobile Design System contracts', () => {
     for (const [label, styles] of [
       ['flow-glass.css', flowStyles],
       ['moon-paper.css', moonPaperStyles],
+      ['settings.css', settingsStyles],
+      ['shiki-code.css', shikiStyles],
       ['mobile-model-selector.css', modelSheetStyles],
     ] as const) {
       expect(styles, `${label} must not use :is() or :where()`).not.toMatch(/:(?:is|where)\(/)
@@ -398,6 +484,12 @@ describe('Flow Glass & Shared Mobile Design System contracts', () => {
       expect(styles, `${label} must not use Chromium 87+ logical padding/margin properties`).not.toMatch(
         /(?:padding|margin)-(?:inline|block)(?:-start|-end)?\s*:/
       )
+      const stripped = styles.replace(/\/\*[\s\S]*?\*\//g, '')
+      for (const blockMatch of stripped.matchAll(/\{([^{}]+)\}/g)) {
+        if (/display:\s*(?:inline-)?flex\b/.test(blockMatch[1])) {
+          expect(blockMatch[1], `${label}: flex block must not use Chromium 84+ gap`).not.toMatch(/(?:^|;)\s*gap\s*:/)
+        }
+      }
       assertChromium83ColorMixFallbacks(label, styles)
       assertChromium83DvhFallbacks(label, styles)
     }

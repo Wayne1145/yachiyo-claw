@@ -1,9 +1,12 @@
 package io.github.yachiyoclaw.sandbox;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
+import java.io.File;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import org.junit.Test;
 
 public class SandboxWalkAndBinaryPolicyTest {
@@ -45,5 +48,41 @@ public class SandboxWalkAndBinaryPolicyTest {
         byte[] utf8Bytes = cjkSource.toString().getBytes(StandardCharsets.UTF_8);
         assertTrue(utf8Bytes.length > 8_192);
         assertFalse(YachiyoSandboxPlugin.isLikelyBinary(utf8Bytes, utf8Bytes.length));
+    }
+
+    @Test
+    public void utf8SafeLengthAndReadSlicePreventMidCharMojibake() throws Exception {
+        // "日志🚀" => 3 + 3 + 4 = 10 UTF-8 bytes
+        byte[] sample = "日志🚀".getBytes(StandardCharsets.UTF_8);
+        assertEquals(10, sample.length);
+        assertEquals(0, YachiyoSandboxPlugin.utf8SafeLength(sample, 1));
+        assertEquals(0, YachiyoSandboxPlugin.utf8SafeLength(sample, 2));
+        assertEquals(3, YachiyoSandboxPlugin.utf8SafeLength(sample, 3));
+        assertEquals(3, YachiyoSandboxPlugin.utf8SafeLength(sample, 4));
+        assertEquals(3, YachiyoSandboxPlugin.utf8SafeLength(sample, 5));
+        assertEquals(6, YachiyoSandboxPlugin.utf8SafeLength(sample, 6));
+        assertEquals(6, YachiyoSandboxPlugin.utf8SafeLength(sample, 7));
+        assertEquals(6, YachiyoSandboxPlugin.utf8SafeLength(sample, 8));
+        assertEquals(6, YachiyoSandboxPlugin.utf8SafeLength(sample, 9));
+        assertEquals(10, YachiyoSandboxPlugin.utf8SafeLength(sample, 10));
+
+        // Streaming read of a file containing a partial CJK character holds back trailing bytes until flushed.
+        File temp = Files.createTempFile("yachiyo-slice", ".log").toFile();
+        try {
+            byte[] partial = new byte[5]; // "日" (3 bytes) + first 2 bytes of "志"
+            System.arraycopy(sample, 0, partial, 0, 5);
+            Files.write(temp.toPath(), partial);
+            YachiyoSandboxPlugin.OutputSlice first = YachiyoSandboxPlugin.readSlice(temp, 0, true);
+            assertEquals("日", first.text());
+            assertEquals(3, first.nextOffset());
+
+            // Writer flushes remaining bytes
+            Files.write(temp.toPath(), sample);
+            YachiyoSandboxPlugin.OutputSlice second = YachiyoSandboxPlugin.readSlice(temp, first.nextOffset(), true);
+            assertEquals("志🚀", second.text());
+            assertEquals(10, second.nextOffset());
+        } finally {
+            Files.deleteIfExists(temp.toPath());
+        }
     }
 }

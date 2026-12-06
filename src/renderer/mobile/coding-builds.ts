@@ -168,14 +168,53 @@ export function buildPreviewCommand(targetId: BuildTargetId, port: number): stri
   return `npm run dev -- --host 127.0.0.1 --port ${port} --strictPort`
 }
 
+function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.resolve()
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    const onAbort = () => {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+function raceWithSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T | null> {
+  if (!signal) return promise
+  if (signal.aborted) return Promise.resolve(null)
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      signal.removeEventListener('abort', onAbort)
+      resolve(null)
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort)
+        resolve(value)
+      },
+      (error) => {
+        signal.removeEventListener('abort', onAbort)
+        reject(error)
+      }
+    )
+  })
+}
+
 export async function waitForLocalPreviewReady(options: {
   port: number
   path?: string
   timeoutMs?: number
   nativeJobId?: string
+  signal?: AbortSignal
 }): Promise<{ ready: boolean; error?: string }> {
   const path = options.path || '/'
-  const timeoutMs = Math.max(1_000, Math.min(options.timeoutMs ?? 15_000, 30_000))
+  const timeoutMs = Math.max(1_000, Math.min(options.timeoutMs ?? 15_000, 45_000))
   const deadline = Date.now() + timeoutMs
   const native = yachiyoWorkspaceNative as unknown as {
     waitForPreviewReady?: (args: {
@@ -187,8 +226,17 @@ export async function waitForLocalPreviewReady(options: {
   const hasNativeProbe = typeof native?.waitForPreviewReady === 'function'
 
   while (Date.now() < deadline) {
+    if (options.signal?.aborted) {
+      return { ready: false, error: 'preview_cancelled' }
+    }
     if (options.nativeJobId && platform.sandboxQueryJob) {
-      const job = await platform.sandboxQueryJob({ jobId: options.nativeJobId }).catch(() => null)
+      const job = await raceWithSignal(
+        platform.sandboxQueryJob({ jobId: options.nativeJobId }).catch(() => null),
+        options.signal
+      )
+      if (options.signal?.aborted) {
+        return { ready: false, error: 'preview_cancelled' }
+      }
       if (job && !ACTIVE_STATES.has(mapNativeState(job.state))) {
         return { ready: false, error: 'preview_process_exited' }
       }
@@ -197,13 +245,19 @@ export async function waitForLocalPreviewReady(options: {
     if (hasNativeProbe) {
       const slice = Math.min(remaining, 1_500)
       try {
-        const result = await native.waitForPreviewReady?.({ port: options.port, path, timeoutMs: slice })
+        const result = await raceWithSignal(
+          native.waitForPreviewReady?.({ port: options.port, path, timeoutMs: slice }) ?? Promise.resolve(undefined),
+          options.signal
+        )
+        if (options.signal?.aborted) return { ready: false, error: 'preview_cancelled' }
         if (result?.ready) return { ready: true }
       } catch {
         // Retry until deadline or job exit.
       }
     } else {
       const controller = new AbortController()
+      const onOuterAbort = () => controller.abort()
+      options.signal?.addEventListener('abort', onOuterAbort, { once: true })
       const timer = setTimeout(() => controller.abort(), Math.min(remaining, 1_000))
       try {
         await fetch(`http://127.0.0.1:${options.port}${path}`, {
@@ -211,14 +265,17 @@ export async function waitForLocalPreviewReady(options: {
           mode: 'no-cors',
           signal: controller.signal,
         })
-        clearTimeout(timer)
         return { ready: true }
       } catch {
+        if (options.signal?.aborted) return { ready: false, error: 'preview_cancelled' }
+        await sleepWithSignal(350, options.signal)
+      } finally {
         clearTimeout(timer)
-        await new Promise((resolve) => setTimeout(resolve, 350))
+        options.signal?.removeEventListener('abort', onOuterAbort)
       }
     }
   }
+  if (options.signal?.aborted) return { ready: false, error: 'preview_cancelled' }
   return { ready: false, error: 'preview_timeout' }
 }
 

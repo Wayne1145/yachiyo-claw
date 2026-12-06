@@ -66,7 +66,7 @@ export const workspaceBrowserToolSet = {
         port: z.number().int().min(1).max(65_535),
         path: z
           .string()
-          .regex(/^\/(?!.*\\)/)
+          .regex(/^\/[^\\]*$/)
           .max(2_048)
           .default('/'),
         open: z.boolean().default(false),
@@ -96,7 +96,7 @@ export const workspaceBrowserToolSet = {
       }),
       execute: async ({ command, timeout }) => {
         if (!platform.sandboxExec) return unavailable('workspace_deploy')
-        return platform.sandboxExec({ command, timeout })
+        return await platform.sandboxExec({ command, timeout })
       },
     }),
     browser_navigate: tool({

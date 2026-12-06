@@ -13,6 +13,9 @@ describe('Android in-app update native contract', () => {
     expect(permissions.map((permission: { 'android:name': string }) => permission['android:name'])).toContain(
       'android.permission.REQUEST_INSTALL_PACKAGES'
     )
+    expect(permissions.map((permission: { 'android:name': string }) => permission['android:name'])).not.toContain(
+      'android.permission.FOREGROUND_SERVICE_MICROPHONE'
+    )
 
     const providers = Array.isArray(manifest.application.provider)
       ? manifest.application.provider
@@ -60,12 +63,23 @@ describe('Android in-app update native contract', () => {
     )
     expect(activity).toContain('registerPlugin(YachiyoUpdatePlugin.class)')
     expect(plugin).toContain('Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES')
-    expect(plugin).toContain('new Intent(Intent.ACTION_INSTALL_PACKAGE)')
+    expect(plugin).toContain('new Intent(Intent.ACTION_VIEW)')
+    expect(plugin).toContain('ActivityNotFoundException')
     expect(plugin).toContain('FileProvider.getUriForFile')
     expect(plugin).toContain('ClipData.newRawUri')
     expect(plugin).toContain('grantUriPermission')
     expect(plugin).toContain('UpdatePackageVerifier.requireTrusted')
     expect(verifier).toContain('PackageManager.GET_SIGNING_CERTIFICATES')
+
+    const manifest = parser.parse(readFileSync('android/app/src/main/AndroidManifest.xml', 'utf8')).manifest
+    const intents = Array.isArray(manifest.queries?.intent) ? manifest.queries.intent : [manifest.queries?.intent]
+    expect(
+      intents.some(
+        (intent: { action?: { 'android:name': string }; data?: { 'android:mimeType': string } }) =>
+          intent?.action?.['android:name'] === 'android.intent.action.VIEW' &&
+          intent?.data?.['android:mimeType'] === 'application/vnd.android.package-archive'
+      )
+    ).toBe(true)
   })
 
   it('allows WorkManager to run model downloads as data-sync foreground work', () => {
@@ -113,15 +127,22 @@ describe('Android in-app update native contract', () => {
     expect(policy).toContain('canonicalGithubReleaseUrl')
     expect(policy).toContain('selectVerifiedApkAssets')
     expect(policy).toContain('sanitizeReleasePageUrl')
+    expect(policy).toContain('manifestCandidateUrls')
+    expect(policy).toContain('LATEST_MANIFEST_URL')
+    expect(policy).toContain('isTagBoundReleaseAssetUrl')
+    expect(policy).toContain('requirePublicHost')
 
     expect(plugin).toContain('public void checkLatestRelease(')
     expect(plugin).toContain('public void getDownloadSource(')
     expect(plugin).toContain('public void setDownloadSource(')
+    expect(plugin).toContain('tryFetchLatestManifestJson(')
+    expect(plugin).toContain('buildManifestReleaseCheckResponse(')
     expect(plugin).toContain('UpdatePackageVerifier.requireTrusted')
     expect(plugin).toContain('UpdateDownloadPolicy.sanitizeReleasePageUrl(')
 
     expect(updateWorker).toContain('rankCandidates(')
     expect(updateWorker).toContain('downloadWithFailover(')
+    expect(updateWorker).toContain('DownloadTransfer.reconcileStalePart(')
     expect(updateWorker).toContain('DownloadTransfer.download(')
     expect(updateWorker).toContain('UpdatePackageVerifier.requireTrusted')
     expect(updateWorker).toContain('DownloadNotifications.promoteForeground(')
@@ -131,5 +152,6 @@ describe('Android in-app update native contract', () => {
     expect(dialog).toContain('formatUpdateSpeed')
     expect(dialog).toContain('formatUpdateRouteSummary')
     expect(dialog).toContain('sanitizeUpdateExternalHref')
+    expect(dialog).toContain('parseUntrustedHttpsHref')
   })
 })

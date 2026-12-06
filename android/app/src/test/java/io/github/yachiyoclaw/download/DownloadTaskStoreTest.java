@@ -105,15 +105,34 @@ public class DownloadTaskStoreTest {
         assertFalse(DownloadTaskStore.shouldRetrySystemStop("downloading", false, 3));
         assertFalse(DownloadTaskStore.shouldIgnoreReplacedWorker("downloading", false, 1));
 
-        // STOP_REASON_CANCELLED_BY_APP (1): successor replaced this worker -> ignore, do NOT retry.
-        assertFalse(DownloadTaskStore.shouldRetrySystemStop("downloading", true, 1));
-        assertTrue(DownloadTaskStore.shouldIgnoreReplacedWorker("downloading", true, 1));
+        // STOP_REASON_CANCELLED_BY_APP (1): ONLY app replacement is ignored without touching successor state.
+        assertFalse(DownloadTaskStore.shouldRetrySystemStop("downloading", true, DownloadTaskStore.STOP_REASON_CANCELLED_BY_APP));
+        assertTrue(DownloadTaskStore.shouldIgnoreReplacedWorker("downloading", true, DownloadTaskStore.STOP_REASON_CANCELLED_BY_APP));
+        assertTrue(DownloadTaskStore.shouldIgnoreReplacedWorker("queued", true, DownloadTaskStore.STOP_REASON_CANCELLED_BY_APP));
 
-        // Pre-API 31 unknown sentinel (-512) and STOP_REASON_USER (13) -> do NOT auto-retry.
-        assertFalse(DownloadTaskStore.shouldRetrySystemStop("downloading", true, -512));
-        assertTrue(DownloadTaskStore.shouldIgnoreReplacedWorker("downloading", true, -512));
-        assertFalse(DownloadTaskStore.shouldRetrySystemStop("downloading", true, 13));
-        assertTrue(DownloadTaskStore.shouldIgnoreReplacedWorker("downloading", true, 13));
+        // Android 11 (API 30 / < 31): stopReason resolves to STOP_REASON_LEGACY_UNKNOWN (-1) and
+        // retries still-active tasks instead of swallowing them as replaced workers.
+        assertEquals(
+            DownloadTaskStore.STOP_REASON_LEGACY_UNKNOWN,
+            DownloadTaskStore.resolveStopReason(30, () -> DownloadTaskStore.STOP_REASON_UNKNOWN)
+        );
+        assertEquals(
+            3,
+            DownloadTaskStore.resolveStopReason(31, () -> 3)
+        );
+        assertTrue(DownloadTaskStore.shouldRetrySystemStop("downloading", true, DownloadTaskStore.STOP_REASON_LEGACY_UNKNOWN));
+        assertTrue(DownloadTaskStore.shouldRetrySystemStop("queued", true, DownloadTaskStore.STOP_REASON_LEGACY_UNKNOWN));
+        assertFalse(DownloadTaskStore.shouldIgnoreReplacedWorker("downloading", true, DownloadTaskStore.STOP_REASON_LEGACY_UNKNOWN));
+        assertFalse(DownloadTaskStore.shouldRetrySystemStop("paused", true, DownloadTaskStore.STOP_REASON_LEGACY_UNKNOWN));
+        assertFalse(DownloadTaskStore.shouldRetrySystemStop("cancelled", true, DownloadTaskStore.STOP_REASON_LEGACY_UNKNOWN));
+        assertFalse(DownloadTaskStore.shouldRetrySystemStop("completed", true, DownloadTaskStore.STOP_REASON_LEGACY_UNKNOWN));
+        assertFalse(DownloadTaskStore.shouldRetrySystemStop("failed", true, DownloadTaskStore.STOP_REASON_LEGACY_UNKNOWN));
+
+        // Unknown sentinel (-512) and STOP_REASON_USER (13): neither auto-retry nor swallowed as replaced.
+        assertFalse(DownloadTaskStore.shouldRetrySystemStop("downloading", true, DownloadTaskStore.STOP_REASON_UNKNOWN));
+        assertFalse(DownloadTaskStore.shouldIgnoreReplacedWorker("downloading", true, DownloadTaskStore.STOP_REASON_UNKNOWN));
+        assertFalse(DownloadTaskStore.shouldRetrySystemStop("downloading", true, DownloadTaskStore.STOP_REASON_USER));
+        assertFalse(DownloadTaskStore.shouldIgnoreReplacedWorker("downloading", true, DownloadTaskStore.STOP_REASON_USER));
 
         // Recoverable OS stops (preempt, timeout, connectivity, quota, system processing, Android 15+ FGS timeout).
         int[] recoverableReasons = {2, 3, 7, 10, 14, 15, 16};

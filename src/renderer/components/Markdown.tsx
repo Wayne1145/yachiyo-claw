@@ -1,11 +1,12 @@
 import { sanitizeUrl } from '@braintree/sanitize-url'
-import { useTheme } from '@mui/material'
 import {
   type CSSProperties,
   createContext,
   type ElementType,
+  lazy,
   memo,
   type ReactNode,
+  Suspense,
   useCallback,
   useContext,
   useEffect,
@@ -60,12 +61,145 @@ import {
 import clsx from 'clsx'
 import { SKIP, visit } from 'unist-util-visit'
 import { useCopied } from '@/hooks/useCopied'
-import { highlight, highlightSync, type ShikiTheme } from '../packages/shiki'
+import { useIsSmallScreen } from '@/hooks/useScreenChange'
+import type { ShikiTheme } from '../packages/shiki'
 import { ScalableIcon } from './common/ScalableIcon'
 import IconDart from './icons/Dart'
 import IconJava from './icons/Java'
-import { MessageMermaid, SVGPreview } from './Mermaid'
+import { useInAndroidAppShell } from './yachiyo/AndroidAppShellContext'
 import './shiki-code.css'
+
+const LazyMessageMermaid = lazy(() => import('./Mermaid').then((m) => ({ default: m.MessageMermaid })))
+const LazySVGPreview = lazy(() => import('./Mermaid').then((m) => ({ default: m.SVGPreview })))
+
+type ShikiModule = typeof import('../packages/shiki')
+let cachedShikiModule: ShikiModule | null = null
+let shikiModulePromise: Promise<ShikiModule> | null = null
+
+function loadShikiModule(): Promise<ShikiModule> {
+  if (cachedShikiModule) return Promise.resolve(cachedShikiModule)
+  if (!shikiModulePromise) {
+    shikiModulePromise = import('../packages/shiki').then((mod) => {
+      cachedShikiModule = mod
+      return mod
+    })
+  }
+  return shikiModulePromise
+}
+
+function shouldEnableStreamingReveal(): boolean {
+  if (typeof document === 'undefined') return false
+  const root = document.documentElement
+  if (root.getAttribute('data-yachiyo-appearance') !== 'flow-glass') return false
+  if (root.getAttribute('data-yachiyo-liquid-glass-quality') === 'reduced') return false
+  if (
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  ) {
+    return false
+  }
+  return true
+}
+
+function rehypeBlockSwipeOnKatexDisplay() {
+  // biome-ignore lint/suspicious/noExplicitAny: rehype AST element shape is loosely typed
+  return (tree: any) => {
+    // biome-ignore lint/suspicious/noExplicitAny: rehype AST element shape is loosely typed
+    visit(tree, 'element', (node: any) => {
+      const className = node.properties?.className
+      const isKatexDisplay = Array.isArray(className)
+        ? className.includes('katex-display')
+        : typeof className === 'string' && className.split(/\s+/).includes('katex-display')
+      if (isKatexDisplay) {
+        node.properties = node.properties || {}
+        node.properties['data-yachiyo-tab-swipe'] = 'block'
+      }
+    })
+  }
+}
+
+const STREAMING_SPLIT_MIN_CHARS = 400
+const LIST_ITEM_RE = /^\s*(?:[-*+]|\d+[.)])\s+/
+
+function splitCompletedMarkdownBlocks(source: string): { stableBlocks: string[]; activeTail: string } {
+  if (source.length < STREAMING_SPLIT_MIN_CHARS || /^\s*\[[^\]]+\]:\s+\S/m.test(source)) {
+    return { stableBlocks: [], activeTail: source }
+  }
+
+  const lines = source.split('\n')
+  const stableBlocks: string[] = []
+  let blockStart = 0
+  let inFence = false
+  let fenceChar = ''
+  let fenceLen = 0
+  let inDisplayMath = false
+  let blockHasList = false
+  let lastNonBlankLine = ''
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]
+    const fenceMatch = /^\s*(`{3,}|~{3,})/.exec(line)
+    if (fenceMatch) {
+      const marker = fenceMatch[1]
+      if (!inFence) {
+        inFence = true
+        fenceChar = marker[0]
+        fenceLen = marker.length
+      } else if (marker[0] === fenceChar && marker.length >= fenceLen && /^\s*(`{3,}|~{3,})\s*$/.test(line)) {
+        inFence = false
+      }
+      lastNonBlankLine = line
+      continue
+    }
+
+    if (!inFence && /^\s*\$\$\s*$/.test(line)) {
+      inDisplayMath = !inDisplayMath
+      lastNonBlankLine = line
+      continue
+    }
+
+    if (!inFence && !inDisplayMath && line.trim() === '') {
+      let nextIdx = i + 1
+      while (nextIdx < lines.length && lines[nextIdx].trim() === '') {
+        nextIdx += 1
+      }
+      if (nextIdx < lines.length && i > blockStart) {
+        const nextLine = lines[nextIdx]
+        const isIndented = /^(?: {2,}|\t)/.test(nextLine)
+        const isListContinuation = blockHasList && LIST_ITEM_RE.test(nextLine)
+        const isBlockquoteContinuation = /^\s*>/.test(lastNonBlankLine) && /^\s*>/.test(nextLine)
+        const isTableContinuation = /^\s*\|/.test(nextLine)
+        const isSetextUnderline = /^\s*(?:=+|-+)\s*$/.test(nextLine)
+
+        if (
+          !isIndented &&
+          !isListContinuation &&
+          !isBlockquoteContinuation &&
+          !isTableContinuation &&
+          !isSetextUnderline
+        ) {
+          stableBlocks.push(lines.slice(blockStart, i).join('\n'))
+          blockStart = nextIdx
+          blockHasList = false
+          lastNonBlankLine = ''
+          i = nextIdx - 1
+          continue
+        }
+      }
+    } else if (line.trim() !== '') {
+      if (i === blockStart && LIST_ITEM_RE.test(line)) {
+        blockHasList = true
+      }
+      lastNonBlankLine = line
+    }
+  }
+
+  return {
+    stableBlocks,
+    activeTail: lines.slice(blockStart).join('\n'),
+  }
+}
 
 const CODE_BLOCK_COLLAPSE_LINE_THRESHOLD = 7
 export const CODE_BLOCK_LONG_COLLAPSE_THRESHOLD = 36
@@ -95,7 +229,7 @@ function remarkAddCodeIndex() {
 
 const REMARK_PLUGINS_WITH_LATEX = [remarkGfm, remarkMath, remarkBreaks, remarkAddCodeIndex]
 const REMARK_PLUGINS_PLAIN = [remarkGfm, remarkBreaks, remarkAddCodeIndex]
-const REHYPE_PLUGINS_STATIC = [rehypeKatex]
+const REHYPE_PLUGINS_STATIC = [rehypeKatex, rehypeBlockSwipeOnKatexDisplay]
 
 function splitStreamingGraphemes(value: string): string[] {
   if (graphemeSegmenter) {
@@ -152,6 +286,132 @@ function createStreamingRevealPlugin(stableOffset: number, enabled: boolean) {
   }
 }
 
+const MarkdownChunk = memo(function MarkdownChunk(props: {
+  source: string
+  uniqueId?: string
+  codeIndexOffset?: number
+  enableLaTeXRendering: boolean
+  enableMermaidRendering: boolean
+  hiddenCodeCopyButton?: boolean
+  className?: string
+  generating?: boolean
+  forceColorScheme?: 'light' | 'dark'
+  onCodeCopy?: () => void
+  onPreviewWebpage?: () => void
+}) {
+  const {
+    source,
+    uniqueId,
+    codeIndexOffset = 0,
+    enableLaTeXRendering,
+    enableMermaidRendering,
+    hiddenCodeCopyButton,
+    className,
+    generating,
+    forceColorScheme,
+    onCodeCopy,
+    onPreviewWebpage,
+  } = props
+
+  const codeFences = useMemo(() => (source.match(/```/g) || []).length, [source])
+  const generatingCodeIndex = useMemo(() => (codeFences % 2 === 0 ? -1 : Math.floor(codeFences / 2)), [codeFences])
+  const processedChildren = useMemo(
+    () => (enableLaTeXRendering ? latex.processLaTeX(source) : source),
+    [source, enableLaTeXRendering]
+  )
+  const previousSourceRef = useRef(processedChildren)
+  const canRevealStreamTokens = Boolean(generating) && shouldEnableStreamingReveal()
+  const revealsAppendedText = Boolean(
+    canRevealStreamTokens &&
+      processedChildren.length > previousSourceRef.current.length &&
+      processedChildren.startsWith(previousSourceRef.current)
+  )
+  const stableSourceOffset = revealsAppendedText ? previousSourceRef.current.length : processedChildren.length
+  const streamingRevealPlugin = useMemo(
+    () => (revealsAppendedText ? createStreamingRevealPlugin(stableSourceOffset, true) : null),
+    [revealsAppendedText, stableSourceOffset]
+  )
+  const rehypePlugins = useMemo(
+    () =>
+      streamingRevealPlugin
+        ? [rehypeKatex, rehypeBlockSwipeOnKatexDisplay, streamingRevealPlugin]
+        : REHYPE_PLUGINS_STATIC,
+    [streamingRevealPlugin]
+  )
+
+  useEffect(() => {
+    previousSourceRef.current = processedChildren
+  }, [processedChildren])
+
+  const components = useMemo(
+    () => ({
+      // biome-ignore lint/suspicious/noExplicitAny: react-markdown code component props are loosely typed
+      code: (codeProps: any) => {
+        const localIndex = typeof codeProps['data-code-index'] === 'number' ? codeProps['data-code-index'] : -1
+        const globalIndex = localIndex >= 0 ? codeIndexOffset + localIndex : -1
+        return (
+          <CodeRenderer
+            {...codeProps}
+            uniqueId={uniqueId ? `${uniqueId}-code-${globalIndex}` : undefined}
+            hiddenCodeCopyButton={hiddenCodeCopyButton}
+            enableMermaidRendering={enableMermaidRendering}
+            generating={generating && generatingCodeIndex === localIndex}
+            forceColorScheme={forceColorScheme}
+            onCodeCopy={onCodeCopy}
+            onPreviewWebpage={onPreviewWebpage}
+          />
+        )
+      },
+      // biome-ignore lint/suspicious/noExplicitAny: react-markdown element props are loosely typed
+      a: ({ node: _node, ...anchorProps }: any) => (
+        <a
+          {...anchorProps}
+          target="_blank"
+          rel="noreferrer"
+          onClick={(e) => {
+            e.stopPropagation()
+          }}
+        />
+      ),
+      // biome-ignore lint/suspicious/noExplicitAny: react-markdown element props are loosely typed
+      table: ({ node: _node, ...tableProps }: any) => (
+        <div className="yachiyo-md-table-scroll" data-yachiyo-tab-swipe="block">
+          <table {...tableProps} />
+        </div>
+      ),
+      // biome-ignore lint/suspicious/noExplicitAny: react-markdown element props are loosely typed
+      img: ({ node: _node, alt, ...imgProps }: any) => (
+        <img {...imgProps} alt={alt || ''} decoding="async" loading="lazy" />
+      ),
+    }),
+    [
+      uniqueId,
+      codeIndexOffset,
+      hiddenCodeCopyButton,
+      enableMermaidRendering,
+      generating,
+      generatingCodeIndex,
+      forceColorScheme,
+      onCodeCopy,
+      onPreviewWebpage,
+    ]
+  )
+
+  return (
+    <ReactMarkdown
+      remarkPlugins={enableLaTeXRendering ? REMARK_PLUGINS_WITH_LATEX : REMARK_PLUGINS_PLAIN}
+      rehypePlugins={rehypePlugins}
+      className={`break-words [overflow-wrap:anywhere] ${className || ''}`}
+      // react-markdown's default defaultUrlTransform will incorrectly encode query parameters in URLs (e.g. & becomes &amp;)
+      // Use sanitizeUrl here to avoid that and to prevent XSS attacks
+      urlTransform={sanitizeUrl}
+      components={components}
+    >
+      {processedChildren}
+    </ReactMarkdown>
+  )
+})
+
 function Markdown(props: {
   children: string
   uniqueId?: string
@@ -177,91 +437,68 @@ function Markdown(props: {
     onPreviewWebpage,
   } = props
 
-  const codeFences = useMemo(() => (children.match(/```/g) || []).length, [children])
-  const generatingCodeIndex = useMemo(() => (codeFences % 2 === 0 ? -1 : Math.floor(codeFences / 2)), [codeFences])
-  const processedChildren = useMemo(
-    () => (enableLaTeXRendering ? latex.processLaTeX(children) : children),
-    [children, enableLaTeXRendering]
-  )
-  const previousSourceRef = useRef(processedChildren)
-  const revealsAppendedText = Boolean(
-    generating &&
-      processedChildren.length > previousSourceRef.current.length &&
-      processedChildren.startsWith(previousSourceRef.current)
-  )
-  const stableSourceOffset = revealsAppendedText ? previousSourceRef.current.length : processedChildren.length
-  const streamingRevealPlugin = useMemo(
-    () => (revealsAppendedText ? createStreamingRevealPlugin(stableSourceOffset, true) : null),
-    [revealsAppendedText, stableSourceOffset]
-  )
-  const rehypePlugins = useMemo(
-    () => (streamingRevealPlugin ? [rehypeKatex, streamingRevealPlugin] : REHYPE_PLUGINS_STATIC),
-    [streamingRevealPlugin]
-  )
+  const streamingSplit = useMemo(() => {
+    if (!generating) return null
+    const split = splitCompletedMarkdownBlocks(children)
+    return split.stableBlocks.length > 0 ? split : null
+  }, [children, generating])
 
-  useEffect(() => {
-    previousSourceRef.current = processedChildren
-  }, [processedChildren])
+  if (!streamingSplit) {
+    return (
+      <MarkdownChunk
+        source={children}
+        uniqueId={uniqueId}
+        enableLaTeXRendering={enableLaTeXRendering}
+        enableMermaidRendering={enableMermaidRendering}
+        hiddenCodeCopyButton={hiddenCodeCopyButton}
+        className={className}
+        generating={generating}
+        forceColorScheme={forceColorScheme}
+        onCodeCopy={onCodeCopy}
+        onPreviewWebpage={onPreviewWebpage}
+      />
+    )
+  }
+
+  let runningCodeOffset = 0
+  const stableEntries = streamingSplit.stableBlocks.map((block, index) => {
+    const offset = runningCodeOffset
+    runningCodeOffset += Math.floor((block.match(/```/g) || []).length / 2)
+    return { block, offset, index }
+  })
 
   return (
-    <ReactMarkdown
-      remarkPlugins={enableLaTeXRendering ? REMARK_PLUGINS_WITH_LATEX : REMARK_PLUGINS_PLAIN}
-      rehypePlugins={rehypePlugins}
-      className={`break-words [overflow-wrap:anywhere] ${className || ''}`}
-      // react-markdown's default defaultUrlTransform will incorrectly encode query parameters in URLs (e.g. & becomes &amp;)
-      // Use sanitizeUrl here to avoid that and to prevent XSS attacks
-      urlTransform={sanitizeUrl}
-      components={useMemo(
-        () => ({
-          // biome-ignore lint/suspicious/noExplicitAny: react-markdown code component props are loosely typed
-          code: (codeProps: any) => {
-            const codeIndex = typeof codeProps['data-code-index'] === 'number' ? codeProps['data-code-index'] : -1
-            return (
-              <CodeRenderer
-                {...codeProps}
-                uniqueId={uniqueId ? `${uniqueId}-code-${codeIndex}` : undefined}
-                hiddenCodeCopyButton={hiddenCodeCopyButton}
-                enableMermaidRendering={enableMermaidRendering}
-                generating={generating && generatingCodeIndex === codeIndex}
-                forceColorScheme={forceColorScheme}
-                onCodeCopy={onCodeCopy}
-                onPreviewWebpage={onPreviewWebpage}
-              />
-            )
-          },
-          a: ({ node: _node, ...anchorProps }) => (
-            <a
-              {...anchorProps}
-              target="_blank"
-              rel="noreferrer"
-              onClick={(e) => {
-                e.stopPropagation()
-              }}
-            />
-          ),
-          table: ({ node: _node, ...tableProps }) => (
-            <div className="yachiyo-md-table-scroll">
-              <table {...tableProps} />
-            </div>
-          ),
-          img: ({ node: _node, alt, ...imgProps }) => (
-            <img {...imgProps} alt={alt || ''} decoding="async" loading="lazy" />
-          ),
-        }),
-        [
-          uniqueId,
-          hiddenCodeCopyButton,
-          enableMermaidRendering,
-          generating,
-          generatingCodeIndex,
-          forceColorScheme,
-          onCodeCopy,
-          onPreviewWebpage,
-        ]
-      )}
-    >
-      {processedChildren}
-    </ReactMarkdown>
+    <>
+      {stableEntries.map((entry) => (
+        <MarkdownChunk
+          key={`${uniqueId || 'md'}-stable-${entry.index}`}
+          source={entry.block}
+          uniqueId={uniqueId}
+          codeIndexOffset={entry.offset}
+          enableLaTeXRendering={enableLaTeXRendering}
+          enableMermaidRendering={enableMermaidRendering}
+          hiddenCodeCopyButton={hiddenCodeCopyButton}
+          className={className}
+          generating={false}
+          forceColorScheme={forceColorScheme}
+          onCodeCopy={onCodeCopy}
+          onPreviewWebpage={onPreviewWebpage}
+        />
+      ))}
+      <MarkdownChunk
+        source={streamingSplit.activeTail}
+        uniqueId={uniqueId}
+        codeIndexOffset={runningCodeOffset}
+        enableLaTeXRendering={enableLaTeXRendering}
+        enableMermaidRendering={enableMermaidRendering}
+        hiddenCodeCopyButton={hiddenCodeCopyButton}
+        className={className}
+        generating={generating}
+        forceColorScheme={forceColorScheme}
+        onCodeCopy={onCodeCopy}
+        onPreviewWebpage={onPreviewWebpage}
+      />
+    </>
   )
 }
 
@@ -279,7 +516,7 @@ export const CodeRenderer = memo(
     onCodeCopy?: () => void
     onPreviewWebpage?: () => void
   }) => {
-    const theme = useTheme()
+    const computedColorScheme = useComputedColorScheme()
     const {
       children,
       className,
@@ -290,12 +527,25 @@ export const CodeRenderer = memo(
       onCodeCopy,
       onPreviewWebpage,
     } = props
+    const resolvedTheme = (forceColorScheme || computedColorScheme) === 'dark' ? 'dark' : 'light'
     const language = /language-(\w+)/.exec(className || '')?.[1] || 'text'
     if (!String(children).includes('\n')) {
       return <InlineCode className={className}>{children}</InlineCode>
     }
     if (language === 'mermaid' && enableMermaidRendering) {
-      return <MessageMermaid source={String(children)} theme={theme.palette.mode} generating={generating} />
+      return (
+        <Suspense
+          fallback={
+            <div className="shiki-code-wrapper shiki-code-fallback" data-yachiyo-tab-swipe="block">
+              <pre>
+                <code>{String(children)}</code>
+              </pre>
+            </div>
+          }
+        >
+          <LazyMessageMermaid source={String(children)} theme={resolvedTheme} generating={generating} />
+        </Suspense>
+      )
     }
 
     return (
@@ -315,7 +565,9 @@ export const CodeRenderer = memo(
         (language === 'text' && String(children).startsWith('<svg')) ||
         (language === 'xml' && String(children).startsWith('<svg')) ||
         (language === 'html' && String(children).startsWith('<svg')) ? (
-          <SVGPreview xmlCode={String(children)} className="max-w-sm" generating={generating} />
+          <Suspense fallback={null}>
+            <LazySVGPreview xmlCode={String(children)} className="max-w-sm" generating={generating} />
+          </Suspense>
         ) : null}
       </>
     )
@@ -493,7 +745,7 @@ const CodeIcons: { [key: string]: ElementType<IconProps> } = {
 function useShikiHtml(code: string, language: string, theme: ShikiTheme, disabled?: boolean): string | null {
   const requestKey = `${theme}\0${language}\0${code}`
   const syncHtml = useMemo(
-    () => (disabled ? null : highlightSync(code, language, theme)),
+    () => (disabled || !cachedShikiModule ? null : cachedShikiModule.highlightSync(code, language, theme)),
     [disabled, code, language, theme]
   )
   const [asyncResult, setAsyncResult] = useState<{ key: string; html: string } | null>(null)
@@ -501,11 +753,30 @@ function useShikiHtml(code: string, language: string, theme: ShikiTheme, disable
   useEffect(() => {
     if (disabled || syncHtml !== null) return
     let cancelled = false
-    void highlight(code, language, theme)
-      .then((result) => {
-        if (!cancelled) setAsyncResult({ key: requestKey, html: result })
-      })
-      .catch(() => undefined)
+    const runAsyncHighlight = (mod: ShikiModule) => {
+      void mod
+        .highlight(code, language, theme)
+        .then((result) => {
+          if (!cancelled) setAsyncResult({ key: requestKey, html: result })
+        })
+        .catch(() => undefined)
+    }
+
+    if (cachedShikiModule) {
+      runAsyncHighlight(cachedShikiModule)
+    } else {
+      void loadShikiModule()
+        .then((mod) => {
+          if (cancelled) return
+          const sync = mod.highlightSync(code, language, theme)
+          if (sync !== null) {
+            setAsyncResult({ key: requestKey, html: sync })
+            return
+          }
+          runAsyncHighlight(mod)
+        })
+        .catch(() => undefined)
+    }
     return () => {
       cancelled = true
     }
@@ -546,6 +817,7 @@ const ShikiCodeBlock = memo(
         <div
           className={clsx(wrapperClass, 'shiki-code-fallback')}
           data-wrap={wrapped ? 'true' : 'false'}
+          data-yachiyo-tab-swipe="block"
           style={lineNumberStyle}
         >
           <pre>
@@ -559,6 +831,7 @@ const ShikiCodeBlock = memo(
       <div
         className={wrapperClass}
         data-wrap={wrapped ? 'true' : 'false'}
+        data-yachiyo-tab-swipe="block"
         style={lineNumberStyle}
         // biome-ignore lint/security/noDangerouslySetInnerHtml: shiki generates safe HTML from code tokenization
         dangerouslySetInnerHTML={{ __html: html }}
@@ -579,6 +852,9 @@ const BlockCode = memo(
     onPreviewWebpage,
   }: BlockCodeProps) => {
     const { t } = useTranslation()
+    const isSmallScreen = useIsSmallScreen()
+    const inAndroidAppShell = useInAndroidAppShell()
+    const disableTooltip = isSmallScreen || inAndroidAppShell
     const computedColorScheme = useComputedColorScheme()
     const colorScheme = forceColorScheme || computedColorScheme
     const shikiTheme: ShikiTheme = colorScheme !== 'light' ? 'one-dark-pro' : 'one-light'
@@ -656,7 +932,7 @@ const BlockCode = memo(
           </div>
 
           <div className="yachiyo-code-actions">
-            <Tooltip label={wrapLabel} withArrow openDelay={800}>
+            <Tooltip label={wrapLabel} withArrow openDelay={800} disabled={disableTooltip}>
               <button
                 type="button"
                 className="yachiyo-code-btn"
@@ -667,12 +943,12 @@ const BlockCode = memo(
                 onClick={onClickWrap}
               >
                 <IconTextWrap size={14} stroke={1.8} />
-                <span>{wrapLabel}</span>
+                <span className="yachiyo-code-btn-label">{wrapLabel}</span>
               </button>
             </Tooltip>
 
             {!hiddenCodeCopyButton && (
-              <Tooltip label={copied ? t('Copied') : t('copy')} withArrow openDelay={800}>
+              <Tooltip label={copied ? t('Copied') : t('copy')} withArrow openDelay={800} disabled={disableTooltip}>
                 <button
                   type="button"
                   className="yachiyo-code-btn"
@@ -682,13 +958,13 @@ const BlockCode = memo(
                   onClick={onClickCopy}
                 >
                   {copied ? <IconCheck size={14} stroke={2} /> : <IconCopy size={14} stroke={1.8} />}
-                  <span>{copied ? t('Copied') : t('Copy')}</span>
+                  <span className="yachiyo-code-btn-label">{copied ? t('Copied') : t('Copy')}</span>
                 </button>
               </Tooltip>
             )}
 
             {isRenderableCode && (
-              <Tooltip label={t('Preview')} withArrow openDelay={800}>
+              <Tooltip label={t('Preview')} withArrow openDelay={800} disabled={disableTooltip}>
                 <button
                   type="button"
                   className="yachiyo-code-btn"
@@ -702,7 +978,12 @@ const BlockCode = memo(
             )}
 
             {canCollapse && (
-              <Tooltip label={effectiveCollapsed ? t('Expand') : t('Collapse')} withArrow openDelay={800}>
+              <Tooltip
+                label={effectiveCollapsed ? t('Expand') : t('Collapse')}
+                withArrow
+                openDelay={800}
+                disabled={disableTooltip}
+              >
                 <button
                   type="button"
                   className="yachiyo-code-btn"

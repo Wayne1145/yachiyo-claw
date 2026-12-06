@@ -32,6 +32,7 @@ const mocks = vi.hoisted(() => ({
   parseLive2DActionMarkers: vi.fn(),
   perform: vi.fn(),
   resetExpression: vi.fn(),
+  setAudioLevel: vi.fn(),
   setTransform: vi.fn(),
   registerCameraCaptureProvider: vi.fn(),
   unregisterCameraCaptureProvider: vi.fn(),
@@ -238,6 +239,7 @@ vi.mock('./Live2DStage', () => ({
     {
       perform: (action: unknown) => Promise<void>
       resetExpression: () => Promise<void>
+      setAudioLevel: (level: number | undefined) => void
       getTransform: () => { offsetX: number; offsetY: number; scale: number }
       setTransform: (next: { offsetX: number; offsetY: number; scale: number }, options?: { animate?: boolean }) => void
       resetTransform: () => void
@@ -263,6 +265,9 @@ vi.mock('./Live2DStage', () => ({
       resetExpression: () => {
         mocks.resetExpression()
         return Promise.resolve()
+      },
+      setAudioLevel: (level) => {
+        mocks.setAudioLevel(level)
       },
       getTransform: () => ({ offsetX: 0, offsetY: 0, scale: 1 }),
       setTransform: mocks.setTransform,
@@ -328,7 +333,7 @@ describe('AndroidInteractive transient resources', () => {
     mocks.listLive2DModels.mockRejectedValueOnce(new Error('storage unavailable'))
     const { container } = render(<AndroidInteractive sessionId="session-1" onSessionChange={vi.fn()} />)
     await waitFor(() => expect(mocks.listLive2DModels).toHaveBeenCalled())
-    expect(screen.getByTestId('live2d-stage')).toBeTruthy()
+    expect(await screen.findByTestId('live2d-stage')).toBeTruthy()
     expect(container.querySelector('.yachiyo-interactive-header')).toBeTruthy()
     expect(container.querySelector('.yachiyo-interactive-loading')).toBeNull()
   })
@@ -534,13 +539,14 @@ describe('AndroidInteractive transient resources', () => {
       expect(row.querySelectorAll('button button')).toHaveLength(0)
     }
 
-    // Clicking the sibling delete button opens confirmation without triggering row selection.
+    // Clicking the sibling delete button opens inline confirmation inside the same picker sheet (no second stacked dialog).
     const deleteButton = screen.getByRole('button', { name: '删除 {{name}}' })
     fireEvent.click(deleteButton)
     expect(mocks.deleteLive2DModel).not.toHaveBeenCalled()
     expect(mocks.setSelectedLive2DModelId).not.toHaveBeenCalled()
+    expect(screen.getAllByRole('dialog')).toHaveLength(1)
 
-    const confirmDialog = await screen.findByRole('dialog', { name: '确认删除' })
+    const confirmDialog = await screen.findByRole('alertdialog', { name: '确认删除' })
     fireEvent.click(confirmDialog.querySelectorAll('button')[1])
     await waitFor(() => expect(mocks.deleteLive2DModel).toHaveBeenCalledWith('custom-1'))
     expect(mocks.setSelectedLive2DModelId).not.toHaveBeenCalled()
@@ -585,13 +591,12 @@ describe('AndroidInteractive transient resources', () => {
     expect(mocks.perform).toHaveBeenCalledWith(waveAction)
   })
 
-  it('keeps Live2D active in lowPower mode while typing so keyboard resize never blanks the character', () => {
+  it('keeps Live2D active in lowPower mode while typing so keyboard resize never blanks the character', async () => {
     render(<AndroidInteractive sessionId="session-1" onSessionChange={vi.fn()} activity="active" />)
-    const stage = screen.getByTestId('live2d-stage')
+    const stage = await screen.findByTestId('live2d-stage')
     const textbox = screen.getByRole('textbox')
     expect(stage.getAttribute('data-activity')).toBe('active')
     expect(stage.getAttribute('data-low-power')).toBe('false')
-    expect(stage.getAttribute('data-audio-level')).toBe('0')
 
     fireEvent.focus(textbox)
     expect(stage.getAttribute('data-activity')).toBe('active')
@@ -659,7 +664,7 @@ describe('AndroidInteractive transient resources', () => {
     expect(mocks.stopSpeaking).not.toHaveBeenCalled()
   })
 
-  it('blurs input on submit to release lowPower (15fps) and forwards live audioLevel to Live2DStage', async () => {
+  it('blurs input on submit to release lowPower (15fps) and forwards live audioLevel imperatively to Live2DStage', async () => {
     mocks.speakText.mockImplementationOnce(
       async (_text: string, callbacks?: { onStart?: () => void; onAudioLevel?: (level: number) => void; onEnd?: () => void }) => {
         callbacks?.onStart?.()
@@ -668,11 +673,11 @@ describe('AndroidInteractive transient resources', () => {
     )
     mocks.sessionMessages = [{ id: 'msg-audio', role: 'assistant', text: '测试真口型同步。', generating: false }]
     render(<AndroidInteractive sessionId="session-audio" onSessionChange={vi.fn()} activity="active" />)
-    const stage = screen.getByTestId('live2d-stage')
+    const stage = await screen.findByTestId('live2d-stage')
     const textbox = screen.getByRole('textbox') as HTMLTextAreaElement
     const blurSpy = vi.spyOn(textbox, 'blur')
 
-    await waitFor(() => expect(stage.getAttribute('data-audio-level')).toBe('0.74'))
+    await waitFor(() => expect(mocks.setAudioLevel).toHaveBeenCalledWith(0.74))
 
     fireEvent.focus(textbox)
     fireEvent.change(textbox, { target: { value: '你好八千代' } })
@@ -681,7 +686,7 @@ describe('AndroidInteractive transient resources', () => {
     expect(stage.getAttribute('data-low-power')).toBe('false')
   })
 
-  it('parses Realtime visibleText markers with turnId dedup, forwards realtime outputLevel, and clears chip highlight on onExpressionReset', async () => {
+  it('parses Realtime visibleText markers with turnId dedup, forwards realtime outputLevel imperatively, and clears chip highlight on onExpressionReset', async () => {
     const smileAction = { token: 'xiaomimi', kind: 'expression' as const, expressionName: 'xiaomimi' }
     mocks.listLive2DModels.mockResolvedValue([
       { id: 'model-1', name: 'Yachiyo', source: 'yachiyo.json', actions: [smileAction], builtIn: true },
@@ -697,8 +702,8 @@ describe('AndroidInteractive transient resources', () => {
 
     const { rerender } = render(<AndroidInteractive sessionId="session-rt" onSessionChange={vi.fn()} activity="active" />)
     await waitFor(() => expect(mocks.perform).toHaveBeenCalledWith(smileAction))
-    const stage = screen.getByTestId('live2d-stage')
-    expect(stage.getAttribute('data-audio-level')).toBe('0.62')
+    const stage = await screen.findByTestId('live2d-stage')
+    await waitFor(() => expect(mocks.setAudioLevel).toHaveBeenCalledWith(0.62))
     expect(stage.getAttribute('data-expression')).toBe('xiaomimi')
 
     // Re-rendering the same turn must not re-fire the same marker.
@@ -713,6 +718,20 @@ describe('AndroidInteractive transient resources', () => {
     await waitFor(() =>
       expect(screen.getByRole('button', { name: 'xiaomimi' }).getAttribute('aria-pressed')).toBe('false')
     )
+  })
+
+  it('does not replay stale assistant history messages when unmuting or hanging up Realtime', async () => {
+    mocks.realtimeState.state = 'connected'
+    mocks.sessionMessages = [{ id: 'msg-stale', role: 'assistant', text: '旧消息不应重播。', generating: false }]
+    const { rerender } = render(<AndroidInteractive sessionId="session-unmute" onSessionChange={vi.fn()} activity="active" />)
+    await screen.findByTestId('live2d-stage')
+    expect(mocks.speakText).not.toHaveBeenCalled()
+
+    // Hang up Realtime -> stale completed message must NOT suddenly start speaking.
+    mocks.realtimeState.state = 'disconnected'
+    rerender(<AndroidInteractive sessionId="session-unmute" onSessionChange={vi.fn()} activity="active" />)
+    await Promise.resolve()
+    expect(mocks.speakText).not.toHaveBeenCalled()
   })
 
   it('catches pointer capture errors cleanly and recovers via ErrorBoundary fallback', async () => {

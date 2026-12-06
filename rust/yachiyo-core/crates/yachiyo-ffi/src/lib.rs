@@ -193,4 +193,83 @@ mod tests {
         assert_eq!(cancel["ok"], true);
         assert_eq!(cancel["data"]["cancelled"], false);
     }
+
+    #[test]
+    fn runtime_direct_boot_locked_keystore_self_heals_after_unlock() {
+        use parking_lot::Mutex;
+        use std::collections::HashMap;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        use std::time::Duration;
+        use yachiyo_types::host::{KeystoreHost, PlatformHostBundle};
+        use yachiyo_types::{YachiyoError, YachiyoResult};
+
+        struct UnlockableKeystore {
+            locked: AtomicBool,
+            vault: Mutex<HashMap<String, String>>,
+        }
+        impl KeystoreHost for UnlockableKeystore {
+            fn encrypt(&self, alias: &str, plaintext: &str) -> YachiyoResult<String> {
+                if self.locked.load(Ordering::Acquire) {
+                    return Err(YachiyoError::Storage("direct_boot_locked".into()));
+                }
+                let k = format!("env:{alias}:{}", self.vault.lock().len() + 1);
+                self.vault.lock().insert(k.clone(), plaintext.to_string());
+                Ok(k)
+            }
+            fn decrypt(&self, _alias: &str, ciphertext: &str) -> YachiyoResult<String> {
+                if self.locked.load(Ordering::Acquire) {
+                    return Err(YachiyoError::Storage("direct_boot_locked".into()));
+                }
+                self.vault
+                    .lock()
+                    .get(ciphertext)
+                    .cloned()
+                    .ok_or_else(|| YachiyoError::Storage("missing".into()))
+            }
+        }
+
+        let ks = Arc::new(UnlockableKeystore {
+            locked: AtomicBool::new(true),
+            vault: Mutex::new(HashMap::new()),
+        });
+
+        let rt = CoreRuntime::create();
+        rt.set_host_bundle(PlatformHostBundle {
+            keystore: Some(ks.clone()),
+            ..Default::default()
+        });
+        let init_status = rt.init(":memory:", None).expect("init succeeds while locked");
+        assert!(!init_status.keystore_host_attached);
+
+        // While locked, memoryUpsert and memorySearch fail closed.
+        let denied: Value = serde_json::from_str(
+            &rt.dispatch_command("memoryUpsert", r#"{"content":"Blocked during Direct Boot"}"#),
+        )
+        .unwrap();
+        assert_eq!(denied["ok"], false);
+        assert!(denied["error"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("memory_encrypted_keystore_required"));
+
+        // Unlock device and wait past throttled retry interval -> self-heals transparently!
+        rt.set_keystore_retry_interval_ms(15);
+        ks.locked.store(false, Ordering::Release);
+        std::thread::sleep(Duration::from_millis(25));
+
+        let healed: Value = serde_json::from_str(
+            &rt.dispatch_command("memoryUpsert", r#"{"content":"Unlocked after Direct Boot"}"#),
+        )
+        .unwrap();
+        assert_eq!(healed["ok"], true);
+        assert!(rt.status().keystore_host_attached);
+
+        let searched: Value = serde_json::from_str(
+            &rt.dispatch_command("memorySearch", r#"{"query":"Unlocked Direct Boot","limit":5}"#),
+        )
+        .unwrap();
+        assert_eq!(searched["ok"], true);
+        assert_eq!(searched["data"].as_array().unwrap().len(), 1);
+    }
 }
