@@ -103,6 +103,7 @@ type MessageRenderItem =
 
 const androidMessageListComponents = {
   Header: () => <div className="yachiyo-message-list-header-clearance" aria-hidden="true" />,
+  Footer: () => <div className="yachiyo-message-list-footer-clearance" aria-hidden="true" />,
 }
 
 const MessageList = forwardRef<MessageListRef, MessageListProps>((props, ref) => {
@@ -344,19 +345,19 @@ const MessageList = forwardRef<MessageListRef, MessageListProps>((props, ref) =>
   )
   // message navigation handlers end
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: 仅执行一次
   useEffect(() => {
+    const sessionId = currentSession.id
     setMessageScrolling(virtuoso)
     const currentVirtuoso = virtuoso.current // 清理时 virtuoso.current 已经为 null
     return () => {
       currentVirtuoso?.getState((state) => {
         if (state.ranges.length > 0) {
           // useEffect 可能执行两次，这里根据 ranges 判断是否为第一次 useEffect 严格测试导致的执行
-          setScrollPosition(currentSession.id, state)
+          setScrollPosition(sessionId, state)
         }
       })
     }
-  }, [])
+  }, [currentSession.id, setMessageScrolling])
   // biome-ignore lint/correctness/useExhaustiveDependencies: 仅执行一次
   useEffect(() => {
     setMessageListElement(messageListRef)
@@ -369,7 +370,8 @@ const MessageList = forwardRef<MessageListRef, MessageListProps>((props, ref) =>
     }
 
     const updateViewportHeight = () => {
-      setMessageViewportHeight(element.clientHeight)
+      const nextHeight = element.clientHeight
+      setMessageViewportHeight((prev) => (prev === nextHeight ? prev : nextHeight))
     }
 
     updateViewportHeight()
@@ -397,40 +399,59 @@ const MessageList = forwardRef<MessageListRef, MessageListProps>((props, ref) =>
     if (!element || !inAndroidAppShell) return
 
     const shell = element.closest('.yachiyo-mobile-shell')
+    const sessionShell = element.closest('.yachiyo-chat-session-shell') ?? shell
     const header = shell?.querySelector<HTMLElement>('.yachiyo-mobile-header-drawer')
-    const updateHeaderClearance = () => {
+    const composer = sessionShell?.querySelector<HTMLElement>('.yachiyo-chat-composer-wrapper')
+    const updateClearances = () => {
       const viewportRect = element.getBoundingClientRect()
       const headerRect = header?.getBoundingClientRect()
-      const measured = headerRect ? Math.max(0, headerRect.bottom - viewportRect.top + 10) : 0
-      androidHeaderClearanceRef.current = measured
-      element.style.setProperty('--yachiyo-message-header-clearance', `${measured}px`)
+      const headerOverlap =
+        headerRect && headerRect.height > 0 && viewportRect.height > 0
+          ? Math.max(0, Math.ceil(headerRect.bottom - viewportRect.top))
+          : 0
+      const measuredHeader = headerOverlap > 0 ? headerOverlap + 10 : 0
+      androidHeaderClearanceRef.current = measuredHeader
+      element.style.setProperty('--yachiyo-message-header-clearance', `${measuredHeader}px`)
+
+      const composerRect = composer?.getBoundingClientRect()
+      const composerOverlap =
+        composerRect && composerRect.height > 0 && viewportRect.height > 0
+          ? Math.max(0, Math.ceil(viewportRect.bottom - composerRect.top))
+          : 0
+      element.style.setProperty(
+        '--yachiyo-message-footer-clearance',
+        composerOverlap > 0 ? `${composerOverlap + 12}px` : '0px'
+      )
     }
 
-    updateHeaderClearance()
+    updateClearances()
     if (typeof ResizeObserver === 'undefined') {
-      window.addEventListener('resize', updateHeaderClearance)
-      window.visualViewport?.addEventListener('resize', updateHeaderClearance)
-      window.addEventListener('orientationchange', updateHeaderClearance)
+      window.addEventListener('resize', updateClearances)
+      window.visualViewport?.addEventListener('resize', updateClearances)
+      window.addEventListener('orientationchange', updateClearances)
 
       return () => {
-        window.removeEventListener('resize', updateHeaderClearance)
-        window.visualViewport?.removeEventListener('resize', updateHeaderClearance)
-        window.removeEventListener('orientationchange', updateHeaderClearance)
+        window.removeEventListener('resize', updateClearances)
+        window.visualViewport?.removeEventListener('resize', updateClearances)
+        window.removeEventListener('orientationchange', updateClearances)
         element.style.removeProperty('--yachiyo-message-header-clearance')
+        element.style.removeProperty('--yachiyo-message-footer-clearance')
       }
     }
 
-    const observer = new ResizeObserver(updateHeaderClearance)
+    const observer = new ResizeObserver(updateClearances)
     observer.observe(element)
     if (header) observer.observe(header)
-    window.visualViewport?.addEventListener('resize', updateHeaderClearance)
-    window.addEventListener('orientationchange', updateHeaderClearance)
+    if (composer) observer.observe(composer)
+    window.visualViewport?.addEventListener('resize', updateClearances)
+    window.addEventListener('orientationchange', updateClearances)
 
     return () => {
       observer.disconnect()
-      window.visualViewport?.removeEventListener('resize', updateHeaderClearance)
-      window.removeEventListener('orientationchange', updateHeaderClearance)
+      window.visualViewport?.removeEventListener('resize', updateClearances)
+      window.removeEventListener('orientationchange', updateClearances)
       element.style.removeProperty('--yachiyo-message-header-clearance')
+      element.style.removeProperty('--yachiyo-message-footer-clearance')
     }
   }, [inAndroidAppShell])
 
@@ -478,6 +499,43 @@ const MessageList = forwardRef<MessageListRef, MessageListProps>((props, ref) =>
     [currentSession, currentThreadHash, latestSummaryMessageId]
   )
 
+  const renderItemContent = useCallback(
+    (index: number, item: MessageRenderItem) => {
+      const itemClassName = widthFull ? 'w-full' : 'max-w-4xl mx-auto'
+      const isFirstItem = index === 0
+      const isLastItem = index === renderItems.length - 1
+
+      if (item.type === 'group') {
+        return (
+          <div className={itemClassName}>
+            <div
+              className="flex flex-col pt-5"
+              style={
+                messageViewportHeight > 0 && isNewMessage
+                  ? {
+                      minHeight: inAndroidAppShell
+                        ? `max(0px, calc(${messageViewportHeight}px - var(--yachiyo-message-header-clearance, 0px) - var(--yachiyo-message-footer-clearance, 0px)))`
+                        : `${messageViewportHeight}px`,
+                    }
+                  : undefined
+              }
+            >
+              {item.messages.map((message, messageIndex) =>
+                renderMessageBlock(message, {
+                  isFirstItem: isFirstItem && messageIndex === 0,
+                  isLastItem: isLastItem && messageIndex === item.messages.length - 1,
+                })
+              )}
+            </div>
+          </div>
+        )
+      }
+
+      return <div className={itemClassName}>{renderMessageBlock(item.messages[0], { isFirstItem, isLastItem })}</div>
+    },
+    [widthFull, renderItems.length, messageViewportHeight, isNewMessage, inAndroidAppShell, renderMessageBlock]
+  )
+
   useImperativeHandle(ref, () => ({
     scrollToTop: (behavior = 'auto') => virtuoso.current?.scrollTo({ top: 0, behavior }),
     scrollToBottom: (behavior = 'auto') => virtuoso.current?.scrollTo({ top: Infinity, behavior }),
@@ -509,52 +567,17 @@ const MessageList = forwardRef<MessageListRef, MessageListProps>((props, ref) =>
                 }
               : {
                   initialTopMostItemIndex: inAndroidAppShell
-                    ? { index: renderItems.length - 1, align: 'end' as const }
-                    : renderItems.length - 1,
+                    ? { index: Math.max(0, renderItems.length - 1), align: 'end' as const }
+                    : Math.max(0, renderItems.length - 1),
                 })}
             increaseViewportBy={{ top: 2000, bottom: 2000 }}
-            itemContent={(index, item) => {
-              const itemClassName = widthFull ? 'w-full' : 'max-w-4xl mx-auto'
-              const isFirstItem = index === 0
-              const isLastItem = index === renderItems.length - 1
-
-              if (item.type === 'group') {
-                return (
-                  <div className={itemClassName}>
-                    <div
-                      className="flex flex-col pt-5"
-                      style={
-                        messageViewportHeight > 0 && isNewMessage
-                          ? {
-                              minHeight: inAndroidAppShell
-                                ? `max(0px, calc(${messageViewportHeight}px - var(--yachiyo-message-header-clearance, 0px)))`
-                                : `${messageViewportHeight}px`,
-                            }
-                          : undefined
-                      } // key
-                    >
-                      {item.messages.map((message, messageIndex) =>
-                        renderMessageBlock(message, {
-                          isFirstItem: isFirstItem && messageIndex === 0,
-                          isLastItem: isLastItem && messageIndex === item.messages.length - 1,
-                        })
-                      )}
-                      {/* <div aria-hidden="true" className="flex-1" /> */}
-                    </div>
-                  </div>
-                )
-              }
-
-              return (
-                <div className={itemClassName}>{renderMessageBlock(item.messages[0], { isFirstItem, isLastItem })}</div>
-              )
-            }}
+            itemContent={renderItemContent}
             atTopStateChange={setAtTop}
             atBottomStateChange={setAtBottom}
             onScroll={handleScroll}
           />
 
-          {!isSmallScreen ? (
+          {!(isSmallScreen || inAndroidAppShell) ? (
             <MessageNavigation
               visible={messageNavigationVisible}
               onVisibleChange={handleMessageNavigationVisibleChanged}
@@ -568,8 +591,20 @@ const MessageList = forwardRef<MessageListRef, MessageListProps>((props, ref) =>
               <Transition mounted={showScrollToPrev && !atTop} transition="fade-down">
                 {(transitionStyle) => (
                   <Flex
-                    style={transitionStyle}
-                    className="absolute z-10 top-0 left-0 right-0 leading-tight bg-chatbox-background-secondary"
+                    style={
+                      inAndroidAppShell
+                        ? {
+                            ...transitionStyle,
+                            top: 'max(8px, var(--yachiyo-message-header-clearance, var(--flow-header-height, 56px)))',
+                          }
+                        : transitionStyle
+                    }
+                    className={cn(
+                      'absolute z-20 leading-tight',
+                      inAndroidAppShell
+                        ? 'yachiyo-scroll-jump-pill left-3 right-3 rounded-full bg-chatbox-background-secondary shadow-sm'
+                        : 'top-0 left-0 right-0 bg-chatbox-background-secondary'
+                    )}
                   >
                     {[
                       { text: t('Return to the top'), icon: IconArrowBarToUp, onClick: handleScrollToTop },
@@ -600,7 +635,13 @@ const MessageList = forwardRef<MessageListRef, MessageListProps>((props, ref) =>
                 )}
               </Transition>
               <Transition mounted={!atBottom} transition="slide-up">
-                {(transitionStyle) => <ScrollToBottomButton onClick={handleScrollToBottom} style={transitionStyle} />}
+                {(transitionStyle) => (
+                  <ScrollToBottomButton
+                    inAndroidAppShell={inAndroidAppShell}
+                    onClick={handleScrollToBottom}
+                    style={transitionStyle}
+                  />
+                )}
               </Transition>
             </>
           )}
@@ -617,26 +658,31 @@ function ForkNav(props: { sessionId: string; msgId: string; forks: NonNullable<S
   const [flash, setFlash] = useState(false)
   const prevLength = useRef(forks.lists.length)
   const { t } = useTranslation()
+  const isSmallScreen = useIsSmallScreen()
+  const buttonSize = isSmallScreen ? 40 : 24
+  const iconSize = isSmallScreen ? 18 : 16
 
   useEffect(() => {
-    if (forks.lists.length > prevLength.current) {
+    const previous = prevLength.current
+    prevLength.current = forks.lists.length
+    if (forks.lists.length > previous) {
       setFlash(true)
       const timer = setTimeout(() => setFlash(false), 2000)
       return () => clearTimeout(timer)
     }
-    prevLength.current = forks.lists.length
   }, [forks.lists.length])
 
   return (
-    <Flex gap="xs" align="center">
+    <Flex gap={isSmallScreen ? 4 : 'xs'} align="center">
       <ActionIcon
         variant="subtle"
-        size={20}
+        size={buttonSize}
         radius="xl"
         color={flash ? 'chatbox-secondary' : 'chatbox-tertiary'}
+        aria-label={String(t('Previous'))}
         onClick={() => void switchFork(sessionId, msgId, 'prev')}
       >
-        <IconChevronLeft />
+        <IconChevronLeft size={iconSize} />
       </ActionIcon>
       <ActionMenu
         position="bottom"
@@ -657,18 +703,25 @@ function ForkNav(props: { sessionId: string; msgId: string; forks: NonNullable<S
           },
         ]}
       >
-        <Text c={flash ? 'chatbox-secondary' : 'chatbox-tertiary'} size="xs" className="cursor-pointer">
+        <Text
+          c={flash ? 'chatbox-secondary' : 'chatbox-tertiary'}
+          size="xs"
+          px={isSmallScreen ? 8 : 4}
+          py={isSmallScreen ? 6 : 2}
+          className="cursor-pointer tabular-nums"
+        >
           {forks.position + 1} / {forks.lists.length}
         </Text>
       </ActionMenu>
       <ActionIcon
         variant="subtle"
-        size={20}
+        size={buttonSize}
         radius="xl"
         color={flash ? 'chatbox-secondary' : 'chatbox-tertiary'}
+        aria-label={String(t('Next'))}
         onClick={() => switchFork(sessionId, msgId, 'next')}
       >
-        <IconChevronRight />
+        <IconChevronRight size={iconSize} />
       </ActionIcon>
     </Flex>
   )

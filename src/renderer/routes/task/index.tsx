@@ -1,6 +1,6 @@
 import { Alert, Anchor, Box, Button, Center, Divider, Flex, Loader, Progress, Stack, Text, UnstyledButton } from '@mantine/core'
 import { TASK_DEFAULT_DIRECTORY } from '@shared/constants/task'
-import { IconAlertTriangle, IconBrandNodejs, IconFolder, IconFolderOpen, IconRocket, IconTerminal2 } from '@tabler/icons-react'
+import { IconAlertTriangle, IconBrandNodejs, IconChevronRight, IconFolder, IconFolderOpen, IconRocket, IconTerminal2 } from '@tabler/icons-react'
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -36,6 +36,7 @@ function TaskPage() {
         if (result.available) {
           if (platform.type === 'mobile') {
             const status = await yachiyoSandboxNative.status()
+            if (cancelled) return
             setPageState(status.toolchainReady ? 'select-directory' : 'setup')
           } else {
             setPageState('select-directory')
@@ -65,16 +66,29 @@ function TaskPage() {
 }
 
 function SandboxSetup({ onReady }: { onReady: () => void }) {
+  const { t } = useTranslation()
   const [progress, setProgress] = useState<NativeSandboxProgress | null>(null)
   const [installing, setInstalling] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
+    let disposed = false
     let handle: { remove: () => Promise<void> } | undefined
-    void yachiyoSandboxNative.addListener('progress', setProgress).then((value) => {
-      handle = value
-    })
+    void yachiyoSandboxNative
+      .addListener('progress', (nextProgress) => {
+        if (!disposed) {
+          setProgress(nextProgress)
+        }
+      })
+      .then((value) => {
+        if (disposed) {
+          void value.remove()
+          return
+        }
+        handle = value
+      })
     return () => {
+      disposed = true
       void handle?.remove()
     }
   }, [])
@@ -82,6 +96,7 @@ function SandboxSetup({ onReady }: { onReady: () => void }) {
   const startInstall = async () => {
     setInstalling(true)
     setError(null)
+    setProgress(null)
     try {
       await yachiyoSandboxNative.install()
       onReady()
@@ -93,41 +108,48 @@ function SandboxSetup({ onReady }: { onReady: () => void }) {
   }
 
   const stageLabel: Record<string, string> = {
-    copying_bundled_rootfs: '正在准备内置 Alpine Linux',
-    downloading: '正在下载 Alpine Linux',
-    extracting: '正在安装 Linux 文件系统',
-    rootfs_ready: 'Linux 基础环境已就绪',
-    installing_toolchain: '正在安装 Python、Node.js 和 Git',
-    ready: '开发环境已就绪',
+    copying_bundled_rootfs: String(t('正在准备内置 Alpine Linux')),
+    downloading: String(t('正在下载 Alpine Linux')),
+    extracting: String(t('正在安装 Linux 文件系统')),
+    rootfs_ready: String(t('Linux 基础环境已就绪')),
+    installing_toolchain: String(t('正在安装 Python、Node.js 和 Git')),
+    ready: String(t('开发环境已就绪')),
   }
 
   return (
-    <Center h="100%">
-      <Stack align="center" gap="lg" maw={440} px="md" w="100%">
+    <Box
+      h="100%"
+      className="overflow-y-auto flex items-center justify-center"
+      style={{
+        paddingTop: 'calc(24px + var(--mobile-safe-area-inset-top, 0px))',
+        paddingBottom: 'calc(24px + var(--mobile-safe-area-inset-bottom, 0px))',
+      }}
+    >
+      <Stack align="center" gap="lg" maw={440} px="md" w="100%" my="auto">
         <Box
           className="rounded-full flex items-center justify-center"
           w={72}
           h={72}
-          style={{ backgroundColor: 'var(--mantine-color-pink-light)' }}
+          style={{ backgroundColor: 'var(--chatbox-background-brand-secondary)' }}
         >
-          <IconTerminal2 size={36} className="text-[var(--mantine-color-pink-filled)]" />
+          <IconTerminal2 size={36} style={{ color: 'var(--chatbox-tint-brand)' }} />
         </Box>
         <Stack align="center" gap="xs">
           <Text fw={700} size="xl" ta="center">
-            初始化本地开发环境
+            {t('初始化本地开发环境')}
           </Text>
           <Text c="dimmed" size="sm" ta="center" maw={360}>
-            首次使用会安装 Alpine Linux、Python、Node.js、Git 和本地编译工具。环境位于应用私有目录。
+            {t('首次使用会安装 Alpine Linux、Python、Node.js、Git 和本地编译工具。环境位于应用私有目录。')}
           </Text>
         </Stack>
         {progress && (
           <Stack gap="xs" w="100%">
-            <Flex justify="space-between" align="center">
-              <Text size="sm" fw={600}>
+            <Flex justify="space-between" align="center" gap="sm">
+              <Text size="sm" fw={600} style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
                 {stageLabel[progress.stage] || progress.stage}
               </Text>
               {progress.total > 0 && (
-                <Text size="xs" c="dimmed">
+                <Text size="xs" c="dimmed" style={{ flexShrink: 0, fontVariantNumeric: 'tabular-nums' }}>
                   {progress.percent}%
                 </Text>
               )}
@@ -135,7 +157,7 @@ function SandboxSetup({ onReady }: { onReady: () => void }) {
             <Progress
               value={progress.total > 0 ? progress.percent : 100}
               animated={progress.total <= 0}
-              color="pink"
+              color="chatbox-brand"
               radius="xl"
             />
           </Stack>
@@ -148,15 +170,16 @@ function SandboxSetup({ onReady }: { onReady: () => void }) {
         <Button
           size="lg"
           radius="xl"
-          color="pink"
+          color="chatbox-brand"
           leftSection={<IconBrandNodejs size={20} />}
-          loading={installing}
+          loading={installing && !progress}
+          disabled={installing}
           onClick={() => void startInstall()}
         >
-          安装开发环境
+          {t('安装开发环境')}
         </Button>
       </Stack>
-    </Center>
+    </Box>
   )
 }
 
@@ -202,7 +225,7 @@ function UnavailableState({ reason }: { reason: string }) {
           <Stack gap="xs" w="100%">
             <Alert
               variant="light"
-              color="blue"
+              color="chatbox-brand"
               radius="md"
               title={t('How to install WSL2')}
               icon={<IconRocket size={20} />}
@@ -235,13 +258,13 @@ function DirectorySelector() {
   const { t } = useTranslation()
   const navigate = useNavigate()
   const recentDirs = useRecentDirectories()
-  const [loadingButton, setLoadingButton] = useState<'quick-start' | 'choose-dir' | null>(null)
+  const [loadingButton, setLoadingButton] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const loading = loadingButton !== null
   const isAndroidAgent = platform.type === 'mobile'
 
   const startSession = useCallback(
-    async (path: string, button: 'quick-start' | 'choose-dir' = 'quick-start') => {
+    async (path: string, button = 'quick-start') => {
       setLoadingButton(button)
       setError(null)
       try {
@@ -273,15 +296,22 @@ function DirectorySelector() {
   }, [t, startSession])
 
   return (
-    <Center h="100%">
-      <Stack align="center" gap="lg" maw={480} px="md">
+    <Box
+      h="100%"
+      className="overflow-y-auto flex items-center justify-center"
+      style={{
+        paddingTop: 'calc(24px + var(--mobile-safe-area-inset-top, 0px))',
+        paddingBottom: 'calc(24px + var(--mobile-safe-area-inset-bottom, 0px))',
+      }}
+    >
+      <Stack align="center" gap="lg" maw={480} px="md" w="100%" my="auto">
         <Box
           className="rounded-full flex items-center justify-center"
           w={72}
           h={72}
-          style={{ backgroundColor: 'var(--mantine-color-blue-light)' }}
+          style={{ backgroundColor: 'var(--chatbox-background-brand-secondary)' }}
         >
-          <IconFolder size={36} className="text-[var(--mantine-color-blue-filled)]" />
+          <IconFolder size={36} style={{ color: 'var(--chatbox-tint-brand)' }} />
         </Box>
         <Stack align="center" gap="xs">
           <Text fw={700} size="xl" ta="center">
@@ -300,8 +330,9 @@ function DirectorySelector() {
         )}
         <Button
           size="lg"
-          radius="md"
+          radius="xl"
           variant="filled"
+          color="chatbox-brand"
           leftSection={<IconRocket size={20} />}
           onClick={() =>
             startSession(isAndroidAgent ? getAgentWorkingDirectory() : TASK_DEFAULT_DIRECTORY, 'quick-start')
@@ -323,34 +354,57 @@ function DirectorySelector() {
               <UnstyledButton
                 key={dir}
                 className="flex items-center gap-3 px-4 py-3 rounded-xl hover:bg-[var(--chatbox-background-secondary)] transition-colors w-full"
-                onClick={() => startSession(dir)}
+                style={{
+                  border: '1px solid var(--yachiyo-border, var(--chatbox-border-primary))',
+                  background: 'var(--yachiyo-surface, var(--chatbox-background-primary))',
+                  minHeight: 56,
+                }}
+                onClick={() => startSession(dir, `recent:${dir}`)}
                 disabled={loading}
               >
-                <IconFolder size={20} className="text-[var(--chatbox-tint-secondary)] shrink-0" />
-                <Flex direction="column" gap={0} className="min-w-0 flex-1">
-                  <Text size="sm" fw={500} truncate>
+                <span
+                  aria-hidden="true"
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    width: 34,
+                    height: 34,
+                    borderRadius: 999,
+                    background: 'var(--chatbox-background-brand-secondary)',
+                    color: 'var(--chatbox-tint-brand)',
+                    flexShrink: 0,
+                  }}
+                >
+                  <IconFolder size={18} />
+                </span>
+                <Flex direction="column" gap={1} className="min-w-0 flex-1">
+                  <Text size="sm" fw={600} truncate>
                     {dir.split('/').filter(Boolean).pop() || dir}
                   </Text>
                   <Text size="xs" c="dimmed" truncate>
                     {dir}
                   </Text>
                 </Flex>
+                <IconChevronRight size={16} style={{ color: 'var(--chatbox-tint-tertiary)', flexShrink: 0 }} aria-hidden="true" />
               </UnstyledButton>
             ))}
           </Stack>
         )}
-        <Button
-          size="lg"
-          radius="md"
-          variant="light"
-          leftSection={<IconFolderOpen size={20} />}
-          onClick={handleChooseDirectory}
-          loading={loadingButton === 'choose-dir'}
-          disabled={loading && loadingButton !== 'choose-dir'}
-        >
-          {t('Choose a directory')}
-        </Button>
+        {platform.openDirectoryDialog && (
+          <Button
+            size="lg"
+            radius="xl"
+            variant="light"
+            leftSection={<IconFolderOpen size={20} />}
+            onClick={handleChooseDirectory}
+            loading={loadingButton === 'choose-dir'}
+            disabled={loading && loadingButton !== 'choose-dir'}
+          >
+            {t('Choose a directory')}
+          </Button>
+        )}
       </Stack>
-    </Center>
+    </Box>
   )
 }

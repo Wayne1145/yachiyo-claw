@@ -1,10 +1,32 @@
 import { v4 as uuidv4 } from 'uuid'
-import { getBuildTargetProfile, type BuildTargetId, type CodingBuildRun, type CodingProjectRecord, type ToolchainCapabilitySnapshot } from '@shared/types'
+import {
+  getBuildTargetProfile,
+  type BuildTargetId,
+  type CodingArtifact,
+  type CodingBuildRun,
+  type CodingChangeSet,
+  type CodingProjectRecord,
+  type ToolchainCapabilitySnapshot,
+} from '@shared/types'
 import platform from '@/platform'
-import { createTaskSession, updateTaskSession } from '@/stores/taskSessionStore'
+import { yachiyoSandboxNative } from '@/platform/native/yachiyo_sandbox'
+import { yachiyoWorkspaceNative } from '@/platform/native/yachiyo_workspace'
+import { createTaskSession, deleteTaskSession, updateTaskSession } from '@/stores/taskSessionStore'
 import { codingProjectStorage } from '@/storage/CodingProjectStorage'
-import { codingTemplateFiles } from './coding-templates'
-import { startCodingBuildRun } from './coding-builds'
+import { queryClient } from '@/stores/queryClient'
+import { codingTemplateFiles, defaultTemplateIdForTarget } from './coding-templates'
+import { startCodingBuildRun, stopCodingBuildRun } from './coding-builds'
+import { runWorkspaceBrokeredAction } from './workspace-action-broker'
+
+function notifyCodingProjectDataChanged(projectId?: string): void {
+  void queryClient.invalidateQueries({ queryKey: ['coding-projects'] })
+  if (projectId) {
+    void queryClient.invalidateQueries({ queryKey: ['coding-project', projectId] })
+    void queryClient.invalidateQueries({ queryKey: ['coding-changes', projectId] })
+    void queryClient.invalidateQueries({ queryKey: ['coding-builds', projectId] })
+    void queryClient.invalidateQueries({ queryKey: ['coding-artifacts', projectId] })
+  }
+}
 
 export async function inspectCodingToolchain(): Promise<ToolchainCapabilitySnapshot> {
   const status = await platform.sandboxStatus?.()
@@ -15,60 +37,203 @@ export async function inspectCodingToolchain(): Promise<ToolchainCapabilitySnaps
     sandboxReady: baseReady,
     androidToolchainReady: Boolean(status?.androidToolchainReady),
     androidToolchainSupported: Boolean(status?.androidToolchainSupported),
-    node: baseReady, python: baseReady, buildBase: baseReady,
-    jdk: Boolean(status?.androidToolchainReady), gradle: Boolean(status?.androidToolchainReady),
-    androidSdk: Boolean(status?.androidToolchainReady), aapt2: Boolean(status?.androidToolchainReady), capturedAt: Date.now(),
+    node: baseReady,
+    python: baseReady,
+    buildBase: baseReady,
+    jdk: Boolean(status?.androidToolchainReady),
+    gradle: Boolean(status?.androidToolchainReady),
+    androidSdk: Boolean(status?.androidToolchainReady),
+    aapt2: Boolean(status?.androidToolchainReady),
+    capturedAt: Date.now(),
   }
 }
 
-export async function createCodingProject(input: { name: string; targetId: BuildTargetId; packageName: string }): Promise<CodingProjectRecord> {
+export function codingErrorMessageKey(reason: unknown): string | null {
+  const code = reason instanceof Error ? reason.message : String(reason || '')
+  if (code === 'coding_sandbox_not_ready') return 'Linux 开发环境尚未就绪，请先前往开发环境设置完成安装。'
+  if (code === 'coding_android_toolchain_not_ready') return 'Android SDK 工具链尚未就绪，请先前往开发环境安装。'
+  if (code === 'coding_storage_insufficient') return '设备可用空间不足，无法创建此目标项目。'
+  if (code === 'coding_build_already_running') return '当前已有正在运行的任务，请等待完成或先停止后再试。'
+  if (code === 'coding_background_rejected') return '已取消命令执行。'
+  if (code === 'coding_background_unavailable') return '当前平台不支持后台命令执行。'
+  if (code === 'coding_project_name_required') return '请输入项目名称。'
+  if (code === 'coding_sandbox_unavailable') return '无法初始化沙箱工作区，请检查开发环境状态。'
+  if (code === 'sandbox_binary_file') return '二进制文件无法作为文本编辑。'
+  if (code === 'workspace_grant_mismatch') return '该项目的外部目录授权已失效，请重新导入目录后再写回。'
+  if (code === 'preview_process_exited') return '预览服务启动后异常退出，请查看下方日志。'
+  if (code === 'preview_timeout') return '本地预览服务启动超时，请查看下方日志后重试。'
+  if (code === 'task_session_not_found') return '开发对话会话尚未就绪，请稍后重试。'
+  return null
+}
+
+export async function syncCodingExternalWorkspace(
+  project: Pick<CodingProjectRecord, 'id' | 'workspaceKey'>,
+  direction: 'in' | 'out'
+): Promise<{ success: boolean; error?: string }> {
+  const native = yachiyoWorkspaceNative as unknown as {
+    syncFromExternal?: (opts?: { workspaceKey?: string; projectId?: string }) => Promise<{
+      success: boolean
+      error?: string
+    }>
+    syncToExternal?: (opts?: { workspaceKey?: string; projectId?: string }) => Promise<{
+      success: boolean
+      error?: string
+    }>
+  }
+  const method = direction === 'in' ? native?.syncFromExternal : native?.syncToExternal
+  if (typeof method === 'function') {
+    return runWorkspaceBrokeredAction(
+      {
+        title: direction === 'in' ? '导入外部工作区' : '写回外部工作区',
+        detail:
+          direction === 'in'
+            ? `将已授权目录同步至沙箱：${project.workspaceKey}`
+            : `将项目修改写回对应外部目录：${project.workspaceKey}`,
+        risk: direction === 'in' ? 'safe' : 'dangerous',
+        mutating: true,
+      },
+      () => method({ workspaceKey: project.workspaceKey, projectId: project.id }),
+      { success: false, error: 'workspace_sync_denied' }
+    )
+  }
+  const fallback = await platform.syncExternalWorkspace?.(direction)
+  return fallback || { success: false, error: 'workspace_sync_unavailable' }
+}
+
+export async function createCodingProject(input: {
+  name: string
+  targetId: BuildTargetId
+  packageName: string
+  templateId?: string
+}): Promise<CodingProjectRecord> {
+  const cleanName = input.name.trim()
+  if (!cleanName) throw new Error('coding_project_name_required')
   const profile = getBuildTargetProfile(input.targetId)
-  if (!profile.templateId) throw new Error('coding_template_unavailable')
+  const resolvedTemplateId = input.templateId || profile.templateId || defaultTemplateIdForTarget(input.targetId)
+  if (!resolvedTemplateId) throw new Error('coding_template_unavailable')
   const capability = await inspectCodingToolchain()
   if (!capability.sandboxReady) throw new Error('coding_sandbox_not_ready')
-  if (capability.freeBytes > 0 && capability.freeBytes < profile.minimumFreeBytes) throw new Error('coding_storage_insufficient')
-  if (profile.requirements.includes('android-sdk') && !capability.androidToolchainReady) throw new Error('coding_android_toolchain_not_ready')
+  if (capability.freeBytes > 0 && capability.freeBytes < profile.minimumFreeBytes)
+    throw new Error('coding_storage_insufficient')
+  if (profile.requirements.includes('android-sdk') && !capability.androidToolchainReady)
+    throw new Error('coding_android_toolchain_not_ready')
+
   const projectId = uuidv4()
   const workspaceKey = `coding:${projectId}`
   const initialized = await platform.sandboxInit?.({ workingDirectory: workspaceKey })
   if (!initialized?.success) throw new Error(initialized?.error || 'coding_sandbox_unavailable')
-  const task = await createTaskSession({ name: input.name, workingDirectory: workspaceKey, messages: [], mode: 'coding', codingProjectId: projectId })
+
+  const task = await createTaskSession({
+    name: cleanName,
+    workingDirectory: workspaceKey,
+    messages: [],
+    mode: 'coding',
+    codingProjectId: projectId,
+  })
   const now = Date.now()
   const project: CodingProjectRecord = {
-    schemaVersion: 1, id: projectId, taskId: task.id, name: input.name, targetId: input.targetId,
-    supportLevel: profile.supportLevel, source: { kind: 'template', templateId: profile.templateId }, workspaceKey,
-    buildConfig: { installCommand: profile.installCommand, buildCommand: profile.buildCommand, testCommand: profile.testCommand, artifactPatterns: [...profile.artifactPatterns] },
-    status: 'creating', dirtyExternalSync: false, createdAt: now, updatedAt: now,
+    schemaVersion: 1,
+    id: projectId,
+    taskId: task.id,
+    name: cleanName,
+    targetId: input.targetId,
+    supportLevel: profile.supportLevel,
+    source: { kind: 'template', templateId: resolvedTemplateId },
+    workspaceKey,
+    buildConfig: {
+      installCommand: profile.installCommand,
+      buildCommand: profile.buildCommand,
+      testCommand: profile.testCommand,
+      artifactPatterns: [...profile.artifactPatterns],
+    },
+    status: 'creating',
+    dirtyExternalSync: false,
+    createdAt: now,
+    updatedAt: now,
   }
   await codingProjectStorage.put('projects', project)
+
   try {
-    for (const file of codingTemplateFiles(input.targetId, input.name, input.packageName)) {
+    for (const file of codingTemplateFiles(input.targetId, cleanName, input.packageName)) {
       const result = await platform.sandboxWrite?.({ filePath: file.path, content: file.content })
       if (!result?.success) throw new Error(result?.error || `coding_template_write_failed:${file.path}`)
     }
     const command = [profile.installCommand, profile.buildCommand].filter(Boolean).join(' && ')
     if (command) {
-      await startCodingBuildRun(project, 'build', command, profile.category === 'android' ? 900_000 : 600_000)
-      return { ...project, status: 'building' as const, updatedAt: Date.now() }
+      try {
+        await startCodingBuildRun(project, 'build', command, profile.category === 'android' ? 900_000 : 600_000)
+        notifyCodingProjectDataChanged(projectId)
+        return { ...project, status: 'building' as const, updatedAt: Date.now() }
+      } catch (buildError) {
+        const message = buildError instanceof Error ? buildError.message : String(buildError)
+        // Files were written cleanly; if the user declined the initial build approval or background jobs are unavailable,
+        // keep the project ready so they can enter the IDE immediately instead of stranding a failed record.
+        if (message === 'coding_background_rejected' || message === 'coding_background_unavailable') {
+          const ready = { ...project, status: 'ready' as const, updatedAt: Date.now() }
+          await codingProjectStorage.put('projects', ready)
+          notifyCodingProjectDataChanged(projectId)
+          return ready
+        }
+        throw buildError
+      }
     }
     const ready = { ...project, status: 'ready' as const, updatedAt: Date.now() }
     await codingProjectStorage.put('projects', ready)
+    notifyCodingProjectDataChanged(projectId)
     return ready
   } catch (error) {
     const failed = { ...project, status: 'failed' as const, updatedAt: Date.now() }
     await codingProjectStorage.put('projects', failed)
     await updateTaskSession(task.id, { codingProjectId: projectId })
+    notifyCodingProjectDataChanged(projectId)
     throw error
   }
 }
 
+export async function deleteCodingProject(projectId: string): Promise<void> {
+  const project = await codingProjectStorage.get<CodingProjectRecord>('projects', projectId).catch(() => null)
+  const [changes, builds, artifacts] = await Promise.all([
+    codingProjectStorage.list<CodingChangeSet>('changesets', projectId).catch(() => []),
+    codingProjectStorage.list<CodingBuildRun>('builds', projectId).catch(() => []),
+    codingProjectStorage.list<CodingArtifact>('artifacts', projectId).catch(() => []),
+  ])
+
+  for (const run of builds) {
+    if (run.state === 'queued' || run.state === 'running') {
+      await stopCodingBuildRun(run).catch(() => undefined)
+    }
+  }
+
+  if (project?.source.kind === 'template' && project.workspaceKey.startsWith('coding:')) {
+    const nativeSandbox = yachiyoSandboxNative as unknown as {
+      deleteWorkspace?: (opts: { workingDirectory: string }) => Promise<unknown>
+    }
+    if (typeof nativeSandbox?.deleteWorkspace === 'function') {
+      await nativeSandbox.deleteWorkspace({ workingDirectory: project.workspaceKey }).catch(() => undefined)
+    }
+  }
+
+  if (project?.taskId) {
+    await deleteTaskSession(project.taskId).catch(() => undefined)
+  }
+
+  await Promise.all([
+    ...changes.map((item) => codingProjectStorage.delete('changesets', item.id)),
+    ...builds.map((item) => codingProjectStorage.delete('builds', item.id)),
+    ...artifacts.map((item) => codingProjectStorage.delete('artifacts', item.id)),
+  ])
+  await codingProjectStorage.delete('projects', projectId)
+  notifyCodingProjectDataChanged(projectId)
+}
+
 async function detectImportedTarget(): Promise<BuildTargetId> {
   const read = async (path: string) => Boolean((await platform.sandboxRead?.({ filePath: path }))?.success)
-  if (await read('capacitor.config.ts') || await read('capacitor.config.json')) return 'android-capacitor'
-  if (await read('settings.gradle') || await read('settings.gradle.kts')) return 'android-kotlin'
-  if (await read('vite.config.ts') || await read('vite.config.js')) return 'web-vite'
+  if ((await read('capacitor.config.ts')) || (await read('capacitor.config.json'))) return 'android-capacitor'
+  if ((await read('settings.gradle')) || (await read('settings.gradle.kts'))) return 'android-kotlin'
+  if ((await read('vite.config.ts')) || (await read('vite.config.js')) || (await read('vite.config.mts')))
+    return 'web-vite'
   if (await read('package.json')) return 'node'
-  if (await read('pyproject.toml') || await read('requirements.txt')) return 'python'
+  if ((await read('pyproject.toml')) || (await read('requirements.txt')) || (await read('main.py'))) return 'python'
   if (await read('index.html')) return 'web-static'
   return 'linux-arm64'
 }
@@ -76,22 +241,43 @@ async function detectImportedTarget(): Promise<BuildTargetId> {
 export async function importCodingProject(): Promise<CodingProjectRecord | null> {
   const picked = await platform.pickExternalWorkspace?.()
   if (!picked || picked.canceled || !picked.workspaceKey) return null
-  const synced = await platform.syncExternalWorkspace?.('in')
+  const projectId = uuidv4()
+  const synced = await syncCodingExternalWorkspace({ id: projectId, workspaceKey: picked.workspaceKey }, 'in')
   if (!synced?.success) throw new Error(synced?.error || 'coding_workspace_import_failed')
   const initialized = await platform.sandboxInit?.({ workingDirectory: picked.workspaceKey })
   if (!initialized?.success) throw new Error(initialized?.error || 'coding_sandbox_unavailable')
   const targetId = await detectImportedTarget()
   const profile = getBuildTargetProfile(targetId)
-  const projectId = uuidv4()
   const name = picked.displayName || 'Imported project'
-  const task = await createTaskSession({ name, workingDirectory: picked.workspaceKey, messages: [], mode: 'coding', codingProjectId: projectId })
+  const task = await createTaskSession({
+    name,
+    workingDirectory: picked.workspaceKey,
+    messages: [],
+    mode: 'coding',
+    codingProjectId: projectId,
+  })
   const now = Date.now()
   const project: CodingProjectRecord = {
-    schemaVersion: 1, id: projectId, taskId: task.id, name, targetId, supportLevel: profile.supportLevel,
-    source: { kind: 'saf' }, workspaceKey: picked.workspaceKey,
-    buildConfig: { installCommand: profile.installCommand, buildCommand: profile.buildCommand, testCommand: profile.testCommand, artifactPatterns: [...profile.artifactPatterns] },
-    status: 'ready', dirtyExternalSync: false, createdAt: now, updatedAt: now,
+    schemaVersion: 1,
+    id: projectId,
+    taskId: task.id,
+    name,
+    targetId,
+    supportLevel: profile.supportLevel,
+    source: { kind: 'saf' },
+    workspaceKey: picked.workspaceKey,
+    buildConfig: {
+      installCommand: profile.installCommand,
+      buildCommand: profile.buildCommand,
+      testCommand: profile.testCommand,
+      artifactPatterns: [...profile.artifactPatterns],
+    },
+    status: 'ready',
+    dirtyExternalSync: false,
+    createdAt: now,
+    updatedAt: now,
   }
   await codingProjectStorage.put('projects', project)
+  notifyCodingProjectDataChanged(projectId)
   return project
 }

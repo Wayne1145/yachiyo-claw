@@ -58,6 +58,11 @@ export function useSidebarWidth() {
   }
 }
 
+const INPUT_BOX_HEIGHT_XL = Object.freeze({ min: 96, max: 480 })
+const INPUT_BOX_HEIGHT_MD = Object.freeze({ min: 72, max: 384 })
+const INPUT_BOX_HEIGHT_SM = Object.freeze({ min: 56, max: 288 })
+const INPUT_BOX_HEIGHT_XS = Object.freeze({ min: 32, max: 192 })
+
 export function useInputBoxHeight(): { min: number; max: number } {
   const theme = useTheme()
   const sm = useMediaQuery(theme.breakpoints.up('sm'))
@@ -65,12 +70,12 @@ export function useInputBoxHeight(): { min: number; max: number } {
   // const lg = useMediaQuery(theme.breakpoints.up('lg'))
   const xl = useMediaQuery(theme.breakpoints.up('xl'))
   if (xl) {
-    return { min: 96, max: 480 }
+    return INPUT_BOX_HEIGHT_XL
   } else if (md) {
-    return { min: 72, max: 384 }
+    return INPUT_BOX_HEIGHT_MD
   } else if (sm) {
-    return { min: 56, max: 288 }
+    return INPUT_BOX_HEIGHT_SM
   } else {
-    return { min: 32, max: 192 }
+    return INPUT_BOX_HEIGHT_XS
   }
 }

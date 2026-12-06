@@ -6,6 +6,7 @@ import {
   type AgentApprovalRequest,
   cancelPendingAgentApprovals,
   cancelPendingPluginApprovals,
+  onAgentApprovalLifecycle,
   onAgentApprovalRequest,
   requestAgentApproval,
   requestAgentDecision,
@@ -185,6 +186,72 @@ describe('Agent approval queue', () => {
     expect(cancelNative).toHaveBeenCalledOnce()
     expect(nativeRequest).toHaveBeenCalledTimes(2)
     expect(inAppListener).not.toHaveBeenCalled()
+    unsubscribe()
+  })
+
+  it('does not persist conversation approval when cancelled before native prompt resolves', async () => {
+    saveAgentSessionConfig('chat-cancel', { approvalMode: 'manual', allowDangerousForConversation: false })
+    vi.spyOn(Capacitor, 'isNativePlatform').mockReturnValue(true)
+    vi.spyOn(yachiyoDeviceAccessNative, 'getPermissionStatus').mockResolvedValue({
+      overlay: true,
+      batteryOptimizationIgnored: true,
+      notificationsGranted: true,
+      autoStartSettingsAvailable: false,
+      deviceManufacturer: 'generic',
+      allFiles: false,
+      accessibility: true,
+      shizukuInstalled: true,
+      shizukuRunning: true,
+      shizukuGranted: true,
+    })
+    let resolveNative!: (value: { decision: 'conversation' }) => void
+    vi.spyOn(yachiyoDeviceAccessNative, 'requestOperationApproval').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveNative = resolve
+        })
+    )
+    vi.spyOn(yachiyoDeviceAccessNative, 'cancelOperationApproval').mockResolvedValue()
+
+    const approval = requestAgentApproval({
+      principal: CORE_AGENT_PRINCIPAL,
+      sessionId: 'chat-cancel',
+      runId: 'run-cancel-native',
+      title: 'shell',
+      detail: 'rm -rf /tmp/x',
+      risk: 'dangerous',
+    })
+
+    await vi.waitFor(() => expect(resolveNative).toBeDefined())
+    cancelPendingAgentApprovals('run-cancel-native')
+    resolveNative({ decision: 'conversation' })
+
+    await expect(approval).resolves.toBe(false)
+    await Promise.resolve()
+    expect(getAgentSessionConfig('chat-cancel').allowDangerousForConversation).toBe(false)
+  })
+
+  it('emits resolved lifecycle event even if native approval throws', async () => {
+    saveAgentSessionConfig('chat-err', { approvalMode: 'manual' })
+    vi.spyOn(Capacitor, 'isNativePlatform').mockReturnValue(true)
+    vi.spyOn(yachiyoDeviceAccessNative, 'getPermissionStatus').mockRejectedValue(new Error('bridge_failed'))
+
+    const events: Array<{ state: string; decision?: string }> = []
+    const unsubscribe = onAgentApprovalLifecycle((event) => events.push(event))
+
+    await expect(
+      requestAgentApproval({
+        principal: CORE_AGENT_PRINCIPAL,
+        sessionId: 'chat-err',
+        runId: 'run-err',
+        title: 'tap',
+        detail: '',
+        risk: 'dangerous',
+      })
+    ).resolves.toBe(false)
+
+    expect(events.map((event) => event.state)).toEqual(['requested', 'resolved'])
+    expect(events[1]?.decision).toBe('deny')
     unsubscribe()
   })
 })

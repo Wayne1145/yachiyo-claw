@@ -77,4 +77,23 @@ describe('updateDownloadEstimate', () => {
     expect(resumed.bytesPerSecond).toBe(2_000_000)
     expect(resumed.remainingSeconds).toBe(33.5)
   })
+
+  it('immediately resets speed and baseline when bytesDownloaded drops on a restarted download', () => {
+    const restarted = updateDownloadEstimate(
+      { status: 'downloading', bytesDownloaded: 2_000_000, bytesTotal: 100_000_000 },
+      {
+        bytesDownloaded: 40_000_000,
+        capturedAt: 3_000,
+        bytesPerSecond: 12_000_000,
+        lastProgressBytes: 40_000_000,
+        lastProgressAt: 3_000,
+      },
+      3_500,
+    )
+
+    expect(restarted.bytesPerSecond).toBe(0)
+    expect(restarted.remainingSeconds).toBeUndefined()
+    expect(restarted.sample.lastProgressBytes).toBe(2_000_000)
+    expect(restarted.sample.lastProgressAt).toBe(3_500)
+  })
 })

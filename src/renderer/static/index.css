@@ -37,6 +37,12 @@ body,
   height: 100%;
 }
 
+html,
+body {
+  overflow-x: hidden;
+  overflow-x: clip;
+}
+
 /* The Android shell keeps WebView's native overlay scrollbars; custom ones stay for the web preview. */
 html[data-theme="dark"]:not([data-yachiyo-appearance="flow-glass"]) {
   .ToolBar {
@@ -108,17 +114,17 @@ html[data-theme="light"]:not([data-yachiyo-appearance="flow-glass"]) {
   }
 }
 
-html[data-theme="dark"] a {
+html[data-theme="dark"] a:not([class]) {
   color: #fff;
 }
 
-html[data-theme="light"] a {
+html[data-theme="light"] a:not([class]) {
   color: #333;
 }
 
-/* 错误消息中的链接强制成蓝色 */
+/* 错误消息中的链接跟随主题品牌色（浅深色与月白流云均保持清晰对比） */
 html[data-theme] .message-error-tips a {
-  color: #2563eb !important;
+  color: var(--chatbox-tint-brand) !important;
 }
 
 .App {
@@ -134,12 +140,6 @@ html[data-theme] .message-error-tips a {
   padding-right: var(--mobile-safe-area-inset-right, 0px);
   padding-bottom: var(--mobile-safe-area-inset-bottom, 0px);
   padding-left: var(--mobile-safe-area-inset-left, 0px);
-}
-
-/* 当页面包含 disclaimer 时，取消 .App 的底部安全区域 padding，
-   让 disclaimer 沉入安全区域，减少底部留白 */
-.App:has(.disclaimer-safe-area) {
-  padding-bottom: 0;
 }
 
 .ToolBar {

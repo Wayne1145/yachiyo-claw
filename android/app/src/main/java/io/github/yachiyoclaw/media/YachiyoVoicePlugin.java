@@ -13,6 +13,7 @@ import android.speech.SpeechRecognizer;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
 import androidx.annotation.RequiresApi;
+import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.PermissionState;
 import com.getcapacitor.Plugin;
@@ -21,10 +22,15 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
+import java.io.File;
 import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 
 @CapacitorPlugin(name = "YachiyoVoice", permissions = {
     @Permission(alias = "microphone", strings = { Manifest.permission.RECORD_AUDIO })
@@ -33,8 +39,22 @@ public class YachiyoVoicePlugin extends Plugin {
     private ActiveRecognition activeRecognition;
     private YachiyoOfflineAsrEngine offlineAsr;
     private TextToSpeech tts;
+    private boolean ttsReady;
+    private boolean ttsInitializing;
+    private final java.util.List<PendingTtsRequest> pendingTtsInitQueue = new ArrayList<>();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final ExecutorService offlineAsrExecutor = Executors.newSingleThreadExecutor();
     private final Map<String, PluginCall> pendingSpeakCalls = new ConcurrentHashMap<>();
+
+    private static final class PendingTtsRequest {
+        private final PluginCall call;
+        private final String text;
+
+        private PendingTtsRequest(PluginCall call, String text) {
+            this.call = call;
+            this.text = text;
+        }
+    }
 
     private static final class ActiveRecognition {
         private final long id;
@@ -65,18 +85,47 @@ public class YachiyoVoicePlugin extends Plugin {
     public void getRecognitionStatus(PluginCall call) {
         getActivity().runOnUiThread(() -> {
             boolean systemRecognitionAvailable = SpeechRecognizer.isRecognitionAvailable(getContext());
-            boolean offlineAvailable = offlineAsr != null && offlineAsr.isBundledModelPresent();
+            YachiyoOfflineAsrEngine.ModelStatus offlineStatus = resolveOfflineStatus();
+            boolean offlineAvailable = offlineStatus.available;
             boolean onDeviceAvailable = isOnDeviceRecognitionAvailable();
             Intent serviceIntent = new Intent(RecognitionService.SERVICE_INTERFACE);
             int serviceCount = getContext().getPackageManager().queryIntentServices(serviceIntent, 0).size();
             JSObject result = new JSObject();
             result.put("recognitionAvailable", offlineAvailable || systemRecognitionAvailable);
             result.put("offlineAvailable", offlineAvailable);
+            result.put("offlineSource", offlineStatus.source);
+            result.put("offlineDirectory", offlineStatus.directory);
+            result.put("offlineMissingFiles", toJsArray(offlineStatus.missingFiles));
             result.put("systemRecognitionAvailable", systemRecognitionAvailable);
             result.put("onDeviceAvailable", onDeviceAvailable);
             result.put("serviceCount", serviceCount);
             result.put("listening", activeRecognition != null && !activeRecognition.settled);
             call.resolve(result);
+        });
+    }
+
+    @PluginMethod
+    public void getOfflineAsrStatus(PluginCall call) {
+        runOfflineIoTask(() -> call.resolve(toOfflineStatusJsObject(resolveOfflineStatus())));
+    }
+
+    @PluginMethod
+    public void installOfflineAsrModel(PluginCall call) {
+        String sourceDir = call.getString("sourceDir");
+        runOfflineIoTask(() -> {
+            YachiyoOfflineAsrEngine engine = offlineAsr;
+            if (engine == null) {
+                call.reject("离线语音识别引擎尚未初始化。", "offline_asr_unavailable");
+                return;
+            }
+            try {
+                YachiyoOfflineAsrEngine.ModelStatus installed = engine.installModel(sourceDir);
+                call.resolve(toOfflineStatusJsObject(installed));
+            } catch (YachiyoOfflineAsrEngine.InstallException error) {
+                call.reject(error.getMessage(), error.code, buildInstallErrorData(error));
+            } catch (RuntimeException error) {
+                call.reject("离线语音模型安装失败。", YachiyoOfflineAsrEngine.ERROR_CODE_INSTALL_FAILED);
+            }
         });
     }
 
@@ -165,8 +214,13 @@ public class YachiyoVoicePlugin extends Plugin {
     }
 
     private void beginOfflineListening(PluginCall call) {
-        if (offlineAsr == null || !offlineAsr.isBundledModelPresent()) {
-            call.reject("应用内置语音模型不完整，请重新安装应用。", "offline_asr_model_missing");
+        YachiyoOfflineAsrEngine.ModelStatus status = resolveOfflineStatus();
+        if (offlineAsr == null || !status.available) {
+            call.reject(
+                YachiyoOfflineAsrEngine.formatMissingModelMessage(status),
+                YachiyoOfflineAsrEngine.ERROR_CODE_MODEL_MISSING,
+                buildMissingModelErrorData(status)
+            );
             return;
         }
         cancelActiveRecognition("已开始新的语音识别。", "speech_recognition_replaced");
@@ -193,7 +247,71 @@ public class YachiyoVoicePlugin extends Plugin {
             @Override public void onError(String message, String code) {
                 rejectRecognition(recognition, message, code);
             }
+
+            @Override public void onMissingModel(
+                String message,
+                String code,
+                YachiyoOfflineAsrEngine.ModelStatus missingStatus
+            ) {
+                rejectRecognition(recognition, message, code, buildMissingModelErrorData(missingStatus));
+            }
         });
+    }
+
+    private YachiyoOfflineAsrEngine.ModelStatus resolveOfflineStatus() {
+        YachiyoOfflineAsrEngine engine = offlineAsr;
+        if (engine != null) return engine.getModelStatus();
+        File filesDir = getContext() != null ? getContext().getFilesDir() : null;
+        return YachiyoOfflineAsrEngine.resolveModelStatus(filesDir, path -> false);
+    }
+
+    private void runOfflineIoTask(Runnable task) {
+        try {
+            offlineAsrExecutor.execute(task);
+        } catch (RejectedExecutionException ignored) {
+            task.run();
+        }
+    }
+
+    private static JSArray toJsArray(List<String> values) {
+        JSArray array = new JSArray();
+        if (values != null) {
+            for (String item : values) array.put(item);
+        }
+        return array;
+    }
+
+    private static JSObject toOfflineStatusJsObject(YachiyoOfflineAsrEngine.ModelStatus status) {
+        JSObject result = new JSObject();
+        result.put("available", status.available);
+        result.put("source", status.source);
+        result.put("directory", status.directory);
+        result.put("missingFiles", toJsArray(status.missingFiles));
+        return result;
+    }
+
+    private static JSObject buildMissingModelErrorData(YachiyoOfflineAsrEngine.ModelStatus status) {
+        JSObject data = new JSObject();
+        data.put("code", YachiyoOfflineAsrEngine.ERROR_CODE_MODEL_MISSING);
+        data.put("source", status != null ? status.source : YachiyoOfflineAsrEngine.SOURCE_MISSING);
+        data.put("directory", status != null ? status.directory : "");
+        data.put("modelId", YachiyoOfflineAsrEngine.MODEL_NAME);
+        data.put("requiredFiles", toJsArray(YachiyoOfflineAsrEngine.REQUIRED_FILES));
+        data.put(
+            "missingFiles",
+            toJsArray(status != null ? status.missingFiles : YachiyoOfflineAsrEngine.REQUIRED_FILES)
+        );
+        return data;
+    }
+
+    private static JSObject buildInstallErrorData(YachiyoOfflineAsrEngine.InstallException error) {
+        JSObject data = new JSObject();
+        data.put("code", error.code);
+        data.put("directory", error.directory);
+        data.put("modelId", YachiyoOfflineAsrEngine.MODEL_NAME);
+        data.put("requiredFiles", toJsArray(YachiyoOfflineAsrEngine.REQUIRED_FILES));
+        data.put("missingFiles", toJsArray(error.missingFiles));
+        return data;
     }
 
     @PluginMethod public void stopListening(PluginCall call) {
@@ -272,9 +390,14 @@ public class YachiyoVoicePlugin extends Plugin {
     }
 
     private void rejectRecognition(ActiveRecognition recognition, String message, String code) {
+        rejectRecognition(recognition, message, code, null);
+    }
+
+    private void rejectRecognition(ActiveRecognition recognition, String message, String code, JSObject data) {
         if (!isCurrent(recognition)) return;
         recognition.settled = true;
-        recognition.call.reject(message, code);
+        if (data != null) recognition.call.reject(message, code, data);
+        else recognition.call.reject(message, code);
         disposeRecognition(recognition);
     }
 
@@ -356,9 +479,39 @@ public class YachiyoVoicePlugin extends Plugin {
     }
 
     private void ensureTts(PluginCall call, String text) {
-        if (tts != null) { speakNow(call, text); return; }
-        tts = new TextToSpeech(getContext(), status -> {
-            if (status != TextToSpeech.SUCCESS) { call.reject("tts_initialization_failed"); return; }
+        if (tts != null && ttsReady) {
+            speakNow(call, text);
+            return;
+        }
+        pendingTtsInitQueue.add(new PendingTtsRequest(call, text));
+        if (ttsInitializing) {
+            return;
+        }
+        ttsInitializing = true;
+        ttsReady = false;
+        final TextToSpeech[] holder = new TextToSpeech[1];
+        TextToSpeech created = new TextToSpeech(getContext(), status -> mainHandler.post(() -> {
+            TextToSpeech engine = holder[0];
+            if (tts != engine) {
+                if (engine != null) {
+                    try { engine.shutdown(); } catch (RuntimeException ignored) {}
+                }
+                return;
+            }
+            ttsInitializing = false;
+            ArrayList<PendingTtsRequest> queued = new ArrayList<>(pendingTtsInitQueue);
+            pendingTtsInitQueue.clear();
+            if (status != TextToSpeech.SUCCESS) {
+                ttsReady = false;
+                tts = null;
+                if (engine != null) {
+                    try { engine.shutdown(); } catch (RuntimeException ignored) {}
+                }
+                for (PendingTtsRequest item : queued) {
+                    item.call.reject("tts_initialization_failed");
+                }
+                return;
+            }
             tts.setLanguage(Locale.SIMPLIFIED_CHINESE);
             tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
                 @Override public void onStart(String utteranceId) {
@@ -384,8 +537,13 @@ public class YachiyoVoicePlugin extends Plugin {
                     finishSpeaking(utteranceId, null);
                 }
             });
-            speakNow(call, text);
-        });
+            ttsReady = true;
+            for (PendingTtsRequest item : queued) {
+                speakNow(item.call, item.text);
+            }
+        }));
+        holder[0] = created;
+        tts = created;
     }
 
     private void speakNow(PluginCall call, String text) {
@@ -408,6 +566,10 @@ public class YachiyoVoicePlugin extends Plugin {
     }
 
     private void resolvePendingSpeech() {
+        for (PendingTtsRequest item : new ArrayList<>(pendingTtsInitQueue)) {
+            item.call.resolve();
+        }
+        pendingTtsInitQueue.clear();
         for (Map.Entry<String, PluginCall> entry : pendingSpeakCalls.entrySet()) {
             PluginCall pendingCall = pendingSpeakCalls.remove(entry.getKey());
             if (pendingCall != null) pendingCall.resolve();
@@ -415,17 +577,22 @@ public class YachiyoVoicePlugin extends Plugin {
     }
 
     @PluginMethod public void stopSpeaking(PluginCall call) {
-        if (tts != null) tts.stop();
-        resolvePendingSpeech();
-        JSObject state = new JSObject();
-        state.put("active", false);
-        notifyListeners("ttsStateChanged", state);
-        call.resolve();
+        mainHandler.post(() -> {
+            if (tts != null && ttsReady) tts.stop();
+            resolvePendingSpeech();
+            JSObject state = new JSObject();
+            state.put("active", false);
+            notifyListeners("ttsStateChanged", state);
+            call.resolve();
+        });
     }
     @Override protected void handleOnDestroy() {
         cancelActiveRecognition("语音识别已停止。", "speech_recognition_cancelled");
+        offlineAsrExecutor.shutdownNow();
         if (offlineAsr != null) { offlineAsr.close(); offlineAsr = null; }
         resolvePendingSpeech();
+        ttsReady = false;
+        ttsInitializing = false;
         if (tts != null) { tts.stop(); tts.shutdown(); tts = null; }
     }
 }

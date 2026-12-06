@@ -130,14 +130,22 @@ export async function createNativeReadableStream(
     }
     finished = true
     cleanup()
-    controller.close()
+    try {
+      controller.close()
+    } catch {
+      // The consumer may already have cancelled or closed the stream.
+    }
   }
 
   const routeEvent = (event: PendingEvent) => {
     if (!streamId) {
-      if (pendingEvents.length < MAX_PENDING_EVENTS) {
-        pendingEvents.push(event)
+      if (pendingEvents.length >= MAX_PENDING_EVENTS) {
+        // Under concurrent streams, evict the oldest chunk rather than dropping
+        // newer metadata/terminal events that may belong to this starting stream.
+        const oldestChunkIdx = pendingEvents.findIndex((queued) => queued.type === 'chunk')
+        pendingEvents.splice(oldestChunkIdx >= 0 ? oldestChunkIdx : 0, 1)
       }
+      pendingEvents.push(event)
       return
     }
     if (event.data.id !== streamId || finished) return
@@ -156,7 +164,11 @@ export async function createNativeReadableStream(
         return
       }
       case 'chunk':
-        controller.enqueue(textEncoder.encode(event.data.chunk ?? ''))
+        try {
+          controller.enqueue(textEncoder.encode(event.data.chunk ?? ''))
+        } catch {
+          // Stream may already be cancelled/closed by consumer.
+        }
         return
       case 'end':
         finish()

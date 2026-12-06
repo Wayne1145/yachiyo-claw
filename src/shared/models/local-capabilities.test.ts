@@ -38,11 +38,35 @@ describe('resolveLocalRuntimeCapabilities', () => {
     expect(result.reasons).toContain('local_speech_decoder_not_bundled')
   })
 
-  it('marks FunctionGemma artifacts as broker-capable tool models', () => {
+  it('marks FunctionGemma artifacts as broker-capable tool models with streaming enabled', () => {
     const functionGemma = { ...artifact('litertlm'), filename: 'functiongemma-mobile-actions.litertlm' }
     const result = resolveLocalRuntimeCapabilities({ capabilities: [], tags: [] }, [functionGemma])
 
     expect(result.toolUse).toBe(true)
+    expect(result.streaming).toBe(true)
     expect(providerCapabilitiesForLocalRuntime(result)).toContain('tool_use')
+  })
+
+  it('advertises multimodal, reasoning, tool use, and streaming for Gemma 4 E4B LiteRT-LM models', () => {
+    const gemma4 = {
+      ...artifact('litertlm'),
+      modelId: 'litert-community/gemma-4-E4B-it-litert-lm',
+      filename: 'gemma-4-E4B-it.litertlm',
+      path: 'gemma-4-E4B-it.litertlm',
+    }
+    const result = resolveLocalRuntimeCapabilities({ capabilities: [], tags: [] }, [gemma4])
+
+    expect(result).toMatchObject({
+      text: true,
+      vision: true,
+      audioInput: true,
+      speechOutput: false,
+      reasoning: true,
+      toolUse: true,
+      streaming: true,
+    })
+    expect(providerCapabilitiesForLocalRuntime(result)).toEqual(
+      expect.arrayContaining(['vision', 'audio_input', 'reasoning', 'tool_use']),
+    )
   })
 })

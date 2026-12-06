@@ -18,21 +18,42 @@ export function MessageMermaid(props: { source: string; theme: 'light' | 'dark';
 
   const [svgId, setSvgId] = useState('')
   const [svgCode, setSvgCode] = useState('')
+  const [renderFailed, setRenderFailed] = useState(false)
   useEffect(() => {
     if (generating) {
       return
     }
-    ;(async () => {
-      const { id, svg } = await mermaidCodeToSvgCode(source, theme)
-      setSvgCode(svg)
-      setSvgId(id)
-    })()
+    let cancelled = false
+    setRenderFailed(false)
+    void mermaidCodeToSvgCode(source, theme)
+      .then(({ id, svg }) => {
+        if (cancelled) return
+        setSvgCode(svg)
+        setSvgId(id)
+      })
+      .catch(() => {
+        if (cancelled) return
+        setSvgCode('')
+        setSvgId('')
+        setRenderFailed(true)
+      })
+    return () => {
+      cancelled = true
+    }
   }, [source, theme, generating])
 
   if (generating) {
     // 测试下来，发现这种方法是视觉效果最好的。
     // 如果根据 mermaid 是否正常渲染来判断，有时候残缺的 mermaid 也可以渲染出部分图形，这会造成视觉上的闪屏混乱。
     return <Loading />
+  }
+
+  if (renderFailed) {
+    return (
+      <pre className="my-2 p-3 rounded-lg border border-solid border-[var(--flow-divider,var(--chatbox-border-primary))] bg-chatbox-background-secondary overflow-x-auto text-xs leading-relaxed">
+        <code>{source}</code>
+      </pre>
+    )
   }
 
   return (
@@ -43,8 +64,8 @@ export function MessageMermaid(props: { source: string; theme: 'light' | 'dark';
 
 export function Loading() {
   return (
-    <div className="inline-flex items-center gap-2 border border-solid border-gray-500 rounded-md p-2 my-2">
-      <ChartBarStacked size={30} strokeWidth={1} />
+    <div className="inline-flex items-center gap-2 border border-solid border-[var(--flow-divider,var(--chatbox-border-primary))] bg-chatbox-background-secondary text-chatbox-tint-secondary rounded-lg px-3 py-2 my-2 text-xs">
+      <ChartBarStacked size={18} strokeWidth={1.6} />
       <span>Loading...</span>
     </div>
   )
@@ -120,6 +141,9 @@ export function SVGPreview(props: { xmlCode: string; className?: string; generat
   }, [xmlCode, generating])
 
   const size = useMemo(() => {
+    if (!svgBase64) {
+      return { width: 0, height: 0 }
+    }
     const parser = new DOMParser()
     const doc = parser.parseFromString(xmlCode, 'image/svg+xml')
     const svgEl = doc.documentElement
@@ -135,7 +159,7 @@ export function SVGPreview(props: { xmlCode: string; className?: string; generat
       }
     }
     return { width, height }
-  }, [xmlCode])
+  }, [xmlCode, svgBase64])
 
   if (!svgBase64) {
     return <Loading />
@@ -176,6 +200,8 @@ export function SVGPreview(props: { xmlCode: string; className?: string; generat
               src={svgBase64}
               alt="svg preview"
               width={size.width}
+              decoding="async"
+              loading="lazy"
               // height={size.height}
               onClick={open}
             />
@@ -189,10 +215,15 @@ export function SVGPreview(props: { xmlCode: string; className?: string; generat
 async function mermaidCodeToSvgCode(source: string, theme: 'light' | 'dark') {
   mermaid.initialize({ theme: theme === 'light' ? 'default' : 'dark', securityLevel: 'strict', startOnLoad: false })
   const id = 'mermaidtmp' + Math.random().toString(36).substring(2, 15)
-  const result = await mermaid.render(id, source)
-  // 考虑到 mermaid 工具内部本身已经使用了 dompurify 进行处理，因此可以先假设它的输出是安全的
-  // 经过测试，发现 dompurify.sanitize 有时候会导致最终的 svg 显示不完整
-  // 考虑到现代浏览器都不会执行 svg 中的 script 标签，所以这里不进行 sanitize。参考：https://stackoverflow.com/questions/7917008/xss-when-loading-untrusted-svg-using-img-tag
-  // return dompurify.sanitize(result.svg, { USE_PROFILES: { svg: true, svgFilters: true } })
-  return { id, svg: sanitizeSvgMarkup(result.svg) }
+  try {
+    const result = await mermaid.render(id, source)
+    return { id, svg: sanitizeSvgMarkup(result.svg) }
+  } catch (error) {
+    // Mermaid injects an error element with id `d<id>` into document.body when parsing fails.
+    if (typeof document !== 'undefined') {
+      document.getElementById(`d${id}`)?.remove()
+      document.getElementById(id)?.remove()
+    }
+    throw error
+  }
 }

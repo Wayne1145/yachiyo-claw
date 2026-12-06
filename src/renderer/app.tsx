@@ -4,7 +4,6 @@ import '@mantine/spotlight/styles.css'
 import * as Sentry from '@sentry/react'
 import { RouterProvider } from '@tanstack/react-router'
 import { useAtomValue } from 'jotai'
-import 'photoswipe/dist/photoswipe.css'
 import { StrictMode, useState } from 'react'
 import ReactDOM from 'react-dom/client'
 import { ErrorBoundary } from './components/common/ErrorBoundary'
@@ -44,7 +43,11 @@ import { initSessionAttachmentRagMaintenance } from './setup/session_attachment_
 import { initLastUsedModelStore } from './stores/lastUsedModelStore'
 import { initOnboardingStore } from './stores/onboardingStore'
 import { initRecentDirectoriesStore } from './stores/recentDirectoriesStore'
-import { initSettingsStore } from './stores/settingsStore'
+import {
+  initSettingsStore,
+  primeSettingsStoreHydrationSnapshot,
+  settingsStore,
+} from './stores/settingsStore'
 import { initUpdateListeners, scheduleStartupUpdateCheck } from './stores/updateStore'
 
 // 开发环境下引入错误测试工具
@@ -52,35 +55,41 @@ import { initUpdateListeners, scheduleStartupUpdateCheck } from './stores/update
 //   import('./utils/error-testing')
 // }
 
-// Token estimation system initialization (runs in all environments)
-void import('./setup/token_estimation_init')
-
 // 引入移动端安全区域代码，主要为了解决异形屏幕的问题
 if (CHATBOX_BUILD_TARGET === 'mobile_app') {
   void import('./setup/mobile_safe_area')
 }
 
+function scheduleIdleTask(task: () => void, timeoutMs: number): void {
+  if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
+    window.requestIdleCallback(
+      () => {
+        task()
+      },
+      { timeout: timeoutMs }
+    )
+    return
+  }
+  setTimeout(task, Math.min(timeoutMs, 250))
+}
+
 // ==========执行初始化==============
-async function initializeApp() {
+async function initializeApp(): Promise<migration.MigrateResult> {
   log.info('initializeApp')
 
   try {
     // 数据迁移
-    await migration.migrate()
+    const result = await migration.migrate()
     log.info('migrate done')
+    return result
   } catch (e) {
     if (platform.type === 'mobile' && isProtectedMobileSettingsError(e)) {
       throw e
     }
     log.error('migrate error', e)
     Sentry.captureException(e as Error)
+    return { migrated: false, configVersion: migration.CurrentVersion }
   }
-
-  // 最后执行 storage 清理，清理不 block 进入UI
-  void import('./setup/storage_clear')
-
-  // 启动mcp服务器
-  void import('./setup/mcp_bootstrap')
 }
 
 // ==========渲染节点==============
@@ -147,14 +156,24 @@ function hideSplashScreen(immediately = false) {
     void SplashScreen.hide()
   }
 
-  const element = document.querySelector('.splash-screen')
+  const element = document.querySelector<HTMLElement>('.splash-screen')
   if (!element) return
+  // Never block taps behind a fading splash screen, especially when OS animations are disabled.
+  element.style.pointerEvents = 'none'
   if (immediately) {
     element.remove()
     return
   }
 
-  element.addEventListener('animationend', () => element.remove(), { once: true })
+  let removed = false
+  const removeOnce = () => {
+    if (removed) return
+    removed = true
+    element.remove()
+  }
+  element.addEventListener('animationend', removeOnce, { once: true })
+  // Guarantee cleanup even if prefers-reduced-motion or Android animator scale = 0 suppresses animationend.
+  window.setTimeout(removeOnce, 600)
   element.classList.add('splash-screen-fade-out')
 }
 
@@ -174,42 +193,100 @@ function renderProtectedSettingsRecovery() {
   hideSplashScreen(true)
 }
 
+function schedulePostPaintBackgroundWork(autoUpdate: boolean, enabledFeatureIds: ReadonlySet<string>) {
+  // Run non-first-paint feature lifecycle initializers in parallel right after first paint
+  // instead of serially blocking initial React mount.
+  window.setTimeout(() => {
+    void runFeatureInit(enabledFeatureIds)
+  }, 0)
+
+  // Defer non-critical background jobs & gallery stylesheet until after first paint so cold start stays instant.
+  scheduleIdleTask(() => {
+    void import('photoswipe/dist/photoswipe.css')
+    void import('./setup/token_estimation_init')
+    void import('./setup/mcp_bootstrap')
+    if (platform.type === 'mobile') {
+      initUpdateListeners()
+      scheduleStartupUpdateCheck(autoUpdate)
+    }
+  }, 600)
+
+  // Defer heavier storage scans (orphan blob cleanup, RAG attachment maintenance, storage persistence)
+  // well past initial interaction so SQLite/IndexedDB never contend with active session hydration.
+  window.setTimeout(() => {
+    scheduleIdleTask(() => {
+      void import('./setup/storage_clear')
+      if (platform.type === 'mobile') {
+        initSessionAttachmentRagMaintenance()
+      }
+      if (window.navigator.storage) {
+        void navigator.storage.persisted().then((persisted) => {
+          if (!persisted) {
+            void navigator.storage.persist()
+          }
+        })
+      }
+    }, 2000)
+  }, 1500)
+}
+
 async function startApp() {
   // Probe before Zustand hydration, which does not expose storage failures to its completion listener.
+  // Run the read-only probe in parallel with storage migration checks to avoid a serial cold-start waterfall.
   if (platform.type === 'mobile') {
-    await platform.getStoreValue(StorageKey.Settings)
+    const [settingsProbe, migrationResult] = await Promise.all([
+      platform.getStoreValue(StorageKey.Settings),
+      initializeApp(),
+    ])
+    if (!migrationResult.migrated) {
+      primeSettingsStoreHydrationSnapshot(settingsProbe)
+    }
+  } else {
+    await initializeApp()
   }
-
-  await initializeApp()
   stopLoadingPage()
 
-  // 等待settings和onboarding初始化完成，避免闪屏
-  const [settings] = await Promise.all([
+  // Hydrate all startup stores in parallel; tolerate non-critical secondary store failures cleanly.
+  const [settingsResult, ...secondaryStoreResults] = await Promise.allSettled([
     initSettingsStore(),
     initAuthInfoStore(),
     initLastUsedModelStore(),
     initOnboardingStore(),
     initRecentDirectoriesStore(),
   ])
+  for (const result of secondaryStoreResults) {
+    if (result.status === 'rejected') {
+      log.warn('Secondary store hydration failed during startup:', result.reason)
+    }
+  }
+  let settings = settingsStore.getState().getSettings()
+  if (settingsResult.status === 'fulfilled') {
+    settings = settingsResult.value
+  } else {
+    if (platform.type === 'mobile' && isProtectedMobileSettingsError(settingsResult.reason)) {
+      throw settingsResult.reason
+    }
+    log.error('Settings store hydration failed, continuing with defaults:', settingsResult.reason)
+    Sentry.captureException(settingsResult.reason)
+  }
 
   registerBuiltinFeatures()
   registerBuiltinFeatureLifecycles()
   const initiallyEnabledFeatures = getDesiredFeatureIds(undefined, settings.featureOverrides)
   runNativeFeatureSelfCheck(initiallyEnabledFeatures)
-  await runFeatureInit(getEnabledFeatureIds(undefined, settings.featureOverrides))
+  const enabledFeatureIds = getEnabledFeatureIds(undefined, settings.featureOverrides)
+
+  if (settings.language && i18n.language !== settings.language) {
+    await i18n.changeLanguage(settings.language).catch((error) => {
+      log.warn('Failed to switch initial language:', error)
+    })
+  }
+
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') {
       void runFeatureAppResume(getEnabledFeatureIds())
     }
   })
-
-  await i18n.changeLanguage(settings.language)
-  // Android performs a delayed startup update check when enabled.
-  if (platform.type === 'mobile') {
-    initUpdateListeners()
-    scheduleStartupUpdateCheck(settings.autoUpdate)
-    initSessionAttachmentRagMaintenance()
-  }
   // Cleanup is intentionally not captured — listeners persist for the app lifetime
 
   // 初始化完成，可以开始渲染
@@ -223,6 +300,9 @@ async function startApp() {
     </StrictMode>
   )
 
+  hideSplashScreen()
+  schedulePostPaintBackgroundWork(settings.autoUpdate, enabledFeatureIds)
+
   if (platform.type === 'mobile') {
     // Let the router mount approval surfaces before replaying interrupted Agent rounds.
     window.setTimeout(() => {
@@ -230,16 +310,6 @@ async function startApp() {
         .then(({ recoverInterruptedAgentRuns }) => recoverInterruptedAgentRuns())
         .catch((error) => log.error('Agent recovery failed:', error))
     }, 750)
-  }
-
-  hideSplashScreen()
-
-  if (window.navigator.storage) {
-    void navigator.storage.persisted().then((persisted) => {
-      if (!persisted) {
-        void navigator.storage.persist()
-      }
-    })
   }
 }
 
@@ -249,6 +319,8 @@ void startApp().catch((error: unknown) => {
     return
   }
 
+  stopLoadingPage()
+  hideSplashScreen(true)
   // Preserve the existing generic startup-error path for desktop and unrelated mobile failures.
   Sentry.captureException(error)
   log.error('initializeApp error', error)

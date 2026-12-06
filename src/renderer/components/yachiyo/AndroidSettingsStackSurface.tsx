@@ -1,9 +1,17 @@
+import { normalizeAndroidShellPathname } from '@/mobile/android-app-shell'
 import { router } from '@/router'
 import { motion, type Variants, useReducedMotion } from 'framer-motion'
 import { forwardRef, type ReactNode, useImperativeHandle, useLayoutEffect, useRef } from 'react'
 import { useAndroidRetainedScroll } from './android-retained-state'
+import {
+  AndroidSettingsPanesProvider,
+  useAndroidSettingsPanesContext,
+} from './AndroidSettingsStackSurfaceContext'
+
+export { AndroidSettingsPanesProvider, useAndroidSettingsPanesContext }
 
 const EMPTY_SETTINGS_SEARCH: Record<string, unknown> = {}
+
 interface AndroidSettingsStackEntry {
   key: string
   pathname: string
@@ -12,6 +20,7 @@ interface AndroidSettingsStackEntry {
 export interface AndroidSettingsStackHandle {
   pop: () => Promise<boolean>
   canPop: () => boolean
+  reset: () => void
 }
 function settingsEntryKey(pathname: string, search: Record<string, unknown>): string {
   return `${pathname}:${JSON.stringify(search)}`
@@ -52,25 +61,85 @@ export const AndroidSettingsStackSurface = forwardRef<
     children: ReactNode
   }
 >(function AndroidSettingsStackSurface({ pathname, search = EMPTY_SETTINGS_SEARCH, children }, ref) {
-  const key = settingsEntryKey(pathname, search)
-  const entriesRef = useRef<AndroidSettingsStackEntry[]>([{ key, pathname, search }])
+  const normalizedPath = normalizeAndroidShellPathname(pathname)
+  const key = settingsEntryKey(normalizedPath, search)
+  const panes = useAndroidSettingsPanesContext()
+  const wide = panes?.wide ?? false
+  const entriesRef = useRef<AndroidSettingsStackEntry[]>([{ key, pathname: normalizedPath, search }])
+  const prevWideRef = useRef(wide)
+  const poppingRef = useRef(false)
   const existing = entriesRef.current.findIndex((entry) => entry.key === key)
   const direction = existing >= 0 && existing < entriesRef.current.length - 1 ? 'back' : 'forward'
   useLayoutEffect(() => {
+    const isCatalogSwitch = panes?.consumeCatalogSwitch() ?? false
+    const layoutChanged = prevWideRef.current !== wide
+    prevWideRef.current = wide
+    const nextEntry: AndroidSettingsStackEntry = { key, pathname: normalizedPath, search }
+
+    // Returning to Settings Home always clears any deeper stack entries.
+    if (normalizedPath === '/settings') {
+      entriesRef.current = [nextEntry]
+      return
+    }
+
+    // Switching top-level categories in wide split-pane or rotating portrait <-> wide
+    // starts a fresh stack rooted at the active section so Back never steps through stale siblings.
+    if (isCatalogSwitch || layoutChanged) {
+      entriesRef.current = [nextEntry]
+      return
+    }
+
     const current = entriesRef.current
     const index = current.findIndex((entry) => entry.key === key)
-    entriesRef.current = index >= 0 ? current.slice(0, index + 1) : [...current, { key, pathname, search }].slice(-8)
-  }, [key, pathname, search])
+    if (index >= 0) {
+      entriesRef.current = current.slice(0, index + 1)
+      return
+    }
+
+    // In-place search param updates on the same pathname (e.g. stripping ?import=... or ?install=...)
+    // must replace the top entry rather than pushing a duplicate that causes a back-button loop.
+    const top = current[current.length - 1]
+    if (top && top.pathname === normalizedPath) {
+      entriesRef.current = [...current.slice(0, -1), nextEntry]
+      return
+    }
+
+    // In wide mode, /settings already displays ThemeCenter; moving directly to /settings/themes
+    // should replace rather than push a duplicate ThemeCenter step onto the back stack.
+    if (wide && current.length === 1 && current[0].pathname === '/settings' && normalizedPath === '/settings/themes') {
+      entriesRef.current = [nextEntry]
+      return
+    }
+
+    const appended = [...current, nextEntry]
+    if (appended.length > 8) {
+      entriesRef.current =
+        appended[0]?.pathname === '/settings' ? [appended[0], ...appended.slice(-7)] : appended.slice(-8)
+    } else {
+      entriesRef.current = appended
+    }
+  }, [key, normalizedPath, panes, search, wide])
+
   useImperativeHandle(
     ref,
     () => ({
       canPop: () => entriesRef.current.length > 1,
+      reset: () => {
+        const top = entriesRef.current[entriesRef.current.length - 1]
+        if (top) entriesRef.current = [top]
+      },
       pop: async () => {
+        if (poppingRef.current) return true
         const entries = entriesRef.current
         if (entries.length <= 1) return false
         const target = entries[entries.length - 2]
-        await router.navigate({ to: target.pathname as '/', search: target.search as never, replace: true })
-        return true
+        poppingRef.current = true
+        try {
+          await router.navigate({ to: target.pathname as '/', search: target.search as never, replace: true })
+          return true
+        } finally {
+          poppingRef.current = false
+        }
       },
     }),
     []
@@ -79,7 +148,7 @@ export const AndroidSettingsStackSurface = forwardRef<
   // Outlets mounted duplicates the current form and its effects on every navigation.
   return (
     <div className="yachiyo-settings-stack" data-direction={direction}>
-      <SettingsStackPage key={key} pathname={pathname} entryKey={key} direction={direction}>
+      <SettingsStackPage key={key} pathname={normalizedPath} entryKey={key} direction={direction}>
         {children}
       </SettingsStackPage>
     </div>
@@ -87,16 +156,20 @@ export const AndroidSettingsStackSurface = forwardRef<
 })
 
 function getSettingsDepth(pathname: string): number {
-  if (pathname === '/settings') return 0
-  return pathname.split('/').filter(Boolean).length
+  const normalized = normalizeAndroidShellPathname(pathname)
+  if (normalized === '/settings') return 0
+  return normalized.split('/').filter(Boolean).length
 }
 
 function useSettingsNavigationDirection(pathname: string): 1 | -1 {
-  const previousPathRef = useRef(pathname)
+  const normalized = normalizeAndroidShellPathname(pathname)
+  const previousPathRef = useRef(normalized)
   const previousDepth = getSettingsDepth(previousPathRef.current)
-  const nextDepth = getSettingsDepth(pathname)
-  const direction = nextDepth >= previousDepth ? 1 : -1
-  previousPathRef.current = pathname
+  const nextDepth = getSettingsDepth(normalized)
+  const direction: 1 | -1 = nextDepth >= previousDepth ? 1 : -1
+  useLayoutEffect(() => {
+    previousPathRef.current = normalized
+  }, [normalized])
   return direction
 }
 
@@ -109,8 +182,9 @@ export function AndroidSettingsChromeTransition({
   className: string
   children: ReactNode
 }) {
+  const normalized = normalizeAndroidShellPathname(pathname)
   const reducedMotion = Boolean(useReducedMotion())
-  const direction = useSettingsNavigationDirection(pathname)
+  const direction = useSettingsNavigationDirection(normalized)
   const transition = reducedMotion
     ? { duration: 0.18, ease: [0.2, 0.8, 0.2, 1] as const }
     : { type: 'spring' as const, mass: 1, stiffness: 420, damping: 40 }
@@ -122,7 +196,7 @@ export function AndroidSettingsChromeTransition({
   return (
     <div className={className}>
       <motion.div
-        key={pathname}
+        key={normalized}
         className="yachiyo-settings-chrome-layer"
         variants={variants}
         initial="enter"

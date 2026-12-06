@@ -21,6 +21,7 @@ import java.net.URL;
 import java.security.MessageDigest;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import androidx.work.Data;
 import androidx.work.ExistingWorkPolicy;
 import androidx.work.OneTimeWorkRequest;
@@ -92,35 +93,45 @@ public final class YachiyoUpdatePlugin extends Plugin {
     /** Lets the front-end restore the install prompt after a restart when a verified APK is already on disk. */
     @PluginMethod
     public void getDownloadStatus(PluginCall call) {
-        JSObject result = new JSObject();
-        try {
-            File apk = loadAndVerifyPersistedFile();
-            String name = apk.getName();
-            String version = name.startsWith("update-") && name.endsWith(".apk") ? name.substring(7, name.length() - 4) : "";
-            result.put("ready", true).put("version", version).put("status", "completed").put("progress", 100);
-        } catch (Exception ignored) {
-            clearUninstallableVerifiedUpdate();
-            android.content.SharedPreferences prefs = getContext().getSharedPreferences(PREFS, 0);
-            String version = prefs.getString(PREF_PENDING_VERSION, "");
-            result.put("ready", false).put("version", version == null ? "" : version);
-            org.json.JSONObject task = version == null || version.isEmpty()
-                ? null
-                : DownloadTaskStore.get(getContext(), "update-" + version);
-            if (task == null) {
-                result.put("status", "idle").put("progress", 0);
-            } else {
-                long bytes = task.optLong("bytesDownloaded", 0);
-                long total = task.optLong("bytesTotal", 0);
-                int progress = total > 0 ? (int) Math.min(100, bytes * 100 / total) : 0;
-                result.put("status", task.optString("status", "idle"))
-                    .put("progress", progress)
-                    .put("bytesDownloaded", bytes)
-                    .put("bytesTotal", total)
-                    .put("bytesPerSecond", task.optLong("bytesPerSecond", 0));
-                if (task.has("error")) result.put("error", task.optString("error"));
-            }
+        if (executor.isShutdown()) {
+            call.reject("update_plugin_disposed");
+            return;
         }
-        call.resolve(result);
+        try {
+            executor.execute(() -> {
+                JSObject result = new JSObject();
+                try {
+                    File apk = loadAndVerifyPersistedFile();
+                    String name = apk.getName();
+                    String version = name.startsWith("update-") && name.endsWith(".apk") ? name.substring(7, name.length() - 4) : "";
+                    result.put("ready", true).put("version", version).put("status", "completed").put("progress", 100);
+                } catch (Exception ignored) {
+                    clearUninstallableVerifiedUpdate();
+                    android.content.SharedPreferences prefs = getContext().getSharedPreferences(PREFS, 0);
+                    String version = prefs.getString(PREF_PENDING_VERSION, "");
+                    result.put("ready", false).put("version", version == null ? "" : version);
+                    org.json.JSONObject task = version == null || version.isEmpty()
+                        ? null
+                        : DownloadTaskStore.get(getContext(), "update-" + version);
+                    if (task == null) {
+                        result.put("status", "idle").put("progress", 0);
+                    } else {
+                        long bytes = task.optLong("bytesDownloaded", 0);
+                        long total = task.optLong("bytesTotal", 0);
+                        int progress = total > 0 ? (int) Math.min(100, bytes * 100 / total) : 0;
+                        result.put("status", task.optString("status", "idle"))
+                            .put("progress", progress)
+                            .put("bytesDownloaded", bytes)
+                            .put("bytesTotal", total)
+                            .put("bytesPerSecond", task.optLong("bytesPerSecond", 0));
+                        if (task.has("error")) result.put("error", task.optString("error"));
+                    }
+                }
+                call.resolve(result);
+            });
+        } catch (RejectedExecutionException rejected) {
+            call.reject("update_plugin_disposed");
+        }
     }
 
     @PluginMethod
@@ -282,32 +293,40 @@ public final class YachiyoUpdatePlugin extends Plugin {
             call.resolve(result);
             return;
         }
-        executor.submit(() -> {
-            try {
-                File apk = loadAndVerifyPersistedFile();
-                UpdatePackageVerifier.requireTrusted(getContext(), apk);
-                Uri uri = FileProvider.getUriForFile(getContext(), getContext().getPackageName() + ".fileprovider", apk);
-                Intent install = new Intent(Intent.ACTION_INSTALL_PACKAGE);
-                install.setDataAndType(uri, APK_MIME);
-                install.setClipData(ClipData.newRawUri("Yachiyo Claw update", uri));
-                install.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
-                for (android.content.pm.ResolveInfo handler : getContext().getPackageManager().queryIntentActivities(install, 0)) {
-                    getContext().grantUriPermission(
-                        handler.activityInfo.packageName,
-                        uri,
-                        Intent.FLAG_GRANT_READ_URI_PERMISSION
-                    );
+        if (executor.isShutdown()) {
+            call.reject("update_install_failed");
+            return;
+        }
+        try {
+            executor.submit(() -> {
+                try {
+                    File apk = loadAndVerifyPersistedFile();
+                    UpdatePackageVerifier.requireTrusted(getContext(), apk);
+                    Uri uri = FileProvider.getUriForFile(getContext(), getContext().getPackageName() + ".fileprovider", apk);
+                    Intent install = new Intent(Intent.ACTION_INSTALL_PACKAGE);
+                    install.setDataAndType(uri, APK_MIME);
+                    install.setClipData(ClipData.newRawUri("Yachiyo Claw update", uri));
+                    install.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                    for (android.content.pm.ResolveInfo handler : getContext().getPackageManager().queryIntentActivities(install, 0)) {
+                        getContext().grantUriPermission(
+                            handler.activityInfo.packageName,
+                            uri,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        );
+                    }
+                    // Android PackageManager performs the final package signature and signing-lineage verification.
+                    if (getActivity() != null) getActivity().startActivity(install);
+                    else getContext().startActivity(install);
+                    JSObject result = new JSObject();
+                    result.put("permissionRequired", false);
+                    call.resolve(result);
+                } catch (Exception error) {
+                    call.reject(fixedReason(error, "update_install_failed"));
                 }
-                // Android PackageManager performs the final package signature and signing-lineage verification.
-                if (getActivity() != null) getActivity().startActivity(install);
-                else getContext().startActivity(install);
-                JSObject result = new JSObject();
-                result.put("permissionRequired", false);
-                call.resolve(result);
-            } catch (Exception error) {
-                call.reject(fixedReason(error, "update_install_failed"));
-            }
-        });
+            });
+        } catch (RejectedExecutionException rejected) {
+            call.reject("update_install_failed");
+        }
     }
 
     /**

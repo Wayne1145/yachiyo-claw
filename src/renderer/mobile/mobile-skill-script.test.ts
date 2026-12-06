@@ -103,4 +103,36 @@ describe('mobile Skill sandbox execution', () => {
     expect(state.write).not.toHaveBeenCalled()
     expect(state.exec).not.toHaveBeenCalled()
   })
+
+  it('rejects path traversal or slash characters in skillName before staging', async () => {
+    const source = new TextEncoder().encode('print("hi")\n')
+    const hash = await sha256(source)
+
+    for (const badName of ['../evil', 'a/b', 'a\\b', '..']) {
+      await expect(
+        executeMobileSkillScript({
+          skillName: badName,
+          script: {
+            entrypoint: {
+              name: 'run',
+              path: 'run.py',
+              runtime: 'python',
+              sha256: hash,
+              size: source.byteLength,
+              timeoutMs: 5_000,
+              workingDirectory: 'skill-private',
+              isolation: 'none',
+              capabilities: ['unrestricted-privileged'],
+            },
+            scriptBase64: btoa(String.fromCharCode(...source)),
+          },
+          grantedCapabilities: ['unrestricted-privileged'],
+          signatureVerified: true,
+        }),
+      ).rejects.toThrow('invalid_skill_name')
+    }
+
+    expect(state.write).not.toHaveBeenCalled()
+    expect(state.exec).not.toHaveBeenCalled()
+  })
 })

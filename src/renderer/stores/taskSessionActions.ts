@@ -39,10 +39,13 @@ import { convertToModelMessages, injectModelSystemPrompt } from '@/packages/mode
 import { getModelDisplayName } from '@/packages/model-setting-utils'
 import platform from '@/platform'
 import { yachiyoDeviceAccessNative } from '@/platform/native/yachiyo_device_access'
+import storage from '@/storage'
+import { StorageKeyGenerator } from '@/storage/StoreStorage'
 import { lastUsedModelStore } from './lastUsedModelStore'
 import { queryClient } from './queryClient'
 import { createInitialState, processStreamChunk } from './session/stream-chunk-processor'
-import { handleGenerationError } from './session/utils'
+import { hasStreamingVisibleText, StreamingPersistenceController } from './session/stream-flusher'
+import { finalizePendingToolCalls, handleGenerationError } from './session/utils'
 import { buildToolsForSession } from './session/tools-builder'
 import { settingsStore } from './settingsStore'
 import { getTaskSession, TASK_SESSION_QUERY_KEY, updateTaskSession } from './taskSessionStore'
@@ -68,11 +71,12 @@ const AGENT_STREAM_IDLE_TIMEOUT_MS = 10 * 60_000
 // If concurrent task generation is needed in the future, replace with a Map<taskId, AbortController>.
 let currentAbortController: AbortController | null = null
 let currentAgentRunId: string | null = null
+let submittingTaskMessage = false
 const runCheckpointStore = new AgentRunCheckpointStore()
 let recoveryRunning = false
 
 export function isTaskGenerating(): boolean {
-  return currentAbortController !== null
+  return currentAbortController !== null || submittingTaskMessage
 }
 
 async function clearTaskGeneratingState(taskId: string): Promise<void> {
@@ -81,28 +85,33 @@ async function clearTaskGeneratingState(taskId: string): Promise<void> {
   if (!currentSession) {
     return
   }
-  let changed = false
-  const messages = currentSession.messages.map((msg) => {
-    if (!msg.generating) {
-      return msg
-    }
-    changed = true
-    return {
-      ...msg,
-      generating: false,
-      cancel: undefined,
-    }
-  })
-
-  if (!changed) {
+  const hasGenerating = currentSession.messages.some(
+    (msg) => msg.generating || (msg.contentParts || []).some((part) => part.type === 'tool-call' && part.state === 'call')
+  )
+  if (!hasGenerating) {
     return
   }
 
-  const persisted = await updateTaskSession(taskId, { messages })
+  const sanitize = (messages: Message[]) =>
+    messages.map((msg) => {
+      const finalizedParts = finalizePendingToolCalls(msg.contentParts || [], 'Generation stopped')
+      if (!msg.generating && finalizedParts === msg.contentParts) {
+        return msg
+      }
+      return {
+        ...msg,
+        generating: false,
+        cancel: undefined,
+        status: [],
+        contentParts: finalizedParts,
+      }
+    })
+
+  const persisted = await updateTaskSession(taskId, (current) => ({ messages: sanitize(current.messages) }))
   if (persisted) {
     queryClient.setQueryData(queryKey, persisted)
   } else {
-    queryClient.setQueryData(queryKey, { ...currentSession, messages })
+    queryClient.setQueryData(queryKey, { ...currentSession, messages: sanitize(currentSession.messages) })
   }
 }
 
@@ -135,86 +144,119 @@ export async function submitTaskMessage(
   content: string | Message,
   options: SubmitTaskMessageOptions = {},
 ): Promise<void> {
-  setActiveAgentSession(taskId)
+  if (submittingTaskMessage || (options.needGenerating !== false && currentAbortController !== null)) {
+    return
+  }
+  submittingTaskMessage = true
+  let assistantMessage: Message | undefined
+  let messagesWithUser: Message[] = []
+  let deviceAgent = false
   const queryKey = [TASK_SESSION_QUERY_KEY, taskId]
-  let currentSession = queryClient.getQueryData<TaskSession>(queryKey)
-  if (!currentSession) {
-    log.error('Task session not found:', taskId)
-    return
-  }
-  const deviceAgent = shouldUseDeviceAgent(platform.type, getAgentSessionConfig(taskId).deviceControlEnabled)
-
   try {
-    const { runTaskCompaction } = await import('./taskCompaction')
-    await runTaskCompaction(taskId)
-    currentSession = queryClient.getQueryData<TaskSession>(queryKey) ?? currentSession
-  } catch (err) {
-    log.error('Task compaction failed:', err)
-  }
+    setActiveAgentSession(taskId)
+    let currentSession =
+      queryClient.getQueryData<TaskSession>(queryKey) ?? (await getTaskSession(taskId)) ?? undefined
+    if (currentSession) {
+      queryClient.setQueryData(queryKey, currentSession)
+    }
+    if (!currentSession) {
+      log.error('Task session not found:', taskId)
+      throw new Error('task_session_not_found')
+    }
+    deviceAgent = shouldUseDeviceAgent(platform.type, getAgentSessionConfig(taskId).deviceControlEnabled)
 
-  const userMessage: Message = typeof content === 'string' ? createMessage('user', content) : content
-  const userMessageText = getMessageText(userMessage)
-
-  const messagesWithUser = [...currentSession.messages, userMessage]
-  const updated = await updateTaskSession(taskId, { messages: messagesWithUser })
-  if (updated) {
-    queryClient.setQueryData(queryKey, updated)
-  } else {
-    // Persist failed but update cache optimistically so UI stays consistent
-    queryClient.setQueryData(queryKey, { ...currentSession, messages: messagesWithUser })
-  }
-  options.onUserMessageReady?.()
-
-  if (options.needGenerating === false) {
-    return
-  }
-
-  const assistantMessage: Message = createMessage('assistant', '')
-  assistantMessage.generating = true
-
-  const messagesWithAssistant = [...messagesWithUser, assistantMessage]
-  const updated2 = await updateTaskSession(taskId, { messages: messagesWithAssistant })
-  if (updated2) {
-    queryClient.setQueryData(queryKey, updated2)
-  } else {
-    // Persist failed but update cache optimistically so UI stays consistent
-    queryClient.setQueryData(queryKey, { ...currentSession, messages: messagesWithAssistant })
-  }
-
-  // A confirmed local recipe is resolved before constructing a model or
-  // opening a stream. This is the zero-request path for repeated Android work.
-  if (deviceAgent) {
     try {
-      const localOutcome = await tryRunLocalAndroidRecipe(taskId, userMessageText)
-      if (localOutcome.handled) {
-        const localMessage: Message = {
-          ...assistantMessage,
-          generating: false,
-          cancel: undefined,
-          status: [],
-          contentParts: [{ type: 'text', text: localOutcome.message || '本地流程已完成。' }],
-        }
-        const localSession = queryClient.getQueryData<TaskSession>(queryKey)
-        if (localSession) {
-          const localMessages = localSession.messages.map((message) =>
-            message.id === assistantMessage.id ? localMessage : message,
+      const { runTaskCompaction } = await import('./taskCompaction')
+      await runTaskCompaction(taskId)
+      currentSession = queryClient.getQueryData<TaskSession>(queryKey) ?? currentSession
+    } catch (err) {
+      log.error('Task compaction failed:', err)
+    }
+
+    const userMessage: Message = typeof content === 'string' ? createMessage('user', content) : content
+    const userMessageText = getMessageText(userMessage)
+
+    const updated = await updateTaskSession(taskId, (current) => ({
+      messages: [...current.messages, userMessage],
+    }))
+    if (updated) {
+      messagesWithUser = updated.messages
+      queryClient.setQueryData(queryKey, updated)
+    } else {
+      messagesWithUser = [...currentSession.messages, userMessage]
+      // Persist failed but update cache optimistically so UI stays consistent
+      queryClient.setQueryData(queryKey, { ...currentSession, messages: messagesWithUser })
+    }
+    options.onUserMessageReady?.()
+
+    if (options.needGenerating === false) {
+      return
+    }
+
+    assistantMessage = createMessage('assistant', '')
+    assistantMessage.generating = true
+    const createdAssistantMessage = assistantMessage
+
+    const updated2 = await updateTaskSession(taskId, (current) => ({
+      messages: [...current.messages, createdAssistantMessage],
+    }))
+    if (updated2) {
+      queryClient.setQueryData(queryKey, updated2)
+    } else {
+      // Persist failed but update cache optimistically so UI stays consistent
+      queryClient.setQueryData(queryKey, { ...currentSession, messages: [...messagesWithUser, createdAssistantMessage] })
+    }
+
+    // A confirmed local recipe is resolved before constructing a model or
+    // opening a stream. This is the zero-request path for repeated Android work.
+    if (deviceAgent) {
+      try {
+        const localOutcome = await tryRunLocalAndroidRecipe(taskId, userMessageText)
+        if (localOutcome.handled) {
+          const localMessage: Message = {
+            ...createdAssistantMessage,
+            generating: false,
+            cancel: undefined,
+            status: [],
+            contentParts: [{ type: 'text', text: localOutcome.message || '本地流程已完成。' }],
+          }
+          const persisted = await updateTaskSession(
+            taskId,
+            (current) => ({
+              messages: current.messages.map((message) =>
+                message.id === createdAssistantMessage.id ? localMessage : message,
+              ),
+            }),
+            { skipLinkedChatSync: true }
           )
-          const persisted = await updateTaskSession(taskId, { messages: localMessages })
-          queryClient.setQueryData(queryKey, persisted || { ...localSession, messages: localMessages })
+          const localSession = queryClient.getQueryData<TaskSession>(queryKey)
           if (persisted) {
+            queryClient.setQueryData(queryKey, persisted)
             const { syncTaskSessionToChat } = await import('@/mobile/conversation-sync')
             await syncTaskSessionToChat(persisted)
+          } else if (localSession) {
+            queryClient.setQueryData(queryKey, {
+              ...localSession,
+              messages: localSession.messages.map((message) =>
+                message.id === createdAssistantMessage.id ? localMessage : message,
+              ),
+            })
           }
+          assistantMessage = undefined
+          return
         }
-        return
+      } catch (error) {
+        // A malformed/stale recipe must never prevent the normal model fallback.
+        log.debug('local Android recipe skipped:', error)
       }
-    } catch (error) {
-      // A malformed/stale recipe must never prevent the normal model fallback.
-      log.debug('local Android recipe skipped:', error)
     }
+  } finally {
+    submittingTaskMessage = false
   }
 
-  await generateTaskResponse(taskId, assistantMessage, messagesWithUser)
+  if (assistantMessage) {
+    await generateTaskResponse(taskId, assistantMessage, messagesWithUser)
+  }
 }
 
 function getDefaultModelSettings(sessionSettings?: { provider?: string; modelId?: string }) {
@@ -257,6 +299,9 @@ async function generateTaskResponse(
   // legitimate action again, while retries of this message remain idempotent.
   const agentRunId = createAgentRunId(taskId, targetMsg.id)
   const loopGuard = new AgentLoopGuard()
+  if (currentAbortController && currentAbortController !== abortController) {
+    currentAbortController.abort()
+  }
   currentAbortController = abortController
   currentAgentRunId = agentRunId
   setActiveAgentRun(agentRunId)
@@ -268,7 +313,7 @@ async function generateTaskResponse(
   let usageReservations = new Map<number, string>()
   let settlePendingUsage: (usage?: unknown, result?: unknown) => Promise<void> = async () => undefined
   let removeApprovalLifecycleListener: (() => void) | undefined
-  let lastDraftPersistedAt = 0
+  let streamFlusher: StreamingPersistenceController<Message> | undefined
   let completedModelSteps = 0
   let retryTransientStream = false
   let retryContextMessages = contextMessages
@@ -539,10 +584,28 @@ async function generateTaskResponse(
     let lastOverlayUpdate = 0
 
     const streamCallbacks = {
-      onFileReceived: (_mediaType: string, _base64: string) => Promise.resolve(''),
+      onFileReceived: async (mediaType: string, base64: string) => {
+        const storageKey = StorageKeyGenerator.picture(`${taskId}:${targetMsg.id}`)
+        await storage.setBlob(storageKey, `data:${mediaType};base64,${base64}`)
+        return storageKey
+      },
     }
 
     const trackUsage = createUsageTracker({ id: `${targetMsg.id}:${uuidv4()}`, provider, model: modelId, mode: 'agent' })
+    streamFlusher = new StreamingPersistenceController<Message>({
+      persistIntervalMs: 2_000,
+      onCacheUpdate: (snapshot) => {
+        updateTaskQueryCache(queryKey, snapshot)
+      },
+      onPersistDraft: async (snapshot) => {
+        await persistTaskDraft(taskId, snapshot)
+        await runCheckpointStore.update(agentRunId, { phase: 'streaming' })
+      },
+      onPersistError: (err) => {
+        log.warn('Periodic task draft persist failed:', err)
+      },
+    })
+
     const iterator = stream[Symbol.asyncIterator]()
     while (true) {
       const next = await nextAgentStreamPart(
@@ -562,28 +625,24 @@ async function generateTaskResponse(
             ...targetMsg,
             status: result.statusChunk.status ? [result.statusChunk.status] : [],
           }
-          updateTaskQueryCache(queryKey, targetMsg)
+          streamFlusher.push(targetMsg, { immediateUi: true })
         }
         continue
       }
 
-      const nextMsg: Message = {
-        ...targetMsg,
-        contentParts: [...processorState.contentParts],
-      }
-
-      const textLength = getMessageText(nextMsg, true, true).length
+      const contentParts = [...processorState.contentParts]
+      const hasStatus = targetMsg.status !== undefined && targetMsg.status.length > 0
+      const hasVisibleText = hasStatus && hasStreamingVisibleText(contentParts)
       targetMsg = {
-        ...nextMsg,
-        status: textLength > 0 ? [] : nextMsg.status,
+        ...targetMsg,
+        contentParts,
+        status: hasVisibleText ? [] : targetMsg.status,
       }
 
-      updateTaskQueryCache(queryKey, targetMsg)
-      if (Date.now() - lastDraftPersistedAt >= 1_000) {
-        lastDraftPersistedAt = Date.now()
-        await persistTaskDraft(taskId, targetMsg)
-        await runCheckpointStore.update(agentRunId, { phase: 'streaming' })
-      }
+      const isStructuralChunk =
+        chunk.type === 'tool-call' || chunk.type === 'tool-result' || chunk.type === 'tool-error' || chunk.type === 'file'
+      streamFlusher.push(targetMsg, isStructuralChunk ? { immediateUi: true } : undefined)
+
       if (deviceAgent && isDeviceOperationOverlayVisible(agentRunId) && Date.now() - lastOverlayUpdate >= 120) {
         lastOverlayUpdate = Date.now()
         void updateDeviceOperationOverlay(agentRunId, getMessageText(targetMsg, true, true))
@@ -600,21 +659,26 @@ async function generateTaskResponse(
       ...targetMsg,
       generating: false,
       cancel: undefined,
-      contentParts: [...processorState.contentParts],
+      contentParts: finalizePendingToolCalls([...processorState.contentParts], 'Tool call did not complete'),
       status: [],
       finishReason: processorState.finishReason,
       usage: processorState.usage,
     }
 
-    const finalSession = queryClient.getQueryData<TaskSession>(queryKey)
-    if (finalSession) {
-      const messages = finalSession.messages.map((m) => (m.id === targetMsg.id ? targetMsg : m))
-      const persisted = await updateTaskSession(taskId, { messages })
-      if (persisted) {
-        queryClient.setQueryData(queryKey, persisted)
-        const { syncTaskSessionToChat } = await import('@/mobile/conversation-sync')
-        await syncTaskSessionToChat(persisted)
-      }
+    const finalMsg = targetMsg
+    const persisted = await streamFlusher.finalize(() =>
+      updateTaskSession(
+        taskId,
+        (current) => ({
+          messages: current.messages.map((m) => (m.id === finalMsg.id ? finalMsg : m)),
+        }),
+        { skipLinkedChatSync: true }
+      )
+    )
+    if (persisted) {
+      queryClient.setQueryData(queryKey, persisted)
+      const { syncTaskSessionToChat } = await import('@/mobile/conversation-sync')
+      await syncTaskSessionToChat(persisted)
     }
     completedSuccessfully = true
     await runCheckpointStore.finish(agentRunId, 'completed')
@@ -638,43 +702,58 @@ async function generateTaskResponse(
       )
     }
     const loopError = err instanceof AgentLoopStoppedError ? err : detectedLoopStop
-    const error =
-      retryTransientStream
-        ? undefined
-        : loopError
-        ? `Agent 已停止：${loopError.warning.detail}`
-        : abortController.signal.aborted
-          ? undefined
-          : err instanceof Error
-            ? err.message
-            : describeAgentStreamError(err)
+    for (const part of targetMsg.contentParts) {
+      if (part.type === 'reasoning' && part.startTime && !part.duration) {
+        part.duration = Date.now() - part.startTime
+      }
+    }
     if (!retryTransientStream && !abortController.signal.aborted && !loopError) {
       // Preserve provider status/detail just like ordinary chat, instead of
       // reducing a useful validation error to an unexplained "Status Code 400".
       targetMsg = handleGenerationError(err, targetMsg, { provider: targetMsg.aiProvider })
     }
+    const error = retryTransientStream
+      ? undefined
+      : loopError
+        ? `Agent 已停止：${loopError.warning.detail}`
+        : abortController.signal.aborted
+          ? undefined
+          : targetMsg.error || (err instanceof Error ? err.message : describeAgentStreamError(err))
     targetMsg = {
       ...targetMsg,
       generating: retryTransientStream,
       cancel: undefined,
       status: [],
-      ...(retryTransientStream && !retryFromPartial ? { contentParts: [], status: [] } : {}),
+      contentParts: retryTransientStream
+        ? retryFromPartial
+          ? targetMsg.contentParts
+          : []
+        : finalizePendingToolCalls(
+            targetMsg.contentParts || [],
+            abortController.signal.aborted ? 'Generation stopped' : error || 'Tool call failed'
+          ),
       error,
     }
-    const currentSession = queryClient.getQueryData<TaskSession>(queryKey)
-    if (currentSession) {
-      const messages = currentSession.messages.map((m) => (m.id === targetMsg.id ? targetMsg : m))
-      const persisted = await updateTaskSession(taskId, { messages })
-      if (persisted) {
-        queryClient.setQueryData(queryKey, persisted)
-        const { syncTaskSessionToChat } = await import('@/mobile/conversation-sync')
-        await syncTaskSessionToChat(persisted)
-      }
+    const settledMsg = targetMsg
+    const persistSettled = () =>
+      updateTaskSession(
+        taskId,
+        (current) => ({
+          messages: current.messages.map((m) => (m.id === settledMsg.id ? settledMsg : m)),
+        }),
+        { skipLinkedChatSync: true }
+      )
+    const persisted = streamFlusher ? await streamFlusher.finalize(persistSettled) : await persistSettled()
+    if (persisted) {
+      queryClient.setQueryData(queryKey, persisted)
+      const { syncTaskSessionToChat } = await import('@/mobile/conversation-sync')
+      await syncTaskSessionToChat(persisted)
     }
     if (!retryTransientStream) {
       await runCheckpointStore.finish(agentRunId, 'failed').catch(() => undefined)
     }
   } finally {
+    streamFlusher?.dispose()
     if (currentAbortController === abortController) currentAbortController = null
     if (currentAgentRunId === agentRunId) currentAgentRunId = null
     setActiveAgentRun(null)
@@ -693,27 +772,56 @@ async function generateTaskResponse(
     }
     await settlePendingUsage().catch(() => undefined)
     if (retryTransientStream) {
-      await new Promise((resolve) => setTimeout(resolve, getAgentRetryDelayMs(transientRetryCount)))
-      await generateTaskResponse(
-        taskId,
-        targetMsg,
-        retryContextMessages,
-        recovery,
-        transientRetryCount + 1,
-        retryFromPartial,
-      )
+      const retryBackoffController = new AbortController()
+      currentAbortController = retryBackoffController
+      currentAgentRunId = agentRunId
+      const waited = await new Promise<boolean>((resolve) => {
+        if (retryBackoffController.signal.aborted) {
+          resolve(false)
+          return
+        }
+        const onAbort = () => {
+          clearTimeout(timer)
+          resolve(false)
+        }
+        const timer = setTimeout(() => {
+          retryBackoffController.signal.removeEventListener('abort', onAbort)
+          resolve(true)
+        }, getAgentRetryDelayMs(transientRetryCount))
+        retryBackoffController.signal.addEventListener('abort', onAbort, { once: true })
+      })
+      if (currentAbortController === retryBackoffController) currentAbortController = null
+      if (currentAgentRunId === agentRunId) currentAgentRunId = null
+      if (waited && !retryBackoffController.signal.aborted) {
+        await generateTaskResponse(
+          taskId,
+          targetMsg,
+          retryContextMessages,
+          recovery,
+          transientRetryCount + 1,
+          retryFromPartial,
+        )
+      } else {
+        await clearTaskGeneratingState(taskId)
+        await runCheckpointStore.finish(agentRunId, 'failed').catch(() => undefined)
+      }
     }
   }
 }
 
 async function persistTaskDraft(taskId: string, targetMsg: Message): Promise<void> {
-  const queryKey = [TASK_SESSION_QUERY_KEY, taskId]
-  const currentSession = queryClient.getQueryData<TaskSession>(queryKey)
-  if (!currentSession) return
   const draft = { ...targetMsg, cancel: undefined }
-  const messages = currentSession.messages.map((message) => (message.id === draft.id ? draft : message))
-  const persisted = await updateTaskSession(taskId, { messages })
-  if (persisted) queryClient.setQueryData(queryKey, persisted)
+  await updateTaskSession(
+    taskId,
+    (current) => ({
+      messages: current.messages.map((message) => (message.id === draft.id ? draft : message)),
+    }),
+    {
+      skipCacheUpdate: true,
+      skipListInvalidation: true,
+      skipLinkedChatSync: true,
+    }
+  )
 }
 
 /** Restarts interrupted model rounds with the same run id; Broker checkpoints prevent side-effect replay. */

@@ -96,9 +96,14 @@ final class AccelerationPolicy {
     static Benchmark selectFastest(List<Benchmark> input) {
         List<Benchmark> candidates = rankCandidates(input);
         if (candidates.isEmpty()) return null;
-        Benchmark fastest = candidates.get(0);
+        Benchmark top = candidates.get(0);
+        Benchmark fastest = top;
         for (Benchmark candidate : candidates) {
-            if (candidate.score >= fastest.score * 0.95 && candidate.residentBytes < fastest.residentBytes) fastest = candidate;
+            if (candidate.score >= top.score * 0.95
+                && candidate.decodeTokensPerSecond >= top.decodeTokensPerSecond * 0.90
+                && candidate.residentBytes < fastest.residentBytes) {
+                fastest = candidate;
+            }
         }
         return fastest;
     }
@@ -171,6 +176,155 @@ final class AccelerationPolicy {
         }
     }
 
+    static final class BaselineCandidate {
+        final String backend;
+        final String modelPath;
+        final int gpuLayers;
+        final int cpuThreads;
+        final double score;
+        final String failureReason;
+
+        BaselineCandidate(
+            String backend,
+            String modelPath,
+            int gpuLayers,
+            int cpuThreads,
+            double score,
+            String failureReason
+        ) {
+            this.backend = normalizeBackend(backend);
+            this.modelPath = modelPath == null ? "" : modelPath;
+            this.gpuLayers = Math.max(0, gpuLayers);
+            this.cpuThreads = Math.max(1, cpuThreads);
+            this.score = score;
+            this.failureReason = failureReason;
+        }
+
+        boolean failed() {
+            return failureReason != null && !failureReason.isEmpty();
+        }
+    }
+
+    static final class BaselinePlan {
+        final String defaultBackend;
+        final BaselineCandidate selected;
+        final List<BaselineCandidate> candidates;
+
+        BaselinePlan(String defaultBackend, BaselineCandidate selected, List<BaselineCandidate> candidates) {
+            this.defaultBackend = defaultBackend;
+            this.selected = selected;
+            this.candidates = candidates;
+        }
+    }
+
+    static BaselinePlan buildBaselinePlan(
+        String genericModelPath,
+        String npuModelPath,
+        boolean isLiteRt,
+        boolean npuReady,
+        boolean gpuReady,
+        int defaultGgufGpuLayers,
+        int cpuThreads
+    ) {
+        int safeThreads = Math.max(1, cpuThreads);
+        List<BaselineCandidate> candidates = new ArrayList<>();
+        BaselineCandidate npuCandidate = npuReady && npuModelPath != null && !npuModelPath.isBlank()
+            ? new BaselineCandidate(BACKEND_NPU, npuModelPath, 0, safeThreads, 0.0, null)
+            : null;
+        BaselineCandidate gpuCandidate = new BaselineCandidate(
+            BACKEND_GPU,
+            genericModelPath,
+            isLiteRt ? 0 : Math.max(1, defaultGgufGpuLayers),
+            safeThreads,
+            0.0,
+            null
+        );
+        BaselineCandidate cpuCandidate = new BaselineCandidate(
+            BACKEND_CPU,
+            genericModelPath,
+            0,
+            safeThreads,
+            0.0,
+            null
+        );
+        if (npuCandidate != null) candidates.add(npuCandidate);
+        candidates.add(gpuCandidate);
+        candidates.add(cpuCandidate);
+
+        String defaultBackend = chooseDefaultBaselineBackend(isLiteRt, npuCandidate != null, gpuReady);
+        BaselineCandidate selected = BACKEND_NPU.equals(defaultBackend) && npuCandidate != null
+            ? npuCandidate
+            : (BACKEND_GPU.equals(defaultBackend) ? gpuCandidate : cpuCandidate);
+        return new BaselinePlan(defaultBackend, selected, candidates);
+    }
+
+    static BaselineCandidate selectQuarantineFallback(
+        List<BaselineCandidate> existing,
+        String failedBackend,
+        String fallbackModelPath,
+        int cpuThreads
+    ) {
+        String failed = normalizeBackend(failedBackend);
+        BaselineCandidate best = null;
+        if (existing != null) {
+            for (BaselineCandidate candidate : existing) {
+                if (candidate == null || candidate.failed()) continue;
+                if (failed.equals(normalizeBackend(candidate.backend))) continue;
+                if (best == null || compareFallbackCandidate(candidate, best) > 0) best = candidate;
+            }
+        }
+        if (best == null && !BACKEND_CPU.equals(failed) && fallbackModelPath != null && !fallbackModelPath.isBlank()) {
+            return new BaselineCandidate(BACKEND_CPU, fallbackModelPath, 0, Math.max(1, cpuThreads), 0.0, null);
+        }
+        return best;
+    }
+
+    static int compareFallbackCandidate(BaselineCandidate left, BaselineCandidate right) {
+        int scoreCompare = Double.compare(left.score, right.score);
+        if (scoreCompare != 0) return scoreCompare;
+        return Integer.compare(backendPriority(left.backend), backendPriority(right.backend));
+    }
+
+    static int backendPriority(String backend) {
+        String normalized = normalizeBackend(backend);
+        if (BACKEND_NPU.equals(normalized)) return 3;
+        if (BACKEND_GPU.equals(normalized)) return 2;
+        return 1;
+    }
+
+    static String chooseDefaultBaselineBackend(boolean isLiteRt, boolean npuAvailable, boolean gpuAvailable) {
+        if (isLiteRt) {
+            if (npuAvailable) return BACKEND_NPU;
+            if (gpuAvailable) return BACKEND_GPU;
+            return BACKEND_CPU;
+        }
+        return gpuAvailable ? BACKEND_GPU : BACKEND_CPU;
+    }
+
+    static List<String> liteRtFallbackChain(String requestedBackend, boolean npuAvailable, boolean gpuAvailable) {
+        String requested = normalizeBackend(requestedBackend);
+        List<String> chain = new ArrayList<>();
+        if (BACKEND_AUTO.equals(requested)) {
+            if (npuAvailable) chain.add(BACKEND_NPU);
+            if (gpuAvailable) chain.add(BACKEND_GPU);
+            chain.add(BACKEND_CPU);
+            return chain;
+        }
+        if (BACKEND_NPU.equals(requested)) {
+            chain.add(BACKEND_NPU);
+            if (gpuAvailable) chain.add(BACKEND_GPU);
+            chain.add(BACKEND_CPU);
+            return chain;
+        }
+        if (BACKEND_GPU.equals(requested)) {
+            chain.add(BACKEND_GPU);
+            chain.add(BACKEND_CPU);
+            return chain;
+        }
+        chain.add(BACKEND_CPU);
+        return chain;
+    }
+
     static String normalizeMode(String value) {
         return MODE_EXTREME.equals(value) ? MODE_EXTREME : MODE_AUTO;
     }
@@ -190,9 +344,9 @@ final class AccelerationPolicy {
         double bestPrefill,
         double bestDecode
     ) {
-        return 0.40 * bestFirstToken / candidate.firstTokenMs
+        return 0.25 * bestFirstToken / candidate.firstTokenMs
             + 0.20 * candidate.prefillTokensPerSecond / bestPrefill
-            + 0.40 * candidate.decodeTokensPerSecond / bestDecode;
+            + 0.55 * candidate.decodeTokensPerSecond / bestDecode;
     }
 
     private static List<Benchmark> rankCandidates(List<Benchmark> input) {

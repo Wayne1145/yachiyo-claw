@@ -5,10 +5,12 @@ import {
   createYachiyoApiSettingsPatch,
   hasConfiguredModelProvider,
   isAllowedAndroidShellPath,
+  normalizeAndroidShellPathname,
   resolveAndroidShellBackAction,
   resolveAndroidShellParentPath,
   resolveAndroidShellTab,
   resolveAndroidShellWorkspaceView,
+  resolveSettingsBackTarget,
   shouldUseAndroidAppShell,
   YACHIYO_API_BASE_URL,
   YACHIYO_API_PROVIDER_ID,
@@ -90,6 +92,8 @@ describe('Android app shell state', () => {
   })
 
   it('resolves the current tab hierarchy before leaving the tab', () => {
+    expect(resolveAndroidShellParentPath('/settings/provider/yachiyo')).toBe('/settings')
+    expect(resolveAndroidShellParentPath('/settings/provider/yachiyo/')).toBe('/settings')
     expect(resolveAndroidShellParentPath('/settings/provider/openai')).toBe('/settings/provider')
     expect(resolveAndroidShellParentPath('/settings/provider/openai/advanced')).toBe('/settings/provider')
     expect(resolveAndroidShellParentPath('/settings/provider')).toBe('/settings')
@@ -98,7 +102,27 @@ describe('Android app shell state', () => {
     expect(resolveAndroidShellParentPath('/plugin/weather')).toBe('/settings/plugins')
     expect(resolveAndroidShellParentPath('/about')).toBe('/settings')
     expect(resolveAndroidShellParentPath('/settings')).toBeUndefined()
+    expect(resolveAndroidShellParentPath('/settings/')).toBeUndefined()
     expect(resolveAndroidShellParentPath('/session/chat-1')).toBeUndefined()
+  })
+
+  it('normalizes trailing slashes and resolves non-looping settings back targets across screen layouts', () => {
+    expect(normalizeAndroidShellPathname('/settings/')).toBe('/settings')
+    expect(normalizeAndroidShellPathname('/settings/general/?foo=1')).toBe('/settings/general')
+    expect(resolveAndroidShellWorkspaceView('/settings/')).toBe('settings')
+    expect(resolveAndroidShellBackAction('/settings/')).toBe('chat')
+    expect(isAllowedAndroidShellPath('/settings/')).toBe(true)
+
+    expect(resolveSettingsBackTarget('/settings/', { isSmallScreen: false, inAndroidAppShell: false })).toBeUndefined()
+    expect(
+      resolveSettingsBackTarget('/settings/provider/openai', { isSmallScreen: true, inAndroidAppShell: false })
+    ).toBe('/settings/provider')
+    expect(
+      resolveSettingsBackTarget('/settings/provider/openai', { isSmallScreen: false, inAndroidAppShell: false })
+    ).toBe('/settings')
+    expect(
+      resolveSettingsBackTarget('/settings/provider/yachiyo', { isSmallScreen: true, inAndroidAppShell: true })
+    ).toBe('/settings')
   })
 
   it('renders an explicitly selected task workspace above settings routes', () => {
@@ -130,6 +154,13 @@ describe('Android app shell state', () => {
         customProviders: [],
         licenseKey: '',
         providers: { [ModelProviderEnum.Local]: { models: [{ modelId: 'offline-model' }] } },
+      })
+    ).toBe(true)
+    expect(
+      hasConfiguredModelProvider({
+        customProviders: [],
+        licenseKey: '',
+        providers: { [ModelProviderEnum.ChatGPTAccount]: { models: [{ modelId: 'gpt-5-codex' }] } },
       })
     ).toBe(true)
     expect(

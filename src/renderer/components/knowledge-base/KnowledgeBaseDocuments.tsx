@@ -40,7 +40,7 @@ import {
   IconUpload,
 } from '@tabler/icons-react'
 import type React from 'react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { trackJkClickEvent } from '@/analytics/jk'
@@ -51,8 +51,11 @@ import { toastError } from '@/packages/toast'
 import platform from '@/platform'
 import { useSettingsStore } from '@/stores/settingsStore'
 import { trackEvent } from '@/utils/track'
-import ChunksPreviewModal from './ChunksPreviewModal'
-import { RemoteRetryModal } from './RemoteRetryModal'
+
+const LazyChunksPreviewModal = lazy(() => import('./ChunksPreviewModal'))
+const LazyRemoteRetryModal = lazy(() =>
+  import('./RemoteRetryModal').then((module) => ({ default: module.RemoteRetryModal }))
+)
 
 interface KnowledgeBaseDocumentsProps {
   knowledgeBase: KnowledgeBase | null
@@ -597,9 +600,7 @@ const KnowledgeBaseDocuments: React.FC<KnowledgeBaseDocumentsProps> = ({ knowled
       case 'done':
         return <IconCircleCheck size={16} color="var(--chatbox-tint-success)" />
       case 'processing':
-        return (
-          <IconLoader size={16} color="var(--chatbox-tint-warning)" style={{ animation: 'spin 1s linear infinite' }} />
-        )
+        return <IconLoader size={16} color="var(--chatbox-tint-warning)" className="animate-spin" />
       case 'pending':
         return <IconLoader size={16} color="var(--chatbox-tint-gray)" />
       case 'paused':
@@ -694,38 +695,39 @@ const KnowledgeBaseDocuments: React.FC<KnowledgeBaseDocumentsProps> = ({ knowled
 
   return (
     <Stack>
-      <style>
-        {`
-          @keyframes spin {
-            from { transform: rotate(0deg); }
-            to { transform: rotate(360deg); }
-          }
-        `}
-      </style>
-
       {/* Documents Section */}
       <Box>
-        <Paper withBorder radius="sm" p={0}>
+        <Paper
+          radius="md"
+          p={0}
+          style={{
+            overflow: 'hidden',
+            border: '1px solid var(--settings-line, var(--chatbox-border-primary))',
+            background: 'transparent',
+          }}
+        >
           {/* Documents Header */}
           <Group
             align="center"
             justify="space-between"
+            wrap="nowrap"
             px="sm"
-            py="2px"
+            py="xs"
             style={{
+              minHeight: 44,
               cursor: 'pointer',
-              backgroundColor: 'var(--chatbox-background-secondary)',
-              borderBottom: '1px solid var(--chatbox-border-secondary-hover)',
+              backgroundColor: 'var(--settings-field, var(--chatbox-background-secondary))',
+              borderBottom: isExpanded ? '1px solid var(--settings-line, var(--chatbox-border-primary))' : 'none',
             }}
             onClick={() => setIsExpanded(!isExpanded)}
           >
-            <Group>
+            <Group gap="xs" wrap="nowrap" style={{ minWidth: 0 }}>
               {isExpanded ? (
-                <IconChevronDown size={16} color="var(--chatbox-tint-gray)" />
+                <IconChevronDown size={16} color="var(--chatbox-tint-gray)" className="shrink-0" />
               ) : (
-                <IconChevronRight size={16} color="var(--chatbox-tint-gray)" />
+                <IconChevronRight size={16} color="var(--chatbox-tint-gray)" className="shrink-0" />
               )}
-              <Text size="sm" fw={600} className="text-chatbox-tint-primary">
+              <Text size="sm" fw={600} className="text-chatbox-tint-primary truncate">
                 {t('Documents')}
               </Text>
               <Pill
@@ -737,6 +739,7 @@ const KnowledgeBaseDocuments: React.FC<KnowledgeBaseDocumentsProps> = ({ knowled
                 }
                 c={filesCount > 0 ? 'var(--chatbox-tint-brand)' : 'var(--chatbox-tint-gray)'}
                 fz="xs"
+                className="shrink-0"
               >
                 {filesCount}
               </Pill>
@@ -744,8 +747,9 @@ const KnowledgeBaseDocuments: React.FC<KnowledgeBaseDocumentsProps> = ({ knowled
             <Button
               variant="subtle"
               color="var(--chatbox-tint-primary)"
-              size="xs"
+              size="compact-sm"
               fw={600}
+              style={{ flexShrink: 0 }}
               leftSection={showUploadArea ? <IconCheck size={14} /> : <IconPlus size={14} />}
               onClick={(e) => {
                 e.stopPropagation()
@@ -789,7 +793,7 @@ const KnowledgeBaseDocuments: React.FC<KnowledgeBaseDocumentsProps> = ({ knowled
                       size={32}
                       color={isDragOver ? 'var(--chatbox-tint-brand)' : 'var(--chatbox-tint-gray)'}
                     />
-                    <Text size="sm" fw={500} ta="center" c={isDragOver ? 'blue' : 'dimmed'}>
+                    <Text size="sm" fw={500} ta="center" c={isDragOver ? 'chatbox-brand' : 'dimmed'}>
                       {isDragOver ? t('Drop files here') : t('Drag and drop files here, or click to browse')}
                     </Text>
                     <Text size="xs" c="dimmed" ta="center" mt={-4}>
@@ -873,7 +877,7 @@ const KnowledgeBaseDocuments: React.FC<KnowledgeBaseDocumentsProps> = ({ knowled
                       <Text
                         size="xs"
                         c="dimmed"
-                        className="cursor-pointer hover:text-blue-500 transition-colors"
+                        className="cursor-pointer hover:text-chatbox-tint-brand transition-colors"
                         onClick={() => {
                           trackJkClickEvent(JK_EVENTS.FREE_LICENSE_CLAIM_CLICK, {
                             pageName: JK_PAGE_NAMES.SETTING_PAGE,
@@ -904,22 +908,27 @@ const KnowledgeBaseDocuments: React.FC<KnowledgeBaseDocumentsProps> = ({ knowled
                     {allFiles.map((doc, index) => (
                       <Box key={doc.id}>
                         <Group
-                          px="md"
+                          px="sm"
                           py="sm"
                           justify="space-between"
                           align="center"
+                          wrap="nowrap"
+                          gap="xs"
                           style={{
                             minHeight: 60,
-                            borderBottom: index < allFiles.length - 1 ? '1px solid var(--paper-border-color)' : 'none',
+                            borderBottom:
+                              index < allFiles.length - 1
+                                ? '1px solid var(--settings-line, var(--chatbox-border-primary))'
+                                : 'none',
                           }}
                         >
-                          <Group gap="sm" align="center" style={{ flex: 1 }}>
-                            <IconFile size={20} color="var(--chatbox-tint-brand)" />
-                            <Box style={{ flex: 1 }}>
-                              <Text size="sm" fw={500} lineClamp={1}>
+                          <Group gap="sm" align="center" wrap="nowrap" style={{ flex: 1, minWidth: 0 }}>
+                            <IconFile size={20} color="var(--chatbox-tint-brand)" className="shrink-0" />
+                            <Box style={{ flex: 1, minWidth: 0 }}>
+                              <Text size="sm" fw={500} lineClamp={1} style={{ overflowWrap: 'anywhere' }}>
                                 {doc.filename}
                               </Text>
-                              <Group gap="md" mt={2}>
+                              <Group gap="xs" mt={2} wrap="wrap">
                                 <Text size="xs" c="dimmed">
                                   {formatDate(doc.createdAt)}
                                 </Text>
@@ -970,7 +979,7 @@ const KnowledgeBaseDocuments: React.FC<KnowledgeBaseDocumentsProps> = ({ knowled
                                       value={getProgressPercentage(doc.chunk_count, doc.total_chunks)}
                                       size="xs"
                                       mt={2}
-                                      color={doc.status === 'processing' ? 'blue' : 'orange'}
+                                      color={doc.status === 'processing' ? 'chatbox-brand' : 'chatbox-warning'}
                                       radius="sm"
                                     />
                                   </Box>
@@ -979,56 +988,60 @@ const KnowledgeBaseDocuments: React.FC<KnowledgeBaseDocumentsProps> = ({ knowled
                             </Box>
                           </Group>
 
-                          <Group gap="sm" align="center">
+                          <Group gap={4} align="center" wrap="nowrap" style={{ flexShrink: 0 }}>
                             {doc.status === 'failed' ? (
                               getStatusIcon(doc.status, doc.error, doc.parser_type)
                             ) : (
-                              <Center w={20} h={20}>
+                              <Center w={24} h={24}>
                                 {getStatusIcon(doc.status, doc.error, doc.parser_type)}
                               </Center>
                             )}
                             {doc.status === 'failed' && doc.error !== KNOWLEDGE_BASE_PARSED_CONTENT_TOO_LARGE_ERROR && (
                               <ActionIcon
                                 variant="subtle"
-                                color="blue"
-                                size="sm"
+                                color="chatbox-brand"
+                                size={36}
                                 onClick={() => handleRetryFile(doc.id)}
+                                aria-label={String(t('Retry locally'))}
                                 title={t('Retry locally')}
                               >
-                                <IconRefresh size={14} />
+                                <IconRefresh size={16} />
                               </ActionIcon>
                             )}
                             {doc.status === 'processing' && (
                               <ActionIcon
                                 variant="subtle"
                                 color="orange"
-                                size="sm"
+                                size={36}
                                 onClick={() => handlePauseFile(doc.id)}
+                                aria-label={String(t('Pause'))}
                                 title={t('Pause')}
                               >
-                                <IconPlayerPause size={14} />
+                                <IconPlayerPause size={16} />
                               </ActionIcon>
                             )}
                             {doc.status === 'paused' && (
                               <ActionIcon
                                 variant="subtle"
                                 color="green"
-                                size="sm"
+                                size={36}
                                 onClick={() => handleResumeFile(doc.id)}
+                                aria-label={String(t('Resume'))}
                                 title={t('Resume')}
                               >
-                                <IconPlayerPlay size={14} />
+                                <IconPlayerPlay size={16} />
                               </ActionIcon>
                             )}
                             <ActionIcon
                               variant="subtle"
                               color="red"
-                              size="sm"
+                              size={36}
                               onClick={() => handleDeleteFile(doc.id)}
                               disabled={doc.status === 'processing'}
+                              aria-label={String(t('Delete'))}
                               title={t('Delete')}
                             >
-                              <IconTrash size={14} />
+                              <IconTrash size={16} />
                             </ActionIcon>
                           </Group>
                         </Group>
@@ -1053,7 +1066,7 @@ const KnowledgeBaseDocuments: React.FC<KnowledgeBaseDocumentsProps> = ({ knowled
                       left: 0,
                       right: 0,
                       height: 30,
-                      background: 'linear-gradient(transparent, var(--chatbox-background-body))',
+                      background: 'linear-gradient(transparent, var(--chatbox-background-primary))',
                       pointerEvents: 'none',
                       zIndex: 1,
                     }}
@@ -1062,7 +1075,7 @@ const KnowledgeBaseDocuments: React.FC<KnowledgeBaseDocumentsProps> = ({ knowled
               </Box>
             )}
             {/* Empty state or loading */}
-            {isLoading && (
+            {isLoading && !isFetchingNextPage && (
               <Center p="xl">
                 <Loader size="lg" />
               </Center>
@@ -1085,23 +1098,31 @@ const KnowledgeBaseDocuments: React.FC<KnowledgeBaseDocumentsProps> = ({ knowled
       </Box>
 
       {/* Chunks Preview Modal */}
-      <ChunksPreviewModal
-        opened={chunksPreview.isOpen}
-        onClose={chunksPreview.closePreview}
-        file={chunksPreview.selectedFile}
-        knowledgeBaseId={knowledgeBase?.id}
-      />
+      {chunksPreview.isOpen && (
+        <Suspense fallback={null}>
+          <LazyChunksPreviewModal
+            opened={chunksPreview.isOpen}
+            onClose={chunksPreview.closePreview}
+            file={chunksPreview.selectedFile}
+            knowledgeBaseId={knowledgeBase?.id}
+          />
+        </Suspense>
+      )}
 
       {/* Remote Retry Modal */}
-      <RemoteRetryModal
-        opened={showRemoteRetryModal}
-        onClose={() => setShowRemoteRetryModal(false)}
-        failedFiles={failedFiles}
-        onSuccess={() => {
-          refetch()
-          refetchCount()
-        }}
-      />
+      {showRemoteRetryModal && (
+        <Suspense fallback={null}>
+          <LazyRemoteRetryModal
+            opened={showRemoteRetryModal}
+            onClose={() => setShowRemoteRetryModal(false)}
+            failedFiles={failedFiles}
+            onSuccess={() => {
+              refetch()
+              refetchCount()
+            }}
+          />
+        </Suspense>
+      )}
     </Stack>
   )
 }

@@ -139,6 +139,7 @@ export function AndroidMainTabPager({
   renderSource,
   renderPreview,
   onChange,
+  onReselectTab,
   onTransitionChange,
   interactionState,
   verticalNavigation = false,
@@ -149,6 +150,7 @@ export function AndroidMainTabPager({
   renderSource?: (activity: AndroidTabPageActivity) => ReactNode
   renderPreview: (tab: AndroidShellTab) => ReactNode
   onChange: (tab: AndroidShellTab) => Promise<void> | void
+  onReselectTab?: (tab: AndroidShellTab) => Promise<void> | void
   onTransitionChange?: (snapshot: AndroidTabTransitionSnapshot | undefined) => void
   interactionState?: AndroidPagerInteractionState
   verticalNavigation?: boolean
@@ -430,7 +432,10 @@ export function AndroidMainTabPager({
         return
       }
       if (targetIndex === sourceIndexRef.current) {
-        if (targetIndexRef.current === undefined) return
+        if (targetIndexRef.current === undefined) {
+          void Promise.resolve(onReselectTab?.(tab)).catch(() => undefined)
+          return
+        }
         stopAnimations()
         setPhase('settling')
         void settle(false, 0, 'tap')
@@ -443,7 +448,7 @@ export function AndroidMainTabPager({
       setPhase('settling')
       void settle(true, 0, 'tap')
     },
-    [items, onChange, setTarget, settle, stopAnimations]
+    [items, onChange, onReselectTab, setTarget, settle, stopAnimations]
   )
 
   const cancelPointerGesture = useCallback(() => {
@@ -639,7 +644,7 @@ export function AndroidMainTabPager({
       >
         <motion.div
           className="yachiyo-main-tab-page yachiyo-main-tab-page-source"
-          style={{ transform: sourceTransform, opacity: sourceOpacity }}
+          style={phase === 'idle' ? undefined : { transform: sourceTransform, opacity: sourceOpacity }}
         >
           <AndroidPagerPagePresentationProvider value={sourcePagePresentation}>
             {renderSource ? renderSource(sourceActivity) : children}

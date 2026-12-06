@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest'
 import { queryClient } from './queryClient'
 import {
   createTaskSession,
+  deleteTaskSession,
   getTaskSession,
   TASK_SESSION_QUERY_KEY,
   updateTaskSession,
@@ -36,5 +37,18 @@ describe('task session creation', () => {
     const stored = await getTaskSession(session.id)
     expect(stored?.messages[0].contentParts).toEqual([{ type: 'text', text: 'latest token' }])
     expect(stored?.messages[0].generating).toBe(true)
+  })
+
+  it('evicts the detail query cache when deleting a task session', async () => {
+    const session = await createTaskSession({
+      name: 'Disposable Task',
+      workingDirectory: 'default',
+      messages: [],
+    })
+
+    expect(queryClient.getQueryData([TASK_SESSION_QUERY_KEY, session.id])).toEqual(session)
+    await deleteTaskSession(session.id)
+    expect(queryClient.getQueryData([TASK_SESSION_QUERY_KEY, session.id])).toBeUndefined()
+    await expect(getTaskSession(session.id)).resolves.toBeNull()
   })
 })

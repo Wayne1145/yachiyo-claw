@@ -64,13 +64,17 @@ export const lastUsedModelStore = createStore(
 let initLastUsedModelStorePromise: Promise<State> | undefined
 export const initLastUsedModelStore = async () => {
   if (!initLastUsedModelStorePromise) {
-    initLastUsedModelStorePromise = new Promise<State>((resolve) => {
-      const unsub = lastUsedModelStore.persist.onFinishHydration((val) => {
-        unsub()
-        resolve(val)
+    if (lastUsedModelStore.persist.hasHydrated()) {
+      initLastUsedModelStorePromise = Promise.resolve(lastUsedModelStore.getState())
+    } else {
+      initLastUsedModelStorePromise = new Promise<State>((resolve) => {
+        const unsub = lastUsedModelStore.persist.onFinishHydration((val) => {
+          unsub()
+          resolve(val)
+        })
+        lastUsedModelStore.persist.rehydrate()
       })
-      lastUsedModelStore.persist.rehydrate()
-    })
+    }
   }
   return initLastUsedModelStorePromise
 }

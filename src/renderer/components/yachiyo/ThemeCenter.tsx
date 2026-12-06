@@ -12,12 +12,58 @@ import type { TFunction } from 'i18next'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useThemeStore } from '@/stores/themeStore'
+import {
+  getLiquidGlassQualitySnapshot,
+  type LiquidGlassQualitySnapshot,
+  setLiquidGlassQualityPreference,
+  subscribeLiquidGlassQuality,
+} from '@/themes/liquid-glass-quality'
 import { MOON_PAPER_THEME_ID } from '@/themes/moon-paper'
 import { consumeRecoveredThemeImport, downloadRemoteTheme } from '@/themes/remote-theme'
+import type { LiquidGlassQuality } from '@shared/types/settings'
 import { AdaptiveActionCluster, type AdaptiveActionDescriptor } from './AdaptiveActionCluster'
 import { useInAndroidAppShell } from './AndroidAppShellContext'
 
 const MODE_LABEL_KEYS: Record<ThemeManifest['mode'], string> = { light: '浅色', dark: '深色', both: '浅色 / 深色' }
+
+const LIQUID_GLASS_QUALITY_OPTIONS: ReadonlyArray<{ value: LiquidGlassQuality; label: string }> = [
+  { value: 'auto', label: '自动' },
+  { value: 'full', label: '极致折射' },
+  { value: 'balanced', label: '均衡流光' },
+  { value: 'reduced', label: '省电轻量' },
+]
+
+function liquidGlassQualityLabel(quality: LiquidGlassQualitySnapshot['quality'], t: TFunction): string {
+  if (quality === 'full') return t('极致折射')
+  if (quality === 'reduced') return t('省电轻量')
+  return t('均衡流光')
+}
+
+function liquidGlassQualitySummary(snapshot: LiquidGlassQualitySnapshot, t: TFunction): string {
+  if (snapshot.quality === 'full') {
+    return t('已启用曲面边缘折射与立体高光，适合高刷新率旗舰设备。')
+  }
+  if (snapshot.quality === 'reduced') {
+    if (
+      snapshot.reason === 'reduced-transparency' ||
+      snapshot.reason === 'high-contrast' ||
+      snapshot.reason === 'forced-colors'
+    ) {
+      return t('已遵循系统辅助显示设置，关闭模糊以确保最高文字对比度。')
+    }
+    if (snapshot.reason === 'power-saver') {
+      return t('已检测到系统省电模式，自动切换为省电轻量以延长续航。')
+    }
+    return t('关闭实时背景模糊，保留简洁层次并降低 GPU 功耗。')
+  }
+  if (snapshot.reason === 'thermal-throttled') {
+    return t('检测到设备温控限制，已自动切换为均衡流光以维持帧率稳定。')
+  }
+  if (snapshot.preference === 'full' && snapshot.reason === 'missing-svg-displacement') {
+    return t('当前 WebView 暂不支持曲面折射，已自动使用均衡流光。')
+  }
+  return t('仅对悬浮导航与工具栏启用流光磨砂，兼顾通透质感与高帧流畅。')
+}
 
 function swatches(theme: ThemeManifest): string[] {
   const scheme = theme.mode === 'dark' ? 'dark' : 'light'
@@ -66,8 +112,15 @@ export function ThemeCenter() {
   const [remoteLoading, setRemoteLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [removeTarget, setRemoveTarget] = useState<ThemeManifest | null>(null)
+  const [glassQuality, setGlassQuality] = useState<LiquidGlassQualitySnapshot>(() => getLiquidGlassQualitySnapshot())
+  const flowGlassActive = activeThemeId === null && !previewingTheme
 
   useEffect(() => () => clearPreview(), [clearPreview])
+
+  useEffect(() => {
+    setGlassQuality(getLiquidGlassQualitySnapshot())
+    return subscribeLiquidGlassQuality(setGlassQuality)
+  }, [])
 
   useEffect(() => {
     const recovered = consumeRecoveredThemeImport()
@@ -147,6 +200,66 @@ export function ThemeCenter() {
   return (
     <SettingsPage title={t('主题外观')} description={t('配色、明暗模式与文字大小')} className="yachiyo-theme-center">
       <AppearanceSettings />
+      {flowGlassActive && (
+        <section className="yachiyo-settings-panel yachiyo-glass-quality-panel" aria-label={String(t('液态玻璃渲染'))}>
+          <div className="yachiyo-glass-quality-header">
+            <Text fw={650} size="sm">
+              {t('液态玻璃渲染')}
+            </Text>
+            <div className="yachiyo-glass-quality-badges">
+              <Badge variant="light" color="chatbox-brand" size="sm">
+                {t('当前：{{tier}}', { tier: liquidGlassQualityLabel(glassQuality.quality, t) })}
+              </Badge>
+            </div>
+          </div>
+          <div
+            className="yachiyo-glass-live-stage"
+            data-quality={glassQuality.quality}
+            data-hardware={glassQuality.hardwareTier}
+            aria-hidden="true"
+          >
+            <div className="yachiyo-glass-stage-backdrop">
+              <span className="yachiyo-glass-stage-line yachiyo-glass-stage-line-short" />
+              <span className="yachiyo-glass-stage-line" />
+              <span className="yachiyo-glass-stage-bubble" />
+            </div>
+            <div className="yachiyo-glass-stage-chrome">
+              <span className="yachiyo-glass-specimen-pill">
+                <span className="yachiyo-glass-specimen-lens" />
+                <span className="yachiyo-glass-specimen-glyph">Aa</span>
+                <span className="yachiyo-glass-specimen-dots">
+                  <i />
+                  <i />
+                  <i />
+                </span>
+              </span>
+              <span className="yachiyo-glass-specimen-orb">
+                <i />
+              </span>
+            </div>
+          </div>
+          <div className="yachiyo-glass-quality-options" role="group" aria-label={String(t('渲染档位'))}>
+            {LIQUID_GLASS_QUALITY_OPTIONS.map((option) => {
+              const pressed = glassQuality.preference === option.value
+              return (
+                <button
+                  key={option.value}
+                  type="button"
+                  className="yachiyo-glass-quality-option"
+                  data-active={pressed ? 'true' : 'false'}
+                  aria-pressed={pressed}
+                  onClick={() => setLiquidGlassQualityPreference(option.value)}
+                >
+                  {t(option.label)}
+                </button>
+              )
+            })}
+          </div>
+          <Text size="xs" c="dimmed">
+            {liquidGlassQualitySummary(glassQuality, t)}
+          </Text>
+        </section>
+      )}
       {previewingTheme && (
         <div className="yachiyo-theme-preview-notice" role="status">
           <IconEye size={17} />
@@ -176,8 +289,46 @@ export function ThemeCenter() {
                 aria-label={String(t(name))}
                 onClick={() => setActive(id)}
               >
-                <span className="yachiyo-preset-sample" aria-hidden="true">
-                  {id === MOON_PAPER_THEME_ID ? <img src="/yachiyo-avatar.png" alt="" /> : <i />}
+                <span
+                  className="yachiyo-preset-sample"
+                  data-glass-quality={material === 'glass' ? glassQuality.quality : undefined}
+                  aria-hidden="true"
+                >
+                  {id === MOON_PAPER_THEME_ID ? (
+                    <>
+                      <span className="yachiyo-preset-moon-card">
+                        <span className="yachiyo-preset-moon-seal" />
+                        <span className="yachiyo-preset-moon-lines">
+                          <i />
+                          <i />
+                        </span>
+                      </span>
+                      <span className="yachiyo-preset-moon-nav">
+                        <i data-active="true" />
+                        <i />
+                        <i />
+                      </span>
+                      <img src="/yachiyo-avatar.png" alt="" />
+                    </>
+                  ) : (
+                    <>
+                      <span className="yachiyo-preset-glass-top">
+                        <span className="yachiyo-preset-glass-title" />
+                        <span className="yachiyo-preset-glass-orb" />
+                      </span>
+                      <span className="yachiyo-preset-glass-chat">
+                        <i />
+                        <b />
+                      </span>
+                      <span className="yachiyo-preset-glass-nav">
+                        <span className="yachiyo-preset-glass-lens" />
+                        <i data-active="true" />
+                        <i />
+                        <i />
+                        <i />
+                      </span>
+                    </>
+                  )}
                 </span>
                 <span className="yachiyo-preset-caption">
                   <strong>{t(name)}</strong>

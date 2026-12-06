@@ -73,6 +73,7 @@ public final class YachiyoPluginNetworkPlugin extends Plugin {
                 request.requireActive();
                 if (current.length() > MAX_URL_CHARS) throw new IllegalArgumentException("plugin_network_url_too_large");
                 PluginNetworkPolicy.ResolvedUri checked = PluginNetworkPolicy.resolveAllowedPublicHttps(current, domains);
+                PluginNetworkPolicy.validateWithRustCore(getContext(), current, false);
                 String hopMethod = hop == 0 ? method : "GET";
                 Map<String, String> hopHeaders = hop == 0 ? collectHeaders(headers) : Collections.emptyMap();
                 byte[] hopBody = hop == 0 && body != null ? body.getBytes(StandardCharsets.UTF_8) : new byte[0];

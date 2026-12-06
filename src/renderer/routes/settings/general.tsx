@@ -1,26 +1,53 @@
 import { SettingsPage, SettingsSection } from '@/components/settings/SettingsPage'
-import { Alert, Button, Checkbox, FileButton, Flex, Radio, Stack, Text, TextInput, Title } from '@mantine/core'
-import { type Language, type ProviderInfo, type Settings } from '@shared/types'
-import { IconInfoCircle } from '@tabler/icons-react'
+import { useSettingsConfirmation } from '@/components/settings/useSettingsConfirmation'
+import { Capacitor } from '@capacitor/core'
+import { Alert, Badge, Button, Checkbox, FileButton, Flex, Group, Radio, Stack, Switch, Text, TextInput } from '@mantine/core'
+import type { Language, ProviderInfo, Settings } from '@shared/types'
+import { IconChevronDown, IconInfoCircle } from '@tabler/icons-react'
 import { createFileRoute } from '@tanstack/react-router'
-import dayjs from 'dayjs'
-import { mapValues } from 'lodash'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AdaptiveSelect } from '@/components/AdaptiveSelect'
 import { languageNameMap, languages } from '@/i18n/locales'
 import platform from '@/platform'
-import { flushAndroidDiagnostics, usesAndroidDiagnostics, yachiyoDiagnosticsNative } from '@/platform/native/yachiyo_diagnostics'
+import {
+  flushAndroidDiagnostics,
+  usesAndroidDiagnostics,
+  yachiyoDiagnosticsNative,
+} from '@/platform/native/yachiyo_diagnostics'
+import {
+  getNativeLiquidGlassCapabilities,
+  type NativeLiquidGlassCapabilities,
+} from '@/platform/native/yachiyo_liquid_glass'
+import {
+  getNativeLiveIslandCapabilities,
+  type LiveIslandCapabilities,
+  type LiveIslandProtocol,
+  type LiveIslandSupportTier,
+  openNativeLiveIslandPermissionSettings,
+  sendNativeTestLiveIsland,
+} from '@/platform/native/yachiyo_live_island'
+import {
+  getLiveIslandBackgroundOnly,
+  isLiveIslandEnabled,
+  setLiveIslandBackgroundOnly,
+  setLiveIslandEnabled,
+} from '@/mobile/live-island-controller'
+import { getRustCoreStatus, type RustCoreStatus } from '@/platform/native/yachiyo_rust_core'
 import storage, { StorageKey } from '@/storage'
 import { getMetaStorage, recoverSessionList } from '@/stores/chatStore'
-import { migrateOnData } from '@/stores/migration'
 import { useSettingsStore } from '@/stores/settingsStore'
+
+function formatLocalDate(date: Date, withTime = false): string {
+  const base = `${date.getFullYear()}-${date.getMonth() + 1}-${date.getDate()}`
+  return withTime ? `${base}_${date.getHours()}-${date.getMinutes()}` : base
+}
 
 export const Route = createFileRoute('/settings/general')({
   component: RouteComponent,
 })
 
-export function RouteComponent() {
+function RouteComponent() {
   const { t } = useTranslation()
   const { setSettings, ...settings } = useSettingsStore((state) => state)
   return (
@@ -43,6 +70,7 @@ export function RouteComponent() {
           </Flex>
         </Radio.Group>
       </SettingsSection>
+      <LiveIslandSettingsSection />
       {platform.type !== 'mobile' && (
         <SettingsSection title={t('Network Proxy')}>
           <TextInput
@@ -53,19 +81,305 @@ export function RouteComponent() {
           />
         </SettingsSection>
       )}
-      <ImportExportDataSection />
-      <SettingsSection>
-        <DataRecoverySection />
-      </SettingsSection>
-      <SettingsSection>
-        <ExportLogsSection />
-      </SettingsSection>
+      <BackupRestoreRecoverySection />
+      <ExportLogsSection />
     </SettingsPage>
   )
 }
 
-const DataRecoverySection = () => {
+const LIVE_ISLAND_PROTOCOL_LABEL_KEYS: Record<Exclude<LiveIslandProtocol, 'NOT_ANDROID'>, string> = {
+  XIAOMI_HYPER_ISLAND: '小米澎湃超级岛',
+  OPPO_FLUID_CLOUD: 'ColorOS 流体云',
+  VIVO_ATOMIC_ISLAND: 'OriginOS 原子岛',
+  HONOR_MAGIC_CAPSULE: 'MagicOS 灵动胶囊',
+  HUAWEI_LIVE_VIEW: 'HarmonyOS 实况窗',
+  SAMSUNG_NOW_BAR: 'One UI Now Bar',
+  MEIZU_FLYME_LIVE: 'Flyme 实况通知',
+  ANDROID_LIVE_UPDATES: 'Android 16 Live Updates',
+  STANDARD_ONGOING: '标准实时通知',
+}
+
+const LIVE_ISLAND_TIER_LABEL_KEYS: Record<LiveIslandSupportTier, string> = {
+  native_protocol: '原生协议适配',
+  android16_live_updates: 'Android 16 通用实时更新',
+  oem_best_effort: '厂商最佳适配',
+  standard_ongoing: '标准常驻通知',
+}
+
+function resolveLiveIslandBrandHint(
+  caps: LiveIslandCapabilities,
+  t: (key: string, options?: Record<string, unknown>) => unknown
+): string {
+  if (caps.supportTier === 'android16_live_updates') {
+    return String(t('已通过 Android 16 通用实时更新通道发布，系统支持时会自动提升为状态栏与锁屏实时胶囊。'))
+  }
+  switch (caps.protocol) {
+    case 'XIAOMI_HYPER_ISLAND':
+      return String(
+        t(
+          '小米澎湃 OS 2/3 支持焦点通知超级岛协议；若为侧载安装，系统白名单限制下可能无法开启“焦点通知”开关并回退为普通通知。'
+        )
+      )
+    case 'VIVO_ATOMIC_ISLAND':
+      return String(
+        t(
+          'vivo / iQOO OriginOS 已注入原子岛协议；若系统白名单未放行侧载应用，将回退为进度通知，升级至 OriginOS 6（Android 16）可获原生通用支持。'
+        )
+      )
+    case 'HUAWEI_LIVE_VIEW':
+      return String(
+        t('华为 HarmonyOS / EMUI 已注入实况窗协议；侧载 APK 若受系统签名白名单限制，将自动回退为标准进度通知。')
+      )
+    case 'MEIZU_FLYME_LIVE':
+      return String(
+        t('魅族 Flyme 已注入实况胶囊协议（支持创建、更新与结束状态）；若受系统白名单限制将回退为标准通知。')
+      )
+    case 'OPPO_FLUID_CLOUD':
+      return String(
+        t(
+          'OPPO / 一加 / 真我 ColorOS 在 Android 15 及以下不开放第三方流体云白名单，当前以增强进度通知展示；升级至 ColorOS 16（Android 16）后自动支持原生胶囊。'
+        )
+      )
+    case 'HONOR_MAGIC_CAPSULE':
+      return String(
+        t(
+          '荣耀 MagicOS 在 Android 15 及以下需合作白名单方可上岛，当前以增强进度通知展示；升级至 MagicOS 10（Android 16）后自动支持原生胶囊。'
+        )
+      )
+    case 'SAMSUNG_NOW_BAR':
+      return String(
+        t(
+          '三星 One UI 7 及以下未开放第三方 Now Bar 接口，当前以增强进度通知展示；升级至 One UI 8（Android 16）后自动映射原生实时胶囊。'
+        )
+      )
+    case 'ANDROID_LIVE_UPDATES':
+      return String(t('已通过 Android 16 通用实时更新通道发布，系统支持时会自动提升为状态栏与锁屏实时胶囊。'))
+    default:
+      if (caps.requiresAndroid16Upgrade && caps.apiLevel > 0) {
+        return String(
+          t(
+            '当前系统版本（Android {{api}}）未开放第三方实时胶囊接口，已以高优先级进度通知展示；升级至 Android 16 后将自动启用通用实时更新。',
+            { api: caps.apiLevel }
+          )
+        )
+      }
+      if (caps.requiresRomWhitelist) {
+        return String(
+          t(
+            '已发送系统原生实时胶囊协议；非官方应用商店侧载安装时，系统白名单可能限制胶囊展开并自动回退为标准通知。'
+          )
+        )
+      }
+      return String(t('当前设备使用标准常驻进度通知展示后台任务状态。'))
+  }
+}
+
+const LiveIslandSettingsSection = () => {
   const { t } = useTranslation()
+  const isAndroidNative = Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android'
+  const [enabled, setEnabled] = useState<boolean>(() => isLiveIslandEnabled())
+  const [backgroundOnly, setBackgroundOnly] = useState<boolean>(() => getLiveIslandBackgroundOnly())
+  const [caps, setCaps] = useState<LiveIslandCapabilities | null>(null)
+  const [testing, setTesting] = useState(false)
+  const [testNotice, setTestNotice] = useState<'sent' | 'failed' | null>(null)
+
+  useEffect(() => {
+    if (!isAndroidNative) return
+    let active = true
+    const refresh = (force: boolean) => {
+      void getNativeLiveIslandCapabilities({ refresh: force })
+        .then((result) => {
+          if (!active || result.protocol === 'NOT_ANDROID') return
+          setCaps(result)
+        })
+        .catch(() => undefined)
+    }
+    refresh(false)
+    const onResume = () => {
+      if (document.visibilityState === 'visible') refresh(true)
+    }
+    const onFocus = () => refresh(true)
+    window.addEventListener('focus', onFocus)
+    document.addEventListener('visibilitychange', onResume)
+    return () => {
+      active = false
+      window.removeEventListener('focus', onFocus)
+      document.removeEventListener('visibilitychange', onResume)
+    }
+  }, [isAndroidNative])
+
+  if (!isAndroidNative) return null
+
+  const protocolKey =
+    caps && caps.protocol !== 'NOT_ANDROID'
+      ? LIVE_ISLAND_PROTOCOL_LABEL_KEYS[caps.protocol]
+      : '标准实时通知'
+  const tierKey = caps ? LIVE_ISLAND_TIER_LABEL_KEYS[caps.supportTier] : '标准常驻通知'
+  const isPromotedTier =
+    caps?.supportTier === 'native_protocol' || caps?.supportTier === 'android16_live_updates'
+  const notificationsBlocked = caps !== null && !caps.hasNotificationPermission
+  const xiaomiFocusBlocked =
+    caps?.protocol === 'XIAOMI_HYPER_ISLAND' &&
+    !caps.canShowXiaomiFocus &&
+    caps.permissions.focusNotificationGranted === false
+  const promotedBlocked =
+    caps?.supportTier === 'android16_live_updates' && !caps.hasPromotedPermission
+  const permissionGranted =
+    Boolean(caps?.hasNotificationPermission) &&
+    (caps?.promotableVerified === true || caps?.canShowXiaomiFocus === true || caps?.hasPromotedPermission === true)
+  const brandHint = caps && caps.protocol !== 'NOT_ANDROID' ? resolveLiveIslandBrandHint(caps, t) : null
+
+  const handleToggle = (nextChecked: boolean) => {
+    setEnabled(nextChecked)
+    void setLiveIslandEnabled(nextChecked)
+  }
+
+  const handleBackgroundOnlyToggle = (nextChecked: boolean) => {
+    setBackgroundOnly(nextChecked)
+    void setLiveIslandBackgroundOnly(nextChecked)
+  }
+
+  const handleSendTest = async () => {
+    if (testing) return
+    setTesting(true)
+    setTestNotice(null)
+    try {
+      const result = await sendNativeTestLiveIsland()
+      setTestNotice(result.started ? 'sent' : 'failed')
+    } finally {
+      setTesting(false)
+    }
+  }
+
+  const handleOpenPermissionSettings = () => {
+    void openNativeLiveIslandPermissionSettings()
+  }
+
+  return (
+    <SettingsSection
+      title={t('灵动岛 / 超级岛实时活动')}
+      description={t('在状态栏胶囊与锁屏实时展示 AI 生成、本地模型与下载进度。')}
+    >
+      <div className="settings-switch-list" data-testid="live-island-settings">
+        <Switch
+          label={t('启用实时活动胶囊')}
+          checked={enabled}
+          onChange={(event) => handleToggle(event.currentTarget.checked)}
+        />
+        <Switch
+          label={t('仅后台显示（推荐）')}
+          description={t('仅在切出应用后显示聊天生成胶囊，避免前台对话时通知栏刷屏。')}
+          checked={backgroundOnly}
+          disabled={!enabled}
+          onChange={(event) => handleBackgroundOnlyToggle(event.currentTarget.checked)}
+        />
+      </div>
+
+      {caps && caps.protocol !== 'NOT_ANDROID' && (
+        <Stack gap="xs">
+          <Group gap="xs" wrap="wrap">
+            <Badge variant="light" color={isPromotedTier ? 'chatbox-brand' : 'gray'} size="sm">
+              {t(protocolKey)}
+            </Badge>
+            <Badge
+              variant="light"
+              color={
+                caps.supportTier === 'android16_live_updates'
+                  ? 'chatbox-brand'
+                  : caps.supportTier === 'native_protocol'
+                    ? 'teal'
+                    : 'gray'
+              }
+              size="sm"
+            >
+              {t(tierKey)}
+            </Badge>
+            {caps.apiLevel > 0 && (
+              <Badge variant="outline" color="gray" size="sm">
+                {caps.romVersion ? `${caps.romVersion} · API ${caps.apiLevel}` : `API ${caps.apiLevel}`}
+              </Badge>
+            )}
+            {permissionGranted && (
+              <Badge variant="light" color="chatbox-success" size="sm">
+                {t('已授权')}
+              </Badge>
+            )}
+          </Group>
+          {brandHint && (
+            <Text size="xs" c="chatbox-tertiary">
+              {brandHint}
+            </Text>
+          )}
+          {caps.promotableVerified && (
+            <Text size="xs" c="chatbox-success">
+              {t('当前通道已通过系统实时胶囊资格校验。')}
+            </Text>
+          )}
+        </Stack>
+      )}
+
+      {(notificationsBlocked || xiaomiFocusBlocked || promotedBlocked) && (
+        <Alert variant="light" color="yellow" icon={<IconInfoCircle />}>
+          <Stack gap="xs">
+            <Text size="sm">
+              {notificationsBlocked
+                ? t('系统通知权限未开启，实时活动胶囊无法显示。')
+                : xiaomiFocusBlocked
+                  ? t('小米焦点通知（超级岛）权限未开启，请在系统通知设置中允许焦点通知。')
+                  : t('Android 16 实时更新权限未开启，请在系统设置中允许发布实时活动。')}
+            </Text>
+            <div>
+              <Button variant="light" size="xs" color="chatbox-brand" onClick={handleOpenPermissionSettings}>
+                {notificationsBlocked
+                  ? t('前往系统通知设置')
+                  : xiaomiFocusBlocked
+                    ? t('开启超级岛权限')
+                    : t('开启实时活动权限')}
+              </Button>
+            </div>
+          </Stack>
+        </Alert>
+      )}
+
+      <div className="settings-actions">
+        <Button
+          variant="light"
+          size="sm"
+          color="chatbox-brand"
+          onClick={() => void handleSendTest()}
+          loading={testing}
+          disabled={testing || !enabled}
+        >
+          {t('发送测试岛')}
+        </Button>
+        <Button variant="default" size="sm" onClick={handleOpenPermissionSettings}>
+          {t('通知权限设置')}
+        </Button>
+        {testNotice === 'sent' && (
+          <Text size="sm" c="chatbox-success" role="status">
+            {t('已发送 8 秒测试胶囊，请查看顶部状态栏或锁屏。')}
+          </Text>
+        )}
+        {testNotice === 'failed' && (
+          <Text size="sm" c="chatbox-tertiary" role="status">
+            {t('测试通知未发送，请检查系统通知权限。')}
+          </Text>
+        )}
+      </div>
+    </SettingsSection>
+  )
+}
+
+const BackupRestoreRecoverySection = () => {
+  const { t } = useTranslation()
+  const { confirm, confirmation } = useSettingsConfirmation()
+  const importResetRef = useRef<() => void>(null)
+
+  const [importTips, setImportTips] = useState('')
+  const [exportError, setExportError] = useState('')
+  const [exportSuccess, setExportSuccess] = useState(false)
+  const [isExporting, setIsExporting] = useState(false)
+  const [isImporting, setIsImporting] = useState(false)
   const [isRecovering, setIsRecovering] = useState(false)
   const [recoveryResult, setRecoveryResult] = useState<{
     success: boolean
@@ -73,6 +387,13 @@ const DataRecoverySection = () => {
     failed?: number
     error?: string
   } | null>(null)
+  const [exportItems, setExportItems] = useState<ExportDataItem[]>([
+    ExportDataItem.Setting,
+    ExportDataItem.Conversations,
+    ExportDataItem.Copilot,
+  ])
+
+  const isLoading = isExporting || isImporting
 
   const handleRecover = async () => {
     setIsRecovering(true)
@@ -90,70 +411,15 @@ const DataRecoverySection = () => {
 
   const hasPartialFailure = recoveryResult?.success && recoveryResult.failed && recoveryResult.failed > 0
 
-  return (
-    <Stack gap="md">
-      <Stack gap="xxs">
-        <Title order={5}>{t('Data Recovery')}</Title>
-        <Text c="chatbox-tertiary">
-          {t('If conversations are missing from the list, use this feature to scan and recover them from storage')}
-        </Text>
-      </Stack>
-      <Button className="self-start" onClick={handleRecover} disabled={isRecovering} loading={isRecovering}>
-        {isRecovering ? t('Recovering...') : t('Recover Conversation List')}
-      </Button>
-      {recoveryResult && (
-        <Alert
-          className="self-start"
-          variant="light"
-          color={recoveryResult.success ? (hasPartialFailure ? 'yellow' : 'green') : 'red'}
-          title={
-            recoveryResult.success
-              ? t('Recovered {{count}} conversations', { count: recoveryResult.recovered })
-              : t('Recovery failed')
-          }
-          icon={<IconInfoCircle />}
-        >
-          {recoveryResult.success ? (
-            <Stack gap="xs">
-              <Text size="sm">{t('The conversation list has been successfully recovered')}</Text>
-              {hasPartialFailure && (
-                <Text size="sm" c="orange">
-                  {t('{{count}} conversations could not be recovered due to data read errors', {
-                    count: recoveryResult.failed,
-                  })}
-                </Text>
-              )}
-            </Stack>
-          ) : (
-            <Text size="sm">{recoveryResult.error || t('Unknown error')}</Text>
-          )}
-        </Alert>
-      )}
-    </Stack>
-  )
-}
-
-const ImportExportDataSection = () => {
-  const { t } = useTranslation()
-
-  const [importTips, setImportTips] = useState('')
-  const [isExporting, setIsExporting] = useState(false)
-  const [isImporting, setIsImporting] = useState(false)
-  const [exportItems, setExportItems] = useState<ExportDataItem[]>([
-    ExportDataItem.Setting,
-    ExportDataItem.Conversations,
-    ExportDataItem.Copilot,
-  ])
-
-  const isLoading = isExporting || isImporting
-
   const onExport = async () => {
-    if (isLoading) return
+    if (isLoading || exportItems.length === 0) return
 
     setIsExporting(true)
+    setExportError('')
+    setExportSuccess(false)
     try {
       const date = new Date()
-      const dateStr = dayjs(date).format('YYYY-M-D')
+      const dateStr = formatLocalDate(date)
 
       const streamingDataGenerator = async function* () {
         yield '{'
@@ -214,14 +480,16 @@ const ImportExportDataSection = () => {
                     if (!exportItems.includes(ExportDataItem.Key)) {
                       delete cleanedSettings.licenseKey
                       if (cleanedSettings.providers) {
-                        cleanedSettings.providers = mapValues(cleanedSettings.providers, (provider: ProviderInfo) => {
-                          const cleanedProvider = { ...provider }
-                          delete cleanedProvider.apiKey
-                          delete cleanedProvider.accessKey
-                          delete cleanedProvider.secretKey
-                          delete cleanedProvider.sessionToken
-                          return cleanedProvider
-                        }) as unknown as { [key: string]: ProviderInfo }
+                        cleanedSettings.providers = Object.fromEntries(
+                          Object.entries(cleanedSettings.providers).map(([providerKey, provider]) => {
+                            const cleanedProvider = { ...(provider as ProviderInfo) }
+                            delete cleanedProvider.apiKey
+                            delete cleanedProvider.accessKey
+                            delete cleanedProvider.secretKey
+                            delete cleanedProvider.sessionToken
+                            return [providerKey, cleanedProvider]
+                          })
+                        ) as unknown as { [key: string]: ProviderInfo }
                       }
                     }
 
@@ -258,22 +526,26 @@ const ImportExportDataSection = () => {
         yield '}'
       }
 
-      await platform.exporter.exportStreamingJson(`chatbox-exported-data-${dateStr}.json`, streamingDataGenerator)
+      await platform.exporter.exportStreamingJson(`yachiyo-exported-data-${dateStr}.json`, streamingDataGenerator)
+      setExportSuccess(true)
     } catch (error) {
       console.error('Export failed:', error)
+      setExportError(error instanceof Error ? error.message : String(t('Export failed')))
     } finally {
       setIsExporting(false)
     }
   }
 
-  const onImport = (file: File | null) => {
-    if (isLoading) return
+  const onImport = async (file: File | null) => {
+    importResetRef.current?.()
+    if (isLoading || !file) return
+
+    const approved = await confirm(
+      `${file.name}\n\n${String(t('Upon import, changes will take effect immediately and existing data will be overwritten'))}`
+    )
+    if (!approved) return
 
     const errTip = t('Import failed, unsupported data format')
-    if (!file) {
-      return
-    }
-
     setIsImporting(true)
     setImportTips('')
 
@@ -286,6 +558,7 @@ const ImportExportDataSection = () => {
             throw new Error('FileReader result is not string')
           }
           const importData = JSON.parse(result)
+          const { migrateOnData } = await import('@/stores/migration')
           // 如果导入数据中包含了老的版本号，应该仅仅针对老的版本号进行迁移
           await migrateOnData(
             {
@@ -328,80 +601,153 @@ const ImportExportDataSection = () => {
             }
           }
 
-          // 由于即将重启应用，这里不需要清理loading状态
-          // props.onCancel() // 导入成功后立即关闭设置窗口，防止用户点击保存、导致设置数据被覆盖
-          platform.relaunch() // 重启应用以生效
+          await Promise.resolve(platform.relaunch()) // 重启应用以生效
+          setIsImporting(false)
         } catch (err) {
+          console.error('Import failed:', err)
           setImportTips(errTip)
           setIsImporting(false)
-          throw err
         }
       })()
     }
     reader.onerror = (event) => {
+      console.error('FileReader error while importing backup:', event.target?.error)
       setImportTips(errTip)
       setIsImporting(false)
-      const err = event.target?.error
-      if (!err) {
-        throw new Error('FileReader error but no error message')
-      }
-      throw err
     }
     reader.readAsText(file)
   }
 
   return (
     <>
-      <SettingsSection title={t('Data Backup')}>
-        {[
-          { label: t('Settings'), value: ExportDataItem.Setting },
-          { label: t('API KEY & License'), value: ExportDataItem.Key },
-          { label: t('Chat History'), value: ExportDataItem.Conversations },
-          { label: t('My Copilots'), value: ExportDataItem.Copilot },
-        ].map(({ label, value }) => (
-          <Checkbox
-            key={value}
-            checked={exportItems.includes(value)}
-            label={label}
-            disabled={isLoading}
-            onChange={(e) => {
-              const checked = e.currentTarget.checked
-              if (checked && !exportItems.includes(value)) {
-                setExportItems([...exportItems, value])
-              } else if (!checked) {
-                setExportItems(exportItems.filter((v) => v !== value))
-              }
-            }}
-          />
-        ))}
-        <Button className="self-start" onClick={onExport} disabled={isLoading} loading={isExporting}>
-          {isExporting ? t('Exporting...') : t('Export Selected Data')}
-        </Button>
-      </SettingsSection>
+      <SettingsSection
+        title={t('数据备份与恢复')}
+        description={t('导出备份、从文件恢复数据，或扫描找回缺失会话。')}
+      >
+        <div className="settings-row-group">
+          <div className="settings-row-item">
+            <Text size="sm" fw={600}>
+              {t('Data Backup')}
+            </Text>
+            <div className="settings-checklist">
+              {[
+                { label: t('Settings'), value: ExportDataItem.Setting },
+                { label: t('API KEY & License'), value: ExportDataItem.Key },
+                { label: t('Chat History'), value: ExportDataItem.Conversations },
+                { label: t('My Copilots'), value: ExportDataItem.Copilot },
+              ].map(({ label, value }) => (
+                <Checkbox
+                  key={value}
+                  checked={exportItems.includes(value)}
+                  label={label}
+                  disabled={isLoading}
+                  onChange={(e) => {
+                    const checked = e.currentTarget.checked
+                    setExportSuccess(false)
+                    if (checked && !exportItems.includes(value)) {
+                      setExportItems([...exportItems, value])
+                    } else if (!checked) {
+                      setExportItems(exportItems.filter((v) => v !== value))
+                    }
+                  }}
+                />
+              ))}
+            </div>
+            <div className="settings-actions">
+              <Button
+                variant="filled"
+                onClick={onExport}
+                disabled={isLoading || exportItems.length === 0}
+                loading={isExporting}
+              >
+                {isExporting ? t('Exporting...') : t('Export Selected Data')}
+              </Button>
+              {exportSuccess && (
+                <Text size="sm" c="chatbox-success" role="status">
+                  {t('已完成')}
+                </Text>
+              )}
+            </div>
+            {exportError && (
+              <Alert variant="light" color="red" title={t('Export failed')} icon={<IconInfoCircle />}>
+                <Text size="sm">{exportError}</Text>
+              </Alert>
+            )}
+          </div>
 
-      <SettingsSection title={t('Data Restore')}>
-        <Stack gap="xxs">
-          <Text c="chatbox-tertiary">
-            {t('Upon import, changes will take effect immediately and existing data will be overwritten')}
-          </Text>
-        </Stack>
-        {importTips && (
-          <Alert
-            className=" self-start"
-            variant="light"
-            color="yellow"
-            title={importTips}
-            icon={<IconInfoCircle />}
-          ></Alert>
-        )}
-        <FileButton accept="application/json" onChange={onImport} disabled={isLoading}>
-          {(props) => (
-            <Button {...props} className="self-start" disabled={isLoading} loading={isImporting}>
-              {isImporting ? t('Importing...') : t('Import and Restore')}
-            </Button>
-          )}
-        </FileButton>
+          <div className="settings-row-item">
+            <div>
+              <Text size="sm" fw={600}>
+                {t('Data Restore')}
+              </Text>
+              <Text size="xs" c="chatbox-tertiary" mt={2}>
+                {t('Upon import, changes will take effect immediately and existing data will be overwritten')}
+              </Text>
+            </div>
+            {importTips && <Alert variant="light" color="yellow" title={importTips} icon={<IconInfoCircle />} />}
+            <div className="settings-actions">
+              <FileButton
+                resetRef={importResetRef}
+                accept="application/json"
+                onChange={(file) => void onImport(file)}
+                disabled={isLoading}
+              >
+                {(props) => (
+                  <Button {...props} variant="default" disabled={isLoading} loading={isImporting}>
+                    {isImporting ? t('Importing...') : t('Import and Restore')}
+                  </Button>
+                )}
+              </FileButton>
+            </div>
+          </div>
+
+          <div className="settings-row-item">
+            <div>
+              <Text size="sm" fw={600}>
+                {t('Data Recovery')}
+              </Text>
+              <Text size="xs" c="chatbox-tertiary" mt={2}>
+                {t(
+                  'If conversations are missing from the list, use this feature to scan and recover them from storage'
+                )}
+              </Text>
+            </div>
+            <div className="settings-actions">
+              <Button variant="default" onClick={handleRecover} disabled={isRecovering} loading={isRecovering}>
+                {isRecovering ? t('Recovering...') : t('Recover Conversation List')}
+              </Button>
+            </div>
+            {recoveryResult && (
+              <Alert
+                variant="light"
+                color={recoveryResult.success ? (hasPartialFailure ? 'yellow' : 'green') : 'red'}
+                title={
+                  recoveryResult.success
+                    ? t('Recovered {{count}} conversations', { count: recoveryResult.recovered })
+                    : t('Recovery failed')
+                }
+                icon={<IconInfoCircle />}
+              >
+                {recoveryResult.success ? (
+                  <Stack gap="xs">
+                    <Text size="sm">{t('The conversation list has been successfully recovered')}</Text>
+                    {hasPartialFailure && (
+                      <Text size="sm" c="orange">
+                        {t('{{count}} conversations could not be recovered due to data read errors', {
+                          count: recoveryResult.failed,
+                        })}
+                      </Text>
+                    )}
+                  </Stack>
+                ) : (
+                  <Text size="sm">{recoveryResult.error || t('Unknown error')}</Text>
+                )}
+              </Alert>
+            )}
+          </div>
+        </div>
       </SettingsSection>
+      {confirmation}
     </>
   )
 }
@@ -411,6 +757,88 @@ enum ExportDataItem {
   Key = 'key',
   Conversations = 'conversations',
   Copilot = 'copilot',
+}
+
+const AndroidRuntimeDiagnosticsBadges = () => {
+  const { t } = useTranslation()
+  const [rustStatus, setRustStatus] = useState<RustCoreStatus | null>(null)
+  const [glassCaps, setGlassCaps] = useState<NativeLiquidGlassCapabilities | null>(null)
+
+  useEffect(() => {
+    if (!(Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android')) return
+    let active = true
+    void Promise.all([
+      getRustCoreStatus().catch(() => null),
+      getNativeLiquidGlassCapabilities().catch(() => null),
+    ]).then(([rust, glass]) => {
+      if (!active) return
+      setRustStatus(rust)
+      setGlassCaps(glass)
+    })
+    return () => {
+      active = false
+    }
+  }, [])
+
+  const rustReady = Boolean(rustStatus?.loaded && rustStatus.available && rustStatus.initialized)
+  const activeEngineCount = rustStatus
+    ? (['storage', 'net', 'agent', 'localIpc'] as const).filter((engine) => rustStatus.engines[engine]).length
+    : 0
+  const rustLabel = rustReady
+    ? `${rustStatus?.version ? `Rust Core v${rustStatus.version}` : 'Rust Core'} (${activeEngineCount}/4)`
+    : 'Rust Core · Fallback'
+
+  const shaderSuffix = glassCaps?.shaderVersion ? ` · ${glassCaps.shaderVersion}` : ''
+  const glassLabel =
+    glassCaps?.tier === 'HARDWARE_AGSL'
+      ? `AGSL Glass · API ${glassCaps.apiLevel}${shaderSuffix}`
+      : glassCaps?.tier === 'HARDWARE_BLUR'
+        ? `Hardware Blur · API ${glassCaps.apiLevel}${shaderSuffix}`
+        : glassCaps?.tier === 'SURFACE_FALLBACK'
+          ? `Surface Fallback · API ${glassCaps.apiLevel}`
+          : null
+
+  if (!rustStatus && !glassLabel) return null
+
+  return (
+    <details className="settings-inline-disclosure">
+      <summary>
+        <span>{t('运行诊断详情')}</span>
+        <IconChevronDown size={16} className="settings-inline-disclosure-chevron" aria-hidden="true" />
+      </summary>
+      <div className="settings-inline-disclosure-body">
+        <div className="settings-diagnostics-row" data-testid="android-runtime-diagnostics">
+          <span className="settings-diagnostics-label">{t('运行环境诊断')}</span>
+          <Group gap="xs" wrap="wrap">
+            {rustStatus && (
+              <Badge variant="light" color={rustReady ? 'teal' : 'gray'} size="sm">
+                {rustLabel}
+              </Badge>
+            )}
+            {glassLabel && (
+              <Badge
+                variant="light"
+                color={glassCaps?.tier === 'HARDWARE_AGSL' ? 'chatbox-brand' : 'gray'}
+                size="sm"
+              >
+                {glassLabel}
+              </Badge>
+            )}
+            {glassCaps && (glassCaps.powerSaveMode || glassCaps.reducedMotion || glassCaps.thermalThrottled) && (
+              <Badge variant="outline" color="gray" size="sm">
+                {glassCaps.recommendedQuality}
+              </Badge>
+            )}
+          </Group>
+          {rustStatus && !rustReady && rustStatus.error && (
+            <Text size="xs" c="chatbox-tertiary">
+              Rust Core: {rustStatus.error}
+            </Text>
+          )}
+        </div>
+      </div>
+    </details>
+  )
 }
 
 const ExportLogsSection = () => {
@@ -438,7 +866,7 @@ const ExportLogsSection = () => {
       }
 
       const date = new Date()
-      const dateStr = dayjs(date).format('YYYY-M-D_H-m')
+      const dateStr = formatLocalDate(date, true)
       await platform.exporter.exportTextFile(`yachiyo-logs-${dateStr}.txt`, logs)
       setExportResult({ success: true })
     } catch (error) {
@@ -450,27 +878,30 @@ const ExportLogsSection = () => {
   }
 
   return (
-    <Stack gap="md">
-      <Stack gap="xxs">
-        <Title order={5}>{t('Diagnostic Logs')}</Title>
-        <Text c="chatbox-tertiary">
-          {t(
-            usesAndroidDiagnostics()
-              ? 'Android 诊断日志最多保留三天，导出时会排除密钥、消息和请求数据。'
-              : 'Export application logs for troubleshooting. These logs may be requested by support to help diagnose issues.'
-          )}
-        </Text>
-      </Stack>
-      <Flex gap="md">
-        <Button variant="primary" onClick={handleExportLogs} disabled={isExporting} loading={isExporting}>
+    <SettingsSection
+      title={t('Diagnostic Logs')}
+      description={t(
+        usesAndroidDiagnostics()
+          ? 'Android 诊断日志最多保留三天，导出时会排除密钥、消息和请求数据。'
+          : 'Export application logs for troubleshooting. These logs may be requested by support to help diagnose issues.'
+      )}
+    >
+      <div className="settings-actions">
+        <Button variant="light" onClick={handleExportLogs} disabled={isExporting} loading={isExporting}>
           {isExporting ? t('Exporting...') : t('Export Logs')}
         </Button>
-      </Flex>
+        {exportResult?.success && (
+          <Text size="sm" c="chatbox-success" role="status">
+            {t('已完成')}
+          </Text>
+        )}
+      </div>
       {exportResult && !exportResult.success && (
-        <Alert className="self-start" variant="light" color="red" title={t('Export failed')} icon={<IconInfoCircle />}>
+        <Alert variant="light" color="red" title={t('Export failed')} icon={<IconInfoCircle />}>
           <Text size="sm">{exportResult.error || t('Unknown error')}</Text>
         </Alert>
       )}
-    </Stack>
+      <AndroidRuntimeDiagnosticsBadges />
+    </SettingsSection>
   )
 }

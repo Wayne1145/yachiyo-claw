@@ -32,6 +32,21 @@ export interface RequestAdapter {
 }
 
 /** Optional native/local inference boundary. Shared models never import Capacitor. */
+export interface LocalInferenceMetrics {
+  firstTokenMs?: number
+  firstTextMs?: number
+  prefillTokensPerSecond?: number
+  decodeTokensPerSecond?: number
+  inputTokens?: number
+  outputTokens?: number
+  activeBackend?: string
+  fallbackReason?: string
+  reusedConversation?: boolean
+  speculativeDecoding?: boolean
+  ipcTransport?: 'binder' | 'file'
+  rustLocalIpc?: boolean
+}
+
 export interface LocalInferenceAdapter {
   isAvailable(modelId: string): Promise<boolean>
   checkAvailability?(modelId: string): Promise<{ available: boolean; reason?: string; runtime?: string }>
@@ -41,14 +56,28 @@ export interface LocalInferenceAdapter {
       messages: unknown[]
       tools?: unknown
       maxTokens?: number
+      maxContextTokens?: number
+      sessionId?: string
+      enableThinking?: boolean
+      ephemeral?: boolean
       signal?: AbortSignal
     }
   ): AsyncGenerator<
     | { type: 'text'; text: string }
+    | { type: 'reasoning'; text: string }
     | { type: 'tool-call'; name: string; arguments: unknown; callId: string }
     | { type: 'status'; status: string }
+    | { type: 'reset' }
+    | ({ type: 'metrics' } & LocalInferenceMetrics)
   >
+  prewarm?(modelId: string, options?: { maxContextTokens?: number }): Promise<void>
   unload?(modelId?: string): Promise<void>
+  repairToolCallOutput?(input: {
+    rawOutput: string
+    allowedTools?: string[]
+    requestId?: string
+    maxCalls?: number
+  }): Promise<Array<{ name: string; arguments: Record<string, unknown>; callId: string }>>
 }
 
 export interface ModelDependencies {

@@ -1,25 +1,127 @@
 /**
  * Tokenizer Module
  *
- * This module provides token estimation functions for different model types.
- * It supports both the default tiktoken-based tokenizer and DeepSeek-specific tokenization.
+ * Provides fast pure-JS token estimation for all models without eagerly bundling
+ * the ~2 MB `js-tiktoken` cl100k_base rank table into the root entry chunk or
+ * paying a negative-ROI Android JNI round-trip. Callers that want exact BPE
+ * token counts can optionally warm up `preloadExactTokenizer()` lazily.
  */
 
 import * as Sentry from '@sentry/react'
-import { Tiktoken } from 'js-tiktoken/lite'
-// @ts-ignore
-import cl100k_base from 'js-tiktoken/ranks/cl100k_base'
 import type { TokenizerType } from './types'
 
 // ============================================================================
-// Singleton Tokenizer Instance
+// Lazy Exact Tokenizer Loader (Dynamic Import — Zero Root Bundle Bloat)
 // ============================================================================
 
+export interface ExactTokenizerLike {
+  encode(text: string): number[]
+}
+
+let lazyEncoding: ExactTokenizerLike | null = null
+let lazyLoadPromise: Promise<ExactTokenizerLike | null> | null = null
+
+export function getLoadedExactTokenizer(): ExactTokenizerLike | null {
+  return lazyEncoding
+}
+
 /**
- * Singleton tiktoken encoder instance using cl100k_base encoding.
- * This is the same encoding used by GPT-4 and GPT-3.5-turbo.
+ * Lazily imports `js-tiktoken/lite` + `cl100k_base` rank table on demand so the ~2 MB
+ * dictionary is code-split out of the initial renderer bundle.
  */
-const encoding = new Tiktoken(cl100k_base)
+export async function preloadExactTokenizer(): Promise<boolean> {
+  if (lazyEncoding) return true
+  if (!lazyLoadPromise) {
+    lazyLoadPromise = Promise.all([
+      import('js-tiktoken/lite'),
+      // @ts-ignore The ranks package ships JSON data without a TypeScript declaration.
+      import('js-tiktoken/ranks/cl100k_base'),
+    ])
+      .then(([liteMod, ranksMod]) => {
+        const ranks = (ranksMod as { default?: unknown }).default ?? ranksMod
+        // biome-ignore lint/suspicious/noExplicitAny: dynamic JSON rank payload lacks TS declaration
+        lazyEncoding = new liteMod.Tiktoken(ranks as any)
+        return lazyEncoding
+      })
+      .catch(() => null)
+      .finally(() => {
+        lazyLoadPromise = null
+      })
+  }
+  return (await lazyLoadPromise) !== null
+}
+
+/**
+ * Fast single-pass pure-JS token estimator calibrated against cl100k_base BPE
+ * (mirrors `yachiyo-storage/src/tokenizer.rs` without crossing the Capacitor/JNI bridge).
+ */
+export function estimateFastCl100kTokens(text: string): number {
+  if (!text) return 0
+  let total = 0
+  let asciiWordRun = 0
+  let prevWhitespace = false
+
+  const flushAsciiWord = () => {
+    if (asciiWordRun > 0) {
+      // In cl100k_base BPE, common 1-6 char ASCII words encode as 1 token; longer identifiers split ~4 chars/token.
+      total += asciiWordRun <= 6 ? 1 : 1 + Math.ceil((asciiWordRun - 6) / 4)
+      asciiWordRun = 0
+    }
+  }
+
+  for (const ch of text) {
+    const code = ch.codePointAt(0) ?? 0
+    const isAsciiAlphaNum =
+      (code >= 0x30 && code <= 0x39) ||
+      (code >= 0x41 && code <= 0x5a) ||
+      (code >= 0x61 && code <= 0x7a) ||
+      code === 0x5f
+    if (isAsciiAlphaNum) {
+      asciiWordRun += 1
+      prevWhitespace = false
+      continue
+    }
+    flushAsciiWord()
+
+    if (
+      code === 0x20 ||
+      code === 0x09 ||
+      code === 0x0a ||
+      code === 0x0d ||
+      /\s/.test(ch)
+    ) {
+      // Single spaces merge into the following BPE token; consecutive spaces/newlines cost extra tokens.
+      if (prevWhitespace || code === 0x0a) {
+        total += 0.5
+      }
+      prevWhitespace = true
+    } else if (
+      (code >= 0x4e00 && code <= 0x9fff) ||
+      (code >= 0x3400 && code <= 0x4dbf) ||
+      (code >= 0xf900 && code <= 0xfaff) ||
+      (code >= 0x20000 && code <= 0x2fa1f)
+    ) {
+      // CJK ideographs average ~1.5 cl100k_base tokens each.
+      total += 1.5
+      prevWhitespace = false
+    } else if ((code >= 0x3040 && code <= 0x30ff) || (code >= 0xac00 && code <= 0xd7af)) {
+      total += 1.2
+      prevWhitespace = false
+    } else if (code > 0xffff) {
+      // Emoji and astral-plane characters typically expand to 2-3 BPE bytes/tokens.
+      total += 2.0
+      prevWhitespace = false
+    } else if (code < 0x80) {
+      total += 0.65
+      prevWhitespace = false
+    } else {
+      total += 0.9
+      prevWhitespace = false
+    }
+  }
+  flushAsciiWord()
+  return Math.max(1, Math.ceil(total))
+}
 
 // ============================================================================
 // Types
@@ -141,11 +243,26 @@ export function estimateTokens(str: string, model?: TokenModel): number {
       return estimateDeepSeekTokens(str)
     }
 
-    // Use default tokenizer for other models
-    const tokens = encoding.encode(str)
-    return tokens.length
+    if (!str) return 0
+
+    // Use exact cl100k_base encoder if lazily preloaded; otherwise run fast zero-bloat JS estimator.
+    if (lazyEncoding) {
+      return lazyEncoding.encode(str).length
+    }
+    return estimateFastCl100kTokens(str)
   } catch (e) {
     Sentry.captureException(e)
     return 0
   }
+}
+
+/**
+ * Async token estimation running directly in pure JS with zero JNI round-trip overhead.
+ */
+export function estimateTokensAsync(str: string, model?: TokenModel): Promise<number> {
+  const text = typeof str === 'string' ? str : JSON.stringify(str)
+  if (!text) {
+    return Promise.resolve(isDeepSeekModel(model) ? 1 : 0)
+  }
+  return Promise.resolve(estimateTokens(text, model))
 }

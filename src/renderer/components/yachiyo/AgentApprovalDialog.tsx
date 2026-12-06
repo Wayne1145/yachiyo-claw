@@ -30,7 +30,7 @@ export function AgentApprovalDialog() {
       {request && (
         <Stack gap="md">
           <Alert
-            color={request.risk === 'dangerous' || isLoopWarning ? 'orange' : 'blue'}
+            color={request.risk === 'dangerous' || isLoopWarning ? 'orange' : 'chatbox-brand'}
             icon={
               request.risk === 'dangerous' || isLoopWarning ? (
                 <IconAlertTriangle size={19} />

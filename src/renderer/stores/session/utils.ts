@@ -1,6 +1,14 @@
 import * as Sentry from '@sentry/react'
 import { AIProviderNoImplementedPaintError, ApiError, BaseError, NetworkError, OCRError } from '@shared/models/errors'
-import type { Message, ModelProvider, Session, SessionSettings, SessionType, Settings } from '@shared/types'
+import type {
+  Message,
+  MessageContentParts,
+  ModelProvider,
+  Session,
+  SessionSettings,
+  SessionType,
+  Settings,
+} from '@shared/types'
 import { ModelProviderEnum } from '@shared/types'
 import { identity, pickBy } from 'lodash'
 import { getModelDisplayName } from '@/packages/model-setting-utils'
@@ -111,6 +119,45 @@ export async function initializeTargetMessage(
 }
 
 /**
+ * Finalize any tool-call parts still left in `'call'` state so stopped, failed,
+ * or archived messages never render forever-spinning tool pills.
+ */
+export function finalizePendingToolCalls(contentParts: MessageContentParts, reason: string): MessageContentParts {
+  if (!contentParts.some((part) => part.type === 'tool-call' && part.state === 'call')) {
+    return contentParts
+  }
+  return contentParts.map((part) =>
+    part.type === 'tool-call' && part.state === 'call'
+      ? { ...part, state: 'error' as const, result: { error: reason } }
+      : part
+  )
+}
+
+/**
+ * Cancel in-flight generations and clear transient streaming/tool-call spinner states
+ * before archiving messages into a historical thread.
+ */
+export function sanitizeArchivedMessages(messages: Message[]): Message[] {
+  let changed = false
+  const sanitized = messages.map((msg) => {
+    msg?.cancel?.()
+    const finalizedParts = finalizePendingToolCalls(msg.contentParts || [], 'Generation stopped')
+    if (!msg.generating && !msg.cancel && !(msg.status && msg.status.length > 0) && finalizedParts === msg.contentParts) {
+      return msg
+    }
+    changed = true
+    return {
+      ...msg,
+      generating: false,
+      cancel: undefined,
+      status: [],
+      contentParts: finalizedParts,
+    }
+  })
+  return changed ? sanitized : messages
+}
+
+/**
  * Handle generation error and return updated message with error info
  */
 export function handleGenerationError(err: unknown, targetMsg: Message, settings: SessionSettings): Message {
@@ -140,6 +187,7 @@ export function handleGenerationError(err: unknown, targetMsg: Message, settings
     ...targetMsg,
     generating: false,
     cancel: undefined,
+    contentParts: finalizePendingToolCalls(targetMsg.contentParts || [], error.message || 'Tool call failed'),
     errorCode: ocrError ? (causeError instanceof BaseError ? causeError.code : errorCode) : errorCode,
     error: `${error.message}`,
     errorExtra: pickBy(

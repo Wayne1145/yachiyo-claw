@@ -12,6 +12,6 @@ export const Route = createFileRoute('/settings/')({
   validateSearch: zodValidator(searchSchema),
 })
 
-export function RouteComponent() {
+function RouteComponent() {
   return <SettingsNavigation />
 }

@@ -312,16 +312,25 @@ public class YachiyoAgentPlugin extends Plugin {
         stdoutThread.start();
         stderrThread.start();
 
-        boolean finished = process.waitFor(timeoutMs, TimeUnit.MILLISECONDS);
-        if (!finished) {
+        boolean finished = false;
+        try {
+            finished = process.waitFor(timeoutMs, TimeUnit.MILLISECONDS);
+            if (!finished) {
+                process.destroy();
+                process.destroyForcibly();
+            }
+            stdoutThread.join(2_000);
+            stderrThread.join(2_000);
+            int exitCode = finished ? process.exitValue() : 124;
+            return new CommandResult(stdout.getText(), stderr.getText(), exitCode, !finished);
+        } catch (InterruptedException interrupted) {
             process.destroy();
             process.destroyForcibly();
+            Thread.currentThread().interrupt();
+            throw interrupted;
+        } finally {
+            activeProcess = null;
         }
-        stdoutThread.join(2_000);
-        stderrThread.join(2_000);
-        int exitCode = finished ? process.exitValue() : 124;
-        activeProcess = null;
-        return new CommandResult(stdout.getText(), stderr.getText(), exitCode, !finished);
     }
 
     private CommandResult executeWithAdbRootBridge(String command, int timeoutMs) throws Exception {
@@ -386,12 +395,18 @@ public class YachiyoAgentPlugin extends Plugin {
         return value.substring(0, end);
     }
 
-    private static final class StreamCollector implements Runnable {
+    static final class StreamCollector implements Runnable {
         private final InputStream input;
+        private final int maxOutputBytes;
         private final ByteArrayOutputStream output = new ByteArrayOutputStream();
 
         StreamCollector(InputStream input) {
+            this(input, MAX_OUTPUT_BYTES);
+        }
+
+        StreamCollector(InputStream input, int maxOutputBytes) {
             this.input = input;
+            this.maxOutputBytes = Math.max(0, maxOutputBytes);
         }
 
         @Override
@@ -399,8 +414,13 @@ public class YachiyoAgentPlugin extends Plugin {
             byte[] buffer = new byte[8_192];
             try {
                 int read;
-                while ((read = input.read(buffer)) != -1 && output.size() < MAX_OUTPUT_BYTES) {
-                    output.write(buffer, 0, Math.min(read, MAX_OUTPUT_BYTES - output.size()));
+                // Always drain the pipe to EOF even after hitting the capture cap so
+                // the child process never deadlocks on a full OS stdout/stderr buffer.
+                while ((read = input.read(buffer)) != -1) {
+                    int remaining = maxOutputBytes - output.size();
+                    if (remaining > 0) {
+                        output.write(buffer, 0, Math.min(read, remaining));
+                    }
                 }
             } catch (IOException ignored) {
                 // A cancelled process closes its streams while collectors are still draining.

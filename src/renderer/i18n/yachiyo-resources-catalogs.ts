@@ -49,6 +49,32 @@ export const yachiyoCatalogEnglish: Record<string, string> = {
   模型变体: 'Model variant',
   可用显存: 'Available GPU memory',
   回退原因: 'Fallback reason',
+  'KV 缓存已命中': 'KV cache hit',
+  'KV 缓存冷启动': 'KV cache cold start',
+  'MTP 投机解码': 'MTP speculative decoding',
+  'Binder 直推流': 'Binder direct stream',
+  文件流兼容模式: 'File stream fallback',
+  '当前回退在 CPU 运行，推理速度会明显下降。':
+    'Currently running on CPU fallback; token speed will be noticeably slower.',
+  '切换 GPU 尝试': 'Try GPU',
+  恢复自动择优: 'Reset to Auto',
+  '设备温控触发，已临时回退至安全后端（{{reason}}）':
+    'Thermal throttling detected; temporarily fell back to a safe backend ({{reason}})',
+  'NPU 后端暂不可用，已自动切换其他加速后端（{{reason}}）':
+    'NPU backend is currently unavailable; switched to another accelerator ({{reason}})',
+  'GPU 加速初始化失败，已自动回退到 CPU（{{reason}}）':
+    'GPU acceleration failed to initialize; automatically fell back to CPU ({{reason}})',
+  '显存或内存不足，已回退至低占用后端（{{reason}}）':
+    'Insufficient GPU or system memory; fell back to a lower-memory backend ({{reason}})',
+  '上次加速推理异常中断，已切换安全后端（{{reason}}）':
+    'The previous accelerated run ended unexpectedly; switched to a safe backend ({{reason}})',
+  '所选加速后端当前不可用，已自动回退（{{reason}}）':
+    'The requested accelerator is unavailable; automatically fell back ({{reason}})',
+  正在加载模型详情: 'Loading model details',
+  正在搜索模型: 'Searching models',
+  重试: 'Retry',
+  'Rust 本地内核': 'Rust local core',
+  'Rust 本地内核已启用': 'Rust local core active',
   '当前未连接 Wi-Fi': 'Wi-Fi is not connected',
   '已启用“仅在 Wi-Fi 下下载”。任务可以加入队列，并会在连接 Wi-Fi 后自动开始。':
     'Wi-Fi-only downloads are enabled. You can queue the task and it will start automatically after Wi-Fi connects.',
@@ -123,6 +149,8 @@ export const yachiyoCatalogEnglish: Record<string, string> = {
   模型文件与量化: 'Model file and quantization',
   'GGUF 会使用 llama.cpp 在本机运行；分片模型会下载完整分片组。':
     'GGUF runs locally with llama.cpp; sharded models download the complete shard set.',
+  'LiteRT-LM 会优先使用 GPU / NPU 加速，不可用时自动回退到 CPU。':
+    'LiteRT-LM prefers GPU/NPU acceleration and automatically falls back to CPU when unavailable.',
   设备运行评估: 'Device compatibility assessment',
   正在读取设备信息: 'Reading device information',
   'RAM {{available}} 可用 / {{total}} 总计': 'RAM: {{available}} available / {{total}} total',
@@ -142,6 +170,7 @@ export const yachiyoCatalogEnglish: Record<string, string> = {
   发现本地模型: 'Discover local models',
   '搜索可在 Android 设备上离线运行的模型。': 'Search for models that can run offline on Android devices.',
   '搜索模型，例如 Gemma 3、Qwen 2.5': 'Search models, such as Gemma 3 or Qwen 2.5',
+  '搜索模型，例如 Gemma 4、Qwen 3.5': 'Search models, such as Gemma 4 or Qwen 3.5',
   搜索: 'Search',
   全部: 'All',
   魔搭: 'ModelScope',
@@ -351,4 +380,11 @@ export const yachiyoCatalogEnglish: Record<string, string> = {
   '此插件未请求任何能力。': 'This plugin requests no capabilities.',
   '插件安装失败，请检查插件包后重试。': 'Plugin installation failed. Check the plugin package and try again.',
   确认更新: 'Confirm update',
+  清除搜索: 'Clear search',
+  未找到匹配的插件: 'No matching plugins found',
+  已安装插件: 'Installed plugins',
+  '从下方插件市场一键浏览并安装受控扩展。': 'Browse and install verified extensions from the marketplace below.',
+  性能详情与高级覆盖: 'Performance details and advanced overrides',
+  '该模型仓库受访问权限保护（Gated），匿名下载可能返回 HTTP 401/403；建议优先选用公开镜像或社区开放量化版本。':
+    'This repository is gated; anonymous downloads may fail with HTTP 401/403. Prefer a public mirror or open community quantization.',
 }

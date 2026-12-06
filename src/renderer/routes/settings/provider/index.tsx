@@ -7,7 +7,7 @@ export const Route = createFileRoute('/settings/provider/')({
   component: RouteComponent,
 })
 
-export function RouteComponent() {
+function RouteComponent() {
   const inAndroidAppShell = useInAndroidAppShell()
   const isSmallScreen = useIsSmallScreen()
   const navigate = useNavigate()

@@ -1,9 +1,220 @@
+/* Studio code block styling — Chromium 83 safe flat selectors (no flex gap, no logical shorthands) */
+
+.yachiyo-code-card {
+  --yachiyo-code-surface: var(--flow-content-fill, var(--chatbox-background-primary));
+  margin: 0.8rem 0;
+  border-radius: var(--yachiyo-r-control, 14px);
+  border: 1px solid var(--flow-divider, var(--chatbox-border-primary));
+  background-color: var(--yachiyo-code-surface, var(--chatbox-background-primary));
+  overflow: visible;
+  /* biome-ignore lint/suspicious/noDuplicateProperties: Chromium 83 fallback (visible) before overflow: clip so position: sticky works everywhere */
+  overflow: clip;
+}
+
+.yachiyo-code-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 44px;
+  padding: 6px 8px 6px 12px;
+  border-top-left-radius: var(--yachiyo-r-control, 14px);
+  border-top-right-radius: var(--yachiyo-r-control, 14px);
+  background-color: var(--flow-field-fill, var(--chatbox-background-secondary));
+  border-bottom: 1px solid var(--flow-divider, var(--chatbox-border-primary));
+  overflow: visible;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.yachiyo-code-header-sticky {
+  position: sticky;
+  top: var(--yachiyo-message-header-clearance, 0px);
+  z-index: 10;
+}
+
+.yachiyo-code-meta {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.yachiyo-code-meta > * + * {
+  margin-left: 7px;
+}
+
+.yachiyo-code-lang {
+  font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  color: var(--chatbox-tint-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.yachiyo-code-lines {
+  font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--chatbox-tint-tertiary);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.yachiyo-code-actions {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  margin-left: 8px;
+}
+
+.yachiyo-code-actions > * + * {
+  margin-left: 8px;
+}
+
+.yachiyo-code-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  min-width: 36px;
+  padding: 0 7px;
+  border: 1px solid transparent;
+  border-radius: var(--yachiyo-r-xs, 6px);
+  background: transparent;
+  color: var(--chatbox-tint-tertiary);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 140ms ease, background-color 140ms ease, border-color 140ms ease;
+}
+
+.yachiyo-code-btn > * + * {
+  margin-left: 4px;
+}
+
+/* Expand touch target to >=44x44px while preserving compact visual chrome */
+.yachiyo-code-btn::after {
+  content: "";
+  position: absolute;
+  top: -8px;
+  right: -4px;
+  bottom: -8px;
+  left: -4px;
+}
+
+.yachiyo-code-btn:hover {
+  color: var(--chatbox-tint-primary);
+  background-color: var(--chatbox-background-primary);
+}
+
+.yachiyo-code-btn[data-active="true"] {
+  color: var(--chatbox-tint-brand);
+  background-color: var(--chatbox-background-brand-secondary);
+  border-color: var(--chatbox-border-brand);
+}
+
+.yachiyo-code-btn[data-copied="true"] {
+  color: var(--chatbox-tint-success);
+  background-color: var(--chatbox-background-success-secondary);
+}
+
+.yachiyo-code-body {
+  position: relative;
+  background-color: transparent;
+  border-bottom-left-radius: var(--yachiyo-r-control, 14px);
+  border-bottom-right-radius: var(--yachiyo-r-control, 14px);
+}
+
+.yachiyo-code-body-collapsed {
+  max-height: 14.5rem;
+  overflow: hidden;
+}
+
+.yachiyo-code-fade {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 4.25rem;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding-bottom: 8px;
+  border-bottom-left-radius: var(--yachiyo-r-control, 14px);
+  border-bottom-right-radius: var(--yachiyo-r-control, 14px);
+  background: linear-gradient(
+    to bottom,
+    rgba(0, 0, 0, 0),
+    var(--yachiyo-code-surface, var(--chatbox-background-primary)) 76%
+  );
+}
+
+.yachiyo-code-expand-pill {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: var(--yachiyo-r-pill, 999px);
+  border: 1px solid var(--flow-divider, var(--chatbox-border-primary));
+  background-color: var(--chatbox-background-secondary);
+  color: var(--chatbox-tint-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
+  transition: color 140ms ease, background-color 140ms ease, border-color 140ms ease;
+}
+
+.yachiyo-code-expand-pill > * + * {
+  margin-left: 5px;
+}
+
+.yachiyo-code-expand-pill::after {
+  content: "";
+  position: absolute;
+  top: -8px;
+  right: -6px;
+  bottom: -8px;
+  left: -6px;
+}
+
+.yachiyo-code-expand-pill:hover {
+  color: var(--chatbox-tint-primary);
+  border-color: var(--chatbox-border-brand);
+}
+
+/* Plain text fallback while shiki loads or while streaming */
+.shiki-code-fallback pre {
+  margin: 0;
+  padding: 0.8em 1em;
+  border-radius: 0;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  font-size: 0.86em;
+  line-height: 1.62;
+}
+
+.shiki-code-fallback pre code {
+  background: transparent !important;
+}
+
 .shiki-code-wrapper pre.shiki {
   margin: 0;
-  padding: 0.75em 1em;
+  padding: 0.8em 1em;
   background: transparent !important;
-  border-radius: var(--chatbox-radius-md);
+  border-radius: 0;
   overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  font-size: 0.86em;
+  line-height: 1.62;
+  font-variant-numeric: tabular-nums;
 }
 
 .shiki-code-wrapper pre.shiki code {
@@ -19,7 +230,7 @@
   margin-right: 1rem;
   text-align: right;
   color: currentColor;
-  opacity: 0.35;
+  opacity: 0.36;
   user-select: none;
   -webkit-user-select: none;
 }
@@ -27,14 +238,35 @@
 .shiki-code-wrapper pre.shiki code .line:last-child:empty {
   display: none;
 }
-/* Plain text fallback while shiki loads */
-.shiki-code-fallback pre {
-  margin: 0;
-  padding: 0.75em 1em;
-  border-radius: var(--chatbox-radius-md);
-  overflow-x: auto;
+
+/* Soft-wrap toggle for narrow 360px mobile screens */
+.shiki-code-wrapper.shiki-code-wrapped pre.shiki,
+.shiki-code-wrapper.shiki-code-wrapped pre {
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  overflow-x: hidden;
 }
 
-.shiki-code-fallback pre code {
-  background: transparent !important;
+.shiki-code-wrapper.shiki-code-wrapped pre.shiki code,
+.shiki-code-wrapper.shiki-code-wrapped pre code,
+.shiki-code-wrapper.shiki-code-wrapped pre.shiki code .line {
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 390px) {
+  .yachiyo-code-header {
+    padding: 6px 6px 6px 10px;
+  }
+
+  .yachiyo-code-actions > * + * {
+    margin-left: 6px;
+  }
+
+  .yachiyo-code-btn {
+    min-width: 34px;
+    padding: 0 5px;
+  }
 }

@@ -13,7 +13,7 @@
     />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-title" content="Yachiyo Claw" />
-    <meta name="theme-color" content="#000000" />
+    <meta name="theme-color" content="#ecf1f8" />
     <meta name="description" content="Yachiyo Claw Android AI chat and device agent" />
     <link rel="apple-touch-icon" href="/logo192.png" />
     <link rel="icon" href="/favicon.ico" sizes="any" />
@@ -101,10 +101,28 @@
           initialTheme
         );
       }
+      var resolvedScheme = initialTheme === "dark" ? "dark" : "light";
+      var themeColorMeta = document.querySelector('meta[name="theme-color"]');
+      if (themeColorMeta) {
+        var initialThemeColor =
+          appearance === "moon-paper"
+            ? resolvedScheme === "dark"
+              ? "#1d201e"
+              : "#f7f5f0"
+            : resolvedScheme === "dark"
+              ? "#0a0f18"
+              : "#ecf1f8";
+        themeColorMeta.setAttribute("content", initialThemeColor);
+      }
     </script>
     <style>
-      html[data-theme="dark"] {
-        background-color: #181d24;
+      html,
+      .splash-screen {
+        background-color: #ecf1f8;
+      }
+      html[data-theme="dark"],
+      html[data-theme="dark"] .splash-screen {
+        background-color: #0a0f18;
       }
 
       .splash-screen {
@@ -119,11 +137,7 @@
         justify-content: center;
         align-items: center;
         opacity: 1;
-        background-color: #fff;
         overflow: hidden;
-      }
-      html[data-theme="dark"] .splash-screen {
-        background-color: #181d24;
       }
 
       html[data-yachiyo-appearance="moon-paper"],

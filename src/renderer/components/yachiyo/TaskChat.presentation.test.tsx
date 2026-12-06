@@ -48,6 +48,12 @@ vi.mock('@tanstack/react-query', () => ({
 }))
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
 vi.mock('@/analytics/jk', () => ({ trackJkClickEvent: vi.fn() }))
+vi.mock('@/components/common/AdaptiveModal', () => ({
+  AdaptiveModal: Object.assign(
+    ({ opened, children }: { opened: boolean; children: ReactNode }) => (opened ? <div>{children}</div> : null),
+    { Actions: ({ children }: { children: ReactNode }) => <div>{children}</div> }
+  ),
+}))
 vi.mock('@/components/common/Divider', () => ({ default: () => null }))
 vi.mock('@/components/common/ScalableIcon', () => ({ ScalableIcon: () => null }))
 vi.mock('@/components/chat/Message', () => ({
@@ -170,6 +176,7 @@ describe('Android task conversation presentation', () => {
       .map(([props]) => props)
       .find((props) => props.msg.id === 'assistant')
     expect(assistant.readOnly).toBe(true)
+    expect(assistant.buttonGroup).toBe('copy-only')
     expect(assistant.assistantAvatarKey).toBe('character-avatar')
     expect(assistant.msg.contentParts[1].result.stdout).toBe('done')
     expect(container.querySelector('.yachiyo-task-composer-panel')).toBeNull()

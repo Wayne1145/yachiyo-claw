@@ -113,14 +113,14 @@ export function ArtifactWithButtons(props: {
                 />
               </svg>
             </div>
-            <span className="text-lg font-semibold text-gray-700 dark:text-gray-300 group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors duration-300">
+            <span className="text-lg font-semibold text-chatbox-tint-primary group-hover:text-chatbox-tint-brand transition-colors duration-300">
               {t('Preview')}
             </span>
           </div>
           <div className="flex items-center justify-center">
             <FullscreenIcon
-              className="mr-1 hover:bg-white hover:rounded  hover:text-gray-500
-                            p-1 w-8 h-8 text-gray-400 dark:text-gray-500 group-hover:text-blue-500 dark:group-hover:text-blue-400"
+              className="mr-1 hover:bg-chatbox-background-primary-hover hover:rounded hover:text-chatbox-tint-primary
+                            p-1 w-8 h-8 text-chatbox-tint-tertiary group-hover:text-chatbox-tint-brand"
               onClick={(e) => {
                 e.preventDefault()
                 e.stopPropagation()
@@ -128,8 +128,8 @@ export function ArtifactWithButtons(props: {
               }}
             />
             <ArrowRightIcon
-              className="hover:bg-white hover:rounded  hover:text-gray-500
-                            p-1 w-8 h-8 text-gray-400 dark:text-gray-500 group-hover:text-blue-500 dark:group-hover:text-blue-400"
+              className="hover:bg-chatbox-background-primary-hover hover:rounded hover:text-chatbox-tint-primary
+                            p-1 w-8 h-8 text-chatbox-tint-tertiary group-hover:text-chatbox-tint-brand"
               onClick={() => setPreview(true)}
             />
           </div>

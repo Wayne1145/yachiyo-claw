@@ -37,21 +37,21 @@ const ArtifactPreview = NiceModal.create(({ htmlCode }: ArtifactPreviewProps) =>
           {isSmallScreen && (
             <ActionIcon
               variant="transparent"
-              size="sm"
+              size={40}
               onClick={onReload}
               aria-label={t('Refresh')}
               title={t('Refresh')}
             >
-              <IconReload />
+              <IconReload size={18} />
             </ActionIcon>
           )}
         </Flex>
       }
       size="100%"
       classNames={{
-        content: clsx('flex flex-col', isSmallScreen ? '!h-[100vh] !max-h-[auto]' : 'max-w-5xl h-4/5'),
+        content: clsx('flex flex-col', isSmallScreen ? '!h-[100dvh] !max-h-[auto]' : 'max-w-5xl h-4/5'),
         header: 'flex-0 pt-[var(--mobile-safe-area-inset-top)] !pb-0',
-        body: clsx('flex-1', isSmallScreen ? '!p-0' : ''),
+        body: clsx('flex-1', isSmallScreen ? '!p-0 pb-[var(--mobile-safe-area-inset-bottom)]' : ''),
       }}
       fullScreen={isSmallScreen}
       centered

@@ -64,4 +64,34 @@ describe('feature lifecycle runner', () => {
     expect(await runFeatureInit(new Set(['one', 'two']))).toEqual(['one'])
     expect(second).toHaveBeenCalledOnce()
   })
+
+  it('runs independent feature initializers in parallel within the same wave', async () => {
+    const started: string[] = []
+    let releaseBoth!: () => void
+    const gate = new Promise<void>((resolve) => {
+      releaseBoth = resolve
+    })
+
+    registerFeatureLifecycle({
+      featureId: 'alpha',
+      init: async () => {
+        started.push('alpha')
+        if (started.length === 2) releaseBoth()
+        await gate
+      },
+    })
+    registerFeatureLifecycle({
+      featureId: 'beta',
+      init: async () => {
+        started.push('beta')
+        if (started.length === 2) releaseBoth()
+        await gate
+      },
+    })
+
+    // Sequential execution would deadlock waiting for beta to start; parallel wave execution resolves cleanly.
+    const failed = await runFeatureInit(new Set(['alpha', 'beta']))
+    expect(failed).toEqual([])
+    expect(started).toEqual(['alpha', 'beta'])
+  })
 })

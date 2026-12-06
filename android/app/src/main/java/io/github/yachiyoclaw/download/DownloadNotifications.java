@@ -1,22 +1,24 @@
 package io.github.yachiyoclaw.download;
 
+import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
-import androidx.core.app.NotificationCompat;
-import androidx.work.ForegroundInfo;
 import android.content.pm.ServiceInfo;
+import androidx.work.ForegroundInfo;
 import io.github.yachiyoclaw.MainActivity;
+import io.github.yachiyoclaw.liveisland.LiveIslandNotificationEnhancer;
+import io.github.yachiyoclaw.liveisland.LiveIslandSpec;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.Locale;
 
-/** One independent low-priority notification per active transfer. */
+/** One independent silent live notification per active transfer. */
 public final class DownloadNotifications {
     private static final String CHANNEL = "yachiyo_downloads";
     private static final String ID_PREFS = "yachiyo-download-notification-ids";
@@ -28,22 +30,71 @@ public final class DownloadNotifications {
         show(context, id, title, bytes, total, 0);
     }
 
-    public static void show(Context context, String id, String title, long bytes, long total, long bytesPerSecond) {
-        NotificationManager manager = context.getSystemService(NotificationManager.class);
-        manager.createNotificationChannel(new NotificationChannel(CHANNEL, "下载任务", NotificationManager.IMPORTANCE_LOW));
-        int percent = total > 0 ? (int) Math.min(100, bytes * 100 / total) : 0;
-        Intent launch = new Intent(context, MainActivity.class).setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP).putExtra("openDownloads", true);
-        int notificationId = notificationId(context, id);
-        PendingIntent pending = PendingIntent.getActivity(context, notificationId, launch, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-        manager.notify(notificationId, new NotificationCompat.Builder(context, CHANNEL)
+    private static void ensureChannel(NotificationManager manager) {
+        if (manager == null) return;
+        NotificationChannel channel = new NotificationChannel(CHANNEL, "下载任务", NotificationManager.IMPORTANCE_DEFAULT);
+        channel.setSound(null, null);
+        channel.enableVibration(false);
+        channel.enableLights(false);
+        channel.setShowBadge(false);
+        channel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+        manager.createNotificationChannel(channel);
+    }
+
+    private static void notifyQuietly(NotificationManager manager, int notificationId, Notification notification) {
+        if (manager == null) return;
+        try {
+            manager.notify(notificationId, notification);
+        } catch (RuntimeException ignored) {
+            // Revoked POST_NOTIFICATIONS or OEM notification throttling must never fail a transfer.
+        }
+    }
+
+    private static Notification buildTransferNotification(
+        Context context,
+        String id,
+        String title,
+        long bytes,
+        long total,
+        long bytesPerSecond,
+        PendingIntent pending
+    ) {
+        int percent = total > 0 ? (int) Math.min(100, Math.max(0, bytes) * 100 / total) : 0;
+        boolean indeterminate = total <= 0;
+        String safeTitle = title == null || title.isBlank() ? "下载任务" : title;
+        String detailText = progressText(bytes, total, bytesPerSecond);
+        String shortChip = indeterminate ? "连接中" : (percent + "%");
+        Notification.Builder builder = new Notification.Builder(context, CHANNEL)
             .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle(title)
-            .setContentText(progressText(bytes, total, bytesPerSecond))
-            .setProgress(100, percent, total <= 0)
+            .setContentTitle(safeTitle)
+            .setContentText(detailText)
+            .setProgress(100, percent, indeterminate)
             .setOnlyAlertOnce(true)
             .setOngoing(true)
-            .setContentIntent(pending)
-            .build());
+            .setContentIntent(pending);
+        LiveIslandNotificationEnhancer.enhance(
+            context,
+            builder,
+            LiveIslandSpec.forDownload(
+                "download-" + (id == null ? "task" : id),
+                safeTitle,
+                detailText,
+                shortChip,
+                indeterminate ? null : Integer.valueOf(percent),
+                indeterminate,
+                true,
+                null
+            )
+        );
+        return LiveIslandNotificationEnhancer.buildAndVerify(builder);
+    }
+
+    public static void show(Context context, String id, String title, long bytes, long total, long bytesPerSecond) {
+        NotificationManager manager = context.getSystemService(NotificationManager.class);
+        ensureChannel(manager);
+        int notificationId = notificationId(context, id);
+        PendingIntent pending = downloadsIntent(context, notificationId);
+        notifyQuietly(manager, notificationId, buildTransferNotification(context, id, title, bytes, total, bytesPerSecond, pending));
     }
 
     public static ForegroundInfo foreground(Context context, String id, String title, long bytes, long total) {
@@ -52,49 +103,89 @@ public final class DownloadNotifications {
 
     public static ForegroundInfo foreground(Context context, String id, String title, long bytes, long total, long bytesPerSecond) {
         NotificationManager manager = context.getSystemService(NotificationManager.class);
-        manager.createNotificationChannel(new NotificationChannel(CHANNEL, "下载任务", NotificationManager.IMPORTANCE_LOW));
-        int percent = total > 0 ? (int) Math.min(100, bytes * 100 / total) : 0;
-        Intent launch = new Intent(context, MainActivity.class).setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP).putExtra("openDownloads", true);
+        ensureChannel(manager);
         int notificationId = notificationId(context, id);
-        PendingIntent pending = PendingIntent.getActivity(context, notificationId, launch, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-        android.app.Notification notification = new NotificationCompat.Builder(context, CHANNEL).setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle(title).setContentText(progressText(bytes, total, bytesPerSecond)).setProgress(100, percent, total <= 0).setOnlyAlertOnce(true).setOngoing(true).setContentIntent(pending).build();
+        PendingIntent pending = downloadsIntent(context, notificationId);
+        Notification notification = buildTransferNotification(context, id, title, bytes, total, bytesPerSecond, pending);
         return new ForegroundInfo(notificationId, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
     }
 
     public static void complete(Context context, String id, String title) {
         NotificationManager manager = context.getSystemService(NotificationManager.class);
+        ensureChannel(manager);
         int notificationId = notificationId(context, id);
         PendingIntent pending = downloadsIntent(context, notificationId);
-        manager.notify(notificationId, new NotificationCompat.Builder(context, CHANNEL)
-            .setSmallIcon(android.R.drawable.stat_sys_download_done).setContentTitle(title).setContentText("下载完成")
-            .setContentIntent(pending).setAutoCancel(true).build());
+        String safeTitle = title == null || title.isBlank() ? "下载任务" : title;
+        Notification.Builder builder = new Notification.Builder(context, CHANNEL)
+            .setSmallIcon(android.R.drawable.stat_sys_download_done)
+            .setContentTitle(safeTitle)
+            .setContentText("下载完成")
+            .setContentIntent(pending)
+            .setAutoCancel(true);
+        LiveIslandNotificationEnhancer.enhance(
+            context,
+            builder,
+            LiveIslandSpec.forDownload(
+                "download-" + (id == null ? "task" : id),
+                safeTitle,
+                "下载完成",
+                "完成",
+                100,
+                false,
+                false,
+                "#10B981"
+            )
+        );
+        notifyQuietly(manager, notificationId, LiveIslandNotificationEnhancer.buildAndVerify(builder));
     }
 
     public static void failed(Context context, String id, String title) {
         NotificationManager manager = context.getSystemService(NotificationManager.class);
-        manager.createNotificationChannel(new NotificationChannel(CHANNEL, "下载任务", NotificationManager.IMPORTANCE_LOW));
+        ensureChannel(manager);
         int notificationId = notificationId(context, id);
-        manager.notify(notificationId, new NotificationCompat.Builder(context, CHANNEL)
+        String safeTitle = title == null || title.isBlank() ? "下载任务" : title;
+        Notification.Builder builder = new Notification.Builder(context, CHANNEL)
             .setSmallIcon(android.R.drawable.stat_notify_error)
-            .setContentTitle(title)
+            .setContentTitle(safeTitle)
             .setContentText("下载失败，点击查看详情")
             .setContentIntent(downloadsIntent(context, notificationId))
-            .setAutoCancel(true)
-            .build());
+            .setAutoCancel(true);
+        LiveIslandNotificationEnhancer.enhance(
+            context,
+            builder,
+            LiveIslandSpec.forDownload(
+                "download-" + (id == null ? "task" : id),
+                safeTitle,
+                "下载失败，点击查看详情",
+                "失败",
+                null,
+                false,
+                false,
+                "#EF4444"
+            )
+        );
+        notifyQuietly(manager, notificationId, LiveIslandNotificationEnhancer.buildAndVerify(builder));
     }
 
     public static void cancel(Context context, String id) {
+        LiveIslandNotificationEnhancer.markDismissed("download-" + (id == null ? "task" : id));
         Integer notificationId = existingNotificationId(context, id);
-        if (notificationId != null) context.getSystemService(NotificationManager.class).cancel(notificationId);
+        NotificationManager manager = context.getSystemService(NotificationManager.class);
+        if (notificationId != null && manager != null) {
+            try { manager.cancel(notificationId); } catch (RuntimeException ignored) {}
+        }
     }
 
     /** Cancels the last notification before making its numeric id available to a future task. */
     static synchronized void cancelAndRelease(Context context, String id) {
+        LiveIslandNotificationEnhancer.markDismissed("download-" + (id == null ? "task" : id));
         SharedPreferences prefs = idPreferences(context);
         if (prefs.contains(id)) {
             int notificationId = prefs.getInt(id, 0);
-            if (notificationId > 0) context.getSystemService(NotificationManager.class).cancel(notificationId);
+            NotificationManager manager = context.getSystemService(NotificationManager.class);
+            if (notificationId > 0 && manager != null) {
+                try { manager.cancel(notificationId); } catch (RuntimeException ignored) {}
+            }
             prefs.edit().remove(id).commit();
         }
     }

@@ -29,8 +29,9 @@ export const DEFAULT_CHARACTER: CharacterProfile = {
 
 export function listCharacterProfiles(): CharacterProfile[] {
   try {
-    const values = JSON.parse(localStorage.getItem(PROFILES_KEY) || '[]') as CharacterProfile[]
-    return [DEFAULT_CHARACTER, ...values.filter((profile) => profile.id !== DEFAULT_CHARACTER.id)]
+    const parsed = JSON.parse(localStorage.getItem(PROFILES_KEY) || '[]')
+    const values = Array.isArray(parsed) ? (parsed as CharacterProfile[]) : []
+    return [DEFAULT_CHARACTER, ...values.filter((profile) => profile && profile.id !== DEFAULT_CHARACTER.id)]
   } catch { return [DEFAULT_CHARACTER] }
 }
 
@@ -39,6 +40,29 @@ export function saveCharacterProfile(profile: CharacterProfile) {
   if (profile.id !== DEFAULT_CHARACTER.id) profiles.push(profile)
   localStorage.setItem(PROFILES_KEY, JSON.stringify(profiles))
   window.dispatchEvent(new Event('yachiyo-characters-changed'))
+}
+
+export function deleteCharacterProfile(id: string): boolean {
+  if (!id || id === DEFAULT_CHARACTER.id) return false
+  const stored = listCharacterProfiles().filter((item) => item.id !== DEFAULT_CHARACTER.id)
+  const remaining = stored.filter((item) => item.id !== id)
+  if (remaining.length === stored.length) return false
+  localStorage.setItem(PROFILES_KEY, JSON.stringify(remaining))
+
+  const sessionMap = readSessionMap()
+  let sessionMapChanged = false
+  for (const [sessionId, characterId] of Object.entries(sessionMap)) {
+    if (characterId === id) {
+      delete sessionMap[sessionId]
+      sessionMapChanged = true
+    }
+  }
+  if (sessionMapChanged) {
+    localStorage.setItem(SESSION_MAP_KEY, JSON.stringify(sessionMap))
+    window.dispatchEvent(new Event('yachiyo-session-character-changed'))
+  }
+  window.dispatchEvent(new Event('yachiyo-characters-changed'))
+  return true
 }
 
 function readSessionMap(): Record<string, string> {

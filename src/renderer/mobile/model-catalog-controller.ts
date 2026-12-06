@@ -14,18 +14,81 @@ import { fetchWithProxy } from '@/utils/request'
 const HUGGING_FACE_ORIGIN = 'https://huggingface.co'
 const HUGGING_FACE_MIRROR_ORIGIN = 'https://hf-mirror.com'
 
-async function fetchHuggingFaceCatalog(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-  let value = input.toString()
-  try {
-    const settings = await yachiyoDownloadsNative.getSettings()
-    if (settings.huggingFaceMirror && value.startsWith(`${HUGGING_FACE_ORIGIN}/`)) {
-      value = HUGGING_FACE_MIRROR_ORIGIN + value.slice(HUGGING_FACE_ORIGIN.length)
-    }
-  } catch {
-    // The official origin remains the deterministic fallback when the native bridge is unavailable.
-  }
-  return fetchWithProxy(value, init)
+function isAbortError(error: unknown): boolean {
+  return error instanceof DOMException ? error.name === 'AbortError' : error instanceof Error && error.name === 'AbortError'
 }
+
+function isRetryableMirrorStatus(status: number): boolean {
+  return status === 403 || status === 429 || status >= 500
+}
+
+function swapHuggingFaceOrigin(url: string, targetOrigin: string): string {
+  if (url.startsWith(`${HUGGING_FACE_ORIGIN}/`)) {
+    return targetOrigin + url.slice(HUGGING_FACE_ORIGIN.length)
+  }
+  if (url.startsWith(`${HUGGING_FACE_MIRROR_ORIGIN}/`)) {
+    return targetOrigin + url.slice(HUGGING_FACE_MIRROR_ORIGIN.length)
+  }
+  return url
+}
+
+export interface HuggingFaceCatalogFetchOptions {
+  fetchImpl?: typeof fetch
+  getMirrorEnabled?: () => Promise<boolean>
+}
+
+/**
+ * Fetches Hugging Face catalog metadata with automatic official <-> hf-mirror.com
+ * fallback on network failure or 403/429/5xx responses (never retrying aborted requests).
+ */
+export function createHuggingFaceCatalogFetch(options: HuggingFaceCatalogFetchOptions = {}): typeof fetch {
+  const fetchImpl = options.fetchImpl || fetchWithProxy
+  const getMirrorEnabled =
+    options.getMirrorEnabled ||
+    (async () => {
+      const settings = await yachiyoDownloadsNative.getSettings()
+      return Boolean(settings.huggingFaceMirror)
+    })
+
+  return async function fetchHuggingFaceCatalog(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+    const rawUrl = input.toString()
+    const isHuggingFaceUrl =
+      rawUrl.startsWith(`${HUGGING_FACE_ORIGIN}/`) || rawUrl.startsWith(`${HUGGING_FACE_MIRROR_ORIGIN}/`)
+    if (!isHuggingFaceUrl) return fetchImpl(rawUrl, init)
+
+    let mirrorPreferred = false
+    try {
+      mirrorPreferred = await getMirrorEnabled()
+    } catch {
+      // The official origin remains the deterministic primary when native settings are unavailable.
+    }
+
+    const primaryOrigin = mirrorPreferred ? HUGGING_FACE_MIRROR_ORIGIN : HUGGING_FACE_ORIGIN
+    const fallbackOrigin = mirrorPreferred ? HUGGING_FACE_ORIGIN : HUGGING_FACE_MIRROR_ORIGIN
+    const primaryUrl = swapHuggingFaceOrigin(rawUrl, primaryOrigin)
+    const fallbackUrl = swapHuggingFaceOrigin(rawUrl, fallbackOrigin)
+
+    try {
+      const primaryResponse = await fetchImpl(primaryUrl, init)
+      if (primaryResponse.ok || !isRetryableMirrorStatus(primaryResponse.status) || init?.signal?.aborted) {
+        return primaryResponse
+      }
+      try {
+        const fallbackResponse = await fetchImpl(fallbackUrl, init)
+        void primaryResponse.body?.cancel?.().catch?.(() => undefined)
+        return fallbackResponse
+      } catch (fallbackError) {
+        if (init?.signal?.aborted || isAbortError(fallbackError)) throw fallbackError
+        return primaryResponse
+      }
+    } catch (primaryError) {
+      if (init?.signal?.aborted || isAbortError(primaryError)) throw primaryError
+      return fetchImpl(fallbackUrl, init)
+    }
+  }
+}
+
+const fetchHuggingFaceCatalog = createHuggingFaceCatalogFetch()
 
 export const MOBILE_MODEL_SEARCH_TIMEOUT_MS: Record<ModelCatalogSource, number> = {
   huggingface: 12_000,
@@ -65,8 +128,11 @@ async function searchSourceWithDeadline(
     rejectCancellation?.(new Error(`model_catalog_${source}_timeout`))
   }, Math.max(1, timeoutMs))
   try {
-    // Bound custom/native fetch implementations even if they ignore AbortSignal.
-    return await Promise.race([controller.search(source, { ...options, signal: child.signal }), cancellation])
+    // Bound custom/native fetch implementations even if they ignore AbortSignal,
+    // and prevent unhandled rejections if the detached search rejects after timeout/cancel.
+    const searchPromise = controller.search(source, { ...options, signal: child.signal })
+    void searchPromise.catch(() => undefined)
+    return await Promise.race([searchPromise, cancellation])
   } finally {
     clearTimeout(timer)
     parentSignal?.removeEventListener('abort', abortFromParent)

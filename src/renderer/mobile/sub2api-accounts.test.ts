@@ -8,10 +8,18 @@ import {
   type Sub2ApiOAuthAttempt,
 } from './sub2api-accounts'
 
-const nativeRequest = vi.hoisted(() => vi.fn())
+const { nativeRequest, rustCoreAvailable, validateUrlSsrf } = vi.hoisted(() => ({
+  nativeRequest: vi.fn(),
+  rustCoreAvailable: vi.fn(),
+  validateUrlSsrf: vi.fn(),
+}))
 vi.mock('@capacitor/core', () => ({
   Capacitor: { isNativePlatform: () => true },
   CapacitorHttp: { request: nativeRequest },
+}))
+vi.mock('@/platform/native/yachiyo_rust_core', () => ({
+  isRustCoreAvailable: rustCoreAvailable,
+  yachiyoRustCoreNative: { validateUrlSsrf },
 }))
 
 const origin = 'https://sub2.example'
@@ -61,7 +69,12 @@ function client() {
   return createSub2ApiAccountClient(origin, 'test-admin-key')
 }
 
-beforeEach(() => nativeRequest.mockReset())
+beforeEach(() => {
+  nativeRequest.mockReset()
+  rustCoreAvailable.mockReset()
+  validateUrlSsrf.mockReset()
+  rustCoreAvailable.mockResolvedValue(false)
+})
 
 describe('Sub2API account management', () => {
   it('fixes the management API to the explicitly supplied HTTPS origin', () => {
@@ -316,6 +329,71 @@ describe('Sub2API account management', () => {
     await expect(accountClient.resetOpenAiQuota({ id: 2, platform: 'grok', name: 'Grok' })).rejects.toThrow(
       'reset_unsupported'
     )
+    expect(nativeRequest).toHaveBeenCalledTimes(2)
+  })
+
+  it('accepts string expires_at or expires_in fallback when exchanging Claude/Antigravity tokens', async () => {
+    const accountClient = client()
+    const [platform, endpoint, redirect] = beginExamples[3]
+    reply({ auth_url: authorizationUrl(endpoint, redirect), session_id: 'anti-session' })
+    const attempt = await accountClient.begin(platform)
+    reply({
+      access_token: 'anti-access',
+      refresh_token: 'anti-refresh',
+      expires_in: 3600,
+    })
+    reply({ id: 44, name: 'Gemini', platform, type: 'oauth' })
+    await accountClient.finish(attempt, `${redirect}?code=code-1&state=session-state`)
+    const savedExpires = Number(nativeRequest.mock.calls[2][0].data.credentials.expires_at)
+    expect(Number.isSafeInteger(savedExpires)).toBe(true)
+    expect(savedExpires).toBeGreaterThan(Math.floor(Date.now() / 1000))
+  })
+
+  it('parses stringified CapacitorHttp JSON payloads and accepts equivalent loopback callback hosts', async () => {
+    expect(normalizeSub2ApiAccountOrigin('http://127.0.0.1:8080/')).toBe('http://127.0.0.1:8080')
+    const [platform, endpoint, redirect] = beginExamples[0]
+    const accountClient = createSub2ApiAccountClient('http://localhost:8080', 'test-admin-key')
+    nativeRequest.mockResolvedValueOnce({
+      status: 200,
+      data: JSON.stringify({
+        code: 0,
+        data: { auth_url: authorizationUrl(endpoint, redirect), session_id: 'str-session' },
+      }),
+    })
+    const attempt = await accountClient.begin(platform)
+    expect(parseSub2ApiOAuthCallback('http://127.0.0.1:1455/auth/callback?code=c1&state=session-state', attempt)).toEqual({
+      code: 'c1',
+      state: 'session-state',
+    })
+    expect(() =>
+      parseSub2ApiOAuthCallback('http://127.0.0.1:1456/auth/callback?code=c1&state=session-state', attempt)
+    ).toThrow('invalid_callback')
+  })
+
+  it('maps HTTP 429 and 5xx instance responses to actionable Sub2API error codes', async () => {
+    const accountClient = client()
+    nativeRequest.mockResolvedValueOnce({ status: 429, data: {} })
+    await expect(accountClient.list('openai')).rejects.toThrow('sub2api_account_rate_limited')
+
+    nativeRequest.mockResolvedValueOnce({ status: 503, data: {} })
+    await expect(accountClient.list('openai')).rejects.toThrow('sub2api_account_upstream_unavailable')
+  })
+
+  it('delegates Sub2API origin SSRF checks to RustCore when available and blocks denied targets before HTTP', async () => {
+    rustCoreAvailable.mockResolvedValue(true)
+    validateUrlSsrf.mockResolvedValueOnce({ allowed: false, code: 'ssrf_blocked', reason: 'link_local' })
+    const blockedClient = createSub2ApiAccountClient('https://169.254.169.254', 'test-admin-key')
+    await expect(blockedClient.list('openai')).rejects.toThrow('sub2api_account_invalid_origin')
+    expect(nativeRequest).not.toHaveBeenCalled()
+
+    validateUrlSsrf.mockResolvedValueOnce({ allowed: true })
+    reply({ items: [], pages: 1 })
+    reply({ items: [], pages: 1 })
+    const allowedClient = client()
+    await allowedClient.list('openai', 1)
+    await allowedClient.list('openai', 2)
+    // Origin SSRF validation is cached per immutable client instance.
+    expect(validateUrlSsrf).toHaveBeenCalledTimes(2)
     expect(nativeRequest).toHaveBeenCalledTimes(2)
   })
 })

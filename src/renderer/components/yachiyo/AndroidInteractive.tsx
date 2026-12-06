@@ -12,15 +12,25 @@ import {
 import { createMessage, ModelProviderEnum, type ReasoningStrength } from '@shared/types'
 import { getMessageText } from '@shared/utils/message'
 import {
-  IconCamera,
-  IconBrain,
   IconArrowUp,
   IconArrowsMove,
+  IconBrain,
+  IconCamera,
+  IconCameraRotate,
+  IconCheck,
   IconChevronDown,
+  IconChevronRight,
+  IconChevronUp,
+  IconCopy,
   IconCpu,
   IconHistory,
   IconMicrophone,
+  IconMoodSmile,
+  IconPin,
+  IconPinFilled,
+  IconPlayerPlay,
   IconPlayerStop,
+  IconRefresh,
   IconSettings,
   IconUpload,
   IconVolume,
@@ -40,15 +50,20 @@ import { ensureAgentTaskForChat, ensureChatSessionForTask } from '@/mobile/conve
 import { applyLive2DPromptToSession } from '@/mobile/interactive-conversation'
 import { resolveInteractiveModelSelection, updateInteractiveModelSelection } from '@/mobile/interactive-model-selection'
 import {
-  completeLive2DOnboarding,
   BUILT_IN_YACHIYO_MODEL,
+  clearInteractiveBackground,
+  completeLive2DOnboarding,
   deleteLive2DModel,
+  getLive2DActionLabelKey,
   getSelectedLive2DModelId,
   hideValidLive2DMarkers,
   importLive2DModel,
+  type Live2DAction,
   type Live2DModelDescriptor,
   listLive2DModels,
+  loadInteractiveBackground,
   parseLive2DActionMarkers,
+  saveInteractiveBackground,
   setSelectedLive2DModelId,
 } from '@/mobile/live2d-models'
 import { type Live2DUserError, normalizeLive2DError } from '@/mobile/live2d-errors'
@@ -56,8 +71,13 @@ import { getLive2DRenderQuality, type Live2DRenderQuality, setLive2DRenderQualit
 import {
   clearLive2DTransform,
   DEFAULT_LIVE2D_TRANSFORM,
+  formatLive2DScalePercent,
+  getLive2DFramingPreset,
+  type Live2DFramingPresetId,
+  type Live2DOrientation,
   type Live2DTransform,
   loadLive2DTransform,
+  matchLive2DFramingPreset,
   saveLive2DTransform,
 } from '@/mobile/live2d-transform'
 import {
@@ -79,7 +99,12 @@ import { AndroidConversationHistory } from './AndroidConversationHistory'
 import { AgentWorkspaceSelector } from './AgentConfigurationPanel'
 import { AndroidInteractiveChrome } from './AndroidSharedChrome'
 import { CharacterSelector } from './CharacterSelector'
-import { Live2DStage, type Live2DStageHandle } from './Live2DStage'
+import {
+  type Live2DCompanionMood,
+  Live2DStage,
+  type Live2DStageHandle,
+  type Live2DTapReaction,
+} from './Live2DStage'
 import { Live2DErrorPanel } from './Live2DErrorPanel'
 import { useAndroidRetainedState } from './android-retained-state'
 import { useInteractiveRealtime } from './useInteractiveRealtime'
@@ -112,7 +137,11 @@ export function AndroidInteractive({
   const [models, setModels] = useState<Live2DModelDescriptor[]>([BUILT_IN_YACHIYO_MODEL])
   const [selectedModelId, setSelectedModelId] = useState(getSelectedLive2DModelId)
   const shellLayout = useAndroidShellLayout()
-  const defaultFrame = shellLayout !== 'portrait' && selectedModelId === BUILT_IN_YACHIYO_MODEL.id ? LANDSCAPE_YACHIYO_FRAME : DEFAULT_LIVE2D_TRANSFORM
+  const stageOrientation: Live2DOrientation = shellLayout !== 'portrait' ? 'landscape' : 'portrait'
+  const defaultFrame =
+    stageOrientation === 'landscape' && selectedModelId === BUILT_IN_YACHIYO_MODEL.id
+      ? LANDSCAPE_YACHIYO_FRAME
+      : DEFAULT_LIVE2D_TRANSFORM
   const [modelPickerOpen, setModelPickerOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [realtimeMode, setRealtimeMode] = useAndroidRetainedState('interactive:realtime-mode', false)
@@ -124,6 +153,11 @@ export function AndroidInteractive({
   const [muted, setMuted] = useState(false)
   const [ttsSpeaking, setTtsSpeaking] = useState(false)
   const [bubbleVisible, setBubbleVisible] = useState(false)
+  const [bubblePinned, setBubblePinned] = useState(false)
+  const [bubbleCopied, setBubbleCopied] = useState(false)
+  const [actionTrayOpen, setActionTrayOpen] = useState(false)
+  const [activeExpressionToken, setActiveExpressionToken] = useState<string>()
+  const [deleteModelTarget, setDeleteModelTarget] = useState<Live2DModelDescriptor | null>(null)
   const [input, setInput] = useAndroidRetainedState(`interactive:${retainedSessionKey}:composer-draft`, '')
   const [agentMode, setAgentMode] = useAndroidRetainedState('interactive:agent-mode', false)
   const [taskId, setTaskId] = useAndroidRetainedState<string | undefined>(
@@ -138,12 +172,21 @@ export function AndroidInteractive({
   const [cameraEnabled, setCameraEnabled] = useState(false)
   const [cameraFacing, setCameraFacing] = useState<'user' | 'environment'>('user')
   const [cameraPosition, setCameraPosition] = useState({ x: 0, y: 0 })
-  const [background, setBackground] = useState(() => localStorage.getItem('yachiyo.interactive.background') || '')
+  const [background, setBackground] = useState('')
   const [renderQuality, setRenderQuality] = useState(getLive2DRenderQuality)
   const [renderInfo, setRenderInfo] = useState<{ width: number; height: number; scale: number }>()
-  const [live2dTransform, setLive2dTransform] = useState<Live2DTransform>(() => loadLive2DTransform(selectedModelId, defaultFrame))
+  const [live2dTransform, setLive2dTransform] = useState<Live2DTransform>(() =>
+    loadLive2DTransform(selectedModelId, defaultFrame, stageOrientation)
+  )
+  const [live2dDraftTransform, setLive2dDraftTransform] = useState<Live2DTransform>(() =>
+    loadLive2DTransform(selectedModelId, defaultFrame, stageOrientation)
+  )
   const resetTransformRequested = useRef(false)
   const [live2dMoveMode, setLive2dMoveMode] = useState(false)
+  const bubbleCopyTimerRef = useRef<number>()
+  const streamedActionQueueRef = useRef<Live2DAction[]>([])
+  const streamedActionTimerRef = useRef<number>()
+  const lastStreamedActionAtRef = useRef(0)
   const stageRef = useRef<Live2DStageHandle>(null)
   const pageRef = useRef<HTMLElement>(null)
   const controlsRef = useRef<HTMLElement>(null)
@@ -245,9 +288,27 @@ export function AndroidInteractive({
   }, [])
 
   useEffect(() => {
+    let disposed = false
+    if (typeof loadInteractiveBackground === 'function') {
+      void loadInteractiveBackground()
+        .then((url) => {
+          if (!disposed && url) setBackground(url)
+        })
+        .catch(() => undefined)
+    }
+    return () => {
+      disposed = true
+    }
+  }, [])
+
+  useEffect(() => {
+    const nextTransform = loadLive2DTransform(selectedModelId, defaultFrame, stageOrientation)
     setLive2dMoveMode(false)
-    setLive2dTransform(loadLive2DTransform(selectedModelId, defaultFrame))
-  }, [defaultFrame, selectedModelId])
+    setActionTrayOpen(false)
+    setActiveExpressionToken(undefined)
+    setLive2dTransform(nextTransform)
+    setLive2dDraftTransform(nextTransform)
+  }, [defaultFrame, selectedModelId, stageOrientation])
 
   useEffect(() => {
     const generation = ++sessionCreationGenerationRef.current
@@ -282,6 +343,15 @@ export function AndroidInteractive({
     () => models.find((model) => model.id === selectedModelId) || models[0],
     [models, selectedModelId]
   )
+  const modelExpressions = useMemo(
+    () => (selectedModel?.actions || []).filter((action) => action.kind === 'expression'),
+    [selectedModel]
+  )
+  const modelMotions = useMemo(
+    () => (selectedModel?.actions || []).filter((action) => action.kind === 'motion'),
+    [selectedModel]
+  )
+  const hasQuickActions = modelExpressions.length > 0 || modelMotions.length > 0
   const conversationModel = useMemo(() => {
     const lastUsed = lastUsedModelStore.getState()
     return resolveInteractiveModelSelection({
@@ -310,6 +380,14 @@ export function AndroidInteractive({
   const visibleText = realtime.state !== 'disconnected' ? realtime.text : latestText
   const bubbleText = selectedModel ? hideValidLive2DMarkers(visibleText, selectedModel.actions).trim() : visibleText
   const generating = Boolean(latestAssistant?.generating)
+  const stageSpeaking = realtime.state !== 'disconnected' ? realtime.speaking : ttsSpeaking
+  const stageMood: Live2DCompanionMood = stageSpeaking
+    ? 'speaking'
+    : generating || submitting
+      ? 'thinking'
+      : recording || (realtime.state === 'connected' && !microphoneMuted)
+        ? 'listening'
+        : 'idle'
 
   useEffect(() => {
     if (
@@ -368,15 +446,24 @@ export function AndroidInteractive({
     void stopSpeaking()
   }, [muted])
 
+  const latestAssistantId = latestAssistant?.id
+
   useEffect(() => {
+    void latestAssistantId
+    setBubblePinned(false)
+  }, [latestAssistantId])
+
+  useEffect(() => {
+    void latestAssistantId
     if (!bubbleText) {
       setBubbleVisible(false)
       return
     }
     setBubbleVisible(true)
+    if (generating || ttsSpeaking || bubblePinned) return
     const timeout = window.setTimeout(() => setBubbleVisible(false), 5000)
     return () => window.clearTimeout(timeout)
-  }, [bubbleText, latestAssistant?.id])
+  }, [bubblePinned, bubbleText, generating, latestAssistantId, ttsSpeaking])
 
   useEffect(() => {
     if (!voiceTranscript || recording) return
@@ -386,6 +473,9 @@ export function AndroidInteractive({
 
   useEffect(
     () => () => {
+      if (bubbleCopyTimerRef.current !== undefined) window.clearTimeout(bubbleCopyTimerRef.current)
+      if (streamedActionTimerRef.current !== undefined) window.clearTimeout(streamedActionTimerRef.current)
+      streamedActionQueueRef.current = []
       speechGenerationRef.current += 1
       void stopSpeaking()
       voiceRecognitionAttemptRef.current += 1
@@ -498,19 +588,60 @@ export function AndroidInteractive({
     return () => ids.forEach((id) => unregisterCameraCaptureProvider(id, captureCurrentCamera))
   }, [cameraActive, captureCurrentCamera, sessionId, taskId])
 
+  const clearStreamedActionQueue = useCallback(() => {
+    streamedActionQueueRef.current = []
+    if (streamedActionTimerRef.current !== undefined) {
+      window.clearTimeout(streamedActionTimerRef.current)
+      streamedActionTimerRef.current = undefined
+    }
+  }, [])
+
+  const pumpStreamedActionQueue = useCallback(() => {
+    if (streamedActionTimerRef.current !== undefined) return
+    const next = streamedActionQueueRef.current.shift()
+    if (!next) return
+    const now = performance.now()
+    const waitMs = Math.max(0, 850 - (now - lastStreamedActionAtRef.current))
+    const dispatchNext = () => {
+      streamedActionTimerRef.current = undefined
+      if (activityRef.current !== 'active') return
+      lastStreamedActionAtRef.current = performance.now()
+      if (next.kind === 'expression') setActiveExpressionToken(next.token)
+      void stageRef.current?.perform(next)
+      if (streamedActionQueueRef.current.length > 0) {
+        streamedActionTimerRef.current = window.setTimeout(() => {
+          streamedActionTimerRef.current = undefined
+          pumpStreamedActionQueue()
+        }, 850)
+      }
+    }
+    if (waitMs === 0) {
+      dispatchNext()
+    } else {
+      streamedActionTimerRef.current = window.setTimeout(dispatchNext, waitMs)
+    }
+  }, [])
+
   useEffect(() => {
-    if (activity !== 'active' || !selectedModel || !latestAssistant) return
+    if (activity !== 'active' || !selectedModel || !latestAssistant) {
+      if (activity === 'inactive') clearStreamedActionQueue()
+      return
+    }
     if (handledMessageRef.current.id !== latestAssistant.id) {
       handledMessageRef.current = { id: latestAssistant.id, markers: new Set() }
+      clearStreamedActionQueue()
     }
     const markerEvents = parseLive2DActionMarkers(latestText, selectedModel.actions)
+    let added = false
     markerEvents.forEach((event) => {
       const markerId = `${event.index}:${event.marker}`
       if (handledMessageRef.current.markers.has(markerId)) return
       handledMessageRef.current.markers.add(markerId)
-      void stageRef.current?.perform(event.action)
+      streamedActionQueueRef.current.push(event.action)
+      added = true
     })
-  }, [activity, latestAssistant, latestText, selectedModel])
+    if (added) pumpStreamedActionQueue()
+  }, [activity, clearStreamedActionQueue, latestAssistant, latestText, pumpStreamedActionQueue, selectedModel])
 
   const chooseModel = (model: Live2DModelDescriptor) => {
     setSelectedModelId(model.id)
@@ -664,34 +795,159 @@ export function AndroidInteractive({
     }
   }
 
+  const triggerQuickAction = useCallback(
+    (action: Live2DAction) => {
+      if (action.kind === 'expression') {
+        if (activeExpressionToken === action.token) {
+          setActiveExpressionToken(undefined)
+          void stageRef.current?.resetExpression().catch(() => undefined)
+          return
+        }
+        setActiveExpressionToken(action.token)
+      }
+      void stageRef.current?.perform(action).catch(() => undefined)
+    },
+    [activeExpressionToken]
+  )
+
+  const handleTapReaction = useCallback((reaction: Live2DTapReaction) => {
+    if (reaction.action?.kind === 'expression') {
+      setActiveExpressionToken(reaction.action.token)
+    }
+  }, [])
+
+  const copyBubbleText = useCallback(async () => {
+    if (!bubbleText) return
+    try {
+      await navigator.clipboard.writeText(bubbleText)
+      setBubbleCopied(true)
+      if (bubbleCopyTimerRef.current !== undefined) window.clearTimeout(bubbleCopyTimerRef.current)
+      bubbleCopyTimerRef.current = window.setTimeout(() => setBubbleCopied(false), 1600)
+    } catch {
+      setBubbleCopied(false)
+    }
+  }, [bubbleText])
+
+  const replayBubbleSpeech = useCallback(() => {
+    if (!bubbleText || realtime.state !== 'disconnected') return
+    if (ttsSpeaking) {
+      speechGenerationRef.current += 1
+      speechQueueRef.current = Promise.resolve()
+      setTtsSpeaking(false)
+      void stopSpeaking()
+      return
+    }
+    if (muted) setMuted(false)
+    const generation = ++speechGenerationRef.current
+    speechQueueRef.current = stopSpeaking()
+      .catch(() => undefined)
+      .then(async () => {
+        if (generation !== speechGenerationRef.current || activityRef.current !== 'active') return
+        await speakText(bubbleText, {
+          onStart: () => {
+            if (generation === speechGenerationRef.current) setTtsSpeaking(true)
+          },
+          onEnd: () => {
+            if (generation === speechGenerationRef.current) setTtsSpeaking(false)
+          },
+        })
+      })
+      .catch(() => {
+        if (generation === speechGenerationRef.current) setTtsSpeaking(false)
+      })
+  }, [bubbleText, muted, realtime.state, ttsSpeaking])
+
+  const formatActionLabel = useCallback(
+    (action: Live2DAction) => {
+      const labelKey = typeof getLive2DActionLabelKey === 'function' ? getLive2DActionLabelKey(action) : action.token
+      return String(t(labelKey))
+    },
+    [t]
+  )
+
+  const live2dTransformRef = useRef(live2dTransform)
+  live2dTransformRef.current = live2dTransform
+  const isLandscapeStage = shellLayout !== 'portrait'
+  const activeFramingPreset = live2dMoveMode
+    ? matchLive2DFramingPreset(live2dDraftTransform, { landscape: isLandscapeStage })
+    : undefined
+
   const startLive2DMoveMode = () => {
     resetTransformRequested.current = false
-    live2dTransformSnapshotRef.current = stageRef.current?.getTransform() ?? live2dTransform
+    const snapshot = stageRef.current?.getTransform() ?? live2dTransformRef.current
+    live2dTransformSnapshotRef.current = snapshot
+    setLive2dDraftTransform(snapshot)
+    setActionTrayOpen(false)
     setLive2dMoveMode(true)
   }
 
-  const cancelLive2DMoveMode = () => {
-    const snapshot = live2dTransformSnapshotRef.current ?? live2dTransform
+  const cancelLive2DMoveMode = useCallback(() => {
+    const snapshot = live2dTransformSnapshotRef.current ?? live2dTransformRef.current
     stageRef.current?.setTransform(snapshot)
     setLive2dTransform(snapshot)
+    setLive2dDraftTransform(snapshot)
     setLive2dMoveMode(false)
+  }, [])
+
+  useEffect(() => {
+    if (
+      !live2dMoveMode ||
+      activity !== 'active' ||
+      settingsOpen ||
+      modelPickerOpen ||
+      historyOpen ||
+      realtimeConfigurationOpen
+    ) {
+      return
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      cancelLive2DMoveMode()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [
+    activity,
+    cancelLive2DMoveMode,
+    historyOpen,
+    live2dMoveMode,
+    modelPickerOpen,
+    realtimeConfigurationOpen,
+    settingsOpen,
+  ])
+
+  const applyFramingPreset = (preset: Live2DFramingPresetId) => {
+    const target = getLive2DFramingPreset(preset, { landscape: isLandscapeStage })
+    resetTransformRequested.current = false
+    stageRef.current?.setTransform(target, { animate: true })
+    setLive2dDraftTransform(target)
   }
 
   const saveLive2DMoveMode = () => {
-    const current = stageRef.current?.getTransform() ?? live2dTransform
-    if (resetTransformRequested.current && current.scale === defaultFrame.scale && current.offsetX === defaultFrame.offsetX && current.offsetY === defaultFrame.offsetY) {
-      clearLive2DTransform(selectedModelId)
+    const current = stageRef.current?.getTransform() ?? live2dDraftTransform
+    if (
+      resetTransformRequested.current &&
+      current.scale === defaultFrame.scale &&
+      current.offsetX === defaultFrame.offsetX &&
+      current.offsetY === defaultFrame.offsetY
+    ) {
+      clearLive2DTransform(selectedModelId, stageOrientation)
       setLive2dTransform(defaultFrame)
+      setLive2dDraftTransform(defaultFrame)
     } else {
-      setLive2dTransform(saveLive2DTransform(selectedModelId, current))
+      const saved = saveLive2DTransform(selectedModelId, current, stageOrientation)
+      setLive2dTransform(saved)
+      setLive2dDraftTransform(saved)
     }
     setLive2dMoveMode(false)
   }
 
   const resetLive2DMoveMode = () => {
     resetTransformRequested.current = true
-    stageRef.current?.setTransform(defaultFrame)
+    stageRef.current?.setTransform(defaultFrame, { animate: true })
     setLive2dTransform(defaultFrame)
+    setLive2dDraftTransform(defaultFrame)
   }
 
   const interactiveChrome = (
@@ -753,33 +1009,132 @@ export function AndroidInteractive({
         <Live2DStage
           ref={stageRef}
           model={selectedModel}
-          speaking={realtime.state !== 'disconnected' ? realtime.speaking : ttsSpeaking}
+          speaking={stageSpeaking}
+          mood={stageMood}
+          audioLevel={0}
           muted={muted}
+          lowPower={inputFocused}
           quality={renderQuality}
           onRenderInfo={setRenderInfo}
-          activity={activity === 'active' && (settingsOpen || modelPickerOpen || inputFocused) ? 'preview' : activity}
+          onTransformChange={setLive2dDraftTransform}
+          onTapReaction={handleTapReaction}
+          onFallbackToBuiltIn={() => chooseModel(BUILT_IN_YACHIYO_MODEL)}
+          activity={activity === 'active' && (settingsOpen || modelPickerOpen) ? 'preview' : activity}
           transform={live2dTransform}
           editMode={live2dMoveMode}
         />
+        {hasQuickActions && !live2dMoveMode && (
+          <div className="yachiyo-live2d-action-hud" data-yachiyo-tab-swipe="block" data-open={actionTrayOpen ? 'true' : 'false'}>
+            <button
+              type="button"
+              className="yachiyo-live2d-action-toggle"
+              aria-expanded={actionTrayOpen}
+              aria-controls="interactive-live2d-actions"
+              aria-label={String(t('表情与动作'))}
+              onClick={() => setActionTrayOpen((open) => !open)}
+            >
+              <IconMoodSmile size={16} aria-hidden="true" />
+              <span>{t('表情')}</span>
+              {actionTrayOpen ? (
+                <IconChevronUp size={14} aria-hidden="true" />
+              ) : (
+                <IconChevronDown size={14} aria-hidden="true" />
+              )}
+            </button>
+            {actionTrayOpen && (
+              <div
+                id="interactive-live2d-actions"
+                className="yachiyo-live2d-action-tray"
+                role="region"
+                aria-label={String(t('表情与动作'))}
+              >
+                {modelExpressions.length > 0 && (
+                  <div className="yachiyo-live2d-action-group">
+                    {modelMotions.length > 0 && <span className="yachiyo-live2d-action-group-label">{t('表情')}</span>}
+                    <div className="yachiyo-live2d-action-chips">
+                      {modelExpressions.map((action) => (
+                        <button
+                          key={`expr-${action.token}`}
+                          type="button"
+                          className="yachiyo-live2d-action-chip"
+                          data-active={activeExpressionToken === action.token ? 'true' : 'false'}
+                          aria-pressed={activeExpressionToken === action.token}
+                          onClick={() => triggerQuickAction(action)}
+                        >
+                          {formatActionLabel(action)}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                {modelMotions.length > 0 && (
+                  <div className="yachiyo-live2d-action-group">
+                    <span className="yachiyo-live2d-action-group-label">{t('动作')}</span>
+                    <div className="yachiyo-live2d-action-chips">
+                      {modelMotions.map((action) => (
+                        <button
+                          key={`motion-${action.token}`}
+                          type="button"
+                          className="yachiyo-live2d-action-chip"
+                          data-kind="motion"
+                          onClick={() => triggerQuickAction(action)}
+                        >
+                          <IconPlayerPlay size={12} aria-hidden="true" />
+                          <span>{formatActionLabel(action)}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
         {live2dMoveMode && (
           <div
             className="yachiyo-live2d-move-panel"
             role="dialog"
             aria-modal="false"
             aria-label={String(t('Live2D 移动模式'))}
+            data-yachiyo-tab-swipe="block"
           >
-            <div>
-              <Text fw={700}>{t('Live2D 移动模式')}</Text>
-              <Text size="xs" c="dimmed">
-                {t('单指拖动模型，双指缩放模型。')}
-              </Text>
+            <div className="yachiyo-live2d-move-header">
+              <div className="yachiyo-live2d-move-copy">
+                <Text fw={700}>{t('Live2D 移动模式')}</Text>
+                <Text size="xs" c="dimmed">
+                  {t('单指拖动模型，双指缩放模型。')}
+                </Text>
+              </div>
+              <span className="yachiyo-live2d-scale-pill" aria-label={String(t('当前缩放比例'))}>
+                {formatLive2DScalePercent(live2dDraftTransform.scale)}
+              </span>
+            </div>
+            <div className="yachiyo-live2d-preset-row" role="group" aria-label={String(t('取景预设'))}>
+              {(
+                [
+                  { id: 'full', label: t('全身') },
+                  { id: 'half', label: t('半身') },
+                  { id: 'closeup', label: t('特写') },
+                ] as const
+              ).map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  className="yachiyo-live2d-preset-pill"
+                  data-active={activeFramingPreset === preset.id ? 'true' : 'false'}
+                  aria-pressed={activeFramingPreset === preset.id}
+                  onClick={() => applyFramingPreset(preset.id)}
+                >
+                  {preset.label}
+                </button>
+              ))}
             </div>
             <div className="yachiyo-live2d-move-actions">
               <Button variant="subtle" color="gray" onClick={cancelLive2DMoveMode}>
                 {t('取消')}
               </Button>
-              <Button variant="light" color="gray" onClick={resetLive2DMoveMode}>
-                {t('重置')}
+              <Button variant="light" color="gray" leftSection={<IconRefresh size={14} />} onClick={resetLive2DMoveMode}>
+                {t('居中重置')}
               </Button>
               <Button onClick={saveLive2DMoveMode}>{t('保存')}</Button>
             </div>
@@ -841,19 +1196,80 @@ export function AndroidInteractive({
             }}
           >
             <video ref={videoRef} muted playsInline draggable={false} />
+            <button
+              type="button"
+              className="yachiyo-camera-preview-close"
+              aria-label={String(t('关闭摄像头'))}
+              onPointerDown={(event) => event.stopPropagation()}
+              onClick={(event) => {
+                event.stopPropagation()
+                setCameraEnabled(false)
+              }}
+            >
+              <IconX size={14} aria-hidden="true" />
+            </button>
+            <span className="yachiyo-camera-preview-hint" aria-hidden="true">
+              <IconCameraRotate size={12} />
+            </span>
           </div>
         )}
         {bubbleText && (
-          <aside className="yachiyo-interactive-response" data-expanded={bubbleVisible}>
-            <button
-              type="button"
-              aria-expanded={bubbleVisible}
-              aria-controls="interactive-latest-response"
-              onClick={() => setBubbleVisible(!bubbleVisible)}
-            >
-              <span>{t('最新回复')}</span>
-              {bubbleVisible ? <IconX size={16} /> : <IconChevronDown size={16} />}
-            </button>
+          <aside className="yachiyo-interactive-response" data-expanded={bubbleVisible} data-pinned={bubblePinned ? 'true' : 'false'}>
+            <div className="yachiyo-interactive-response-header">
+              <button
+                type="button"
+                className="yachiyo-interactive-response-toggle"
+                aria-expanded={bubbleVisible}
+                aria-controls="interactive-latest-response"
+                onClick={() => {
+                  const next = !bubbleVisible
+                  setBubbleVisible(next)
+                  setBubblePinned(next)
+                }}
+              >
+                <span className="yachiyo-interactive-response-status" data-active={generating || stageSpeaking ? 'true' : 'false'} aria-hidden="true" />
+                <span>{generating ? t('正在回复…') : t('最新回复')}</span>
+                {bubbleVisible ? <IconChevronDown size={15} aria-hidden="true" /> : <IconChevronUp size={15} aria-hidden="true" />}
+              </button>
+              <div className="yachiyo-interactive-response-actions">
+                <button
+                  type="button"
+                  className="yachiyo-interactive-response-action"
+                  aria-label={String(bubbleCopied ? t('已复制') : t('复制回复'))}
+                  title={String(bubbleCopied ? t('已复制') : t('复制回复'))}
+                  onClick={() => void copyBubbleText()}
+                >
+                  {bubbleCopied ? <IconCheck size={15} aria-hidden="true" /> : <IconCopy size={15} aria-hidden="true" />}
+                </button>
+                {realtime.state === 'disconnected' && !generating && (
+                  <button
+                    type="button"
+                    className="yachiyo-interactive-response-action"
+                    data-active={ttsSpeaking ? 'true' : 'false'}
+                    aria-label={String(ttsSpeaking ? t('停止朗读') : t('重播语音'))}
+                    title={String(ttsSpeaking ? t('停止朗读') : t('重播语音'))}
+                    onClick={replayBubbleSpeech}
+                  >
+                    {ttsSpeaking ? <IconPlayerStop size={15} aria-hidden="true" /> : <IconVolume size={15} aria-hidden="true" />}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="yachiyo-interactive-response-action"
+                  data-active={bubblePinned ? 'true' : 'false'}
+                  aria-pressed={bubblePinned}
+                  aria-label={String(bubblePinned ? t('取消固定字幕') : t('固定字幕'))}
+                  title={String(bubblePinned ? t('取消固定字幕') : t('固定字幕'))}
+                  onClick={() => {
+                    const nextPinned = !bubblePinned
+                    setBubblePinned(nextPinned)
+                    if (nextPinned) setBubbleVisible(true)
+                  }}
+                >
+                  {bubblePinned ? <IconPinFilled size={15} aria-hidden="true" /> : <IconPin size={15} aria-hidden="true" />}
+                </button>
+              </div>
+            </div>
             {bubbleVisible && (
               <div id="interactive-latest-response" className="yachiyo-interactive-response-text">
                 {bubbleText}
@@ -888,15 +1304,40 @@ export function AndroidInteractive({
             ]}
             onChange={(value) => void changeConversationMode(value).catch(() => setNotice(String(t('切换模式失败'))))}
           />
-          <button
-            type="button"
-            className="yachiyo-interactive-model-shortcut"
-            onClick={() => setSettingsOpen(true)}
-            aria-label={String(t('切换模型：{{model}}', { model: conversationModelName }))}
-          >
-            <span>{realtimeMode ? getRealtimeSettings().model : conversationModelName}</span>
-            <IconChevronDown size={14} />
-          </button>
+          {realtimeMode ? (
+            <button
+              type="button"
+              className="yachiyo-interactive-model-shortcut"
+              onClick={() => void navigate({ to: '/settings/realtime' })}
+              aria-label={String(t('配置实时通话 API'))}
+            >
+              <span>{getRealtimeSettings().model}</span>
+              <IconChevronRight size={14} aria-hidden="true" />
+            </button>
+          ) : (
+            <ModelSelector
+              onSelect={(provider, modelId) => void selectConversationModel(String(provider), modelId)}
+              selectedProviderId={conversationModel?.provider}
+              selectedModelId={conversationModel?.modelId}
+              modelFilter={(model, providerId) =>
+                !agentMode ||
+                providerId === ModelProviderEnum.Yachiyo ||
+                providerId === ModelProviderEnum.Local ||
+                Boolean(model.capabilities?.includes('tool_use'))
+              }
+              position="top-end"
+              transitionProps={{ transition: 'fade-up', duration: 180 }}
+            >
+              <button
+                type="button"
+                className="yachiyo-interactive-model-shortcut"
+                aria-label={String(t('切换模型：{{model}}', { model: conversationModelName }))}
+              >
+                <span>{conversationModelName}</span>
+                <IconChevronDown size={14} aria-hidden="true" />
+              </button>
+            </ModelSelector>
+          )}
         </div>
         {realtimeMode ? (
           <RealtimeVoiceControls
@@ -1040,6 +1481,7 @@ export function AndroidInteractive({
       <AdaptiveModal
         opened={settingsOpen}
         onClose={() => setSettingsOpen(false)}
+        withCloseButton={false}
         title={
           <div className="yachiyo-interactive-sheet-heading">
             <Text fw={650}>{t('交互设置')}</Text>
@@ -1057,134 +1499,145 @@ export function AndroidInteractive({
         centered
       >
         <div className="yachiyo-interactive-settings">
-          <section className="yachiyo-interactive-settings-group" aria-label={String(t('实时通话设置'))}>
-            <h3>{t('实时通话设置')}</h3>
-            <RealtimeVadControl
-              value={vadThreshold}
-              level={realtime.inputLevel}
-              connected={realtime.state !== 'disconnected'}
-              onChange={(value) => {
-                setVadThreshold(value)
-                saveRealtimeSettings({ ...getRealtimeSettings(), vadThreshold: value })
-              }}
-            />
-            <button
-              type="button"
-              className="yachiyo-interactive-setting-row"
-              onClick={() => {
-                setSettingsOpen(false)
-                void navigate({ to: '/settings/realtime' })
-              }}
-            >
-              <span>{t('配置实时通话 API')}</span>
-              <IconChevronDown size={16} />
-            </button>
-          </section>
-          <section className="yachiyo-interactive-settings-group" aria-label={String(t('对话设置'))}>
-            <h3>{t('对话设置')}</h3>
-            {!realtimeMode && (
-              <>
+          {(() => {
+            const realtimeSection = (
+              <section key="realtime" className="yachiyo-interactive-settings-group" aria-label={String(t('实时通话设置'))}>
+                <h3>{t('实时通话设置')}</h3>
+                <RealtimeVadControl
+                  value={vadThreshold}
+                  level={realtime.inputLevel}
+                  connected={realtime.state !== 'disconnected'}
+                  onChange={(value) => {
+                    setVadThreshold(value)
+                    saveRealtimeSettings({ ...getRealtimeSettings(), vadThreshold: value })
+                  }}
+                />
+                <button
+                  type="button"
+                  className="yachiyo-interactive-setting-row"
+                  onClick={() => {
+                    setSettingsOpen(false)
+                    void navigate({ to: '/settings/realtime' })
+                  }}
+                >
+                  <span>{t('配置实时通话 API')}</span>
+                  <IconChevronRight size={16} aria-hidden="true" />
+                </button>
+              </section>
+            )
+            const conversationSection = (
+              <section key="conversation" className="yachiyo-interactive-settings-group" aria-label={String(t('对话设置'))}>
+                <h3>{t('对话设置')}</h3>
+                {!realtimeMode && (
+                  <>
+                    <div className="yachiyo-interactive-setting-row">
+                      <span>{t('AI 模型')}</span>{' '}
+                      <ModelSelector
+                        onSelect={(provider, modelId) => void selectConversationModel(String(provider), modelId)}
+                        selectedProviderId={conversationModel?.provider}
+                        selectedModelId={conversationModel?.modelId}
+                        modelFilter={(model, providerId) =>
+                          !agentMode ||
+                          providerId === ModelProviderEnum.Yachiyo ||
+                          providerId === ModelProviderEnum.Local ||
+                          Boolean(model.capabilities?.includes('tool_use'))
+                        }
+                        position="bottom-end"
+                        transitionProps={{ transition: 'fade-down', duration: 180 }}
+                      >
+                        <UnstyledButton
+                          className="yachiyo-interactive-llm-selector"
+                          aria-label={String(t('切换模型：{{model}}', { model: conversationModelName }))}
+                          title={conversationModelName}
+                        >
+                          {conversationModel?.provider === ModelProviderEnum.Local ? (
+                            <IconCpu size={18} aria-hidden="true" />
+                          ) : conversationModel ? (
+                            <ProviderImageIcon size={18} provider={conversationModel.provider} />
+                          ) : (
+                            <IconBrain size={18} aria-hidden="true" />
+                          )}
+                          <span>{conversationModelName}</span>
+                          <IconChevronDown size={14} aria-hidden="true" />
+                        </UnstyledButton>
+                      </ModelSelector>
+                    </div>
+                    <div className="yachiyo-interactive-setting-row">
+                      <span>{t('推理强度')}</span>
+                      <ReasoningStrengthControl
+                        settings={agentMode ? task?.settings : session?.settings}
+                        onChange={(value) => void updateReasoningStrength(value)}
+                        compact
+                      />
+                    </div>
+                  </>
+                )}
                 <div className="yachiyo-interactive-setting-row">
-                  <span>{t('AI 模型')}</span>{' '}
-                  <ModelSelector
-                    onSelect={(provider, modelId) => void selectConversationModel(String(provider), modelId)}
-                    selectedProviderId={conversationModel?.provider}
-                    selectedModelId={conversationModel?.modelId}
-                    modelFilter={(model, providerId) =>
-                      !agentMode ||
-                      providerId === ModelProviderEnum.Yachiyo ||
-                      providerId === ModelProviderEnum.Local ||
-                      Boolean(model.capabilities?.includes('tool_use'))
-                    }
-                    position="bottom-end"
-                    transitionProps={{ transition: 'fade-down', duration: 180 }}
-                  >
-                    <UnstyledButton
-                      className="yachiyo-interactive-llm-selector"
-                      aria-label={String(t('切换模型：{{model}}', { model: conversationModelName }))}
-                      title={conversationModelName}
-                    >
-                      {conversationModel?.provider === ModelProviderEnum.Local ? (
-                        <IconCpu size={18} aria-hidden="true" />
-                      ) : conversationModel ? (
-                        <ProviderImageIcon size={18} provider={conversationModel.provider} />
-                      ) : (
-                        <IconBrain size={18} aria-hidden="true" />
-                      )}
-                      <span>{conversationModelName}</span>
-                      <IconChevronDown size={14} />
-                    </UnstyledButton>
-                  </ModelSelector>
+                  <span>{t('切换人格')}</span>
+                  <CharacterSelector sessionId={sessionId} />
                 </div>
-                <div className="yachiyo-interactive-setting-row">
-                  <span>{t('推理强度')}</span>
-                  <ReasoningStrengthControl
-                    settings={agentMode ? task?.settings : session?.settings}
-                    onChange={(value) => void updateReasoningStrength(value)}
-                    compact
-                  />
-                </div>
-              </>
-            )}
-            <div className="yachiyo-interactive-setting-row">
-              <span>{t('切换人格')}</span>
-              <CharacterSelector sessionId={sessionId} />
-            </div>
-            {(agentMode || realtimeMode) && <AgentWorkspaceSelector sessionId={taskId || sessionId} />}
-          </section>
-          <section className="yachiyo-interactive-settings-group" aria-label={String(t('声音与画面'))}>
-            <h3>{t('声音与画面')}</h3>
-            <button
-              type="button"
-              className="yachiyo-interactive-setting-row"
-              aria-label={String(muted ? t('取消静音') : t('静音'))}
-              aria-pressed={!muted}
-              onClick={() => setMuted(!muted)}
-            >
-              {muted ? <IconVolumeOff size={21} /> : <IconVolume size={21} />}
-              <span>{t('语音播放')}</span>
-              <small>{muted ? t('已关闭') : t('已开启')}</small>
-            </button>
-            <button
-              type="button"
-              className="yachiyo-interactive-setting-row"
-              aria-label={String(t('摄像头'))}
-              aria-pressed={cameraEnabled}
-              onClick={() => {
-                if (realtimeMode) toggleRealtimeCamera()
-                else setCameraEnabled(!cameraEnabled)
-                setSettingsOpen(false)
-              }}
-            >
-              <IconCamera size={21} />
-              <span>{t('摄像头')}</span>
-              <small>{cameraEnabled ? t('已开启') : t('已关闭')}</small>
-            </button>
-            <button
-              type="button"
-              className="yachiyo-interactive-setting-row"
-              onClick={() => {
-                setSettingsOpen(false)
-                startLive2DMoveMode()
-              }}
-            >
-              <IconArrowsMove size={21} />
-              <span>{t('调整角色位置')}</span>
-              <IconChevronDown size={16} />
-            </button>
-            <button
-              type="button"
-              className="yachiyo-interactive-setting-row"
-              onClick={() => {
-                setSettingsOpen(false)
-                setModelPickerOpen(true)
-              }}
-            >
-              <IconSettings size={21} />
-              <span>{t('形象与背景')}</span>
-              <IconChevronDown size={16} />
-            </button>
-          </section>
+                {(agentMode || realtimeMode) && <AgentWorkspaceSelector sessionId={taskId || sessionId} />}
+              </section>
+            )
+            const mediaSection = (
+              <section key="media" className="yachiyo-interactive-settings-group" aria-label={String(t('声音与画面'))}>
+                <h3>{t('声音与画面')}</h3>
+                <button
+                  type="button"
+                  className="yachiyo-interactive-setting-row"
+                  aria-label={String(muted ? t('取消静音') : t('静音'))}
+                  aria-pressed={!muted}
+                  onClick={() => setMuted(!muted)}
+                >
+                  {muted ? <IconVolumeOff size={21} /> : <IconVolume size={21} />}
+                  <span>{t('语音播放')}</span>
+                  <small>{muted ? t('已关闭') : t('已开启')}</small>
+                </button>
+                <button
+                  type="button"
+                  className="yachiyo-interactive-setting-row"
+                  aria-label={String(t('摄像头'))}
+                  aria-pressed={cameraEnabled}
+                  onClick={() => {
+                    if (realtimeMode) toggleRealtimeCamera()
+                    else setCameraEnabled(!cameraEnabled)
+                    setSettingsOpen(false)
+                  }}
+                >
+                  <IconCamera size={21} />
+                  <span>{t('摄像头')}</span>
+                  <small>{cameraEnabled ? t('已开启') : t('已关闭')}</small>
+                </button>
+                <button
+                  type="button"
+                  className="yachiyo-interactive-setting-row"
+                  onClick={() => {
+                    setSettingsOpen(false)
+                    startLive2DMoveMode()
+                  }}
+                >
+                  <IconArrowsMove size={21} />
+                  <span>{t('调整角色位置')}</span>
+                  <IconChevronRight size={16} aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  className="yachiyo-interactive-setting-row"
+                  onClick={() => {
+                    setSettingsOpen(false)
+                    setModelPickerOpen(true)
+                  }}
+                >
+                  <IconSettings size={21} />
+                  <span>{t('形象与背景')}</span>
+                  <IconChevronRight size={16} aria-hidden="true" />
+                </button>
+              </section>
+            )
+            return realtimeMode
+              ? [realtimeSection, conversationSection, mediaSection]
+              : [conversationSection, mediaSection, realtimeSection]
+          })()}
         </div>
       </AdaptiveModal>
 
@@ -1202,6 +1655,7 @@ export function AndroidInteractive({
       <AdaptiveModal
         opened={modelPickerOpen}
         onClose={() => setModelPickerOpen(false)}
+        withCloseButton={false}
         title={
           <div className="yachiyo-interactive-sheet-heading">
             <Text fw={650}>{t('形象与背景')}</Text>
@@ -1257,32 +1711,34 @@ export function AndroidInteractive({
             </Text>
           )}
           {models.map((model) => (
-            <button
+            <div
               key={model.id}
-              type="button"
               className="yachiyo-live2d-model-row"
               data-selected={model.id === selectedModel.id ? 'true' : 'false'}
-              onClick={() => chooseModel(model)}
             >
-              {model.avatar ? <img src={model.avatar} alt="" /> : <span className="yachiyo-live2d-model-placeholder" />}
-              <span>
-                <strong>{model.name}</strong>
-                <small>{t('{{actionCount}} 个表情/动作', { actionCount: model.actions.length })}</small>
-              </span>
+              <button
+                type="button"
+                className="flex min-w-0 flex-1 items-center gap-3 bg-transparent border-0 p-0 text-left text-inherit cursor-pointer"
+                onClick={() => chooseModel(model)}
+              >
+                {model.avatar ? <img src={model.avatar} alt="" /> : <span className="yachiyo-live2d-model-placeholder" />}
+                <span className="flex min-w-0 flex-1 flex-col">
+                  <strong>{model.name}</strong>
+                  <small>{t('{{actionCount}} 个表情/动作', { actionCount: model.actions.length })}</small>
+                </span>
+              </button>
               {!model.builtIn && (
                 <ActionIcon
                   variant="subtle"
                   color="red"
+                  size={44}
                   aria-label={String(t('删除 {{name}}', { name: model.name }))}
-                  onClick={(event) => {
-                    event.stopPropagation()
-                    void deleteLive2DModel(model.id).then(async () => setModels(await listLive2DModels()))
-                  }}
+                  onClick={() => setDeleteModelTarget(model)}
                 >
                   <IconX size={18} />
                 </ActionIcon>
               )}
-            </button>
+            </div>
           ))}
           <FileButton accept="application/zip,.zip" onChange={importModel}>
             {(props) => (
@@ -1295,13 +1751,16 @@ export function AndroidInteractive({
             accept="image/png,image/jpeg,image/webp"
             onChange={(file) => {
               if (!file) return
-              const reader = new FileReader()
-              reader.onload = () => {
-                const value = String(reader.result || '')
-                setBackground(value)
-                localStorage.setItem('yachiyo.interactive.background', value)
-              }
-              reader.readAsDataURL(file)
+              void saveInteractiveBackground(file)
+                .then(({ url, persisted }) => {
+                  setBackground(url)
+                  if (!persisted) {
+                    setNotice(String(t('背景图片过大，无法持久保存，仅本次生效')))
+                  }
+                })
+                .catch(() => {
+                  setNotice(String(t('背景图片过大，无法持久保存，仅本次生效')))
+                })
             }}
           >
             {(props) => (
@@ -1310,6 +1769,52 @@ export function AndroidInteractive({
               </Button>
             )}
           </FileButton>
+          {background && (
+            <Button
+              variant="subtle"
+              color="gray"
+              onClick={() => {
+                setBackground('')
+                void clearInteractiveBackground()
+              }}
+            >
+              {t('恢复默认背景')}
+            </Button>
+          )}
+        </div>
+      </AdaptiveModal>
+
+      <AdaptiveModal
+        opened={Boolean(deleteModelTarget)}
+        onClose={() => setDeleteModelTarget(null)}
+        title={String(t('确认删除'))}
+        centered
+      >
+        <Text size="sm">
+          {t('确定要删除自定义形象“{{name}}”吗？删除后无法恢复。', { name: deleteModelTarget?.name ?? '' })}
+        </Text>
+        <div className="yachiyo-realtime-config-actions">
+          <Button variant="subtle" color="gray" onClick={() => setDeleteModelTarget(null)}>
+            {t('取消')}
+          </Button>
+          <Button
+            color="red"
+            onClick={() => {
+              const target = deleteModelTarget
+              setDeleteModelTarget(null)
+              if (!target) return
+              void deleteLive2DModel(target.id).then(async () => {
+                const remaining = await listLive2DModels()
+                setModels(remaining)
+                if (target.id === selectedModelId) {
+                  setSelectedModelId(BUILT_IN_YACHIYO_MODEL.id)
+                  setSelectedLive2DModelId(BUILT_IN_YACHIYO_MODEL.id)
+                }
+              })
+            }}
+          >
+            {t('删除')}
+          </Button>
         </div>
       </AdaptiveModal>
     </main>

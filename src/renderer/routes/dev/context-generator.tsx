@@ -413,5 +413,3 @@ function ContextGeneratorPage() {
     </Container>
   )
 }
-
-export default ContextGeneratorPage

@@ -1,16 +1,22 @@
 package io.github.yachiyoclaw.model
 
 import android.content.Context
+import android.os.Build
+import android.os.PerformanceHintManager
+import android.os.Process
 import android.os.SystemClock
+import android.util.Base64
 import com.google.ai.edge.litertlm.Backend
-import com.google.ai.edge.litertlm.BenchmarkInfo
-import com.google.ai.edge.litertlm.Contents
+import com.google.ai.edge.litertlm.Capabilities
 import com.google.ai.edge.litertlm.Content
+import com.google.ai.edge.litertlm.Contents
 import com.google.ai.edge.litertlm.Conversation
 import com.google.ai.edge.litertlm.ConversationConfig
 import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.EngineConfig
 import com.google.ai.edge.litertlm.ExperimentalApi
+import com.google.ai.edge.litertlm.ExperimentalFlags
+import com.google.ai.edge.litertlm.LogSeverity
 import com.google.ai.edge.litertlm.Message
 import com.google.ai.edge.litertlm.MessageCallback
 import com.google.ai.edge.litertlm.OpenApiTool
@@ -21,8 +27,11 @@ import com.google.ai.edge.litertlm.ToolProvider
 import com.google.ai.edge.litertlm.benchmark as runBenchmark
 import com.google.ai.edge.litertlm.tool
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
-import android.util.Base64
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -30,6 +39,12 @@ import org.json.JSONObject
 object LiteRtLmRunner {
   private const val MAX_TOOLS = 64
   private const val MAX_TOOL_DESCRIPTION_CHARS = 4_096
+  private const val CACHE_ROOT_NAME = "litert-cache"
+
+  fun interface DeltaListener {
+    fun onDelta(kind: String, chunk: String)
+  }
+
   private data class LoadedEngine(
     val path: String,
     val maxNumTokens: Int,
@@ -37,14 +52,21 @@ object LiteRtLmRunner {
     val backend: String,
     val requestedBackend: String,
     val cpuThreads: Int,
+    val visionEnabled: Boolean,
+    val audioEnabled: Boolean,
+    val speculativeDecoding: Boolean,
     val fallbackReason: String?,
   )
-  private data class TextTurn(val role: Role, val parts: List<String>)
+
   private data class CachedConversation(
     val conversation: Conversation,
+    val sessionId: String,
     val systemInstruction: String,
-    val turns: List<TextTurn>,
+    val toolsSignature: String,
+    val enableThinking: Boolean,
+    val turns: List<String>,
   )
+
   private class InertOpenApiTool(private val descriptor: String) : OpenApiTool {
     override fun getToolDescriptionJsonString(): String = descriptor
 
@@ -53,10 +75,83 @@ object LiteRtLmRunner {
     }
   }
 
+  /**
+   * Windowed ADPF hint session attached lazily on the actual decode callback thread (API 31+),
+   * reporting rolling 4-token decode durations throughout generation instead of a single post-turn hint.
+   */
+  private class DecodeAdpfHintSession(private val context: Context) {
+    private val tracker = LiteRtSessionPolicy.AdpfDecodeWindowTracker()
+    private var initAttempted = false
+    private var session: Any? = null
+
+    fun onDecodeToken() {
+      if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+      val nowNs = System.nanoTime()
+      if (!initAttempted) {
+        initAttempted = true
+        session = runCatching {
+          val manager = context.getSystemService(PerformanceHintManager::class.java)
+          manager?.createHintSession(
+            intArrayOf(Process.myTid()),
+            LiteRtSessionPolicy.AdpfDecodeWindowTracker.WINDOW_TARGET_NS,
+          )
+        }.getOrNull()
+      }
+      val reportNs = tracker.onToken(nowNs)
+      if (reportNs > 0L) {
+        reportDuration(reportNs)
+      }
+    }
+
+    fun finishAndClose() {
+      if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+      val current = session ?: return
+      session = null
+      val tailNs = tracker.finish(System.nanoTime())
+      if (tailNs > 0L) {
+        runCatching { (current as PerformanceHintManager.Session).reportActualWorkDuration(tailNs) }
+      }
+      runCatching { (current as PerformanceHintManager.Session).close() }
+    }
+
+    private fun reportDuration(actualDurationNs: Long) {
+      val current = session ?: return
+      if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+      runCatching { (current as PerformanceHintManager.Session).reportActualWorkDuration(actualDurationNs) }
+    }
+  }
+
   private var loaded: LoadedEngine? = null
   private var cachedConversation: CachedConversation? = null
+  private val runtimeFlagsConfigured = AtomicBoolean(false)
+  private val activeConversation = AtomicReference<Conversation?>(null)
+  private val activeRequestId = AtomicReference<String>("")
+  private val cancelled = AtomicBoolean(false)
+  private val speculativeSupportCache = ConcurrentHashMap<String, Boolean>()
+
+  private data class BenchmarkSample(
+    val firstTokenMs: Double,
+    val prefillTps: Double,
+    val decodeTps: Double,
+  )
+
+  @OptIn(ExperimentalApi::class)
+  private fun ensureRuntimeFlags() {
+    if (!runtimeFlagsConfigured.compareAndSet(false, true)) return
+    runCatching { Engine.setNativeMinLogSeverity(LogSeverity.ERROR) }
+    runCatching { ExperimentalFlags.enableBenchmark = true }
+    runCatching { ExperimentalFlags.filterChannelContentFromKvCache = true }
+  }
+
+  @OptIn(ExperimentalApi::class)
+  private fun supportsSpeculativeDecoding(modelPath: String): Boolean {
+    return speculativeSupportCache.computeIfAbsent(modelPath) { path ->
+      runCatching { Capabilities(path).use { it.hasSpeculativeDecodingSupport() } }.getOrDefault(false)
+    }
+  }
 
   @JvmStatic
+  @JvmOverloads
   @Synchronized
   fun load(
     context: Context,
@@ -64,13 +159,25 @@ object LiteRtLmRunner {
     requestedBackend: String,
     declaredNpuCompatible: Boolean,
     cpuThreads: Int,
+    maxContextTokens: Int = 4096,
   ) {
     require(File(modelPath).isFile) { "local_model_file_missing" }
-    ensureEngine(context, modelPath, 2048, requestedBackend, declaredNpuCompatible, cpuThreads)
+    ensureEngine(
+      context = context,
+      path = modelPath,
+      engineMaxTokens = maxContextTokens.coerceIn(2048, 8192),
+      requestedBackend = requestedBackend,
+      declaredNpuCompatible = declaredNpuCompatible,
+      cpuThreads = cpuThreads,
+      needsVision = false,
+      needsAudio = false,
+    )
   }
 
   @JvmStatic
+  @JvmOverloads
   @Synchronized
+  @OptIn(ExperimentalApi::class)
   fun infer(
     context: Context,
     modelPath: String,
@@ -82,133 +189,307 @@ object LiteRtLmRunner {
     declaredNpuCompatible: Boolean,
     cpuThreads: Int,
     streamPath: String,
+    maxContextTokens: Int = 4096,
+    enableThinking: Boolean = false,
+    sessionId: String = "",
+    ephemeral: Boolean = false,
+    deltaListener: DeltaListener? = null,
   ): JSONObject {
-    val startedAt = SystemClock.elapsedRealtime()
-    require(File(modelPath).isFile) { "local_model_file_missing" }
-    val engine = ensureEngine(
-      context,
-      modelPath,
-      maxTokens.coerceIn(256, 8192),
-      requestedBackend,
-      declaredNpuCompatible,
-      cpuThreads,
-    )
-    var systemInstruction = ""
-    val turns = mutableListOf<Message>()
-
-    for (index in 0 until messages.length()) {
-      val message = messages.optJSONObject(index) ?: continue
-      val role = message.optString("role")
-      val contents = messageContents(message)
-      if (contents.contents.isEmpty()) continue
-      when (role) {
-        "system" -> {
-          val text = contents.contents.filterIsInstance<Content.Text>().joinToString("\n") { it.text }
-          systemInstruction = listOf(systemInstruction, text).filter { it.isNotBlank() }.joinToString("\n\n")
-        }
-        "assistant", "model" -> turns += Message.model(contents, messageToolCalls(message), emptyMap())
-        "user" -> turns += Message.user(contents)
-        "tool" -> turns += Message.tool(contents)
-        else -> turns += Message.user(contents)
-      }
-    }
-    // The last real turn can be a tool result. Sending a fabricated user "Continue" after it makes
-    // small function-calling models repeat the same call instead of consuming the broker result.
-    val prompt = if (turns.isEmpty()) Message.user("Continue.") else turns.removeAt(turns.lastIndex)
-    systemInstruction = LocalToolProtocol.compactLiteRtSystemInstruction(systemInstruction)
-
-    val textHistory = if (toolDefinitions.length() == 0) {
-      turns.mapNotNull(::textTurn).takeIf { it.size == turns.size }
-    } else null
-    val textPrompt = textTurn(prompt)
-    val reusable = textHistory != null && textPrompt?.role == Role.USER
-    val previous = cachedConversation
-    val reused = reusable && previous != null && previous.systemInstruction == systemInstruction &&
-      previous.turns == textHistory
-    if (!reused) closeCachedConversation()
-    val conversation = if (reused) checkNotNull(previous).conversation else
-      engine.createConversation(
-        ConversationConfig(
-          samplerConfig = SamplerConfig(topK = 40, topP = 0.95, temperature = 0.7),
-          systemInstruction = if (systemInstruction.isBlank()) null else Contents.of(systemInstruction),
-          initialMessages = turns,
-          tools = nativeToolProviders(toolDefinitions),
-          // Native tools only describe the call grammar. Execution must remain in the WebView Tool Broker.
-          automaticToolCalling = false,
-        )
-      )
-    // The SDK sends chunks on its native callback thread. Wait on the model worker, and
-    // forward only visible text; tool calls still go through the broker after generation.
-    val complete = CountDownLatch(1)
-    val text = StringBuilder()
-    val toolCalls = mutableListOf<ToolCall>()
-    var firstTokenMs: Long? = null
-    var firstTextMs: Long? = null
-    var error: Throwable? = null
-    cachedConversation = null
+    activeRequestId.set(requestId)
+    cancelled.set(false)
     try {
-      File(streamPath).outputStream().buffered().use { output ->
-        conversation.sendMessageAsync(prompt, object : MessageCallback {
-          override fun onMessage(message: Message) {
-            val elapsed = SystemClock.elapsedRealtime() - startedAt
-            if (firstTokenMs == null) firstTokenMs = elapsed
-            val chunk = message.contents.contents.filterIsInstance<Content.Text>().joinToString("") { it.text }
-            if (chunk.isNotEmpty()) {
-              if (firstTextMs == null) firstTextMs = elapsed
-              text.append(chunk)
-              runCatching {
-                output.write(chunk.toByteArray(Charsets.UTF_8))
-                output.flush()
+      require(File(modelPath).isFile) { "local_model_file_missing" }
+
+      var systemInstruction = ""
+      val turns = mutableListOf<Message>()
+      var needsVision = false
+      var needsAudio = false
+
+      for (index in 0 until messages.length()) {
+        val message = messages.optJSONObject(index) ?: continue
+        val role = message.optString("role")
+        val contents = messageContents(message)
+        val msgToolCalls = if (role == "assistant" || role == "model") messageToolCalls(message) else emptyList()
+        if (!LiteRtSessionPolicy.shouldRetainTurn(contents.contents.isNotEmpty(), msgToolCalls.isNotEmpty())) continue
+        for (part in contents.contents) {
+          if (part is Content.ImageBytes) needsVision = true
+          if (part is Content.AudioBytes) needsAudio = true
+        }
+        when (role) {
+          "system" -> {
+            val text = contents.contents.filterIsInstance<Content.Text>().joinToString("\n") { it.text }
+            systemInstruction = listOf(systemInstruction, text).filter { it.isNotBlank() }.joinToString("\n\n")
+          }
+          "assistant", "model" -> turns += Message.model(contents, msgToolCalls, emptyMap())
+          "user" -> turns += Message.user(contents)
+          "tool" -> turns += Message.tool(contents)
+          else -> turns += Message.user(contents)
+        }
+      }
+
+      if (cancelled.get()) throw IllegalStateException("local_inference_cancelled")
+      // Respect the RAM-capped context ceiling computed by LocalModelMemoryPolicy so prewarmed
+      // engines are reused across turns and lower-RAM devices never OOM from large maxTokens.
+      val targetContextTokens = maxContextTokens.coerceIn(2048, 8192)
+      val engine = ensureEngine(
+        context = context,
+        path = modelPath,
+        engineMaxTokens = targetContextTokens,
+        requestedBackend = requestedBackend,
+        declaredNpuCompatible = declaredNpuCompatible,
+        cpuThreads = cpuThreads,
+        needsVision = needsVision,
+        needsAudio = needsAudio,
+      )
+      if (cancelled.get()) throw IllegalStateException("local_inference_cancelled")
+
+      // The last real turn can be a tool result. Sending a fabricated user "Continue" after it makes
+      // small function-calling models repeat the same call instead of consuming the broker result.
+      val prompt = if (turns.isEmpty()) Message.user("Continue.") else turns.removeAt(turns.lastIndex)
+      systemInstruction = LocalToolProtocol.compactLiteRtSystemInstruction(systemInstruction)
+      val toolsSignature = LiteRtSessionPolicy.toolsSignature(toolDefinitions)
+
+      val historyKeys = if (!ephemeral && !needsVision && !needsAudio) {
+        turns.mapNotNull(::turnCacheKey).takeIf { it.size == turns.size }
+      } else null
+      val promptKey = if (!ephemeral && !needsVision && !needsAudio) turnCacheKey(prompt) else null
+      val reusable = !ephemeral && historyKeys != null && promptKey != null &&
+        (prompt.role == Role.USER || prompt.role == Role.TOOL)
+
+      val previous = cachedConversation
+      val reused = reusable && previous != null && previous.conversation.isAlive &&
+        LiteRtSessionPolicy.canReuseConversation(
+          previous.sessionId,
+          previous.systemInstruction,
+          previous.toolsSignature,
+          previous.enableThinking,
+          previous.turns,
+          sessionId,
+          systemInstruction,
+          toolsSignature,
+          enableThinking,
+          historyKeys,
+        )
+      // LiteRT-LM enforces at most one active session per Engine, so any non-reused cached
+      // conversation must be closed before createConversation() (including for ephemeral calls).
+      if (!reused) closeCachedConversation()
+
+      val extraContext: Map<String, Any> = mapOf("enable_thinking" to enableThinking)
+      val conversation = if (reused) checkNotNull(previous).conversation else
+        engine.createConversation(
+          ConversationConfig(
+            samplerConfig = SamplerConfig(topK = 40, topP = 0.95, temperature = 0.7),
+            systemInstruction = if (systemInstruction.isBlank()) null else Contents.of(systemInstruction),
+            initialMessages = turns,
+            tools = nativeToolProviders(toolDefinitions),
+            // Native tools only describe the call grammar. Execution must remain in the WebView Tool Broker.
+            automaticToolCalling = false,
+            extraContext = extraContext,
+          )
+        )
+
+      val complete = CountDownLatch(1)
+      val text = StringBuilder()
+      val reasoning = StringBuilder()
+      val toolCalls = mutableListOf<ToolCall>()
+      val effectiveMaxTokens = if (maxTokens > 0) maxTokens.coerceAtMost(targetContextTokens) else 0
+      val truncatedByMaxTokens = AtomicBoolean(false)
+      var firstTokenMs: Long? = null
+      var firstTextMs: Long? = null
+      var lastTokenMs: Long? = null
+      var streamedChunks = 0
+      var error: Throwable? = null
+      cachedConversation = null
+      activeConversation.set(conversation)
+      val fileWriter = if (deltaListener == null && streamPath.isNotBlank()) {
+        runCatching { StreamChunkWriter(File(streamPath)) }.getOrNull()
+      } else null
+      val adpfSession = DecodeAdpfHintSession(context)
+      try {
+        if (cancelled.get()) throw IllegalStateException("local_inference_cancelled")
+        // Measure TTFT from sendMessageAsync so cold OpenCL/engine init time never inflates firstTokenMs.
+        val sendStartedAt = SystemClock.elapsedRealtime()
+        conversation.sendMessageAsync(
+          prompt,
+          object : MessageCallback {
+            override fun onMessage(message: Message) {
+              if (cancelled.get() || truncatedByMaxTokens.get()) return
+              val now = SystemClock.elapsedRealtime()
+              val elapsed = (now - sendStartedAt).coerceAtLeast(0L)
+              if (firstTokenMs == null) firstTokenMs = elapsed
+              lastTokenMs = elapsed
+              streamedChunks++
+              adpfSession.onDecodeToken()
+
+              if (enableThinking) {
+                val thought = message.channels["thought"]
+                if (!thought.isNullOrEmpty()) {
+                  reasoning.append(thought)
+                  if (deltaListener != null) {
+                    runCatching { deltaListener.onDelta(StreamDeltaBatcher.KIND_REASONING, thought) }
+                  }
+                }
+              }
+
+              val chunk = message.contents.contents.filterIsInstance<Content.Text>().joinToString("") { it.text }
+              if (chunk.isNotEmpty()) {
+                if (firstTextMs == null) firstTextMs = elapsed
+                text.append(chunk)
+                if (deltaListener != null) {
+                  runCatching { deltaListener.onDelta(StreamDeltaBatcher.KIND_TEXT, chunk) }
+                } else {
+                  runCatching { fileWriter?.append(chunk, now) }
+                }
+              }
+              if (message.toolCalls.isNotEmpty() && toolCalls.size < 4) {
+                toolCalls += message.toolCalls.take(4 - toolCalls.size)
+              }
+              if (effectiveMaxTokens > 0 && streamedChunks >= effectiveMaxTokens && truncatedByMaxTokens.compareAndSet(false, true)) {
+                runCatching { conversation.cancelProcess() }
               }
             }
-            toolCalls += message.toolCalls.take(4 - toolCalls.size)
-          }
 
-          override fun onDone() = complete.countDown()
+            override fun onDone() {
+              adpfSession.finishAndClose()
+              runCatching { fileWriter?.flushNow() }
+              complete.countDown()
+            }
 
-          override fun onError(throwable: Throwable) {
-            error = throwable
-            complete.countDown()
-          }
-        })
-        complete.await()
-      }
-      error?.let { throw it }
-      val answer = text.toString()
-      if (reusable && toolCalls.isEmpty() && answer.isNotEmpty()) {
-        cachedConversation = CachedConversation(
-          conversation, systemInstruction,
-          checkNotNull(textHistory) + checkNotNull(textPrompt) + TextTurn(Role.MODEL, listOf(answer)),
+            override fun onError(throwable: Throwable) {
+              adpfSession.finishAndClose()
+              runCatching { fileWriter?.flushNow() }
+              error = throwable
+              complete.countDown()
+            }
+          },
+          extraContext,
         )
+        complete.await()
+
+        if (cancelled.get()) throw IllegalStateException("local_inference_cancelled")
+        if (!truncatedByMaxTokens.get()) {
+          error?.let { throw it }
+        }
+
+        val answer = text.toString()
+        val reasoningText = reasoning.toString()
+        val bench = runCatching { conversation.getBenchmarkInfo() }.getOrNull()
+        val resolvedFirstTokenMs = bench?.timeToFirstTokenInSecond
+          ?.takeIf { it.isFinite() && it > 0.0 }
+          ?.times(1000.0)
+          ?.toLong()
+          ?: firstTokenMs
+          ?: 0L
+        val resolvedFirstTextMs = firstTextMs ?: resolvedFirstTokenMs
+        val prefillTps = bench?.lastPrefillTokensPerSecond?.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
+        val inputTokens = bench?.lastPrefillTokenCount?.coerceAtLeast(0) ?: 0
+        val outputTokens = bench?.lastDecodeTokenCount?.takeIf { it > 0 } ?: streamedChunks
+        val decodeTps = bench?.lastDecodeTokensPerSecond?.takeIf { it.isFinite() && it > 0.0 }
+          ?: run {
+            val decodeMs = ((lastTokenMs ?: 0L) - resolvedFirstTokenMs).coerceAtLeast(0L)
+            if (outputTokens > 1 && decodeMs > 0L) ((outputTokens - 1) * 1000.0) / decodeMs else 0.0
+          }
+
+        if (reusable && !truncatedByMaxTokens.get() && conversation.isAlive && (answer.isNotEmpty() || toolCalls.isNotEmpty())) {
+          val modelTurnKey = LiteRtSessionPolicy.normalizeTurnKey(
+            Role.MODEL.value,
+            answer,
+            toolCallsSignature(toolCalls),
+          )
+          cachedConversation = CachedConversation(
+            conversation = conversation,
+            sessionId = sessionId,
+            systemInstruction = systemInstruction,
+            toolsSignature = toolsSignature,
+            enableThinking = enableThinking,
+            turns = checkNotNull(historyKeys) + checkNotNull(promptKey) + modelTurnKey,
+          )
+        }
+
+        return JSONObject()
+          .put("events", responseEvents(answer, reasoningText, toolCalls, toolDefinitions, requestId))
+          .put("firstTokenMs", resolvedFirstTokenMs)
+          .put("firstTextMs", resolvedFirstTextMs)
+          .put("prefillTokensPerSecond", prefillTps)
+          .put("decodeTokensPerSecond", decodeTps)
+          .put("inputTokens", inputTokens)
+          .put("outputTokens", outputTokens)
+          .put("reusedConversation", reused)
+          .put("speculativeDecoding", loaded?.speculativeDecoding == true)
+      } finally {
+        adpfSession.finishAndClose()
+        runCatching { fileWriter?.close() }
+        activeConversation.compareAndSet(conversation, null)
+        if (cachedConversation?.conversation !== conversation) {
+          runCatching { conversation.close() }
+        }
       }
-      return JSONObject()
-        .put("events", responseEvents(answer, toolCalls, toolDefinitions, requestId))
-        .put("firstTokenMs", firstTokenMs ?: 0L)
-        .put("firstTextMs", firstTextMs ?: 0L)
-        .put("reusedConversation", reused)
     } finally {
-      if (cachedConversation?.conversation !== conversation) conversation.close()
+      activeRequestId.compareAndSet(requestId, "")
     }
   }
 
-  private fun textTurn(message: Message): TextTurn? {
-    if (message.toolCalls.isNotEmpty() || message.role !in listOf(Role.USER, Role.MODEL)) return null
-    val parts = message.contents.contents.filterIsInstance<Content.Text>()
-    if (parts.isEmpty() || parts.size != message.contents.contents.size) return null
-    return TextTurn(message.role, parts.map { it.text })
+  /** Cooperatively cancels an in-flight LiteRT-LM generation without tearing down the warm Engine. */
+  @JvmStatic
+  @JvmOverloads
+  fun cancel(requestId: String = "") {
+    val currentRequest = activeRequestId.get()
+    if (requestId.isNotEmpty() && currentRequest.isNotEmpty() && requestId != currentRequest) {
+      return
+    }
+    cancelled.set(true)
+    val current = activeConversation.get()
+    if (current != null) {
+      runCatching { current.cancelProcess() }
+    }
+  }
+
+  /** Releases only the idle cached conversation KV state under moderate memory pressure. */
+  @JvmStatic
+  @Synchronized
+  fun trimIdleCache() {
+    if (activeConversation.get() != null) return
+    closeCachedConversation()
+  }
+
+  private fun turnCacheKey(message: Message): String? {
+    if (message.role !in listOf(Role.USER, Role.MODEL, Role.TOOL)) return null
+    val textParts = mutableListOf<String>()
+    val toolParts = mutableListOf<String>()
+    for (part in message.contents.contents) {
+      when (part) {
+        is Content.Text -> textParts += part.text
+        is Content.ToolResponse -> toolParts += "${part.name}:${part.response}"
+        else -> return null
+      }
+    }
+    if (message.toolCalls.isNotEmpty()) {
+      toolParts += toolCallsSignature(message.toolCalls)
+    }
+    val text = textParts.joinToString("\n")
+    val toolsSig = toolParts.joinToString("|")
+    if (text.isBlank() && toolsSig.isBlank()) return null
+    return LiteRtSessionPolicy.normalizeTurnKey(message.role.value, text, toolsSig)
+  }
+
+  private fun toolCallsSignature(calls: List<ToolCall>): String {
+    if (calls.isEmpty()) return ""
+    return calls.joinToString(";") { call ->
+      LiteRtSessionPolicy.canonicalToolCallSignature(call.name, call.arguments)
+    }
   }
 
   private fun closeCachedConversation() {
     val previous = cachedConversation
     cachedConversation = null
-    previous?.conversation?.close()
+    if (previous != null) runCatching { previous.conversation.close() }
   }
 
   @JvmStatic
   @Synchronized
   fun unload() {
     closeCachedConversation()
-    loaded?.engine?.close()
+    loaded?.let { runCatching { it.engine.close() } }
     loaded = null
   }
 
@@ -221,6 +502,52 @@ object LiteRtLmRunner {
   fun fallbackReason(): String? = loaded?.fallbackReason
 
   @JvmStatic
+  @Synchronized
+  fun speculativeDecodingActive(): Boolean = loaded?.speculativeDecoding == true
+
+  @JvmStatic
+  fun clearCacheForModel(context: Context, modelPath: String) {
+    if (modelPath.isBlank()) return
+    speculativeSupportCache.remove(modelPath)
+    val cacheRoot = File(context.cacheDir, CACHE_ROOT_NAME)
+    if (!cacheRoot.isDirectory) return
+    val backends = listOf(
+      AccelerationPolicy.BACKEND_CPU,
+      AccelerationPolicy.BACKEND_GPU,
+      AccelerationPolicy.BACKEND_NPU,
+    )
+    val children = cacheRoot.listFiles() ?: return
+    for (backend in backends) {
+      val legacyKey = LiteRtSessionPolicy.cacheDirKey(modelPath, backend)
+      val prefix = LiteRtSessionPolicy.cacheDirPrefix(modelPath, backend)
+      for (child in children) {
+        if (child.name == legacyKey || child.name.startsWith(prefix)) {
+          deleteRecursively(child)
+        }
+      }
+    }
+  }
+
+  private fun deleteRecursively(target: File) {
+    if (target.isDirectory) {
+      target.listFiles()?.forEach(::deleteRecursively)
+    }
+    runCatching { target.delete() }
+  }
+
+  private fun clearDirectoryContents(directory: File) {
+    if (!directory.isDirectory) return
+    directory.listFiles()?.forEach(::deleteRecursively)
+  }
+
+  private fun hasDirectoryEntries(path: String?): Boolean {
+    if (path.isNullOrBlank()) return false
+    val dir = File(path)
+    return dir.isDirectory && !(dir.listFiles().isNullOrEmpty())
+  }
+
+  @JvmStatic
+  @Synchronized
   @OptIn(ExperimentalApi::class)
   fun benchmarkBackend(
     context: Context,
@@ -232,67 +559,262 @@ object LiteRtLmRunner {
     phase: String,
   ): JSONObject {
     require(File(modelPath).isFile) { "local_model_file_missing" }
-    val backend = createBackend(context, modelPath, backendName, declaredNpuCompatible, cpuThreads)
-    val npuLibraryDir = if (backendName == AccelerationPolicy.BACKEND_NPU) {
-      AccelerationRuntimeSupport.npuLibraryDir(context, modelPath, declaredNpuCompatible).orEmpty()
-    } else ""
-    val measured = mutableListOf<BenchmarkInfo>()
+    ensureRuntimeFlags()
+    // Free any resident engine before benchmarking so large models (e.g. 3.66 GB Gemma 4 E4B)
+    // are never loaded twice in the same process.
+    unload()
+    val normalizedBackend = AccelerationPolicy.normalizeBackend(backendName)
+    val backend = createBackend(context, modelPath, normalizedBackend, declaredNpuCompatible, cpuThreads)
+    val cacheDir = cacheDirFor(context, modelPath, normalizedBackend)
+    val supportsSpeculative = (normalizedBackend == AccelerationPolicy.BACKEND_GPU || normalizedBackend == AccelerationPolicy.BACKEND_NPU) &&
+      supportsSpeculativeDecoding(modelPath)
     val deep = phase == "verify" || AccelerationPolicy.MODE_EXTREME == AccelerationPolicy.normalizeMode(mode)
-    val measuredRuns = if (deep) 3 else 1
+    val measuredRuns = if (deep) 2 else 1
+
+    // Benchmark on a single initialized Engine so MTP speculative decoding and exact CPU thread
+    // counts match production inference and large models are not cold-reloaded 4x in a row.
+    val initStarted = SystemClock.elapsedRealtime()
+    val attempts = LiteRtSessionPolicy.engineInitAttempts(normalizedBackend, supportsSpeculative, false)
+    val initialized = initializeEngineCandidate(
+      path = modelPath,
+      mainBackend = backend,
+      attempts = attempts,
+      cpuThreads = cpuThreads,
+      bucketedTokens = 1024,
+      cacheDir = cacheDir,
+      needsVision = false,
+      needsAudio = false,
+    ) ?: throw IllegalStateException("${normalizedBackend}_initialization_failed")
+    val engine = initialized.first
+    val activeSpeculative = initialized.second.speculativeDecoding
+    val initializationMs = (SystemClock.elapsedRealtime() - initStarted).coerceAtLeast(1L).toDouble()
+
+    val samples = mutableListOf<BenchmarkSample>()
+    val prompt = if (deep) {
+      "Explain in two brief sentences how on-device GPU inference improves responsiveness, then list the integers 1 through 20 separated by spaces."
+    } else {
+      "List the integers 1 through 24 separated by spaces and stop."
+    }
+    val maxChunks = if (deep) 80 else 48
+    try {
+      for (iteration in 0..measuredRuns) {
+        if (!AccelerationRuntimeSupport.canContinueBenchmark(context, mode)) {
+          if (samples.isEmpty()) throw IllegalStateException("local_acceleration_thermal_pause")
+          break
+        }
+        val sample = runWarmConversationBenchmark(engine, prompt, maxChunks)
+        if (iteration > 0 && sample != null) samples += sample
+      }
+    } finally {
+      runCatching { engine.close() }
+    }
+
+    fun median(values: List<Double>): Double = values.sorted()[values.size / 2]
+    if (samples.isNotEmpty()) {
+      return JSONObject()
+        .put("backend", normalizedBackend)
+        .put("speculativeDecoding", activeSpeculative)
+        .put("initializationMs", initializationMs)
+        .put("firstTokenMs", median(samples.map { it.firstTokenMs }))
+        .put("prefillTokensPerSecond", median(samples.map { it.prefillTps }))
+        .put("decodeTokensPerSecond", median(samples.map { it.decodeTps }))
+    }
+
+    // Fallback to synthetic LiteRT benchmark only if the model emitted immediate EOS on the prompt.
+    if (!AccelerationRuntimeSupport.canContinueBenchmark(context, mode)) {
+      throw IllegalStateException("local_acceleration_thermal_pause")
+    }
     val prefillTokens = if (deep) 128 else 64
     val decodeTokens = if (deep) 32 else 12
-    for (iteration in 0..measuredRuns) {
-      if (!AccelerationRuntimeSupport.canContinueBenchmark(context, mode)) {
-        if (measured.isEmpty()) throw IllegalStateException("local_acceleration_thermal_pause")
-        break
-      }
-      val result = runBenchmark(modelPath, backend, prefillTokens, decodeTokens, npuLibraryDir)
-      if (iteration > 0) measured += result
-    }
-    if (measured.isEmpty()) throw IllegalStateException("local_acceleration_thermal_pause")
-    fun median(values: List<Double>): Double = values.sorted()[values.size / 2]
+    runCatching { ExperimentalFlags.enableSpeculativeDecoding = activeSpeculative }
+    val synthetic = runBenchmark(modelPath, backend, prefillTokens, decodeTokens, cacheDir)
     return JSONObject()
-      .put("backend", backendName)
-      .put("initializationMs", median(measured.map { it.initTimeInSecond }) * 1000.0)
-      .put("firstTokenMs", median(measured.map { it.timeToFirstTokenInSecond }) * 1000.0)
-      .put("prefillTokensPerSecond", median(measured.map { it.lastPrefillTokensPerSecond }))
-      .put("decodeTokensPerSecond", median(measured.map { it.lastDecodeTokensPerSecond }))
+      .put("backend", normalizedBackend)
+      .put("speculativeDecoding", activeSpeculative)
+      .put("initializationMs", synthetic.initTimeInSecond * 1000.0)
+      .put("firstTokenMs", synthetic.timeToFirstTokenInSecond * 1000.0)
+      .put("prefillTokensPerSecond", synthetic.lastPrefillTokensPerSecond)
+      .put("decodeTokensPerSecond", synthetic.lastDecodeTokensPerSecond)
   }
 
+  @OptIn(ExperimentalApi::class)
+  private fun runWarmConversationBenchmark(
+    engine: Engine,
+    prompt: String,
+    maxChunks: Int,
+  ): BenchmarkSample? {
+    val conversation = engine.createConversation(
+      ConversationConfig(
+        samplerConfig = SamplerConfig(topK = 1, topP = 1.0, temperature = 0.0),
+        automaticToolCalling = false,
+        extraContext = mapOf("enable_thinking" to false),
+      )
+    )
+    val complete = CountDownLatch(1)
+    val startedAt = SystemClock.elapsedRealtime()
+    var firstTokenMs: Long? = null
+    var lastTokenMs: Long? = null
+    var chunks = 0
+    var failed = false
+    try {
+      conversation.sendMessageAsync(
+        Message.user(prompt),
+        object : MessageCallback {
+          override fun onMessage(message: Message) {
+            val now = SystemClock.elapsedRealtime()
+            val elapsed = now - startedAt
+            if (firstTokenMs == null) firstTokenMs = elapsed
+            lastTokenMs = elapsed
+            chunks++
+            if (chunks >= maxChunks) {
+              runCatching { conversation.cancelProcess() }
+            }
+          }
+
+          override fun onDone() {
+            complete.countDown()
+          }
+
+          override fun onError(throwable: Throwable) {
+            failed = chunks < 4
+            complete.countDown()
+          }
+        },
+        mapOf("enable_thinking" to false),
+      )
+      if (!complete.await(30L, TimeUnit.SECONDS)) {
+        runCatching { conversation.cancelProcess() }
+        if (!complete.await(3L, TimeUnit.SECONDS)) return null
+      }
+      if (failed) return null
+      val bench = runCatching { conversation.getBenchmarkInfo() }.getOrNull()
+      val decodeTokens = bench?.lastDecodeTokenCount ?: chunks
+      if (decodeTokens < 4) return null
+      val ttftMs = bench?.timeToFirstTokenInSecond?.takeIf { it.isFinite() && it > 0.0 }?.times(1000.0)
+        ?: firstTokenMs?.takeIf { it > 0L }?.toDouble()
+        ?: return null
+      val prefillTps = bench?.lastPrefillTokensPerSecond?.takeIf { it.isFinite() && it > 0.0 }
+        ?: (16_000.0 / ttftMs.coerceAtLeast(1.0))
+      val decodeTps = bench?.lastDecodeTokensPerSecond?.takeIf { it.isFinite() && it > 0.0 }
+        ?: run {
+          val decodeMs = ((lastTokenMs ?: 0L) - (firstTokenMs ?: 0L)).coerceAtLeast(1L)
+          if (decodeTokens > 1) ((decodeTokens - 1) * 1000.0) / decodeMs else 0.0
+        }
+      if (!decodeTps.isFinite() || decodeTps <= 0.0) return null
+      return BenchmarkSample(ttftMs, prefillTps, decodeTps)
+    } finally {
+      runCatching { conversation.close() }
+    }
+  }
+
+  @OptIn(ExperimentalApi::class)
+  private fun initializeEngineCandidate(
+    path: String,
+    mainBackend: Backend,
+    attempts: List<LiteRtSessionPolicy.EngineInitAttempt>,
+    cpuThreads: Int,
+    bucketedTokens: Int,
+    cacheDir: String?,
+    needsVision: Boolean,
+    needsAudio: Boolean,
+  ): Pair<Engine, LiteRtSessionPolicy.EngineInitAttempt>? {
+    var cachePurged = false
+    for (attempt in attempts) {
+      val visionBackend = if (needsVision) {
+        if (attempt.visionOnGpu) Backend.GPU() else Backend.CPU(cpuThreads.coerceAtLeast(1))
+      } else null
+      val audioBackend = if (needsAudio) Backend.CPU(cpuThreads.coerceAtLeast(1)) else null
+      runCatching { ExperimentalFlags.enableSpeculativeDecoding = attempt.speculativeDecoding }
+
+      for (retry in 0..1) {
+        val engine = try {
+          Engine(
+            EngineConfig(
+              modelPath = path,
+              backend = mainBackend,
+              visionBackend = visionBackend,
+              audioBackend = audioBackend,
+              maxNumTokens = bucketedTokens,
+              cacheDir = cacheDir,
+            )
+          )
+        } catch (error: Throwable) {
+          if (error is VirtualMachineError || error is ThreadDeath) throw error
+          break
+        }
+        try {
+          engine.initialize()
+          return engine to attempt
+        } catch (error: Throwable) {
+          if (error is VirtualMachineError || error is ThreadDeath) throw error
+          runCatching { engine.close() }
+          // If a prior SIGKILL/OOM left a truncated OpenCL/weight cache, purge cacheDir once and retry.
+          if (retry == 0 && !cachePurged && cacheDir != null && hasDirectoryEntries(cacheDir)) {
+            clearDirectoryContents(File(cacheDir))
+            cachePurged = true
+            continue
+          }
+          break
+        }
+      }
+    }
+    return null
+  }
+
+  @OptIn(ExperimentalApi::class)
   private fun ensureEngine(
     context: Context,
     path: String,
-    maxTokens: Int,
+    engineMaxTokens: Int,
     requestedBackend: String,
     declaredNpuCompatible: Boolean,
     cpuThreads: Int,
+    needsVision: Boolean,
+    needsAudio: Boolean,
   ): Engine {
-    val normalized = AccelerationPolicy.normalizeBackend(requestedBackend)
-    val normalizedBackend = if (normalized == AccelerationPolicy.BACKEND_AUTO) AccelerationPolicy.BACKEND_CPU else normalized
-    // Bucket the engine context size: an NPU graph compile takes tens of seconds,
-    // so rebuilding the engine for every distinct maxTokens request is not viable.
-    val engineMaxTokens = when {
-      maxTokens <= 2048 -> 2048
-      maxTokens <= 4096 -> 4096
+    ensureRuntimeFlags()
+    val normalizedRequested = AccelerationPolicy.normalizeBackend(requestedBackend)
+    val bucketedTokens = when {
+      engineMaxTokens <= 2048 -> 2048
+      engineMaxTokens <= 4096 -> 4096
       else -> 8192
     }
     loaded?.takeIf {
-      it.path == path && it.maxNumTokens >= engineMaxTokens && it.requestedBackend == normalizedBackend &&
-        it.cpuThreads == cpuThreads
+      LiteRtSessionPolicy.canReuseEngine(
+        it.path,
+        it.maxNumTokens,
+        it.requestedBackend,
+        it.backend,
+        it.cpuThreads,
+        it.visionEnabled,
+        it.audioEnabled,
+        path,
+        bucketedTokens,
+        normalizedRequested,
+        cpuThreads,
+        needsVision,
+        needsAudio,
+      )
     }?.let { return it.engine }
+
     unload()
-    val candidates = mutableListOf(normalizedBackend)
-    if (normalizedBackend != AccelerationPolicy.BACKEND_CPU) candidates += AccelerationPolicy.BACKEND_CPU
+    val npuAvailable = AccelerationRuntimeSupport.npuLibraryDir(context, path, declaredNpuCompatible) != null
+    val gpuAvailable = AccelerationRuntimeSupport.hasLiteRtGpuSupport(context)
+    val supportsSpeculative = supportsSpeculativeDecoding(path)
+    val candidates = AccelerationPolicy.liteRtFallbackChain(normalizedRequested, npuAvailable, gpuAvailable)
     val failures = mutableListOf<String>()
-    for (candidate in candidates.distinct()) {
-      // Backend construction can fail before Engine.initialize() (missing NPU driver, GPU delegate
-      // probe). It must fall through to the next candidate instead of aborting the whole load.
-      val engine = try {
-        Engine(EngineConfig(
-          modelPath = path,
-          backend = createBackend(context, path, candidate, declaredNpuCompatible, cpuThreads),
-          maxNumTokens = engineMaxTokens,
-        ))
+    if (!npuAvailable &&
+      (normalizedRequested == AccelerationPolicy.BACKEND_NPU ||
+        (normalizedRequested == AccelerationPolicy.BACKEND_AUTO && declaredNpuCompatible))
+    ) {
+      failures += AccelerationRuntimeSupport.npuUnavailableReason(context, path, declaredNpuCompatible)
+        ?: "npu_dispatch_library_missing"
+    }
+
+    for (candidate in candidates) {
+      val cacheDir = cacheDirFor(context, path, candidate)
+      val mainBackend = try {
+        createBackend(context, path, candidate, declaredNpuCompatible, cpuThreads)
       } catch (error: Throwable) {
         if (error is VirtualMachineError || error is ThreadDeath) throw error
         val reason = error.message
@@ -303,25 +825,62 @@ object LiteRtLmRunner {
         }
         continue
       }
-      try {
-        engine.initialize()
+
+      val attempts = LiteRtSessionPolicy.engineInitAttempts(candidate, supportsSpeculative, needsVision)
+      val initialized = initializeEngineCandidate(
+        path = path,
+        mainBackend = mainBackend,
+        attempts = attempts,
+        cpuThreads = cpuThreads,
+        bucketedTokens = bucketedTokens,
+        cacheDir = cacheDir,
+        needsVision = needsVision,
+        needsAudio = needsAudio,
+      )
+      if (initialized != null) {
+        val (engine, attempt) = initialized
         loaded = LoadedEngine(
-          path,
-          engineMaxTokens,
-          engine,
-          candidate.uppercase(),
-          normalizedBackend,
-          cpuThreads,
-          failures.takeIf { it.isNotEmpty() }?.joinToString(","),
+          path = path,
+          maxNumTokens = bucketedTokens,
+          engine = engine,
+          backend = candidate.uppercase(),
+          requestedBackend = normalizedRequested,
+          cpuThreads = cpuThreads,
+          visionEnabled = needsVision,
+          audioEnabled = needsAudio,
+          speculativeDecoding = attempt.speculativeDecoding,
+          fallbackReason = failures.takeIf { it.isNotEmpty() }?.joinToString(","),
         )
         return engine
-      } catch (error: Throwable) {
-        if (error is VirtualMachineError || error is ThreadDeath) throw error
-        runCatching { engine.close() }
-        failures += "${candidate}_initialization_failed"
       }
+      failures += "${candidate}_initialization_failed"
     }
     throw IllegalStateException("local_acceleration_backends_unavailable")
+  }
+
+  private fun cacheDirFor(context: Context, modelPath: String, backendName: String): String? {
+    return runCatching {
+      val cacheRoot = File(context.cacheDir, CACHE_ROOT_NAME)
+      val modelFile = File(modelPath)
+      val key = LiteRtSessionPolicy.cacheDirKey(
+        modelPath,
+        backendName,
+        modelFile.length(),
+        modelFile.lastModified(),
+        Build.FINGERPRINT ?: "",
+      )
+      val dir = File(cacheRoot, key)
+      if (!dir.isDirectory) {
+        val prefix = LiteRtSessionPolicy.cacheDirPrefix(modelPath, backendName)
+        val legacyKey = LiteRtSessionPolicy.cacheDirKey(modelPath, backendName)
+        cacheRoot.listFiles()?.forEach { sibling ->
+          if (sibling.name != key && (sibling.name.startsWith(prefix) || sibling.name == legacyKey)) {
+            deleteRecursively(sibling)
+          }
+        }
+      }
+      if (dir.isDirectory || dir.mkdirs()) dir.absolutePath else null
+    }.getOrNull()
   }
 
   private fun createBackend(
@@ -333,7 +892,10 @@ object LiteRtLmRunner {
   ): Backend = when (AccelerationPolicy.normalizeBackend(backendName)) {
     AccelerationPolicy.BACKEND_NPU -> Backend.NPU(
       AccelerationRuntimeSupport.npuLibraryDir(context, modelPath, declaredNpuCompatible)
-        ?: throw IllegalStateException("local_npu_runtime_unavailable")
+        ?: throw IllegalStateException(
+          AccelerationRuntimeSupport.npuUnavailableReason(context, modelPath, declaredNpuCompatible)
+            ?: "local_npu_runtime_unavailable"
+        )
     )
     AccelerationPolicy.BACKEND_GPU -> Backend.GPU()
     else -> Backend.CPU(cpuThreads.coerceAtLeast(1))
@@ -353,7 +915,7 @@ object LiteRtLmRunner {
         "tool-response" -> {
           val name = part.optString("name")
           if (name.matches(Regex("[A-Za-z0-9._:-]{1,120}"))) {
-            parts += Content.ToolResponse(name, jsonValue(part.opt("response")) ?: "")
+            parts += Content.ToolResponse(name, normalizeToolResponseValue(part.opt("response")) ?: "")
           }
         }
       }
@@ -393,8 +955,15 @@ object LiteRtLmRunner {
     return providers
   }
 
-  private fun responseEvents(text: String, toolCalls: List<ToolCall>, allowedTools: JSONObject, requestId: String): JSONArray {
+  private fun responseEvents(
+    text: String,
+    reasoning: String,
+    toolCalls: List<ToolCall>,
+    allowedTools: JSONObject,
+    requestId: String,
+  ): JSONArray {
     val events = JSONArray()
+    if (reasoning.isNotEmpty()) events.put(JSONObject().put("type", "reasoning").put("text", reasoning))
     if (text.isNotEmpty()) events.put(JSONObject().put("type", "text").put("text", text))
     val safeRequestId = requestId.takeIf { it.matches(Regex("[A-Za-z0-9._:-]{1,100}")) } ?: "local"
     toolCalls.forEachIndexed { index, call ->
@@ -408,6 +977,16 @@ object LiteRtLmRunner {
       )
     }
     return events
+  }
+
+  private fun normalizeToolResponseValue(value: Any?): Any? {
+    if (value is JSONObject && value.length() == 2 && value.has("type") && value.has("value")) {
+      when (value.optString("type")) {
+        "json", "text" -> return jsonValue(value.opt("value"))
+        "error-text" -> return linkedMapOf("error" to jsonValue(value.opt("value")))
+      }
+    }
+    return jsonValue(value)
   }
 
   private fun jsonObjectToMap(value: JSONObject): Map<String, Any?> {

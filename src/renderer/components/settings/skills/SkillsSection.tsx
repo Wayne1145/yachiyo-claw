@@ -5,7 +5,6 @@ import {
   Button,
   Flex,
   Loader,
-  Paper,
   SimpleGrid,
   Switch,
   Text,
@@ -20,7 +19,6 @@ import {
   IconDots,
   IconDownload,
   IconFolderOpen,
-  IconPlus,
   IconPlayerPlay,
   IconPlayerStop,
   IconRefresh,
@@ -28,12 +26,14 @@ import {
   IconTrash,
   IconWand,
   IconWorld,
+  IconX,
 } from '@tabler/icons-react'
 import { type FC, useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import ActionMenu, { type ActionMenuItemProps } from '@/components/ActionMenu'
 import { ScalableIcon } from '@/components/common/ScalableIcon'
+import { useIsSmallScreen } from '@/hooks/useScreenChange'
 import { useSkillTranslation } from '@/hooks/useSkillTranslation'
 import { skillsController } from '@/packages/skills/controller'
 import { toastError } from '@/packages/toast'
@@ -58,20 +58,15 @@ const SkillCard: FC<{
   skill: SkillInfo
   translatedName?: string
   enabled: boolean
+  isSmallScreen: boolean
   onToggle: (name: string, enabled: boolean) => void
   actionItems?: ActionMenuItemProps[]
-}> = ({ skill, translatedName, enabled, onToggle, actionItems }) => {
+}> = ({ skill, translatedName, enabled, isSmallScreen, onToggle, actionItems }) => {
+  const { t } = useTranslation()
   const [menuOpened, setMenuOpened] = useState(false)
 
   return (
-    <Paper
-      shadow="xs"
-      radius="md"
-      withBorder
-      p="sm"
-      className="transition-all duration-150 hover:shadow-md"
-      style={{ opacity: enabled ? 1 : 0.72 }}
-    >
+    <div className="settings-subcard" style={{ opacity: enabled ? 1 : 0.72 }}>
       <Flex justify="space-between" align="flex-start" gap={8}>
         <Box style={{ minWidth: 0, flex: 1 }}>
           <Text size="sm" fw={600} lineClamp={1}>
@@ -84,29 +79,35 @@ const SkillCard: FC<{
           )}
         </Box>
 
-        <Flex align="center" gap={4} style={{ flexShrink: 0 }}>
+        <Flex align="center" gap={6} style={{ flexShrink: 0 }}>
           {actionItems && actionItems.length > 0 && (
             <ActionMenu
-              type="desktop"
+              type={isSmallScreen ? 'mobile' : 'desktop'}
               items={actionItems}
               position="bottom-start"
               opened={menuOpened}
               onChange={(opened) => setMenuOpened(opened)}
             >
               <ActionIcon
-                variant="transparent"
-                size="sm"
-                color="chatbox-tertiary"
+                variant="subtle"
+                size="md"
+                color="gray"
+                aria-label={String(t('More'))}
                 onClick={(event) => {
                   event.stopPropagation()
                   event.preventDefault()
                 }}
               >
-                <ScalableIcon icon={IconDots} size={14} />
+                <ScalableIcon icon={IconDots} size={16} />
               </ActionIcon>
             </ActionMenu>
           )}
-          <Switch size="xs" checked={enabled} onChange={(e) => onToggle(skill.name, e.currentTarget.checked)} />
+          <Switch
+            size="xs"
+            aria-label={skill.name}
+            checked={enabled}
+            onChange={(e) => onToggle(skill.name, e.currentTarget.checked)}
+          />
         </Flex>
       </Flex>
 
@@ -114,7 +115,7 @@ const SkillCard: FC<{
         label={skill.description}
         multiline
         withArrow
-        w={420}
+        w={320}
         openDelay={400}
         events={{ hover: true, focus: true, touch: true }}
       >
@@ -124,7 +125,7 @@ const SkillCard: FC<{
       </Tooltip>
 
       {(skill.bodyTokenEstimate != null || skill.source?.repo) && (
-        <Flex mt={8} gap={6} wrap="wrap">
+        <Flex mt={10} gap={6} wrap="wrap">
           {skill.bodyTokenEstimate != null && (
             <Badge size="xs" variant="light" color="chatbox-brand" radius="sm">
               ~{skill.bodyTokenEstimate.toLocaleString()} tokens
@@ -137,7 +138,7 @@ const SkillCard: FC<{
           )}
         </Flex>
       )}
-    </Paper>
+    </div>
   )
 }
 
@@ -147,13 +148,13 @@ const SectionHeader: FC<{
   right?: React.ReactNode
   className?: string
 }> = ({ title, count, right, className }) => (
-  <Flex justify="space-between" align="center" className={className}>
+  <Flex justify="space-between" align="center" wrap="wrap" gap="xs" className={className}>
     <Flex align="center" gap={8}>
-      <Text size="sm" fw={600}>
+      <Text size="sm" fw={620}>
         {title}
       </Text>
       {count != null && (
-        <Badge size="xs" variant="light" color="gray" radius="sm">
+        <Badge size="xs" variant="light" color="gray" radius="xl">
           {count}
         </Badge>
       )}
@@ -170,20 +171,20 @@ const EmptyState: FC<{ onAddClick: () => void; onOpenFolder?: () => void }> = ({
   const { t } = useTranslation()
 
   return (
-    <Paper radius="md" p="xl" className="border border-dashed border-chatbox-border-primary">
-      <Flex direction="column" align="center" gap={12} py="md">
+    <div className="settings-subcard" style={{ borderStyle: 'dashed', padding: '24px 16px' }}>
+      <Flex direction="column" align="center" gap={10}>
         <Box className="rounded-full p-3 bg-chatbox-background-gray-secondary">
-          <ScalableIcon icon={IconWand} size={24} className="text-chatbox-tint-tertiary" />
+          <ScalableIcon icon={IconWand} size={22} className="text-chatbox-tint-tertiary" />
         </Box>
         <Box className="text-center">
-          <Text size="sm" fw={500}>
+          <Text size="sm" fw={580}>
             {t('No custom skills yet')}
           </Text>
           <Text size="xs" c="chatbox-tertiary" mt={4}>
             {t('Add skills from the marketplace or install from a GitHub repository.')}
           </Text>
         </Box>
-        <Flex gap="xs" mt={4}>
+        <Flex gap="xs" mt={4} wrap="wrap" justify="center">
           <Button
             variant="light"
             size="xs"
@@ -204,12 +205,13 @@ const EmptyState: FC<{ onAddClick: () => void; onOpenFolder?: () => void }> = ({
           )}
         </Flex>
       </Flex>
-    </Paper>
+    </div>
   )
 }
 
 export const SkillsSection: FC = () => {
   const { t } = useTranslation()
+  const isSmallScreen = useIsSmallScreen()
   const [skills, setSkills] = useState<SkillInfo[]>([])
   const [loading, setLoading] = useState(false)
   const [githubUrl, setGithubUrl] = useState('')
@@ -320,11 +322,16 @@ export const SkillsSection: FC = () => {
       const data = (await response.json()) as { skills?: MarketplaceSkill[] }
       setMarketplaceResults(data.skills || [])
     } catch (error) {
-      toastError(error instanceof Error ? error.message : 'SkillHub 搜索失败')
+      toastError(error instanceof Error ? error.message : t('SkillHub 搜索失败'))
     } finally {
       setMarketplaceLoading(false)
     }
-  }, [marketplaceQuery])
+  }, [marketplaceQuery, t])
+
+  const clearMarketplaceSearch = () => {
+    setMarketplaceQuery('')
+    setMarketplaceResults(null)
+  }
 
   const marketplaceSkills = marketplaceResults ?? SKILLS_POPULAR.slice(0, 8).map(registrySkill)
 
@@ -335,7 +342,7 @@ export const SkillsSection: FC = () => {
       try {
         const result = await skillsController.installMarketplaceSkill(skill)
         if (!result.success) {
-          toastError(result.error || 'Skill 安装失败')
+          toastError(result.error || t('Skill 安装失败'))
           return
         }
         settingsStore.setState((state) => ({
@@ -346,13 +353,13 @@ export const SkillsSection: FC = () => {
               : [...state.skills.enabledSkillNames, result.skillName],
           },
         }))
-        toast.success(`已安装 ${result.skillName}`)
+        toast.success(t('已安装 {{name}}', { name: result.skillName }))
         await fetchSkills()
       } finally {
         setInstallingMarketplaceSkill(null)
       }
     },
-    [fetchSkills]
+    [fetchSkills, t]
   )
 
   const handleDeleteSkill = useCallback(
@@ -456,26 +463,15 @@ export const SkillsSection: FC = () => {
 
   return (
     <>
-      <Flex justify="space-between" align="center" mb="lg" wrap="wrap" gap="xs">
-        <Flex align="center" gap="xs">
-          <Button
-            variant="light"
-            size="xs"
-            leftSection={<ScalableIcon icon={IconPlus} size={14} />}
-            onClick={skillsSpotlight.open}
-          >
-            {t('Add Skills')}
-          </Button>
-          <Button
-            variant="subtle"
-            size="xs"
-            color="gray"
-            leftSection={<ScalableIcon icon={IconBrandGithub} size={14} />}
-            onClick={() => setShowGithubInput((v) => !v)}
-          >
-            {t('Install from GitHub')}
-          </Button>
-        </Flex>
+      <Flex justify="space-between" align="center" wrap="wrap" gap="xs">
+        <Button
+          variant={showGithubInput ? 'light' : 'default'}
+          size="xs"
+          leftSection={<ScalableIcon icon={IconBrandGithub} size={14} />}
+          onClick={() => setShowGithubInput((v) => !v)}
+        >
+          {t('Install from GitHub')}
+        </Button>
 
         <Flex align="center" gap="xs">
           {isTranslating && <Loader size="xs" />}
@@ -484,16 +480,15 @@ export const SkillsSection: FC = () => {
       </Flex>
 
       {showGithubInput && (
-        <Paper radius="md" withBorder p="sm" mb="lg" className="bg-chatbox-background-gray-secondary/30">
+        <div className="settings-subcard">
           <Flex align="center" gap={8} mb={8}>
             <ScalableIcon icon={IconBrandGithub} size={16} className="text-chatbox-tint-tertiary" />
-            <Text size="xs" fw={500}>
+            <Text size="xs" fw={580}>
               {t('Install from GitHub Repository')}
             </Text>
           </Flex>
-          <Flex gap="xs">
+          <div className="settings-inline-row">
             <TextInput
-              size="xs"
               value={githubUrl}
               placeholder="https://github.com/owner/repo"
               onChange={(event) => setGithubUrl(event.currentTarget.value)}
@@ -503,16 +498,110 @@ export const SkillsSection: FC = () => {
                   void handleScanRepo()
                 }
               }}
-              flex={1}
             />
-            <Button size="xs" loading={scanning} onClick={() => void handleScanRepo()}>
+            <Button variant="light" loading={scanning} onClick={() => void handleScanRepo()}>
               {t('Scan')}
             </Button>
-          </Flex>
-        </Paper>
+          </div>
+        </div>
       )}
 
-      <section className="mb-8" aria-label="SkillHub">
+      {/* Installed User Skills come first so managing active skills needs zero scrolling */}
+      <section aria-label={String(t('User Skills'))}>
+        <SectionHeader
+          title={t('User Skills')}
+          count={userSkills.length}
+          className="mb-3"
+          right={
+            <>
+              {platform.type !== 'mobile' && (
+                <Tooltip label={t('Open Skills Folder')} withArrow openDelay={300}>
+                  <ActionIcon
+                    variant="subtle"
+                    size="md"
+                    color="gray"
+                    aria-label={String(t('Open Skills Folder'))}
+                    onClick={() => void handleOpenFolder()}
+                  >
+                    <ScalableIcon icon={IconFolderOpen} size={16} />
+                  </ActionIcon>
+                </Tooltip>
+              )}
+              <Button
+                variant="subtle"
+                size="xs"
+                leftSection={<ScalableIcon icon={IconRefresh} size={14} />}
+                loading={loading}
+                onClick={fetchSkills}
+              >
+                {t('Refresh')}
+              </Button>
+            </>
+          }
+        />
+
+        {userSkills.length === 0 ? (
+          <EmptyState
+            onAddClick={skillsSpotlight.open}
+            onOpenFolder={platform.type === 'mobile' ? undefined : () => void handleOpenFolder()}
+          />
+        ) : (
+          <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }} spacing="sm">
+            {userSkills.map((skill) => {
+              const originalSkill = getOriginalUserSkill(skill)
+              const actionItems: ActionMenuItemProps[] = [
+                ...(originalSkill.source?.capabilityManifest?.scripts
+                  ? [
+                      {
+                        text: originalSkill.scriptExecutionEnabled
+                          ? t('Disable Script Execution')
+                          : t('Enable Script Execution'),
+                        icon: originalSkill.scriptExecutionEnabled ? IconPlayerStop : IconPlayerPlay,
+                        color: originalSkill.scriptExecutionEnabled ? undefined : 'red',
+                        onClick: () => {
+                          void handleScriptExecution(originalSkill, !originalSkill.scriptExecutionEnabled)
+                        },
+                      } satisfies ActionMenuItemProps,
+                    ]
+                  : []),
+                {
+                  text: t('Check Update'),
+                  icon: IconRefresh,
+                  onClick: () => {
+                    void handleCheckUpdate(originalSkill.name)
+                  },
+                },
+                {
+                  text: t('Delete'),
+                  icon: IconTrash,
+                  color: 'red',
+                  doubleCheck: {
+                    text: String(t('Confirm Delete?')),
+                    color: 'red',
+                  },
+                  onClick: () => {
+                    void handleDeleteSkill(originalSkill.name)
+                  },
+                },
+              ]
+
+              return (
+                <SkillCard
+                  key={originalSkill.path}
+                  skill={skill}
+                  translatedName={getTranslatedName(skill)}
+                  enabled={skillSettings.enabledSkillNames.includes(originalSkill.name)}
+                  isSmallScreen={isSmallScreen}
+                  onToggle={(name, enabled) => handleUserToggle(originalSkill.name || name, enabled)}
+                  actionItems={actionItems}
+                />
+              )
+            })}
+          </SimpleGrid>
+        )}
+      </section>
+
+      <section aria-label="SkillHub" style={{ paddingTop: 12, borderTop: '1px solid var(--settings-line)' }}>
         <SectionHeader
           title="SkillHub"
           count={marketplaceSkills.length}
@@ -524,55 +613,71 @@ export const SkillsSection: FC = () => {
               leftSection={<ScalableIcon icon={IconWorld} size={14} />}
               onClick={skillsSpotlight.open}
             >
-              浏览更多
+              {t('浏览更多')}
             </Button>
           }
         />
-        <Flex gap="xs" mb="sm">
+        <div className="settings-inline-row" style={{ marginBottom: 12 }}>
           <TextInput
-            flex={1}
             value={marketplaceQuery}
-            placeholder="搜索可安装的 Skills"
+            placeholder={String(t('搜索可安装的 Skills'))}
             leftSection={<ScalableIcon icon={IconSearch} size={15} />}
-            onChange={(event) => setMarketplaceQuery(event.currentTarget.value)}
+            rightSection={
+              marketplaceQuery ? (
+                <ActionIcon
+                  variant="subtle"
+                  color="gray"
+                  size="sm"
+                  aria-label={String(t('清除搜索'))}
+                  onClick={clearMarketplaceSearch}
+                >
+                  <IconX size={15} />
+                </ActionIcon>
+              ) : undefined
+            }
+            onChange={(event) => {
+              const next = event.currentTarget.value
+              setMarketplaceQuery(next)
+              if (!next.trim()) setMarketplaceResults(null)
+            }}
             onKeyDown={(event) => {
               if (event.key === 'Enter') void searchMarketplace()
             }}
           />
-          <Button loading={marketplaceLoading} onClick={() => void searchMarketplace()}>
-            搜索
+          <Button variant="light" loading={marketplaceLoading} onClick={() => void searchMarketplace()}>
+            {t('搜索')}
           </Button>
-        </Flex>
-        {marketplaceSkills.length === 0 ? (
-          <Text size="sm" c="dimmed" py="md">
-            没有找到匹配的 Skill
+        </div>
+        {!marketplaceLoading && marketplaceSkills.length === 0 ? (
+          <Text size="sm" c="chatbox-tertiary" py="md">
+            {t('没有找到匹配的 Skill')}
           </Text>
         ) : (
-          <SimpleGrid type="container" cols={{ base: 1, '520px': 2, '900px': 3 }}>
+          <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }} spacing="sm">
             {marketplaceSkills.map((skill) => {
               const expectedNames = [skill.skillId, skill.slug, skill.id.split('/').at(-1)]
                 .filter((name): name is string => Boolean(name))
                 .map((name) => name.toLowerCase())
               const installed = userSkills.some((item) => expectedNames.includes(item.name.toLowerCase()))
               return (
-                <Paper key={skill.id} withBorder radius="md" p="sm">
+                <div key={skill.id} className="settings-subcard">
                   <Flex justify="space-between" align="flex-start" gap="sm">
-                    <Box style={{ minWidth: 0 }}>
-                      <Text fw={650} size="sm" lineClamp={1}>
+                    <Box style={{ minWidth: 0, flex: 1 }}>
+                      <Text fw={620} size="sm" lineClamp={1}>
                         {skill.name}
                       </Text>
-                      <Text size="xs" c="dimmed" lineClamp={2} mt={4}>
+                      <Text size="xs" c="chatbox-tertiary" lineClamp={2} mt={4}>
                         {skill.description || skill.source}
                       </Text>
                     </Box>
                     <Tooltip label={installed ? t('已安装') : t('安装')} withArrow>
                       <ActionIcon
-                        size={34}
+                        size="md"
                         variant={installed ? 'light' : 'filled'}
                         disabled={installed}
-                        loading={installingMarketplaceSkill === skill.id}
+                        loading={installingMarketplaceSkill === (skill.id || skill.skillId)}
                         aria-label={String(installed ? t('已安装') : t('安装'))}
-                        style={{ flex: '0 0 34px' }}
+                        className="shrink-0"
                         onClick={() => void installMarketplaceSkill(skill)}
                       >
                         <ScalableIcon icon={installed ? IconCheck : IconDownload} size={16} />
@@ -584,102 +689,17 @@ export const SkillsSection: FC = () => {
                       {skill.source}
                     </Badge>
                     {skill.installs > 0 && (
-                      <Badge size="xs" variant="light" color="pink">
-                        {skill.installs.toLocaleString()} 次安装
+                      <Badge size="xs" variant="light" color="chatbox-brand">
+                        {t('{{installs}} 次安装', { installs: skill.installs.toLocaleString() })}
                       </Badge>
                     )}
                   </Flex>
-                </Paper>
+                </div>
               )
             })}
           </SimpleGrid>
         )}
       </section>
-
-      <SectionHeader
-        title={t('User Skills')}
-        count={userSkills.length}
-        className="mb-3"
-        right={
-          <>
-            {platform.type !== 'mobile' && (
-              <Tooltip label={t('Open Skills Folder')} withArrow openDelay={300}>
-                <ActionIcon variant="subtle" size="sm" color="gray" onClick={() => void handleOpenFolder()}>
-                  <ScalableIcon icon={IconFolderOpen} size={16} />
-                </ActionIcon>
-              </Tooltip>
-            )}
-            <Button
-              variant="subtle"
-              size="xs"
-              leftSection={<ScalableIcon icon={IconRefresh} size={14} />}
-              loading={loading}
-              onClick={fetchSkills}
-            >
-              {t('Refresh')}
-            </Button>
-          </>
-        }
-      />
-
-      {userSkills.length === 0 ? (
-        <EmptyState
-          onAddClick={skillsSpotlight.open}
-          onOpenFolder={platform.type === 'mobile' ? undefined : () => void handleOpenFolder()}
-        />
-      ) : (
-        <SimpleGrid type="container" cols={{ base: 1, '450px': 2, '800px': 3, '1200px': 4 }}>
-          {userSkills.map((skill) => {
-            const originalSkill = getOriginalUserSkill(skill)
-            const actionItems: ActionMenuItemProps[] = [
-              ...(originalSkill.source?.capabilityManifest?.scripts
-                ? [
-                    {
-                      text: originalSkill.scriptExecutionEnabled
-                        ? t('Disable Script Execution')
-                        : t('Enable Script Execution'),
-                      icon: originalSkill.scriptExecutionEnabled ? IconPlayerStop : IconPlayerPlay,
-                      color: originalSkill.scriptExecutionEnabled ? undefined : 'red',
-                      onClick: () => {
-                        void handleScriptExecution(originalSkill, !originalSkill.scriptExecutionEnabled)
-                      },
-                    } satisfies ActionMenuItemProps,
-                  ]
-                : []),
-              {
-                text: t('Check Update'),
-                icon: IconRefresh,
-                onClick: () => {
-                  void handleCheckUpdate(originalSkill.name)
-                },
-              },
-              {
-                text: t('Delete'),
-                icon: IconTrash,
-                color: 'red',
-                doubleCheck: {
-                  text: String(t('Confirm Delete?')),
-                  color: 'red',
-                },
-                onClick: () => {
-                  void handleDeleteSkill(originalSkill.name)
-                },
-              },
-            ]
-
-            return (
-              <SkillCard
-                key={originalSkill.path}
-                skill={skill}
-                translatedName={getTranslatedName(skill)}
-                enabled={skillSettings.enabledSkillNames.includes(originalSkill.name)}
-                onToggle={(name, enabled) => handleUserToggle(originalSkill.name || name, enabled)}
-                actionItems={actionItems}
-              />
-            )
-          })}
-        </SimpleGrid>
-      )}
 
       <GitHubInstallModal
         opened={installModalOpen}

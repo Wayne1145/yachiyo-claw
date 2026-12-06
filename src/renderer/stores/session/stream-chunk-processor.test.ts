@@ -88,6 +88,16 @@ describe('processStreamChunk', () => {
     expect(result.state.contentParts).toHaveLength(0)
   })
 
+  it('preserves whitespace-only reasoning-delta inside an active reasoning block', async () => {
+    const state = createInitialState()
+    const r1 = await processStreamChunk(chunk('reasoning-delta', { text: 'Step 1' }), state, callbacks)
+    const r2 = await processStreamChunk(chunk('reasoning-delta', { text: '\n\n' }), r1.state, callbacks)
+    const r3 = await processStreamChunk(chunk('reasoning-delta', { text: ' ' }), r2.state, callbacks)
+    const r4 = await processStreamChunk(chunk('reasoning-delta', { text: 'Step 2' }), r3.state, callbacks)
+    expect(r4.state.contentParts).toHaveLength(1)
+    expect(r4.state.contentParts[0]).toMatchObject({ type: 'reasoning', text: 'Step 1\n\n Step 2' })
+  })
+
   it('handles tool-call', async () => {
     const state = createInitialState()
     const result = await processStreamChunk(

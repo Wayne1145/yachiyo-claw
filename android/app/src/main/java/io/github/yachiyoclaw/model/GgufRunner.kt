@@ -6,6 +6,10 @@ import org.json.JSONObject
 
 /** Owns the process-wide llama.cpp model. Tool execution remains outside the model runtime. */
 object GgufRunner {
+  fun interface TokenCallback {
+    fun onToken(chunk: String)
+  }
+
   init {
     System.loadLibrary("yachiyo_llama")
   }
@@ -28,6 +32,7 @@ object GgufRunner {
   @JvmStatic fun runtimeMetrics(): JSONObject = JSONObject(nativeRuntimeMetrics())
 
   @JvmStatic
+  @JvmOverloads
   @Synchronized
   fun infer(
     modelPath: String,
@@ -37,29 +42,29 @@ object GgufRunner {
     gpuLayers: Int,
     cpuThreads: Int,
     streamPath: String? = null,
+    enableThinking: Boolean = false,
+    ephemeral: Boolean = false,
+    tokenCallback: TokenCallback? = null,
+    maxContextTokens: Int = 4096,
   ): String {
     require(File(modelPath).isFile) { "local_model_file_missing" }
     require(LocalModelFormat.isRunnableGgufPath(modelPath)) { "local_model_not_gguf" }
 
-    val roles = mutableListOf<String>()
-    val contents = mutableListOf<String>()
-    for (index in 0 until messages.length()) {
-      val message = messages.optJSONObject(index) ?: continue
-      val content = messageText(message)
-      if (content.isBlank()) continue
-      roles += normalizeRole(message.optString("role"))
-      contents += content
-    }
-    require(contents.isNotEmpty()) { "local_model_messages_required" }
+    val formatted = GgufPromptFormatter.formatMessages(messages)
+    require(formatted.contents.isNotEmpty()) { "local_model_messages_required" }
     return nativeInfer(
       modelPath,
-      roles.toTypedArray(),
-      contents.toTypedArray(),
+      formatted.roles,
+      formatted.contents,
       maxTokens.coerceIn(1, 8192),
+      maxContextTokens.coerceIn(512, 16384),
       requestId,
       gpuLayers.coerceAtLeast(0),
       cpuThreads.coerceAtLeast(1),
-      streamPath,
+      if (tokenCallback != null) null else streamPath,
+      enableThinking,
+      ephemeral,
+      tokenCallback,
     )
   }
 
@@ -72,26 +77,6 @@ object GgufRunner {
   fun unload() {
     nativeCancel("")
     nativeUnload()
-  }
-
-  private fun normalizeRole(role: String): String =
-    when (role) {
-      "assistant", "model" -> "assistant"
-      "system" -> "system"
-      "tool" -> "tool"
-      else -> "user"
-    }
-
-  private fun messageText(message: JSONObject): String {
-    val content = message.opt("content")
-    if (content is String) return content
-    if (content !is JSONArray) return content?.toString().orEmpty()
-    val parts = mutableListOf<String>()
-    for (index in 0 until content.length()) {
-      val part = content.optJSONObject(index) ?: continue
-      if (part.optString("type") == "text") parts += part.optString("text")
-    }
-    return parts.joinToString("\n")
   }
 
   @JvmStatic
@@ -111,10 +96,14 @@ object GgufRunner {
     roles: Array<String>,
     contents: Array<String>,
     maxTokens: Int,
+    maxContextTokens: Int,
     requestId: String,
     gpuLayers: Int,
     cpuThreads: Int,
     streamPath: String?,
+    enableThinking: Boolean,
+    ephemeral: Boolean,
+    tokenCallback: TokenCallback?,
   ): String
 
   @JvmStatic private external fun nativeCancel(requestId: String)

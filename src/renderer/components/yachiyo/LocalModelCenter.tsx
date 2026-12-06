@@ -24,6 +24,7 @@ import { ModelProviderEnum } from '@shared/types'
 import {
   IconArrowLeft,
   IconCheck,
+  IconChevronDown,
   IconCpu,
   IconDatabase,
   IconDownload,
@@ -37,7 +38,11 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { type DownloadSample, updateDownloadEstimate } from '@/mobile/model-download-metrics'
-import { syncInstalledLocalModelsIntoSettings } from '@/mobile/local-model-provider-sync'
+import {
+  inferContextWindowForJob,
+  inferLocalModelContextTokens,
+  syncInstalledLocalModelsIntoSettings,
+} from '@/mobile/local-model-provider-sync'
 import {
   buildSelectedLocalModel,
   listRunnableLocalModelArtifacts,
@@ -47,7 +52,9 @@ import {
 } from '@/mobile/local-model-artifacts'
 import { createMobileModelCatalogController, searchMobileModelCatalog } from '@/mobile/model-catalog-controller'
 import {
+  clearLastLocalInferenceMetrics,
   deleteNativeModel,
+  getLastLocalInferenceMetrics,
   getNativeModelAccelerationSettings,
   getNativeModelDeviceProfile,
   getNativeModelRuntimeState,
@@ -59,6 +66,7 @@ import {
   type NativeAccelerationSettings,
   type NativeModelLoadProgressEvent,
   optimizeNativeModel,
+  prewarmNativeModel,
   setNativeModelAccelerationSettings,
   subscribeNativeModelLoadProgress,
   yachiyoModelManagerNative,
@@ -66,6 +74,7 @@ import {
 import { persistSettingsPatch, useSettingsStore } from '@/stores/settingsStore'
 import { router } from '@/router'
 import { yachiyoDownloadsNative } from '@/platform/native/yachiyo_downloads'
+import { getRustCoreStatus, type RustCoreStatus } from '@/platform/native/yachiyo_rust_core'
 import { AdaptiveModal } from '@/components/common/AdaptiveModal'
 import { AdaptiveActionCluster, type AdaptiveActionDescriptor } from './AdaptiveActionCluster'
 import { useInAndroidAppShell } from './AndroidAppShellContext'
@@ -91,6 +100,55 @@ type ModelRuntimeState = {
 type Translate = (key: string, options?: Record<string, unknown>) => string
 const controller = createMobileModelCatalogController()
 const MAX_MODEL_BYTES = 15 * 1024 ** 3
+const QUICK_SEARCH_PRESETS = [
+  { label: 'Gemma 4 E4B', query: 'gemma-4-E4B-it-litert-lm' },
+  { label: 'LiteRT-LM', query: 'litertlm' },
+  { label: 'GGUF', query: 'gguf' },
+  { label: 'Qwen', query: 'Qwen' },
+] as const
+
+const ACTIVE_JOB_STATUS_PRIORITY: Record<DownloadJob['status'], number> = {
+  completed: 0,
+  downloading: 1,
+  queued: 2,
+  paused: 3,
+  failed: 4,
+  cancelled: 5,
+}
+
+function selectActiveJobForModel(jobs: DownloadJob[], modelId: string): DownloadJob | undefined {
+  return [...jobs]
+    .filter((job) => job.modelId === modelId && job.status !== 'cancelled')
+    .sort(
+      (left, right) =>
+        ACTIVE_JOB_STATUS_PRIORITY[left.status] - ACTIVE_JOB_STATUS_PRIORITY[right.status] ||
+        right.updatedAt - left.updatedAt,
+    )[0]
+}
+
+function inferInstalledRuntime(job: DownloadJob, t: Translate): string {
+  const declared = job.artifacts.find((item) => item.runtime)?.runtime
+  if (declared) return declared
+  if (job.artifacts.some((item) => item.format === 'litertlm')) return 'litert-lm'
+  if (job.artifacts.some((item) => item.format === 'gguf')) return 'llama.cpp'
+  if (job.artifacts.some((item) => item.format === 'tflite')) return 'mediapipe-text'
+  return t('未识别')
+}
+
+function inferInstalledQuantization(job: DownloadJob): string | undefined {
+  return job.artifacts
+    .map(
+      (item) =>
+        item.filename.match(/(?:^|[-_.])(I?Q\d(?:_[A-Z0-9]+)?|INT[48]|FP16|BF16)(?:[-_.]|$)/i)?.[1],
+    )
+    .find(Boolean)
+}
+
+function jobsSnapshotSignature(jobs: DownloadJob[]): string {
+  return jobs
+    .map((job) => `${job.id}:${job.status}:${job.bytesDownloaded}:${job.bytesTotal}:${job.updatedAt}:${job.error?.code || ''}`)
+    .join('|')
+}
 
 function formatBytes(t: Translate, value?: number): string {
   if (value === undefined || !Number.isFinite(value)) return t('未知')
@@ -181,6 +239,29 @@ function thermalLabel(t: Translate, status?: number): string {
   return t('正常')
 }
 
+function formatFallbackReason(t: Translate, reason: string): string {
+  const normalized = reason.trim().toLowerCase()
+  if (normalized.includes('thermal')) {
+    return t('设备温控触发，已临时回退至安全后端（{{reason}}）', { reason })
+  }
+  if (normalized.includes('npu')) {
+    return t('NPU 后端暂不可用，已自动切换其他加速后端（{{reason}}）', { reason })
+  }
+  if (normalized.includes('gpu') || normalized.includes('vulkan') || normalized.includes('opencl')) {
+    return t('GPU 加速初始化失败，已自动回退到 CPU（{{reason}}）', { reason })
+  }
+  if (normalized.includes('oom') || normalized.includes('memory')) {
+    return t('显存或内存不足，已回退至低占用后端（{{reason}}）', { reason })
+  }
+  if (normalized.includes('crash') || normalized.includes('killed') || normalized.includes('process')) {
+    return t('上次加速推理异常中断，已切换安全后端（{{reason}}）', { reason })
+  }
+  if (normalized.includes('unavailable')) {
+    return t('所选加速后端当前不可用，已自动回退（{{reason}}）', { reason })
+  }
+  return reason
+}
+
 export function LocalModelCenter() {
   const { t: i18nT } = useTranslation()
   const t = i18nT as Translate
@@ -193,6 +274,7 @@ export function LocalModelCenter() {
   const [selected, setSelected] = useState<RemoteModel>()
   const [detail, setDetail] = useState<RemoteModel>()
   const [profile, setProfile] = useState<DeviceCompatibilityProfile>()
+  const [rustCoreStatus, setRustCoreStatus] = useState<RustCoreStatus>()
   const [jobs, setJobs] = useState<DownloadJob[]>([])
   const [downloadQueueOpened, setDownloadQueueOpened] = useState(false)
   const [downloadMetrics, setDownloadMetrics] = useState<
@@ -202,9 +284,12 @@ export function LocalModelCenter() {
   const [detailLoading, setDetailLoading] = useState(false)
   const [error, setError] = useState('')
   const [queueError, setQueueError] = useState('')
-  const [pendingJobIds, setPendingJobIds] = useState<Set<string>>(() => new Set())
+  const [pendingActionByJobId, setPendingActionByJobId] = useState<
+    Record<string, 'pause' | 'resume' | 'cancel' | 'delete' | 'load' | 'unload'>
+  >({})
   const [healthByModelId, setHealthByModelId] = useState<Record<string, ModelHealth>>({})
   const [runtimeByModelId, setRuntimeByModelId] = useState<Record<string, ModelRuntimeState>>({})
+  const [expandedPerfByModelId, setExpandedPerfByModelId] = useState<Record<string, boolean>>({})
   const [accelerationSettingsByModelId, setAccelerationSettingsByModelId] = useState<
     Record<string, NativeAccelerationSettings>
   >({})
@@ -212,21 +297,33 @@ export function LocalModelCenter() {
     Record<string, NativeAccelerationProfile>
   >({})
   const [optimizingModelId, setOptimizingModelId] = useState<string>()
+  const [enqueuingDownload, setEnqueuingDownload] = useState(false)
   const [networkWarning, setNetworkWarning] = useState<{ wifiOnly: boolean; connected: boolean }>()
   const [selectedArtifactId, setSelectedArtifactId] = useState<string>()
+  const mountedRef = useRef(true)
+  const enqueuingDownloadRef = useRef(false)
   const searchAbortRef = useRef<AbortController>()
   const downloadSamplesRef = useRef<Record<string, DownloadSample>>({})
   const refreshRunIdRef = useRef(0)
   const detailRequestIdRef = useRef(0)
+  const detailAbortRef = useRef<AbortController>()
+  const lastJobsSignatureRef = useRef('')
+  const profileRef = useRef(profile)
+  profileRef.current = profile
+  const accelerationSettingsRef = useRef(accelerationSettingsByModelId)
+  accelerationSettingsRef.current = accelerationSettingsByModelId
+  const runtimeByModelIdRef = useRef(runtimeByModelId)
+  runtimeByModelIdRef.current = runtimeByModelId
   const defaultChatModel = useSettingsStore((state) => state.defaultChatModel)
 
   const modelSizeKey = useCallback((model: RemoteModel) => `${model.source}:${model.id}`, [])
 
   const hydrateDownloadSizes = useCallback(
     async (found: RemoteModel[], signal: AbortSignal) => {
+      const device = profileRef.current
       const initial = Object.fromEntries(
         found.flatMap((model) => {
-          const bytes = preferredRunnableLocalModelDownloadBytes(model.artifacts, MAX_MODEL_BYTES)
+          const bytes = preferredRunnableLocalModelDownloadBytes(model.artifacts, MAX_MODEL_BYTES, device)
           return bytes ? [[modelSizeKey(model), bytes] as const] : []
         })
       )
@@ -247,7 +344,8 @@ export function LocalModelCenter() {
               signal,
             })
             if (signal.aborted) return
-            const bytes = preferredRunnableLocalModelDownloadBytes(complete.artifacts, MAX_MODEL_BYTES) ?? null
+            const bytes =
+              preferredRunnableLocalModelDownloadBytes(complete.artifacts, MAX_MODEL_BYTES, profileRef.current) ?? null
             setDownloadBytesByModel((current) => ({ ...current, [key]: bytes }))
           } catch {
             if (!signal.aborted) setDownloadBytesByModel((current) => ({ ...current, [key]: null }))
@@ -259,12 +357,39 @@ export function LocalModelCenter() {
     [modelSizeKey]
   )
 
+  const refreshSingleRuntimeState = useCallback(async (modelId: string) => {
+    if (!Capacitor.isNativePlatform()) return
+    try {
+      const runtime = await getNativeModelRuntimeState(modelId)
+      setRuntimeByModelId((current) => ({
+        ...current,
+        [modelId]: {
+          loaded: runtime.loaded,
+          loading: false,
+          stage: runtime.loaded ? 'ready' : 'idle',
+          percent: runtime.loaded ? 100 : 0,
+          indeterminate: false,
+          runtime: runtime.runtime,
+          eager: runtime.eager,
+          modelBytes: runtime.modelBytes,
+          residentBytes: runtime.residentBytes,
+          loadDurationMs: runtime.loadDurationMs,
+          acceleration: runtime.acceleration,
+        },
+      }))
+    } catch {
+      // Non-fatal: keep existing runtime snapshot when a background status refresh fails.
+    }
+  }, [])
+
   const refreshJobs = useCallback(async () => {
     if (!Capacitor.isNativePlatform()) return
     const runId = ++refreshRunIdRef.current
     try {
       const nextJobs = (await listNativeModelJobs()).jobs
       if (runId !== refreshRunIdRef.current) return
+      const signature = jobsSnapshotSignature(nextJobs)
+      const hasDownloading = nextJobs.some((job) => job.status === 'downloading')
       const capturedAt = Date.now()
       const nextMetrics: Record<string, { bytesPerSecond: number; remainingSeconds?: number }> = {}
       const nextSamples: Record<string, DownloadSample> = {}
@@ -277,9 +402,14 @@ export function LocalModelCenter() {
         }
       }
       downloadSamplesRef.current = nextSamples
-      await syncInstalledLocalModelsIntoSettings(nextJobs)
-      setDownloadMetrics(nextMetrics)
-      setJobs(nextJobs)
+      if (signature !== lastJobsSignatureRef.current) {
+        lastJobsSignatureRef.current = signature
+        await syncInstalledLocalModelsIntoSettings(nextJobs)
+        setDownloadMetrics(nextMetrics)
+        setJobs(nextJobs)
+      } else if (hasDownloading) {
+        setDownloadMetrics(nextMetrics)
+      }
     } catch (cause) {
       if (runId === refreshRunIdRef.current) {
         setQueueError(cause instanceof Error ? cause.message : t('无法刷新下载队列'))
@@ -288,34 +418,76 @@ export function LocalModelCenter() {
   }, [t])
 
   const runJobAction = useCallback(
-    async (jobId: string, action: () => Promise<unknown>) => {
-      setPendingJobIds((current) => new Set(current).add(jobId))
+    async (
+      jobId: string,
+      actionType: 'pause' | 'resume' | 'cancel' | 'delete' | 'load' | 'unload',
+      action: () => Promise<unknown>,
+    ) => {
+      setPendingActionByJobId((current) => ({ ...current, [jobId]: actionType }))
       setQueueError('')
       try {
         await action()
         await refreshJobs()
       } catch (cause) {
-        setQueueError(cause instanceof Error ? cause.message : t('下载操作失败'))
+        if (mountedRef.current) setQueueError(cause instanceof Error ? cause.message : t('下载操作失败'))
       } finally {
-        setPendingJobIds((current) => {
-          const next = new Set(current)
-          next.delete(jobId)
-          return next
-        })
+        if (mountedRef.current) {
+          setPendingActionByJobId((current) => {
+            const next = { ...current }
+            delete next[jobId]
+            return next
+          })
+        }
       }
     },
     [refreshJobs, t]
   )
 
+  const switchView = useCallback(
+    (nextView: ModelCenterView) => {
+      setView(nextView)
+      setQueueError('')
+      if (nextView === 'installed') {
+        void refreshJobs()
+        if (Capacitor.isNativePlatform() && (!rustCoreStatus || (rustCoreStatus.loaded && !rustCoreStatus.initialized))) {
+          void getRustCoreStatus({ forceRefresh: Boolean(rustCoreStatus?.loaded && !rustCoreStatus.initialized) })
+            .then((nextStatus) => {
+              if (mountedRef.current) setRustCoreStatus(nextStatus)
+            })
+            .catch(() => undefined)
+        }
+      }
+    },
+    [refreshJobs, rustCoreStatus]
+  )
+
+  const hasActiveDownloads = jobs.some((job) => job.status === 'queued' || job.status === 'downloading')
+
   useEffect(() => {
     if (!Capacitor.isNativePlatform()) return
     void getNativeModelDeviceProfile()
-      .then(setProfile)
+      .then((nextProfile) => {
+        if (mountedRef.current) setProfile(nextProfile)
+      })
+      .catch(() => undefined)
+    void getRustCoreStatus()
+      .then((nextStatus) => {
+        if (mountedRef.current) setRustCoreStatus(nextStatus)
+      })
       .catch(() => undefined)
     void refreshJobs()
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') void refreshJobs()
+    }
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => document.removeEventListener('visibilitychange', onVisibility)
+  }, [refreshJobs])
+
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform() || !hasActiveDownloads) return
     const timer = window.setInterval(() => void refreshJobs(), 1500)
     return () => window.clearInterval(timer)
-  }, [refreshJobs])
+  }, [hasActiveDownloads, refreshJobs])
 
   useEffect(() => {
     if (!Capacitor.isNativePlatform()) return
@@ -327,12 +499,13 @@ export function LocalModelCenter() {
       setRuntimeByModelId((current) => {
         const previous = current[event.modelId]
         const loading = event.stage !== 'ready' && event.stage !== 'idle'
+        const loaded = event.stage === 'ready' ? true : event.stage === 'idle' ? false : previous?.loaded === true
         return {
           ...current,
           [event.modelId]: {
             ...(previous || { loaded: false, loading: true, percent: 0 }),
             loading,
-            loaded: event.stage === 'ready' || previous?.loaded === true,
+            loaded,
             stage: event.stage,
             percent: event.stage === 'benchmarking' ? 0 : Math.max(0, Math.min(100, event.percent)),
             indeterminate: loading && (event.indeterminate === true || event.stage === 'benchmarking'),
@@ -340,6 +513,9 @@ export function LocalModelCenter() {
           },
         }
       })
+      if (event.stage === 'ready') {
+        void refreshSingleRuntimeState(event.modelId)
+      }
     }).then((listener) => {
       if (disposed) void listener.remove()
       else handle = listener
@@ -348,13 +524,14 @@ export function LocalModelCenter() {
       disposed = true
       void handle?.remove()
     }
-  }, [])
+  }, [refreshSingleRuntimeState])
 
   const search = useCallback(
-    async (selectedSource: SourceFilter = source) => {
+    async (selectedSource: SourceFilter = source, queryOverride?: string) => {
       searchAbortRef.current?.abort()
       const searchAbort = new AbortController()
       searchAbortRef.current = searchAbort
+      const effectiveQuery = (queryOverride ?? query).trim()
       setLoading(true)
       setError('')
       setModels([])
@@ -365,7 +542,7 @@ export function LocalModelCenter() {
         const result = await searchMobileModelCatalog(
           controller,
           sources,
-          { query: query.trim() || 'litertlm', limit: 30 },
+          { query: effectiveQuery || 'litertlm', limit: 30 },
           { signal: searchAbort.signal }
         )
         if (searchAbort.signal.aborted) return
@@ -391,7 +568,14 @@ export function LocalModelCenter() {
     [hydrateDownloadSizes, query, source, t]
   )
 
-  useEffect(() => () => searchAbortRef.current?.abort(), [])
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      searchAbortRef.current?.abort()
+      detailAbortRef.current?.abort()
+    }
+  }, [])
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: mount-only trigger; re-runs are user-driven
   useEffect(() => {
@@ -399,6 +583,9 @@ export function LocalModelCenter() {
   }, [])
 
   const openDetail = async (model: RemoteModel) => {
+    detailAbortRef.current?.abort()
+    const detailAbort = new AbortController()
+    detailAbortRef.current = detailAbort
     const requestId = ++detailRequestIdRef.current
     setSelected(model)
     setDetail(undefined)
@@ -408,12 +595,13 @@ export function LocalModelCenter() {
       const complete = await controller.getModel(model.source, model.repository, {
         revision: model.revision,
         includeArtifacts: true,
+        signal: detailAbort.signal,
       })
-      if (requestId !== detailRequestIdRef.current) return
+      if (requestId !== detailRequestIdRef.current || detailAbort.signal.aborted) return
       setDetail(complete)
       setSelectedArtifactId(undefined)
     } catch (cause) {
-      if (requestId !== detailRequestIdRef.current) return
+      if (requestId !== detailRequestIdRef.current || detailAbort.signal.aborted) return
       setError(cause instanceof Error ? cause.message : t('模型详情加载失败'))
     } finally {
       if (requestId === detailRequestIdRef.current) setDetailLoading(false)
@@ -421,6 +609,7 @@ export function LocalModelCenter() {
   }
 
   const closeDetail = useCallback(() => {
+    detailAbortRef.current?.abort()
     detailRequestIdRef.current += 1
     setSelected(undefined)
     setDetail(undefined)
@@ -429,21 +618,34 @@ export function LocalModelCenter() {
     setError('')
   }, [])
 
+  useEffect(() => {
+    if (!selected && !detail) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !networkWarning) {
+        event.preventDefault()
+        closeDetail()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [closeDetail, detail, networkWarning, selected])
+
   const activeModel = detail || selected
-  const activeJob = activeModel
-    ? jobs.find((job) => job.modelId === activeModel.id && job.status !== 'cancelled')
-    : undefined
+  const activeJob = useMemo(
+    () => (activeModel ? selectActiveJobForModel(jobs, activeModel.id) : undefined),
+    [activeModel, jobs]
+  )
   const runnableArtifacts = useMemo(
-    () => listRunnableLocalModelArtifacts(detail?.artifacts || [], MAX_MODEL_BYTES),
-    [detail]
+    () => listRunnableLocalModelArtifacts(detail?.artifacts || [], MAX_MODEL_BYTES, profile),
+    [detail, profile]
   )
   const artifact = useMemo(
     () => runnableArtifacts.find((item) => item.id === selectedArtifactId) || runnableArtifacts[0],
     [runnableArtifacts, selectedArtifactId]
   )
   const artifactGroup = useMemo(
-    () => (artifact && detail ? resolveLocalModelArtifactGroup(artifact, detail.artifacts, MAX_MODEL_BYTES) : []),
-    [artifact, detail]
+    () => (artifact && detail ? resolveLocalModelArtifactGroup(artifact, detail.artifacts, MAX_MODEL_BYTES, profile) : []),
+    [artifact, detail, profile]
   )
   const artifactGroupBytes = artifactGroup.reduce((total, item) => total + (item.sizeBytes || 0), 0)
   const selectedLocalModel = useMemo(
@@ -477,14 +679,19 @@ export function LocalModelCenter() {
     }
     return [...latestByModel.values()].sort((left, right) => right.updatedAt - left.updatedAt)
   }, [jobs])
+  const installedModelIdsKey = useMemo(
+    () => installedJobs.map((job) => job.modelId).join('\0'),
+    [installedJobs]
+  )
   const installedJobsRef = useRef(installedJobs)
   installedJobsRef.current = installedJobs
 
   useEffect(() => {
-    // Read the latest snapshot through the ref so the health/runtime probe only
-    // re-runs when the installed set or the visible view actually changes.
+    // Re-run whenever the installed model ID set changes (including when jobs finish loading
+    // asynchronously after switching to the installed tab) or when the user switches views.
+    if (!Capacitor.isNativePlatform() || view !== 'installed' || !installedModelIdsKey) return
     const installedSnapshot = installedJobsRef.current
-    if (!Capacitor.isNativePlatform() || view !== 'installed' || installedSnapshot.length === 0) return
+    if (installedSnapshot.length === 0) return
     let active = true
     void Promise.all(
       installedSnapshot.map(async (job) => {
@@ -537,10 +744,12 @@ export function LocalModelCenter() {
     return () => {
       active = false
     }
-  }, [t, view])
+  }, [installedModelIdsKey, t, view])
 
   const enqueueDownload = async () => {
-    if (!selectedLocalModel || !profile || !artifact || artifactGroup.length === 0) return
+    if (enqueuingDownloadRef.current || !selectedLocalModel || !profile || !artifact || artifactGroup.length === 0) return
+    enqueuingDownloadRef.current = true
+    setEnqueuingDownload(true)
     setError('')
     try {
       await controller.createDownloadJob({
@@ -551,13 +760,17 @@ export function LocalModelCenter() {
         allowIncompatible: false,
       })
       await refreshJobs()
-      void router.navigate({ to: '/settings/downloads' })
+      if (mountedRef.current) void router.navigate({ to: '/settings/downloads' })
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : t('无法创建下载任务'))
+      if (mountedRef.current) setError(cause instanceof Error ? cause.message : t('无法创建下载任务'))
+    } finally {
+      enqueuingDownloadRef.current = false
+      if (mountedRef.current) setEnqueuingDownload(false)
     }
   }
 
   const startDownload = async () => {
+    if (enqueuingDownloadRef.current) return
     if (!Capacitor.isNativePlatform()) {
       await enqueueDownload()
       return
@@ -567,6 +780,7 @@ export function LocalModelCenter() {
         yachiyoDownloadsNative.getSettings(),
         yachiyoDownloadsNative.networkStatus(),
       ])
+      if (!mountedRef.current) return
       if (!network.wifi) {
         setNetworkWarning({ wifiOnly: settings.wifiOnly, connected: network.connected })
         return
@@ -578,13 +792,38 @@ export function LocalModelCenter() {
   }
 
   const setAsDefault = async () => {
-    if (activeModel)
-      await persistSettingsPatch({ defaultChatModel: { provider: ModelProviderEnum.Local, model: activeModel.id } })
+    if (!activeModel) return
+    await persistSettingsPatch({ defaultChatModel: { provider: ModelProviderEnum.Local, model: activeModel.id } })
+    if (Capacitor.isNativePlatform()) {
+      const maxContextTokens = activeJob
+        ? inferContextWindowForJob(activeJob)
+        : inferLocalModelContextTokens([
+            activeModel.id,
+            activeModel.repository,
+            ...artifactGroup.map((item) => item.filename || item.path),
+          ])
+      void prewarmNativeModel(activeModel.id, { maxContextTokens })
+    }
   }
 
   const removeDownloadedModel = async (modelId: string) => {
     await deleteNativeModel(modelId)
     setRuntimeByModelId((current) => {
+      const next = { ...current }
+      delete next[modelId]
+      return next
+    })
+    setHealthByModelId((current) => {
+      const next = { ...current }
+      delete next[modelId]
+      return next
+    })
+    setAccelerationSettingsByModelId((current) => {
+      const next = { ...current }
+      delete next[modelId]
+      return next
+    })
+    setAccelerationProfileByModelId((current) => {
       const next = { ...current }
       delete next[modelId]
       return next
@@ -607,7 +846,9 @@ export function LocalModelCenter() {
       },
     }))
     try {
-      const result = await loadNativeModel(modelId)
+      const matchingJob = installedJobsRef.current.find((item) => item.modelId === modelId)
+      const maxContextTokens = matchingJob ? inferContextWindowForJob(matchingJob) : undefined
+      const result = await loadNativeModel(modelId, { maxContextTokens })
       setRuntimeByModelId((current) => ({
         ...Object.fromEntries(
           Object.entries(current).map(([id, state]) => [id, id === modelId ? state : { ...state, loaded: false }]),
@@ -644,11 +885,12 @@ export function LocalModelCenter() {
 
   const unloadRuntime = async () => {
     await yachiyoModelManagerNative.unload()
+    if (!mountedRef.current) return
     setRuntimeByModelId((current) =>
       Object.fromEntries(
         Object.entries(current).map(([id, state]) => [
           id,
-          { ...state, loaded: false, loading: false, stage: 'idle', percent: 0, indeterminate: false },
+          { ...state, loaded: false, loading: false, stage: 'idle', percent: 0, indeterminate: false, error: undefined },
         ])
       )
     )
@@ -660,20 +902,53 @@ export function LocalModelCenter() {
 
   const setInstalledAsDefault = async (modelId: string) => {
     await persistSettingsPatch({ defaultChatModel: { provider: ModelProviderEnum.Local, model: modelId } })
+    if (Capacitor.isNativePlatform()) {
+      const matchingJob = installedJobsRef.current.find((item) => item.modelId === modelId)
+      const maxContextTokens = matchingJob ? inferContextWindowForJob(matchingJob) : undefined
+      void prewarmNativeModel(modelId, { maxContextTokens })
+    }
   }
 
   const updateAccelerationSettings = async (modelId: string, patch: Partial<NativeAccelerationSettings>) => {
-    const current = accelerationSettingsByModelId[modelId] || { mode: 'auto', requestedBackend: 'auto' }
+    const current = accelerationSettingsRef.current[modelId] || { mode: 'auto', requestedBackend: 'auto' }
+    const nextSettings: NativeAccelerationSettings = { ...current, ...patch }
+    accelerationSettingsRef.current = { ...accelerationSettingsRef.current, [modelId]: nextSettings }
+    setAccelerationSettingsByModelId((values) => ({ ...values, [modelId]: nextSettings }))
     setQueueError('')
     try {
-      const settings = await setNativeModelAccelerationSettings(modelId, { ...current, ...patch })
-      setAccelerationSettingsByModelId((values) => ({ ...values, [modelId]: settings }))
+      const saved = await setNativeModelAccelerationSettings(modelId, nextSettings)
+      accelerationSettingsRef.current = { ...accelerationSettingsRef.current, [modelId]: saved }
+      setAccelerationSettingsByModelId((values) => ({ ...values, [modelId]: saved }))
       setAccelerationProfileByModelId((values) => {
         const next = { ...values }
         delete next[modelId]
         return next
       })
+      clearLastLocalInferenceMetrics(modelId)
+      // If this model is already resident on the old backend, unload it so the newly selected
+      // backend takes effect immediately on the next load or chat turn.
+      const wasLoaded = runtimeByModelIdRef.current[modelId]?.loaded === true
+      if (wasLoaded) {
+        await yachiyoModelManagerNative.unload({ modelId }).catch(() => undefined)
+      }
+      setRuntimeByModelId((values) => {
+        const prev = values[modelId]
+        if (!prev) return values
+        return {
+          ...values,
+          [modelId]: {
+            ...prev,
+            loaded: false,
+            eager: false,
+            stage: 'idle',
+            percent: 0,
+            acceleration: undefined,
+          },
+        }
+      })
     } catch (cause) {
+      accelerationSettingsRef.current = { ...accelerationSettingsRef.current, [modelId]: current }
+      setAccelerationSettingsByModelId((values) => ({ ...values, [modelId]: current }))
       setQueueError(cause instanceof Error ? cause.message : t('无法保存加速设置'))
     }
   }
@@ -692,19 +967,13 @@ export function LocalModelCenter() {
       },
     }))
     try {
-      const profile = await optimizeNativeModel(modelId)
-      setAccelerationProfileByModelId((values) => ({ ...values, [modelId]: profile }))
-      setRuntimeByModelId((values) => ({
-        ...values,
-        [modelId]: {
-          ...(values[modelId] || { loaded: false }),
-          loading: false,
-          stage: 'idle',
-          percent: 0,
-          indeterminate: false,
-        },
-      }))
+      const optimizedProfile = await optimizeNativeModel(modelId)
+      clearLastLocalInferenceMetrics(modelId)
+      if (!mountedRef.current) return
+      setAccelerationProfileByModelId((values) => ({ ...values, [modelId]: optimizedProfile }))
+      await refreshSingleRuntimeState(modelId)
     } catch (cause) {
+      if (!mountedRef.current) return
       const rawMessage = cause instanceof Error ? cause.message : ''
       const message = rawMessage === 'local_acceleration_thermal_pause'
         ? t('设备温度较高，校准已暂停；冷却后重试（local_acceleration_thermal_pause）')
@@ -722,7 +991,7 @@ export function LocalModelCenter() {
         },
       }))
     } finally {
-      setOptimizingModelId(undefined)
+      if (mountedRef.current) setOptimizingModelId(undefined)
     }
   }
 
@@ -731,7 +1000,7 @@ export function LocalModelCenter() {
       <main className="settings-surface local-model-center local-model-installed">
         <header className="local-model-heading settings-page-heading">
           <div>
-            <Text className="local-model-eyebrow">ON-DEVICE MODELS</Text>
+            {!inAndroidAppShell && <Text className="local-model-eyebrow">ON-DEVICE MODELS</Text>}
             <Title order={1}>{t('已安装模型')}</Title>
             <Text c="dimmed">{t('管理已下载到应用私有目录的模型和运行时。')}</Text>
           </div>
@@ -753,7 +1022,7 @@ export function LocalModelCenter() {
           fullWidth
           radius="xl"
           value={view}
-          onChange={(value) => setView(value as ModelCenterView)}
+          onChange={(value) => switchView(value as ModelCenterView)}
           data={[
             { label: t('模型社区'), value: 'community' },
             { label: t('已安装 ({{count}})', { count: installedJobs.length }), value: 'installed' },
@@ -782,21 +1051,19 @@ export function LocalModelCenter() {
               const format = job.artifacts
                 .map((item) => item.format)
                 .filter((item, index, all) => all.indexOf(item) === index)
-              const runtime =
-                job.artifacts.find((item) => item.runtime)?.runtime ||
-                (job.artifacts.some((item) => item.format === 'gguf') ? 'llama.cpp' : t('未识别'))
-              const quantization = job.artifacts
-                .map((item) => item.filename.match(/(?:^|[-_.])(Q\d(?:_[A-Z0-9]+)?)(?:[-_.]|$)/i)?.[1])
-                .find(Boolean)
+              const runtime = inferInstalledRuntime(job, t)
+              const quantization = inferInstalledQuantization(job)
               const isDefault =
                 defaultChatModel?.provider === ModelProviderEnum.Local && defaultChatModel.model === job.modelId
-              const pending = pendingJobIds.has(job.id)
+              const pendingAction = pendingActionByJobId[job.id]
+              const pending = Boolean(pendingAction)
               const runtimeState = runtimeByModelId[job.modelId]
               const accelerationSettings = accelerationSettingsByModelId[job.modelId] || {
                 mode: 'auto' as const,
                 requestedBackend: 'auto' as const,
               }
               const accelerationProfile = accelerationProfileByModelId[job.modelId]
+              const liveMetrics = getLastLocalInferenceMetrics(job.modelId)
               const acceleration = runtimeState?.acceleration
               // Successful calibration runs prove which backends actually work on this device.
               const availableBackends = [
@@ -806,20 +1073,78 @@ export function LocalModelCenter() {
                     .map((item) => String(item.backend)),
                 ),
               ]
-              const activeBackendValue = acceleration?.activeBackend || accelerationProfile?.selectedBackend
+              const activeBackendValue =
+                liveMetrics?.activeBackend || acceleration?.activeBackend || accelerationProfile?.selectedBackend
               const backendKind = backendKindOf(activeBackendValue)
+              const firstTokenMs =
+                liveMetrics?.firstTextMs ||
+                liveMetrics?.firstTokenMs ||
+                acceleration?.firstTextMs ||
+                acceleration?.firstTokenMs ||
+                accelerationProfile?.selected.firstTokenMs
+              const prefillRate =
+                liveMetrics?.prefillTokensPerSecond ||
+                acceleration?.prefillTokensPerSecond ||
+                accelerationProfile?.selected.prefillTokensPerSecond
+              const decodeRate =
+                liveMetrics?.decodeTokensPerSecond ||
+                acceleration?.decodeTokensPerSecond ||
+                accelerationProfile?.selected.decodeTokensPerSecond
+              const fallbackReason = liveMetrics?.fallbackReason || acceleration?.fallbackReason
+              const reusedConversation =
+                typeof liveMetrics?.reusedConversation === 'boolean'
+                  ? liveMetrics.reusedConversation
+                  : acceleration?.reusedConversation
+              const speculativeDecoding =
+                typeof liveMetrics?.speculativeDecoding === 'boolean'
+                  ? liveMetrics.speculativeDecoding
+                  : acceleration?.speculativeDecoding
+              const ipcTransport = liveMetrics?.ipcTransport || acceleration?.ipcTransport
+              const rustCoreLoaded = Boolean(rustCoreStatus?.loaded)
+              const rustLocalIpcActive = Boolean(
+                liveMetrics?.rustLocalIpc || (rustCoreLoaded && rustCoreStatus?.engines?.localIpc),
+              )
+              const showRustCoreBadge = rustCoreLoaded || rustLocalIpcActive
+              const rustCoreBadgeTitle = rustCoreLoaded
+                ? [
+                    rustCoreStatus?.version ? `Rust Core v${rustCoreStatus.version}` : 'Rust Core',
+                    rustCoreStatus?.abiVersion ? `ABI v${rustCoreStatus.abiVersion}` : '',
+                    rustLocalIpcActive ? 'local-ipc' : 'loaded',
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')
+                : rustLocalIpcActive
+                  ? 'Rust Core · local-ipc'
+                  : undefined
+              const isUnexpectedCpuFallback =
+                backendKind === 'cpu' &&
+                accelerationSettings.requestedBackend !== 'cpu' &&
+                runtime !== 'mediapipe-text' &&
+                Boolean(fallbackReason || runtimeState?.loaded || liveMetrics)
+              const offloadedLayersValue =
+                runtime === 'litert-lm'
+                  ? '--'
+                  : (acceleration?.offloadedLayers ??
+                    acceleration?.gpuLayers ??
+                    accelerationProfile?.selected.offloadedLayers ??
+                    accelerationProfile?.selected.gpuLayers ??
+                    0)
               const thermalValue = acceleration?.thermalStatus ?? accelerationProfile?.thermalStatus
               const fullyPreloaded = Boolean(runtimeState?.loaded && runtimeState.eager)
+              const isBenchmarking = optimizingModelId === job.modelId || runtimeState?.stage === 'benchmarking'
+              const isLoadingModel = Boolean(runtimeState?.loading && !isBenchmarking)
               const supportsDefaultSelection = !job.artifacts.some((item) => item.format === 'tflite')
               const loadLabel = String(
                 fullyPreloaded
                   ? t('已完整预加载')
-                  : runtimeState?.loading
+                  : isLoadingModel
                     ? t('加载中')
                     : runtimeState?.loaded
                       ? t('转为完整预加载')
                       : t('加载到内存')
               )
+              const loadDisabled =
+                pending || fullyPreloaded || isBenchmarking || isLoadingModel || health?.status === 'unsupported'
               const installedActions: AdaptiveActionDescriptor[] = [
                 ...(supportsDefaultSelection
                   ? [
@@ -854,16 +1179,15 @@ export function LocalModelCenter() {
                   icon: fullyPreloaded ? IconCheck : IconPlayerPlay,
                   priority: 100,
                   collapseStrategy: 'keep',
-                  disabled: pending || fullyPreloaded || health?.status === 'unsupported',
+                  disabled: loadDisabled,
                   renderControl: () => (
                     <Button
                       radius="xl"
                       color={fullyPreloaded ? 'green' : 'chatbox-brand'}
                       variant={fullyPreloaded ? 'light' : 'filled'}
                       leftSection={!fullyPreloaded ? <IconPlayerPlay size={15} /> : <IconCheck size={15} />}
-                      loading={runtimeState?.loading}
-                      disabled={pending || fullyPreloaded || health?.status === 'unsupported'}
-                      onClick={() => void runJobAction(job.id, () => loadIntoMemory(job.modelId))}
+                      disabled={loadDisabled}
+                      onClick={() => void runJobAction(job.id, 'load', () => loadIntoMemory(job.modelId))}
                     >
                       {loadLabel}
                     </Button>
@@ -875,20 +1199,21 @@ export function LocalModelCenter() {
                   icon: IconX,
                   priority: fullyPreloaded ? 90 : 40,
                   collapseStrategy: 'overflow',
-                  disabled: pending || !runtimeState?.loaded,
+                  disabled: pending || isBenchmarking || !runtimeState?.loaded,
                   renderControl: () => (
                     <Button
                       radius="xl"
                       variant="default"
-                      disabled={pending || !runtimeState?.loaded}
-                      onClick={() => void runJobAction(job.id, unloadRuntime)}
+                      loading={pendingAction === 'unload'}
+                      disabled={pending || isBenchmarking || !runtimeState?.loaded}
+                      onClick={() => void runJobAction(job.id, 'unload', unloadRuntime)}
                     >
                       {t('卸载内存')}
                     </Button>
                   ),
                   menuAction: {
-                    disabled: pending || !runtimeState?.loaded,
-                    onSelect: () => void runJobAction(job.id, unloadRuntime),
+                    disabled: pending || isBenchmarking || !runtimeState?.loaded,
+                    onSelect: () => void runJobAction(job.id, 'unload', unloadRuntime),
                   },
                 },
                 {
@@ -897,22 +1222,23 @@ export function LocalModelCenter() {
                   icon: IconTrash,
                   priority: 10,
                   collapseStrategy: 'overflow',
-                  disabled: pending,
+                  disabled: pending || isBenchmarking,
                   renderControl: () => (
                     <ActionIcon
                       size={44}
                       variant="subtle"
                       color="red"
                       aria-label={t('删除 {{repository}}', { repository: job.repository })}
-                      disabled={pending}
-                      onClick={() => void runJobAction(job.id, () => removeDownloadedModel(job.modelId))}
+                      loading={pendingAction === 'delete'}
+                      disabled={pending || isBenchmarking}
+                      onClick={() => void runJobAction(job.id, 'delete', () => removeDownloadedModel(job.modelId))}
                     >
                       <IconTrash size={17} />
                     </ActionIcon>
                   ),
                   menuAction: {
-                    disabled: pending,
-                    onSelect: () => void runJobAction(job.id, () => removeDownloadedModel(job.modelId)),
+                    disabled: pending || isBenchmarking,
+                    onSelect: () => void runJobAction(job.id, 'delete', () => removeDownloadedModel(job.modelId)),
                   },
                 },
               ]
@@ -927,7 +1253,7 @@ export function LocalModelCenter() {
                         {job.repository}
                       </Text>
                     </div>
-                    <Group gap={6}>
+                    <Group gap={6} wrap="wrap">
                       {isDefault && (
                         <Badge color="chatbox-brand" variant="light">
                           {t('默认')}
@@ -951,7 +1277,9 @@ export function LocalModelCenter() {
                             ? t('可运行，有警告')
                             : health?.status === 'unsupported'
                               ? t('不可运行')
-                              : t('正在检查')}
+                              : Capacitor.isNativePlatform()
+                                ? t('正在检查')
+                                : t('未验证')}
                       </Badge>
                     </Group>
                   </div>
@@ -967,142 +1295,239 @@ export function LocalModelCenter() {
                     </Text>
                   )}
                   {!job.artifacts.every((item) => item.format === 'tflite') && (
-                    <div className="local-model-acceleration">
-                      <div className="local-model-acceleration-controls">
-                        <SegmentedControl
-                          size="xs"
-                          value={accelerationSettings.mode}
-                          disabled={optimizingModelId === job.modelId}
-                          onChange={(mode) =>
-                            void updateAccelerationSettings(job.modelId, {
-                              mode: mode as NativeAccelerationSettings['mode'],
-                            })
-                          }
-                          data={[
-                            { label: t('自动'), value: 'auto' },
-                            { label: t('深度校准'), value: 'extreme' },
-                          ]}
-                        />
-                        <Select
-                          size="xs"
-                          aria-label={t('后端覆盖')}
-                          value={accelerationSettings.requestedBackend}
-                          disabled={optimizingModelId === job.modelId}
-                          onChange={(requestedBackend) =>
-                            void updateAccelerationSettings(job.modelId, {
-                              requestedBackend: (requestedBackend || 'auto') as NativeAccelerationBackend,
-                            })
-                          }
-                          data={[
-                            { label: t('自动择优'), value: 'auto' },
-                            { label: 'CPU', value: 'cpu' },
-                            { label: 'GPU', value: 'gpu' },
-                            { label: 'NPU', value: 'npu' },
-                          ]}
-                        />
-                        <Button
-                          size="compact-sm"
-                          variant="default"
-                          leftSection={<IconRefresh size={15} />}
-                          loading={optimizingModelId === job.modelId}
-                          disabled={Boolean(optimizingModelId) || runtimeState?.loading}
-                          onClick={() => void optimizeInstalledModel(job.modelId)}
-                        >
-                          {t('重新优化')}
-                        </Button>
-                      </div>
-                      <div className="local-model-acceleration-metrics">
-                        <span>
-                          <small>{acceleration?.activeBackend ? t('实际后端') : t('校准后端')}</small>
-                          <strong className="local-model-backend-value" data-backend={backendKind}>
-                            {backendLabel(t, activeBackendValue)}
-                          </strong>
-                        </span>
-                        <span>
-                          <small>TTFT</small>
-                          <strong>
-                            {acceleration?.firstTokenMs || accelerationProfile?.selected.firstTokenMs
-                              ? `${(acceleration?.firstTokenMs || accelerationProfile?.selected.firstTokenMs || 0).toFixed(0)} ms`
-                              : '--'}
-                          </strong>
-                        </span>
-                        <span>
-                          <small>Prefill</small>
-                          <strong>
-                            {formatRate(
-                              acceleration?.prefillTokensPerSecond ||
-                                accelerationProfile?.selected.prefillTokensPerSecond
-                            )}
-                          </strong>
-                        </span>
-                        <span>
-                          <small>Decode</small>
-                          <strong>
-                            {formatRate(
-                              acceleration?.decodeTokensPerSecond || accelerationProfile?.selected.decodeTokensPerSecond
-                            )}
-                          </strong>
-                        </span>
-                        <span>
-                          <small>{t('卸载层数')}</small>
-                          <strong>
-                            {acceleration?.offloadedLayers ??
-                              acceleration?.gpuLayers ??
-                              accelerationProfile?.selected.offloadedLayers ??
-                              accelerationProfile?.selected.gpuLayers ??
-                              0}
-                          </strong>
-                        </span>
-                        <span>
-                          <small>{t('CPU 线程')}</small>
-                          <strong>
-                            {acceleration?.cpuThreads || accelerationProfile?.selected.cpuThreads || '--'}
-                          </strong>
-                        </span>
-                        <span>
-                          <small>{t('运行内存')}</small>
-                          <strong>
-                            {formatBytes(t, acceleration?.residentBytes || accelerationProfile?.selected.residentBytes)}
-                          </strong>
-                        </span>
-                        <span>
-                          <small>{t('温控')}</small>
-                          <strong data-thermal={thermalKindOf(thermalValue)}>
-                            {thermalLabel(t, thermalValue)}
-                          </strong>
-                        </span>
-                      </div>
-                      {availableBackends.length > 0 && (
-                        <div className="local-model-available-backends">
-                          <small>{t('可用后端')}</small>
-                          <span>
-                            {availableBackends.map((backend) => (
-                              <strong key={backend} data-backend={backendKindOf(backend)}>
-                                {backendLabel(t, backend)}
-                              </strong>
-                            ))}
-                          </span>
+                    <>
+                      {(fallbackReason || isUnexpectedCpuFallback) && (
+                        <div className="local-model-fallback-notice">
+                          <Text size="xs" className="local-model-fallback-text">
+                            {fallbackReason
+                              ? `${t('回退原因')}: ${formatFallbackReason(t, fallbackReason)}`
+                              : t('当前回退在 CPU 运行，推理速度会明显下降。')}
+                          </Text>
+                          {isUnexpectedCpuFallback && (
+                            <div className="local-model-fallback-actions">
+                              {accelerationSettings.requestedBackend !== 'gpu' && (
+                                <Button
+                                  size="compact-xs"
+                                  variant="light"
+                                  color="chatbox-brand"
+                                  disabled={optimizingModelId === job.modelId || runtimeState?.loading}
+                                  onClick={() =>
+                                    void updateAccelerationSettings(job.modelId, { requestedBackend: 'gpu' })
+                                  }
+                                >
+                                  {t('切换 GPU 尝试')}
+                                </Button>
+                              )}
+                              {accelerationSettings.requestedBackend !== 'auto' && (
+                                <Button
+                                  size="compact-xs"
+                                  variant="default"
+                                  disabled={optimizingModelId === job.modelId || runtimeState?.loading}
+                                  onClick={() =>
+                                    void updateAccelerationSettings(job.modelId, { requestedBackend: 'auto' })
+                                  }
+                                >
+                                  {t('恢复自动择优')}
+                                </Button>
+                              )}
+                            </div>
+                          )}
                         </div>
                       )}
-                      {(acceleration?.modelVariant || accelerationProfile?.modelVariant) && (
-                        <Text size="xs" c="dimmed">
-                          {t('模型变体')}: {acceleration?.modelVariant || accelerationProfile?.modelVariant}
-                        </Text>
-                      )}
-                      {acceleration?.gpuDevice && (
-                        <Text size="xs" c="dimmed">
-                          GPU: {acceleration.gpuDevice}
-                          {acceleration.gpuMemoryBytes
-                            ? ` · ${t('可用显存')} ${formatBytes(t, acceleration.gpuMemoryBytes)}`
-                            : ''}
-                        </Text>
-                      )}
-                      {acceleration?.fallbackReason && (
-                        <Text size="xs" c="yellow">
-                          {t('回退原因')}: {acceleration.fallbackReason}
-                        </Text>
-                      )}
-                    </div>
+                      <div
+                        className="local-model-acceleration-disclosure"
+                        data-expanded={expandedPerfByModelId[job.modelId] ? 'true' : 'false'}
+                      >
+                        <button
+                          type="button"
+                          className="local-model-acceleration-toggle"
+                          aria-expanded={Boolean(expandedPerfByModelId[job.modelId])}
+                          onClick={() =>
+                            setExpandedPerfByModelId((current) => ({
+                              ...current,
+                              [job.modelId]: !current[job.modelId],
+                            }))
+                          }
+                        >
+                          <span className="local-model-acceleration-toggle-label">{t('性能详情与高级覆盖')}</span>
+                          <span className="local-model-acceleration-toggle-meta">
+                            {activeBackendValue && (
+                              <strong className="local-model-backend-value" data-backend={backendKind}>
+                                {backendLabel(t, activeBackendValue)}
+                              </strong>
+                            )}
+                            {decodeRate ? <span>{formatRate(decodeRate)}</span> : null}
+                            <IconChevronDown
+                              size={16}
+                              aria-hidden="true"
+                              className="local-model-acceleration-chevron"
+                            />
+                          </span>
+                        </button>
+                        {expandedPerfByModelId[job.modelId] && (
+                          <div className="local-model-acceleration">
+                            <div className="local-model-acceleration-controls">
+                              <SegmentedControl
+                                size="xs"
+                                value={accelerationSettings.mode}
+                                disabled={optimizingModelId === job.modelId}
+                                onChange={(mode) =>
+                                  void updateAccelerationSettings(job.modelId, {
+                                    mode: mode as NativeAccelerationSettings['mode'],
+                                  })
+                                }
+                                data={[
+                                  { label: t('自动'), value: 'auto' },
+                                  { label: t('深度校准'), value: 'extreme' },
+                                ]}
+                              />
+                              <Select
+                                size="xs"
+                                aria-label={t('后端覆盖')}
+                                value={accelerationSettings.requestedBackend}
+                                disabled={optimizingModelId === job.modelId}
+                                onChange={(requestedBackend) =>
+                                  void updateAccelerationSettings(job.modelId, {
+                                    requestedBackend: (requestedBackend || 'auto') as NativeAccelerationBackend,
+                                  })
+                                }
+                                data={[
+                                  { label: t('自动择优'), value: 'auto' },
+                                  { label: 'CPU', value: 'cpu' },
+                                  { label: 'GPU', value: 'gpu' },
+                                  { label: 'NPU', value: 'npu' },
+                                ]}
+                              />
+                              <Button
+                                size="compact-sm"
+                                variant="default"
+                                leftSection={<IconRefresh size={15} />}
+                                loading={optimizingModelId === job.modelId}
+                                disabled={Boolean(optimizingModelId) || runtimeState?.loading}
+                                onClick={() => void optimizeInstalledModel(job.modelId)}
+                              >
+                                {t('重新优化')}
+                              </Button>
+                            </div>
+                            <div className="local-model-acceleration-metrics">
+                              <span>
+                                <small>
+                                  {acceleration?.activeBackend || liveMetrics?.activeBackend
+                                    ? t('实际后端')
+                                    : t('校准后端')}
+                                </small>
+                                <strong className="local-model-backend-value" data-backend={backendKind}>
+                                  {backendLabel(t, activeBackendValue)}
+                                </strong>
+                              </span>
+                              <span>
+                                <small>TTFT</small>
+                                <strong>{firstTokenMs ? `${firstTokenMs.toFixed(0)} ms` : '--'}</strong>
+                              </span>
+                              <span>
+                                <small>Prefill</small>
+                                <strong>{formatRate(prefillRate)}</strong>
+                              </span>
+                              <span>
+                                <small>Decode</small>
+                                <strong>{formatRate(decodeRate)}</strong>
+                              </span>
+                              <span>
+                                <small>{t('卸载层数')}</small>
+                                <strong>{offloadedLayersValue}</strong>
+                              </span>
+                              <span>
+                                <small>{t('CPU 线程')}</small>
+                                <strong>
+                                  {acceleration?.cpuThreads || accelerationProfile?.selected.cpuThreads || '--'}
+                                </strong>
+                              </span>
+                              <span>
+                                <small>{t('运行内存')}</small>
+                                <strong>
+                                  {formatBytes(
+                                    t,
+                                    acceleration?.residentBytes || accelerationProfile?.selected.residentBytes,
+                                  )}
+                                </strong>
+                              </span>
+                              <span>
+                                <small>{t('温控')}</small>
+                                <strong data-thermal={thermalKindOf(thermalValue)}>
+                                  {thermalLabel(t, thermalValue)}
+                                </strong>
+                              </span>
+                            </div>
+                            {(reusedConversation !== undefined ||
+                              speculativeDecoding === true ||
+                              ipcTransport ||
+                              showRustCoreBadge) && (
+                              <div className="local-model-runtime-badges">
+                                {reusedConversation !== undefined && (
+                                  <Badge
+                                    size="xs"
+                                    variant="light"
+                                    color={reusedConversation ? 'chatbox-success' : 'chatbox-gray'}
+                                  >
+                                    {reusedConversation ? t('KV 缓存已命中') : t('KV 缓存冷启动')}
+                                  </Badge>
+                                )}
+                                {speculativeDecoding === true && (
+                                  <Badge size="xs" variant="light" color="chatbox-brand">
+                                    {t('MTP 投机解码')}
+                                  </Badge>
+                                )}
+                                {ipcTransport && (
+                                  <Badge
+                                    size="xs"
+                                    variant="light"
+                                    color={ipcTransport === 'binder' ? 'chatbox-brand' : 'chatbox-gray'}
+                                  >
+                                    {ipcTransport === 'binder' ? t('Binder 直推流') : t('文件流兼容模式')}
+                                  </Badge>
+                                )}
+                                {showRustCoreBadge && (
+                                  <Badge
+                                    size="xs"
+                                    variant="light"
+                                    color="chatbox-brand"
+                                    title={rustCoreBadgeTitle}
+                                    data-rust-core={rustLocalIpcActive ? 'local-ipc' : 'loaded'}
+                                  >
+                                    {t('Rust 本地内核')}
+                                  </Badge>
+                                )}
+                              </div>
+                            )}
+                            {availableBackends.length > 0 && (
+                              <div className="local-model-available-backends">
+                                <small>{t('可用后端')}</small>
+                                <span>
+                                  {availableBackends.map((backend) => (
+                                    <strong key={backend} data-backend={backendKindOf(backend)}>
+                                      {backendLabel(t, backend)}
+                                    </strong>
+                                  ))}
+                                </span>
+                              </div>
+                            )}
+                            {(acceleration?.modelVariant || accelerationProfile?.modelVariant) && (
+                              <Text size="xs" c="dimmed">
+                                {t('模型变体')}: {acceleration?.modelVariant || accelerationProfile?.modelVariant}
+                              </Text>
+                            )}
+                            {acceleration?.gpuDevice && (
+                              <Text size="xs" c="dimmed">
+                                GPU: {acceleration.gpuDevice}
+                                {acceleration.gpuMemoryBytes
+                                  ? ` · ${t('可用显存')} ${formatBytes(t, acceleration.gpuMemoryBytes)}`
+                                  : ''}
+                              </Text>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </>
                   )}
                   {(runtimeState?.loading || runtimeState?.error) && (
                     <div className="local-model-runtime-progress">
@@ -1116,11 +1541,11 @@ export function LocalModelCenter() {
                           </Text>
                         )}
                       </Group>
-                      {!runtimeState.error && runtimeState.indeterminate && <Loader size={18} />}
-                      {!runtimeState.error && !runtimeState.indeterminate && (
+                      {!runtimeState.error && (
                         <Progress
-                          value={runtimeState.percent}
-                          animated={runtimeState.percent < 100}
+                          value={runtimeState.indeterminate ? 100 : runtimeState.percent}
+                          animated={runtimeState.indeterminate || runtimeState.percent < 100}
+                          striped={runtimeState.indeterminate}
                           radius="xl"
                           color="chatbox-brand"
                         />
@@ -1163,9 +1588,8 @@ export function LocalModelCenter() {
                         color={fullyPreloaded ? 'green' : 'chatbox-brand'}
                         variant={fullyPreloaded ? 'light' : 'filled'}
                         leftSection={!fullyPreloaded ? <IconPlayerPlay size={15} /> : <IconCheck size={15} />}
-                        loading={runtimeState?.loading}
-                        disabled={pending || fullyPreloaded || health?.status === 'unsupported'}
-                        onClick={() => void runJobAction(job.id, () => loadIntoMemory(job.modelId))}
+                        disabled={loadDisabled}
+                        onClick={() => void runJobAction(job.id, 'load', () => loadIntoMemory(job.modelId))}
                       >
                         {loadLabel}
                       </Button>
@@ -1173,8 +1597,9 @@ export function LocalModelCenter() {
                         size="compact-sm"
                         radius="xl"
                         variant="default"
-                        disabled={pending || !runtimeState?.loaded}
-                        onClick={() => void runJobAction(job.id, unloadRuntime)}
+                        loading={pendingAction === 'unload'}
+                        disabled={pending || isBenchmarking || !runtimeState?.loaded}
+                        onClick={() => void runJobAction(job.id, 'unload', unloadRuntime)}
                       >
                         {t('卸载内存')}
                       </Button>
@@ -1183,8 +1608,9 @@ export function LocalModelCenter() {
                         variant="subtle"
                         color="red"
                         aria-label={t('删除 {{repository}}', { repository: job.repository })}
-                        disabled={pending}
-                        onClick={() => void runJobAction(job.id, () => removeDownloadedModel(job.modelId))}
+                        loading={pendingAction === 'delete'}
+                        disabled={pending || isBenchmarking}
+                        onClick={() => void runJobAction(job.id, 'delete', () => removeDownloadedModel(job.modelId))}
                       >
                         <IconTrash size={17} />
                       </ActionIcon>
@@ -1247,36 +1673,37 @@ export function LocalModelCenter() {
               const canPause = job.status === 'queued' || job.status === 'downloading'
               const canResume = job.status === 'paused' || job.status === 'failed'
               const canCancel = canPause || canResume
-              const pending = pendingJobIds.has(job.id)
+              const pendingAction = pendingActionByJobId[job.id]
+              const pending = Boolean(pendingAction)
               const primaryQueueAction = canPause
                 ? {
-                    id: 'pause',
+                    id: 'pause' as const,
                     label: String(t('暂停')),
                     icon: IconPlayerPause,
-                    run: () => void runJobAction(job.id, () => yachiyoModelManagerNative.pause({ jobId: job.id })),
+                    run: () => void runJobAction(job.id, 'pause', () => yachiyoModelManagerNative.pause({ jobId: job.id })),
                   }
                 : canResume
                   ? {
-                      id: 'resume',
+                      id: 'resume' as const,
                       label: String(t('继续')),
                       icon: IconPlayerPlay,
                       run: () =>
-                        void runJobAction(job.id, () => yachiyoModelManagerNative.resume({ jobId: job.id })),
+                        void runJobAction(job.id, 'resume', () => yachiyoModelManagerNative.resume({ jobId: job.id })),
                     }
                   : undefined
               const secondaryQueueAction = canCancel
                 ? {
-                    id: 'cancel',
+                    id: 'cancel' as const,
                     label: String(t('取消下载')),
                     icon: IconX,
-                    run: () => void runJobAction(job.id, () => yachiyoModelManagerNative.cancel({ jobId: job.id })),
+                    run: () => void runJobAction(job.id, 'cancel', () => yachiyoModelManagerNative.cancel({ jobId: job.id })),
                   }
                 : job.status === 'completed'
                   ? {
-                      id: 'delete',
+                      id: 'delete' as const,
                       label: String(t('删除本地模型')),
                       icon: IconTrash,
-                      run: () => void runJobAction(job.id, () => removeDownloadedModel(job.modelId)),
+                      run: () => void runJobAction(job.id, 'delete', () => removeDownloadedModel(job.modelId)),
                     }
                   : undefined
               const queueActions: AdaptiveActionDescriptor[] = [
@@ -1288,11 +1715,13 @@ export function LocalModelCenter() {
                         icon: primaryQueueAction.icon,
                         priority: 100,
                         collapseStrategy: 'keep' as const,
+                        disabled: pending,
                         renderControl: () => (
                           <Button
                             variant="default"
                             leftSection={<primaryQueueAction.icon size={16} />}
-                            loading={pending}
+                            loading={pendingAction === primaryQueueAction.id}
+                            disabled={pending}
                             onClick={primaryQueueAction.run}
                           >
                             {primaryQueueAction.label}
@@ -1316,6 +1745,7 @@ export function LocalModelCenter() {
                             variant="subtle"
                             color="red"
                             aria-label={secondaryQueueAction.label}
+                            loading={pendingAction === secondaryQueueAction.id}
                             disabled={pending}
                             onClick={secondaryQueueAction.run}
                           >
@@ -1391,9 +1821,10 @@ export function LocalModelCenter() {
                           size="compact-sm"
                           variant="default"
                           leftSection={<IconPlayerPause size={16} />}
-                          loading={pending}
+                          loading={pendingAction === 'pause'}
+                          disabled={pending}
                           onClick={() =>
-                            void runJobAction(job.id, () => yachiyoModelManagerNative.pause({ jobId: job.id }))
+                            void runJobAction(job.id, 'pause', () => yachiyoModelManagerNative.pause({ jobId: job.id }))
                           }
                         >
                           {t('暂停')}
@@ -1404,9 +1835,10 @@ export function LocalModelCenter() {
                           size="compact-sm"
                           variant="default"
                           leftSection={<IconPlayerPlay size={16} />}
-                          loading={pending}
+                          loading={pendingAction === 'resume'}
+                          disabled={pending}
                           onClick={() =>
-                            void runJobAction(job.id, () => yachiyoModelManagerNative.resume({ jobId: job.id }))
+                            void runJobAction(job.id, 'resume', () => yachiyoModelManagerNative.resume({ jobId: job.id }))
                           }
                         >
                           {t('继续')}
@@ -1418,9 +1850,10 @@ export function LocalModelCenter() {
                           variant="subtle"
                           color="red"
                           aria-label={t('取消下载')}
+                          loading={pendingAction === 'cancel'}
                           disabled={pending}
                           onClick={() =>
-                            void runJobAction(job.id, () => yachiyoModelManagerNative.cancel({ jobId: job.id }))
+                            void runJobAction(job.id, 'cancel', () => yachiyoModelManagerNative.cancel({ jobId: job.id }))
                           }
                         >
                           <IconX size={17} />
@@ -1432,8 +1865,9 @@ export function LocalModelCenter() {
                           variant="subtle"
                           color="red"
                           aria-label={t('删除本地模型')}
+                          loading={pendingAction === 'delete'}
                           disabled={pending}
-                          onClick={() => void runJobAction(job.id, () => removeDownloadedModel(job.modelId))}
+                          onClick={() => void runJobAction(job.id, 'delete', () => removeDownloadedModel(job.modelId))}
                         >
                           <IconTrash size={17} />
                         </ActionIcon>
@@ -1452,19 +1886,33 @@ export function LocalModelCenter() {
   if (activeModel) {
     const compatibility = reportLabel(t, report)
     const progress = activeJob?.bytesTotal ? (activeJob.bytesDownloaded / activeJob.bytesTotal) * 100 : 0
+    const isActiveModelDefault =
+      defaultChatModel?.provider === ModelProviderEnum.Local && defaultChatModel.model === activeModel.id
+    const isActiveModelEmbedding = artifact
+      ? artifact.format === 'tflite'
+      : Boolean(activeJob?.artifacts.length && activeJob.artifacts.every((item) => item.format === 'tflite'))
+    const activeJobPendingAction = activeJob ? pendingActionByJobId[activeJob.id] : undefined
+    const activeJobPending = Boolean(activeJobPendingAction)
     const completedModelActions: AdaptiveActionDescriptor[] = activeJob
       ? [
-          ...(artifact?.format !== 'tflite'
+          ...(!isActiveModelEmbedding
             ? [
                 {
                   id: 'set-default',
-                  label: String(t('设为聊天模型')),
+                  label: String(isActiveModelDefault ? t('当前默认') : t('设为聊天模型')),
                   icon: IconCheck,
                   priority: 100,
                   collapseStrategy: 'keep' as const,
+                  disabled: isActiveModelDefault,
                   renderControl: () => (
-                    <Button color="chatbox-brand" leftSection={<IconCheck size={18} />} onClick={() => void setAsDefault()}>
-                      {t('设为聊天模型')}
+                    <Button
+                      color="chatbox-brand"
+                      variant={isActiveModelDefault ? 'light' : 'filled'}
+                      leftSection={<IconCheck size={18} />}
+                      disabled={isActiveModelDefault}
+                      onClick={() => void setAsDefault()}
+                    >
+                      {isActiveModelDefault ? t('当前默认') : t('设为聊天模型')}
                     </Button>
                   ),
                 },
@@ -1476,29 +1924,30 @@ export function LocalModelCenter() {
             icon: IconTrash,
             priority: 10,
             collapseStrategy: 'overflow' as const,
-            disabled: pendingJobIds.has(activeJob.id),
+            disabled: activeJobPending,
             renderControl: () => (
               <ActionIcon
                 size={44}
                 variant="subtle"
                 color="red"
                 aria-label={t('删除')}
-                loading={pendingJobIds.has(activeJob.id)}
-                onClick={() => void runJobAction(activeJob.id, removeModel)}
+                loading={activeJobPendingAction === 'delete'}
+                disabled={activeJobPending}
+                onClick={() => void runJobAction(activeJob.id, 'delete', removeModel)}
               >
                 <IconTrash size={18} />
               </ActionIcon>
             ),
             menuAction: {
-              onSelect: () => void runJobAction(activeJob.id, removeModel),
-              disabled: pendingJobIds.has(activeJob.id),
+              onSelect: () => void runJobAction(activeJob.id, 'delete', removeModel),
+              disabled: activeJobPending,
             },
           },
         ]
       : []
     return (
       <main className="settings-surface local-model-center local-model-detail">
-        <Group gap="sm" wrap="nowrap">
+        <Group gap="sm" wrap="nowrap" className="local-model-detail-header">
           <ActionIcon
             variant="subtle"
             color="gray"
@@ -1516,7 +1965,29 @@ export function LocalModelCenter() {
           </div>
         </Group>
         {detailLoading ? (
-          <Loader color="chatbox-brand" className="local-model-loader" />
+          <div className="local-model-loading-state" role="status" aria-live="polite">
+            <Loader color="chatbox-brand" size="md" />
+            <Text size="sm" c="dimmed">
+              {t('正在加载模型详情')}
+            </Text>
+          </div>
+        ) : !detail && error ? (
+          <section className="local-model-detail-error" role="alert">
+            <Text c="red" size="sm">
+              {error}
+            </Text>
+            {selected && (
+              <Button
+                size="compact-sm"
+                radius="xl"
+                variant="default"
+                leftSection={<IconRefresh size={15} />}
+                onClick={() => void openDetail(selected)}
+              >
+                {t('重试')}
+              </Button>
+            )}
+          </section>
         ) : (
           <Stack gap="md">
             <section className="local-model-summary-grid">
@@ -1544,7 +2015,11 @@ export function LocalModelCenter() {
             {runnableArtifacts.length > 0 && (
               <Select
                 label={t('模型文件与量化')}
-                description={t('GGUF 会使用 llama.cpp 在本机运行；分片模型会下载完整分片组。')}
+                description={
+                  artifact?.format === 'litertlm'
+                    ? t('LiteRT-LM 会优先使用 GPU / NPU 加速，不可用时自动回退到 CPU。')
+                    : t('GGUF 会使用 llama.cpp 在本机运行；分片模型会下载完整分片组。')
+                }
                 value={artifact?.id || null}
                 allowDeselect={false}
                 searchable
@@ -1556,7 +2031,7 @@ export function LocalModelCenter() {
               />
             )}
             <section className="local-model-compatibility" data-status={report?.status || 'unknown'}>
-              <Group justify="space-between" align="flex-start">
+              <Group justify="space-between" align="flex-start" wrap="wrap" gap="xs">
                 <div>
                   <Text fw={700}>{t('设备运行评估')}</Text>
                   <Text size="sm" c="dimmed">
@@ -1579,9 +2054,15 @@ export function LocalModelCenter() {
                   <IconDatabase size={17} />{' '}
                   {t('可用存储 {{storage}}', { storage: formatBytes(t, profile?.availableStorageBytes) })}
                 </span>
+                {rustCoreStatus?.loaded && (
+                  <span>
+                    <IconCpu size={17} /> {t('Rust 本地内核已启用')}
+                    {rustCoreStatus.version ? ` v${rustCoreStatus.version}` : ''}
+                  </span>
+                )}
               </div>
-              {report?.issues.map((issue) => (
-                <Text key={issue.code} size="sm" c={issue.severity === 'error' ? 'red' : 'yellow.8'}>
+              {report?.issues.map((issue, index) => (
+                <Text key={`${issue.code}-${index}`} size="sm" c={issue.severity === 'error' ? 'red' : 'yellow.8'}>
                   {issue.message}
                 </Text>
               ))}
@@ -1629,29 +2110,56 @@ export function LocalModelCenter() {
                 <Text size="xs" c="dimmed">
                   {formatBytes(t, activeJob.bytesDownloaded)} / {formatBytes(t, activeJob.bytesTotal)}
                 </Text>
-                {activeJob.status === 'downloading' || activeJob.status === 'queued' ? (
-                  <Button
-                    variant="default"
-                    leftSection={<IconPlayerPause size={17} />}
-                    loading={pendingJobIds.has(activeJob.id)}
-                    onClick={() =>
-                      void runJobAction(activeJob.id, () => yachiyoModelManagerNative.pause({ jobId: activeJob.id }))
-                    }
-                  >
-                    {t('暂停')}
-                  </Button>
-                ) : (
-                  <Button
-                    variant="default"
-                    leftSection={<IconPlayerPlay size={17} />}
-                    loading={pendingJobIds.has(activeJob.id)}
-                    onClick={() =>
-                      void runJobAction(activeJob.id, () => yachiyoModelManagerNative.resume({ jobId: activeJob.id }))
-                    }
-                  >
-                    {t('继续')}
-                  </Button>
+                {activeJob.status === 'failed' && activeJob.error?.message && (
+                  <Text size="xs" c="red">
+                    {activeJob.error.message}
+                  </Text>
                 )}
+                <Group gap="xs" wrap="wrap">
+                  {activeJob.status === 'downloading' || activeJob.status === 'queued' ? (
+                    <Button
+                      variant="default"
+                      leftSection={<IconPlayerPause size={17} />}
+                      loading={activeJobPendingAction === 'pause'}
+                      disabled={activeJobPending}
+                      onClick={() =>
+                        void runJobAction(activeJob.id, 'pause', () =>
+                          yachiyoModelManagerNative.pause({ jobId: activeJob.id }),
+                        )
+                      }
+                    >
+                      {t('暂停')}
+                    </Button>
+                  ) : (
+                    <Button
+                      variant="default"
+                      leftSection={<IconPlayerPlay size={17} />}
+                      loading={activeJobPendingAction === 'resume'}
+                      disabled={activeJobPending}
+                      onClick={() =>
+                        void runJobAction(activeJob.id, 'resume', () =>
+                          yachiyoModelManagerNative.resume({ jobId: activeJob.id }),
+                        )
+                      }
+                    >
+                      {t('继续')}
+                    </Button>
+                  )}
+                  <Button
+                    variant="subtle"
+                    color="red"
+                    leftSection={<IconX size={17} />}
+                    loading={activeJobPendingAction === 'cancel'}
+                    disabled={activeJobPending}
+                    onClick={() =>
+                      void runJobAction(activeJob.id, 'cancel', () =>
+                        yachiyoModelManagerNative.cancel({ jobId: activeJob.id }),
+                      )
+                    }
+                  >
+                    {t('取消下载')}
+                  </Button>
+                </Group>
               </section>
             )}
             {activeJob?.status === 'completed' ? (
@@ -1663,14 +2171,16 @@ export function LocalModelCenter() {
                 />
               ) : (
                 <Group grow>
-                  {artifact?.format !== 'tflite' && (
+                  {!isActiveModelEmbedding && (
                     <Button
                       radius="xl"
                       color="chatbox-brand"
+                      variant={isActiveModelDefault ? 'light' : 'filled'}
                       leftSection={<IconCheck size={18} />}
+                      disabled={isActiveModelDefault}
                       onClick={() => void setAsDefault()}
                     >
-                      {t('设为聊天模型')}
+                      {isActiveModelDefault ? t('当前默认') : t('设为聊天模型')}
                     </Button>
                   )}
                   <Button
@@ -1678,31 +2188,43 @@ export function LocalModelCenter() {
                     variant="default"
                     color="red"
                     leftSection={<IconTrash size={18} />}
-                    loading={pendingJobIds.has(activeJob.id)}
-                    onClick={() => void runJobAction(activeJob.id, removeModel)}
+                    loading={activeJobPendingAction === 'delete'}
+                    disabled={activeJobPending}
+                    onClick={() => void runJobAction(activeJob.id, 'delete', removeModel)}
                   >
                     {t('删除')}
                   </Button>
                 </Group>
               )
-            ) : (
-              <Button
-                radius="xl"
-                color="chatbox-brand"
-                size="md"
-                leftSection={<IconDownload size={19} />}
-                disabled={
-                  !artifact || artifactGroup.length === 0 || report?.status === 'unsupported' || Boolean(activeJob)
-                }
-                onClick={() => void startDownload()}
-              >
-                {artifact
-                  ? t('下载到应用目录 · {{size}}', { size: formatBytes(t, artifactGroupBytes || artifact.sizeBytes) })
-                  : t('没有可验证的 GGUF / LiteRT-LM / TFLite 文件')}
-              </Button>
-            )}
+            ) : !activeJob ? (
+              <Stack gap="xs">
+                {activeModel.gated && (
+                  <Text c="orange" size="xs" role="status">
+                    {t('该模型仓库受访问权限保护（Gated），匿名下载可能返回 HTTP 401/403；建议优先选用公开镜像或社区开放量化版本。')}
+                  </Text>
+                )}
+                <Button
+                  radius="xl"
+                  color="chatbox-brand"
+                  size="md"
+                  leftSection={<IconDownload size={19} />}
+                  loading={enqueuingDownload}
+                  disabled={
+                    enqueuingDownload ||
+                    !artifact ||
+                    artifactGroup.length === 0 ||
+                    report?.status === 'unsupported'
+                  }
+                  onClick={() => void startDownload()}
+                >
+                  {artifact
+                    ? t('下载到应用目录 · {{size}}', { size: formatBytes(t, artifactGroupBytes || artifact.sizeBytes) })
+                    : t('没有可验证的 GGUF / LiteRT-LM / TFLite 文件')}
+                </Button>
+              </Stack>
+            ) : null}
             {(error || queueError) && (
-              <Text c="red" size="sm">
+              <Text c="red" size="sm" role="alert">
                 {error || queueError}
               </Text>
             )}
@@ -1727,6 +2249,7 @@ export function LocalModelCenter() {
                 <AdaptiveModal.Actions>
                   <AdaptiveModal.CloseButton onClick={() => setNetworkWarning(undefined)} />
                   <Button
+                    disabled={enqueuingDownload}
                     onClick={() => {
                       setNetworkWarning(undefined)
                       void enqueueDownload()
@@ -1747,7 +2270,7 @@ export function LocalModelCenter() {
     <main className="settings-surface local-model-center">
       <header className="local-model-heading settings-page-heading">
         <div>
-          <Text className="local-model-eyebrow">ON-DEVICE MODELS</Text>
+          {!inAndroidAppShell && <Text className="local-model-eyebrow">ON-DEVICE MODELS</Text>}
           <Title order={1}>{t('发现本地模型')}</Title>
           <Text c="dimmed">{t('搜索可在 Android 设备上离线运行的模型。')}</Text>
         </div>
@@ -1769,7 +2292,7 @@ export function LocalModelCenter() {
         fullWidth
         radius="xl"
         value={view}
-        onChange={(value) => setView(value as ModelCenterView)}
+        onChange={(value) => switchView(value as ModelCenterView)}
         data={[
           { label: t('模型社区'), value: 'community' },
           { label: t('已安装 ({{count}})', { count: installedJobs.length }), value: 'installed' },
@@ -1783,13 +2306,30 @@ export function LocalModelCenter() {
             if (event.key === 'Enter') void search()
           }}
           leftSection={<IconSearch size={19} />}
-          placeholder={t('搜索模型，例如 Gemma 3、Qwen 2.5')}
+          placeholder={t('搜索模型，例如 Gemma 4、Qwen 3.5')}
           radius="xl"
           size="md"
         />
-        <Button radius="xl" color="chatbox-brand" onClick={() => void search()} loading={loading}>
+        <Button radius="xl" color="chatbox-brand" onClick={() => void search()} disabled={loading}>
           {t('搜索')}
         </Button>
+      </div>
+      <div className="local-model-quick-filters">
+        {QUICK_SEARCH_PRESETS.map((preset) => (
+          <Button
+            key={preset.query}
+            size="compact-sm"
+            radius="xl"
+            variant={query.trim().toLowerCase() === preset.query.toLowerCase() ? 'filled' : 'light'}
+            color={query.trim().toLowerCase() === preset.query.toLowerCase() ? 'chatbox-brand' : 'gray'}
+            onClick={() => {
+              setQuery(preset.query)
+              void search(source, preset.query)
+            }}
+          >
+            {preset.label}
+          </Button>
+        ))}
       </div>
       <SegmentedControl
         fullWidth
@@ -1806,8 +2346,8 @@ export function LocalModelCenter() {
           { label: t('魔搭社区'), value: 'modelscope' },
         ]}
       />
-      {error && (
-        <Text c="red" size="sm">
+      {error && models.length > 0 && (
+        <Text c="red" size="sm" role="alert">
           {error}
         </Text>
       )}
@@ -1852,7 +2392,7 @@ export function LocalModelCenter() {
               <span className="local-model-row-meta">
                 <strong>
                   {downloadableBytes === undefined ? (
-                    <Loader size={13} color="gray" />
+                    <span className="local-model-size-pending">--</span>
                   ) : downloadableBytes === null ? (
                     t('暂时无法获取')
                   ) : (
@@ -1868,7 +2408,33 @@ export function LocalModelCenter() {
             </button>
           )
         })}
-        {loading && <Loader color="chatbox-brand" className="local-model-loader" />}
+        {loading && (
+          <div className="local-model-loading-state" role="status" aria-live="polite">
+            <Loader color="chatbox-brand" size="md" />
+            <Text size="sm" c="dimmed">
+              {t('正在搜索模型')}
+            </Text>
+          </div>
+        )}
+        {!loading && models.length === 0 && (
+          <div className="local-model-loading-state" role={error && error !== t('没有找到匹配模型。') ? 'alert' : 'status'}>
+            <IconSearch size={28} />
+            <Text size="sm" c={error && error !== t('没有找到匹配模型。') ? 'red' : 'dimmed'}>
+              {error || t('没有找到匹配模型。')}
+            </Text>
+            {error && error !== t('没有找到匹配模型。') && (
+              <Button
+                size="compact-sm"
+                radius="xl"
+                variant="default"
+                leftSection={<IconRefresh size={15} />}
+                onClick={() => void search()}
+              >
+                {t('重试')}
+              </Button>
+            )}
+          </div>
+        )}
       </div>
     </main>
   )

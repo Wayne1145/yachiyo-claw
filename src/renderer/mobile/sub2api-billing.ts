@@ -1,4 +1,5 @@
 import { Capacitor, CapacitorHttp } from '@capacitor/core'
+import { isRustCoreAvailable, yachiyoRustCoreNative } from '@/platform/native/yachiyo_rust_core'
 
 interface Quota {
   limit?: number
@@ -37,6 +38,17 @@ export function sub2ApiEndpoints(host: string): { billing: string; usage: string
   const v1 = base.endsWith('/v1') ? base : `${base}/v1`
   // Sub2API only returns the group's display name when requested explicitly.
   return { billing: `${v1}/sub2api/billing?include=group`, usage: `${v1}/usage` }
+}
+
+function parseJsonPayload(value: unknown): unknown {
+  if (typeof value !== 'string') return value
+  const trimmed = value.trim()
+  if (!trimmed) return undefined
+  try {
+    return JSON.parse(trimmed)
+  } catch {
+    return undefined
+  }
 }
 
 function record(value: unknown): Record<string, unknown> {
@@ -98,10 +110,27 @@ export function parseSub2ApiBilling(billing: unknown, usage: unknown, now = Date
   }
 }
 
+async function assertBillingUrlAllowed(url: string): Promise<void> {
+  let checkResult: { allowed?: boolean } | undefined
+  try {
+    if (!(await isRustCoreAvailable('net'))) return
+    checkResult = await yachiyoRustCoreNative.validateUrlSsrf({
+      url,
+      policy: { allowLocalhost: true, allowPrivateLan: true, allowHttp: url.startsWith('http://') },
+    })
+  } catch {
+    return
+  }
+  if (checkResult && checkResult.allowed === false) {
+    throw new Error('Invalid API host')
+  }
+}
+
 export async function fetchSub2ApiBilling(host: string, apiKey: string, language?: string): Promise<Sub2ApiBilling> {
   const key = apiKey.trim()
   if (!key) throw new Error('API key required')
   const endpoints = sub2ApiEndpoints(host)
+  await assertBillingUrlAllowed(endpoints.billing)
   const headers = {
     Authorization: `Bearer ${key}`,
     Accept: 'application/json',
@@ -118,7 +147,7 @@ export async function fetchSub2ApiBilling(host: string, apiKey: string, language
         readTimeout: 12000,
         disableRedirects: true,
       })
-      return response.status === 200 ? response.data : undefined
+      return response.status === 200 ? parseJsonPayload(response.data) : undefined
     }
     const response = await fetch(url, {
       headers,

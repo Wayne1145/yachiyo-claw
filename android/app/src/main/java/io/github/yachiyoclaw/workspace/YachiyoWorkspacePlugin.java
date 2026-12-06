@@ -2,6 +2,7 @@ package io.github.yachiyoclaw.workspace;
 
 import android.app.Activity;
 import android.content.Intent;
+import android.content.UriPermission;
 import android.net.Uri;
 import android.provider.DocumentsContract;
 import androidx.activity.result.ActivityResult;
@@ -21,6 +22,12 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.security.MessageDigest;
@@ -37,10 +44,13 @@ import org.json.JSONObject;
 public final class YachiyoWorkspacePlugin extends Plugin {
     private static final String PREFS = "yachiyo_workspace_v1";
     private static final String ACTIVE_URI = "active_uri";
+    private static final String WORKSPACE_URI_PREFIX = "workspace_uri_";
+    private static final String PROJECT_URI_PREFIX = "project_uri_";
     private static final int MAX_FILES = 20_000;
     private static final long MAX_TOTAL_BYTES = 4L * 1024L * 1024L * 1024L;
     private static final int BUFFER_SIZE = 64 * 1024;
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    private final ExecutorService probeExecutor = Executors.newCachedThreadPool();
     private BackgroundBrowser backgroundBrowser;
 
     @Override public void load() { backgroundBrowser = new BackgroundBrowser(getContext()); }
@@ -67,7 +77,14 @@ public final class YachiyoWorkspacePlugin extends Plugin {
             int flags = data.getFlags() & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
             if (flags == 0) throw new SecurityException("workspace_grant_missing");
             getContext().getContentResolver().takePersistableUriPermission(uri, flags);
-            preferences().edit().putString(ACTIVE_URI, uri.toString()).apply();
+            android.content.SharedPreferences.Editor editor = preferences().edit()
+                .putString(ACTIVE_URI, uri.toString())
+                .putString(WORKSPACE_URI_PREFIX + workspaceHash(uri.toString()), uri.toString());
+            String projectId = call.getString("projectId", null);
+            if (projectId != null && !projectId.trim().isEmpty()) {
+                editor.putString(PROJECT_URI_PREFIX + projectId.trim(), uri.toString());
+            }
+            editor.apply();
             call.resolve(describe(uri).put("canceled", false));
         } catch (RuntimeException | IOException error) {
             call.reject(safeError(error, "workspace_grant_failed"));
@@ -76,13 +93,13 @@ public final class YachiyoWorkspacePlugin extends Plugin {
 
     @PluginMethod
     public void getExternalWorkspace(PluginCall call) {
-        String value = preferences().getString(ACTIVE_URI, null);
-        if (value == null) {
+        Uri uri = resolveRequestedUri(call);
+        if (uri == null) {
             call.resolve(new JSObject().put("available", false));
             return;
         }
         try {
-            call.resolve(describe(Uri.parse(value)).put("available", true));
+            call.resolve(describe(uri).put("available", true));
         } catch (IOException error) {
             call.resolve(new JSObject().put("available", false).put("error", safeError(error, "workspace_unavailable")));
         }
@@ -90,7 +107,7 @@ public final class YachiyoWorkspacePlugin extends Plugin {
 
     @PluginMethod
     public void syncFromExternal(PluginCall call) {
-        Uri uri = requireActiveUri(call);
+        Uri uri = requireTargetUri(call);
         if (uri == null) return;
         executor.execute(() -> {
             try {
@@ -106,7 +123,7 @@ public final class YachiyoWorkspacePlugin extends Plugin {
 
     @PluginMethod
     public void syncToExternal(PluginCall call) {
-        Uri uri = requireActiveUri(call);
+        Uri uri = requireTargetUri(call);
         if (uri == null) return;
         executor.execute(() -> {
             try {
@@ -125,7 +142,7 @@ public final class YachiyoWorkspacePlugin extends Plugin {
     @PluginMethod
     public void exportZip(PluginCall call) {
         String requestedName = call.getString("name", "yachiyo-project.zip");
-        Uri uri = requireActiveUri(call);
+        Uri uri = requireTargetUri(call);
         if (uri == null) return;
         executor.execute(() -> {
             try {
@@ -149,6 +166,70 @@ public final class YachiyoWorkspacePlugin extends Plugin {
                 call.resolve(new JSObject().put("success", false).put("error", safeError(error, "workspace_export_failed")));
             }
         });
+    }
+
+    @PluginMethod
+    public void findAvailablePort(PluginCall call) {
+        probeExecutor.execute(() -> {
+            try (ServerSocket socket = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
+                socket.setReuseAddress(true);
+                int port = socket.getLocalPort();
+                call.resolve(new JSObject().put("success", true).put("port", port));
+            } catch (IOException error) {
+                call.resolve(new JSObject().put("success", false).put("error", safeError(error, "preview_port_unavailable")));
+            }
+        });
+    }
+
+    @PluginMethod
+    public void waitForPreviewReady(PluginCall call) {
+        int port = call.getInt("port", 0);
+        String path = call.getString("path", "/");
+        int timeoutMs = Math.max(1_000, Math.min(call.getInt("timeoutMs", 15_000), 30_000));
+        if (port < 1 || port > 65_535 || path == null || !path.startsWith("/") || path.contains("\\") || path.contains("\0")) {
+            call.resolve(new JSObject().put("ready", false).put("error", "preview_address_invalid"));
+            return;
+        }
+        probeExecutor.execute(() -> {
+            long deadline = System.currentTimeMillis() + timeoutMs;
+            while (System.currentTimeMillis() < deadline) {
+                if (probeLocalPreview(port, path)) {
+                    call.resolve(new JSObject().put("ready", true).put("port", port));
+                    return;
+                }
+                try {
+                    Thread.sleep(200);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    call.resolve(new JSObject().put("ready", false).put("error", "preview_interrupted"));
+                    return;
+                }
+            }
+            call.resolve(new JSObject().put("ready", false).put("error", "preview_timeout"));
+        });
+    }
+
+    private static boolean probeLocalPreview(int port, String path) {
+        try (Socket socket = new Socket()) {
+            socket.connect(new InetSocketAddress("127.0.0.1", port), 350);
+        } catch (IOException notListening) {
+            return false;
+        }
+        HttpURLConnection connection = null;
+        try {
+            connection = (HttpURLConnection) new URL("http://127.0.0.1:" + port + path).openConnection();
+            connection.setRequestMethod("GET");
+            connection.setConnectTimeout(400);
+            connection.setReadTimeout(600);
+            connection.setInstanceFollowRedirects(false);
+            int status = connection.getResponseCode();
+            return status >= 100 && status < 600;
+        } catch (IOException ignored) {
+            // Port accepted TCP; treat transient HTTP startup as not ready yet.
+            return false;
+        } finally {
+            if (connection != null) connection.disconnect();
+        }
     }
 
     @PluginMethod
@@ -267,10 +348,63 @@ public final class YachiyoWorkspacePlugin extends Plugin {
         return getContext().getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE);
     }
 
-    private Uri requireActiveUri(PluginCall call) {
+    private Uri resolveRequestedUri(PluginCall call) {
+        String requestedKey = call.getString("workspaceKey", null);
+        if (requestedKey != null && !requestedKey.trim().isEmpty()) {
+            String key = requestedKey.trim();
+            try {
+                String stored = preferences().getString(WORKSPACE_URI_PREFIX + workspaceHash(key), null);
+                if (stored != null) return Uri.parse(stored);
+            } catch (IOException ignored) {
+                // Fall through to persisted permission check.
+            }
+            if (key.startsWith("content://")) {
+                Uri candidate = Uri.parse(key);
+                if (hasPersistedPermission(candidate)) return candidate;
+            }
+            return null;
+        }
+        String projectId = call.getString("projectId", null);
+        if (projectId != null && !projectId.trim().isEmpty()) {
+            String stored = preferences().getString(PROJECT_URI_PREFIX + projectId.trim(), null);
+            return stored == null ? null : Uri.parse(stored);
+        }
         String value = preferences().getString(ACTIVE_URI, null);
-        if (value == null) call.reject("workspace_not_selected");
         return value == null ? null : Uri.parse(value);
+    }
+
+    private boolean hasPersistedPermission(Uri target) {
+        if (getContext() == null || getContext().getContentResolver() == null) return false;
+        for (UriPermission permission : getContext().getContentResolver().getPersistedUriPermissions()) {
+            if (target.equals(permission.getUri()) && (permission.isReadPermission() || permission.isWritePermission())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private Uri requireTargetUri(PluginCall call) {
+        String requestedKey = call.getString("workspaceKey", null);
+        String projectId = call.getString("projectId", null);
+        boolean explicitTarget = (requestedKey != null && !requestedKey.trim().isEmpty())
+            || (projectId != null && !projectId.trim().isEmpty());
+        Uri uri = resolveRequestedUri(call);
+        if (uri == null) {
+            call.reject(explicitTarget ? "workspace_grant_mismatch" : "workspace_not_selected");
+            return null;
+        }
+        return uri;
+    }
+
+    static String workspaceHash(String key) throws IOException {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(key.getBytes(StandardCharsets.UTF_8));
+            StringBuilder id = new StringBuilder();
+            for (int index = 0; index < 8; index++) id.append(String.format("%02x", digest[index]));
+            return id.toString();
+        } catch (java.security.GeneralSecurityException impossible) {
+            throw new IOException("workspace_hash_unavailable", impossible);
+        }
     }
 
     private JSObject describe(Uri uri) throws IOException {
@@ -286,14 +420,7 @@ public final class YachiyoWorkspacePlugin extends Plugin {
     }
 
     private File workspaceFor(String key) throws IOException {
-        try {
-            byte[] digest = MessageDigest.getInstance("SHA-256").digest(key.getBytes(StandardCharsets.UTF_8));
-            StringBuilder id = new StringBuilder();
-            for (int index = 0; index < 8; index++) id.append(String.format("%02x", digest[index]));
-            return new File(getContext().getFilesDir(), "linux-sandbox/workspaces/" + id);
-        } catch (java.security.GeneralSecurityException impossible) {
-            throw new IOException("workspace_hash_unavailable", impossible);
-        }
+        return new File(getContext().getFilesDir(), "linux-sandbox/workspaces/" + workspaceHash(key));
     }
 
     private CopyStats copyFromTree(DocumentFile root, File destination) throws IOException {
@@ -321,9 +448,10 @@ public final class YachiyoWorkspacePlugin extends Plugin {
                 if (parent == null || Files.isSymbolicLink(parent.toPath()) || Files.isSymbolicLink(target.toPath())) {
                     throw new IOException("workspace_symlink_not_allowed");
                 }
-                try (InputStream input = new BufferedInputStream(getContext().getContentResolver().openInputStream(child.getUri()));
+                InputStream rawInput = getContext().getContentResolver().openInputStream(child.getUri());
+                if (rawInput == null) throw new IOException("workspace_file_open_failed");
+                try (InputStream input = new BufferedInputStream(rawInput);
                      OutputStream output = new BufferedOutputStream(new FileOutputStream(target))) {
-                    if (input == null) throw new IOException("workspace_file_open_failed");
                     copy(input, output, stats);
                 }
             }
@@ -353,9 +481,10 @@ public final class YachiyoWorkspacePlugin extends Plugin {
                 if (target != null && !target.isFile()) throw new IOException("workspace_destination_conflict");
                 if (target == null) target = destination.createFile("application/octet-stream", child.getName());
                 if (target == null) throw new IOException("workspace_file_create_failed");
+                OutputStream rawOutput = getContext().getContentResolver().openOutputStream(target.getUri(), "wt");
+                if (rawOutput == null) throw new IOException("workspace_file_open_failed");
                 try (InputStream input = new BufferedInputStream(new FileInputStream(child));
-                     OutputStream output = new BufferedOutputStream(getContext().getContentResolver().openOutputStream(target.getUri(), "wt"))) {
-                    if (output == null) throw new IOException("workspace_file_open_failed");
+                     OutputStream output = new BufferedOutputStream(rawOutput)) {
                     copy(input, output, stats);
                 }
             }
@@ -428,6 +557,7 @@ public final class YachiyoWorkspacePlugin extends Plugin {
     @Override protected void handleOnDestroy() {
         if (backgroundBrowser != null) backgroundBrowser.close();
         executor.shutdownNow();
+        probeExecutor.shutdownNow();
         super.handleOnDestroy();
     }
 

@@ -1,24 +1,27 @@
 import type { KnowledgeBaseFile } from '@shared/types'
-import { useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 
 export const useChunksPreview = () => {
   const [isOpen, setIsOpen] = useState(false)
   const [selectedFile, setSelectedFile] = useState<KnowledgeBaseFile | null>(null)
 
-  const openPreview = (file: KnowledgeBaseFile) => {
+  const openPreview = useCallback((file: KnowledgeBaseFile) => {
     setSelectedFile(file)
     setIsOpen(true)
-  }
+  }, [])
 
-  const closePreview = () => {
+  const closePreview = useCallback(() => {
     setIsOpen(false)
     setSelectedFile(null)
-  }
+  }, [])
 
-  return {
-    isOpen,
-    selectedFile,
-    openPreview,
-    closePreview,
-  }
+  return useMemo(
+    () => ({
+      isOpen,
+      selectedFile,
+      openPreview,
+      closePreview,
+    }),
+    [isOpen, selectedFile, openPreview, closePreview]
+  )
 }

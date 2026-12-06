@@ -290,8 +290,9 @@ export class MobileMcpController {
   }
 
   async testConnection(config: unknown): Promise<{ ok: boolean; sessionId?: string; error?: string }> {
+    let client: McpHttpService | undefined
     try {
-      const client = await this.createHttpService(config)
+      client = await this.createHttpService(config)
       const response = await client.call({
         jsonrpc: '2.0',
         id: `health-${Date.now()}`,
@@ -301,6 +302,8 @@ export class MobileMcpController {
       return { ok: response.messages.length > 0, sessionId: response.sessionId }
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : 'mobile_mcp_connection_failed' }
+    } finally {
+      await client?.close().catch(() => undefined)
     }
   }
 

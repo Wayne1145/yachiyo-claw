@@ -20,6 +20,8 @@ export interface Live2DModelDescriptor {
   avatar?: string
   builtIn: boolean
   actions: Live2DAction[]
+  /** IndexedDB storage key for imported ZIP models so fresh blob URLs can be minted per load. */
+  blobKey?: string
   /** Moc runtime version detected at import time; lets the stage check core compatibility without fetching. */
   mocVersion?: number
 }
@@ -47,8 +49,12 @@ interface Model3Json {
 const REGISTRY_KEY = 'yachiyo.live2d.models.v1'
 const SELECTED_KEY = 'yachiyo.live2d.selected.v1'
 const ONBOARDING_KEY = 'yachiyo.live2d.onboarded.v1'
+const LEGACY_BACKGROUND_KEY = 'yachiyo.interactive.background'
+const BACKGROUND_BLOB_KEY = 'interactive:background:v1'
+export const STORED_LIVE2D_PROTOCOL = 'stored-live2d://'
 const modelStorage = localforage.createInstance({ name: 'yachiyo-claw', storeName: 'live2d-models' })
-const objectUrls = new Map<string, string>()
+const backgroundStorage = localforage.createInstance({ name: 'yachiyo-claw', storeName: 'live2d-backgrounds' })
+let activeBackgroundObjectUrl: string | undefined
 
 const MAX_ARCHIVE_BYTES = 256 * 1024 * 1024
 const MAX_ARCHIVE_FILES = 2_000
@@ -67,6 +73,20 @@ export function validateLive2DArchiveLimits(fileSize: number, fileCount: number,
 }
 
 export const BUILT_IN_LIVE2D_MODEL_ID = 'yachiyo-built-in'
+
+export const BUILT_IN_EXPRESSION_LABELS: Record<string, string> = {
+  zhongxin: '默认',
+  xiaomimi: '微笑',
+  mimiyan: '眯眼',
+  leizhu: '含泪',
+  yanlei: '落泪',
+}
+
+export function getLive2DActionLabelKey(action: Live2DAction): string {
+  const mapped = BUILT_IN_EXPRESSION_LABELS[action.token.toLocaleLowerCase()]
+  if (mapped) return mapped
+  return action.token.replace(/[_-]+/g, ' ').trim() || action.token
+}
 
 export const BUILT_IN_YACHIYO_MODEL: Live2DModelDescriptor = {
   id: BUILT_IN_LIVE2D_MODEL_ID,
@@ -167,20 +187,24 @@ export function buildLive2DActionPrompt(actions: Live2DAction[]): string {
     .join('\n')
 }
 
+export async function loadLive2DModelBlob(
+  descriptor: Pick<Live2DModelDescriptor, 'id' | 'blobKey'>
+): Promise<Blob | null> {
+  const key = descriptor.blobKey || `model:${descriptor.id}`
+  const blob = await modelStorage.getItem<Blob>(key)
+  return blob instanceof Blob ? blob : null
+}
+
 export async function listLive2DModels(): Promise<Live2DModelDescriptor[]> {
   const imported = await Promise.all(
     readStoredRegistry().map(async (stored) => {
       const blob = await modelStorage.getItem<Blob>(stored.blobKey)
       if (!blob) return null
-      let source = objectUrls.get(stored.id)
-      if (!source) {
-        source = URL.createObjectURL(blob)
-        objectUrls.set(stored.id, source)
-      }
       return {
         id: stored.id,
         name: stored.name,
-        source: `zip://${source}`,
+        source: `${STORED_LIVE2D_PROTOCOL}${stored.id}`,
+        blobKey: stored.blobKey,
         builtIn: false,
         actions: stored.actions,
         mocVersion: stored.mocVersion,
@@ -294,7 +318,9 @@ export async function importLive2DModel(file: File): Promise<Live2DModelDescript
   // the Cubism Core's generic "Unknown error".
   const mocReference = settings.FileReferences?.Moc as string
   const mocPath = resolveModelReference(normalizeArchivePath(settingsPath), mocReference)
-  const mocEntry = zip.file(mocPath)
+  const mocTargetKey = mocPath.toLocaleLowerCase()
+  const matchedArchivePath = paths.find((path) => normalizeArchivePath(path).toLocaleLowerCase() === mocTargetKey)
+  const mocEntry = zip.file(matchedArchivePath || mocPath)
   let mocVersion: number | undefined
   if (mocEntry) {
     const detected = detectLive2DMocVersion(await mocEntry.async('arraybuffer'))
@@ -310,7 +336,8 @@ export async function importLive2DModel(file: File): Promise<Live2DModelDescript
   const id = `live2d-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
   const name = file.name.replace(/\.zip$/i, '') || '导入模型'
   const blobKey = `model:${id}`
-  const blob = new Blob([await file.arrayBuffer()], { type: 'application/zip' })
+  // Slice reuses the underlying File handle instead of copying up to 256MB into RAM via arrayBuffer().
+  const blob = file.slice(0, file.size, 'application/zip')
 
   try {
     await modelStorage.setItem(blobKey, blob)
@@ -328,9 +355,7 @@ export async function importLive2DModel(file: File): Promise<Live2DModelDescript
       technicalDetail: normalizeLive2DError(reason, { phase: 'storage' }).technicalDetail,
     })
   }
-  const source = URL.createObjectURL(blob)
-  objectUrls.set(id, source)
-  return { id, name, source: `zip://${source}`, builtIn: false, actions, mocVersion }
+  return { id, name, source: `${STORED_LIVE2D_PROTOCOL}${id}`, blobKey, builtIn: false, actions, mocVersion }
 }
 
 export async function deleteLive2DModel(id: string): Promise<void> {
@@ -338,11 +363,80 @@ export async function deleteLive2DModel(id: string): Promise<void> {
   const models = readStoredRegistry()
   const target = models.find((model) => model.id === id)
   if (target) await modelStorage.removeItem(target.blobKey)
-  const source = objectUrls.get(id)
-  if (source) URL.revokeObjectURL(source)
-  objectUrls.delete(id)
   writeStoredRegistry(models.filter((model) => model.id !== id))
   if (getSelectedLive2DModelId() === id) setSelectedLive2DModelId(BUILT_IN_LIVE2D_MODEL_ID)
+}
+
+function setActiveBackgroundUrl(next?: string): string {
+  if (activeBackgroundObjectUrl && activeBackgroundObjectUrl !== next) {
+    URL.revokeObjectURL(activeBackgroundObjectUrl)
+  }
+  activeBackgroundObjectUrl = next?.startsWith('blob:') ? next : undefined
+  return next || ''
+}
+
+export async function loadInteractiveBackground(): Promise<string> {
+  try {
+    const stored = await backgroundStorage.getItem<Blob | string>(BACKGROUND_BLOB_KEY)
+    if (stored instanceof Blob) {
+      return setActiveBackgroundUrl(URL.createObjectURL(stored))
+    }
+    if (typeof stored === 'string' && stored) {
+      return setActiveBackgroundUrl(stored)
+    }
+  } catch {
+    // Fall through to legacy localStorage check if IndexedDB is temporarily unavailable.
+  }
+
+  try {
+    const legacy = localStorage.getItem(LEGACY_BACKGROUND_KEY) || ''
+    if (legacy) {
+      // Migrate oversized base64 background out of 5MB localStorage into IndexedDB.
+      void backgroundStorage
+        .setItem(BACKGROUND_BLOB_KEY, legacy)
+        .then(() => {
+          try {
+            localStorage.removeItem(LEGACY_BACKGROUND_KEY)
+          } catch {
+            // Ignore cleanup failure
+          }
+        })
+        .catch(() => undefined)
+      return setActiveBackgroundUrl(legacy)
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+  return ''
+}
+
+export async function saveInteractiveBackground(file: Blob): Promise<{ url: string; persisted: boolean }> {
+  const objectUrl = setActiveBackgroundUrl(URL.createObjectURL(file))
+  try {
+    await backgroundStorage.setItem(BACKGROUND_BLOB_KEY, file)
+    try {
+      localStorage.removeItem(LEGACY_BACKGROUND_KEY)
+    } catch {
+      // Ignore legacy cleanup errors
+    }
+    return { url: objectUrl, persisted: true }
+  } catch {
+    return { url: objectUrl, persisted: false }
+  }
+}
+
+export async function clearInteractiveBackground(): Promise<void> {
+  setActiveBackgroundUrl(undefined)
+  try {
+    await backgroundStorage.removeItem(BACKGROUND_BLOB_KEY)
+  } catch {
+    // Ignore storage removal errors
+  }
+  try {
+    localStorage.removeItem(LEGACY_BACKGROUND_KEY)
+  } catch {
+    // Ignore storage removal errors
+  }
 }
 
 export function getSelectedLive2DModelId(): string {

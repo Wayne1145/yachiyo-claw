@@ -1,5 +1,5 @@
 import NiceModal, { useModal } from '@ebay/nice-modal-react'
-import { Alert, Stack, Text } from '@mantine/core'
+import { Alert, Button, Stack, Text } from '@mantine/core'
 import { ChatboxAIAPIError } from '@shared/models/errors'
 import { IconAlertCircle } from '@tabler/icons-react'
 import { Trans, useTranslation } from 'react-i18next'
@@ -100,7 +100,7 @@ const FileParseError = NiceModal.create(({ errorCode, fileName }: FileParseError
           OpenExtensionSettingButton: <span />,
           OpenMorePlanButton: (
             <a
-              className="cursor-pointer underline font-semibold text-blue-600 hover:text-blue-700"
+              className="cursor-pointer underline font-semibold text-chatbox-tint-brand hover:opacity-80"
               onClick={() => {
                 platform.openLink(
                   buildChatboxUrl(
@@ -115,7 +115,7 @@ const FileParseError = NiceModal.create(({ errorCode, fileName }: FileParseError
           ),
           OpenDocumentParserSettingButton: (
             <a
-              className="cursor-pointer underline font-semibold text-blue-600 hover:text-blue-700"
+              className="cursor-pointer underline font-semibold text-chatbox-tint-brand hover:opacity-80"
               onClick={() => {
                 onClose()
                 navigateToSettings('/document-parser')
@@ -146,7 +146,7 @@ const FileParseError = NiceModal.create(({ errorCode, fileName }: FileParseError
     <AdaptiveModal opened={modal.visible} onClose={onClose} size="md" centered title={t('File Processing Error')}>
       <Stack gap="md">
         {fileName && (
-          <Text size="sm" c="chatbox-secondary">
+          <Text size="sm" c="chatbox-secondary" style={{ overflowWrap: 'anywhere' }}>
             {t('File')}: {fileName}
           </Text>
         )}
@@ -156,7 +156,9 @@ const FileParseError = NiceModal.create(({ errorCode, fileName }: FileParseError
         </Alert>
 
         <AdaptiveModal.Actions>
-          <AdaptiveModal.CloseButton onClick={onClose} />
+          <Button variant="light" onClick={onClose}>
+            {t('Close')}
+          </Button>
         </AdaptiveModal.Actions>
       </Stack>
     </AdaptiveModal>

@@ -19,6 +19,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { trackJkClickEvent } from '@/analytics/jk'
 import { JK_EVENTS, JK_PAGE_NAMES } from '@/analytics/jk-events'
+import { AdaptiveModal } from '@/components/common/AdaptiveModal'
 import Divider from '@/components/common/Divider'
 import { ScalableIcon } from '@/components/common/ScalableIcon'
 import TaskMessageRenderer from '@/components/chat/Message'
@@ -135,11 +136,26 @@ function formatToolLabel(toolName: string, args: unknown): string {
 }
 
 function ToolResultDisplay({ tc }: { tc: ToolCallInfo }) {
-  if (tc.state !== 'result' || tc.result === undefined) return null
+  if ((tc.state !== 'result' && tc.state !== 'error') || tc.result === undefined) return null
 
   const result = tc.result
   const resultStr = typeof result === 'string' ? result : null
   const resultObj = typeof result === 'object' && result !== null ? (result as Record<string, unknown>) : null
+
+  if (tc.state === 'error') {
+    const errorMessage =
+      resultStr ||
+      (resultObj && typeof resultObj.error === 'string'
+        ? resultObj.error
+        : resultObj && typeof resultObj.message === 'string'
+          ? resultObj.message
+          : JSON.stringify(result))
+    return (
+      <Text size="xs" c="red" className="font-mono" style={{ whiteSpace: 'pre-wrap' }}>
+        {errorMessage}
+      </Text>
+    )
+  }
 
   if (resultStr && (resultStr.startsWith('Error') || resultStr.startsWith('Sandbox not available'))) {
     return (
@@ -198,38 +214,55 @@ function ToolResultDisplay({ tc }: { tc: ToolCallInfo }) {
 function ToolCallItem({ tc }: { tc: ToolCallInfo }) {
   const [expanded, setExpanded] = useState(false)
   const label = formatToolLabel(tc.toolName, tc.args)
-  const hasResult = tc.state === 'result' && tc.result !== undefined
+  const hasResult = (tc.state === 'result' || tc.state === 'error') && tc.result !== undefined
   const isRunning = tc.state === 'call'
   const isError = tc.state === 'error'
 
   return (
-    <Box className="border-l-2 border-[var(--chatbox-border-primary)] pl-2 py-0.5">
-      <Flex
-        align="center"
-        gap={4}
-        className="cursor-pointer select-none"
-        onClick={() => hasResult && setExpanded((v) => !v)}
-      >
-        {isRunning ? (
-          <Loader size={10} className="shrink-0" />
-        ) : isError ? (
-          <Box className="shrink-0" c="red">
-            <IconX size={12} />
-          </Box>
-        ) : (
-          <Box className="shrink-0" c="dimmed">
-            <IconCheck size={12} />
-          </Box>
-        )}
-        {hasResult && (
+    <Box className="border-l-2 border-[var(--chatbox-border-primary)] pl-2 py-0.5 min-w-0">
+      {hasResult ? (
+        <button
+          type="button"
+          aria-expanded={expanded}
+          className="flex w-full items-center gap-1.5 min-w-0 min-h-[40px] py-1 px-0 border-0 bg-transparent text-left cursor-pointer select-none"
+          onClick={() => setExpanded((v) => !v)}
+        >
+          {isRunning ? (
+            <Loader size={10} className="shrink-0" />
+          ) : isError ? (
+            <Box className="shrink-0" c="red">
+              <IconX size={12} />
+            </Box>
+          ) : (
+            <Box className="shrink-0" c="dimmed">
+              <IconCheck size={12} />
+            </Box>
+          )}
           <Box className="shrink-0" c="dimmed">
             {expanded ? <IconChevronDown size={12} /> : <IconChevronRight size={12} />}
           </Box>
-        )}
-        <Text size="xs" c="dimmed" className="font-mono" truncate>
-          {label}
-        </Text>
-      </Flex>
+          <Text size="xs" c="dimmed" className="font-mono" truncate>
+            {label}
+          </Text>
+        </button>
+      ) : (
+        <Flex align="center" gap={6} className="select-none min-w-0 min-h-[36px] py-1">
+          {isRunning ? (
+            <Loader size={10} className="shrink-0" />
+          ) : isError ? (
+            <Box className="shrink-0" c="red">
+              <IconX size={12} />
+            </Box>
+          ) : (
+            <Box className="shrink-0" c="dimmed">
+              <IconCheck size={12} />
+            </Box>
+          )}
+          <Text size="xs" c="dimmed" className="font-mono" truncate>
+            {label}
+          </Text>
+        </Flex>
+      )}
       {hasResult && (
         <Collapse in={expanded}>
           <Box mt={4} ml={16}>
@@ -244,7 +277,12 @@ function ToolCallItem({ tc }: { tc: ToolCallInfo }) {
 function TaskMessageBubble({ message, sessionName }: { message: Message; sessionName?: string }) {
   const { t } = useTranslation()
   const isUser = message.role === 'user'
-  const hasContent = message.contentParts.length > 0
+  const hasContent = message.contentParts.some(
+    (part) =>
+      part.type === 'tool-call' ||
+      part.type === 'image' ||
+      (part.type === 'text' && Boolean((part as { type: 'text'; text?: string }).text))
+  )
   const onCodeCopy = useCallback(() => {
     trackJkClickEvent(JK_EVENTS.COPY_CODE_CLICK, {
       pageName: JK_PAGE_NAMES.TASK_PAGE,
@@ -366,6 +404,8 @@ function TaskChat({ session }: { session: NonNullable<ReturnType<typeof useTaskS
   const { t } = useTranslation()
   const queryClient = useQueryClient()
   const scrollAreaRef = useRef<HTMLDivElement>(null)
+  const shouldAutoScrollRef = useRef(true)
+  const [pendingDirectory, setPendingDirectory] = useState<string | null>(null)
   const showSidebar = useUIStore((s) => s.showSidebar)
   const setShowSidebar = useUIStore((s) => s.setShowSidebar)
   const isSmallScreen = useIsSmallScreen()
@@ -455,7 +495,7 @@ function TaskChat({ session }: { session: NonNullable<ReturnType<typeof useTaskS
     [session.id, session.settings, queryClient]
   )
 
-  const handleSelectDirectory = useCallback(
+  const applyDirectoryChange = useCallback(
     async (path: string) => {
       if (path === session.workingDirectory) return
       platform.sandboxReset?.()
@@ -470,9 +510,22 @@ function TaskChat({ session }: { session: NonNullable<ReturnType<typeof useTaskS
     [session.id, session.workingDirectory, queryClient]
   )
 
+  const handleSelectDirectory = useCallback(
+    async (path: string) => {
+      if (path === session.workingDirectory) return
+      if (session.messages.length > 0) {
+        setPendingDirectory(path)
+        return
+      }
+      await applyDirectoryChange(path)
+    },
+    [applyDirectoryChange, session.messages.length, session.workingDirectory]
+  )
+
   const handleSend = useCallback(
     async ({ constructedMessage, needGenerating, onUserMessageReady }: InputBoxPayload) => {
       if (generating) return
+      shouldAutoScrollRef.current = true
       await submitTaskMessage(session.id, constructedMessage, { needGenerating, onUserMessageReady })
     },
     [generating, session.id]
@@ -491,8 +544,22 @@ function TaskChat({ session }: { session: NonNullable<ReturnType<typeof useTaskS
   }, [session.id])
 
   useEffect(() => {
+    const viewport = scrollAreaRef.current?.querySelector(
+      '[data-radix-scroll-area-viewport], .mantine-ScrollArea-viewport'
+    )
+    if (!viewport) return
+    const onScroll = () => {
+      const distanceFromBottom = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight
+      shouldAutoScrollRef.current = distanceFromBottom < 80
+    }
+    viewport.addEventListener('scroll', onScroll, { passive: true })
+    return () => viewport.removeEventListener('scroll', onScroll)
+  }, [])
+
+  useEffect(() => {
+    if (!shouldAutoScrollRef.current) return
     requestAnimationFrame(() => {
-      if (scrollAreaRef.current) {
+      if (scrollAreaRef.current && shouldAutoScrollRef.current) {
         const viewport = scrollAreaRef.current.querySelector(
           '[data-radix-scroll-area-viewport], .mantine-ScrollArea-viewport'
         )
@@ -648,7 +715,7 @@ function TaskChat({ session }: { session: NonNullable<ReturnType<typeof useTaskS
                   sessionName={linkedChat?.name || session.name}
                   sessionType="chat"
                   msg={msg}
-                  buttonGroup="none"
+                  buttonGroup={msg.role === 'assistant' ? 'copy-only' : 'none'}
                   readOnly
                   assistantAvatarKey={linkedChat?.assistantAvatarKey}
                   sessionPicUrl={linkedChat?.picUrl}
@@ -677,9 +744,9 @@ function TaskChat({ session }: { session: NonNullable<ReturnType<typeof useTaskS
               onStopGenerating={handleStop}
             />
             {!inAndroidAppShell && (
-              <Flex align="center" justify="space-between">
+              <Flex align="center" justify="space-between" wrap="wrap" gap="xs">
                 <DirectoryMenu currentDirectory={session.workingDirectory} onSelect={handleSelectDirectory} />
-                <Flex align="center" gap={4}>
+                <Flex align="center" gap={4} wrap="wrap">
                   <ReasoningStrengthControl settings={session.settings} onChange={handleReasoningStrength} compact />
                   <TokenCountMenu
                     currentInputTokens={currentInputTokens}
@@ -721,6 +788,39 @@ function TaskChat({ session }: { session: NonNullable<ReturnType<typeof useTaskS
           </Stack>
         </Box>
       </Box>
+      {pendingDirectory !== null && (
+        <AdaptiveModal
+          opened
+          onClose={() => setPendingDirectory(null)}
+          title={t('Switch Working Directory')}
+          centered
+          size="sm"
+        >
+          <Stack gap="sm">
+            <Text size="sm">
+              {t('Switching the working directory will clear the current task messages and reset the sandbox.')}
+            </Text>
+            <Text size="xs" c="dimmed" className="font-mono" style={{ overflowWrap: 'anywhere' }}>
+              {pendingDirectory}
+            </Text>
+            <AdaptiveModal.Actions>
+              <Button variant="default" onClick={() => setPendingDirectory(null)}>
+                {t('Cancel')}
+              </Button>
+              <Button
+                color="red"
+                onClick={() => {
+                  const target = pendingDirectory
+                  setPendingDirectory(null)
+                  if (target) void applyDirectoryChange(target)
+                }}
+              >
+                {t('Switch')}
+              </Button>
+            </AdaptiveModal.Actions>
+          </Stack>
+        </AdaptiveModal>
+      )}
     </Flex>
   )
 }

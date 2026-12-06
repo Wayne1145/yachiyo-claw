@@ -9,7 +9,9 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Base64;
 import android.view.View;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.SafeBrowsingResponse;
+import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
@@ -50,7 +52,18 @@ final class BackgroundBrowser {
             }
             @Override public void onPageStarted(WebView web, String url, Bitmap icon) { loading = true; }
             @Override public void onPageFinished(WebView web, String url) { loading = false; }
+            @Override public void onReceivedError(WebView web, WebResourceRequest request, WebResourceError error) {
+                if (request != null && request.isForMainFrame()) loading = false;
+            }
             @Override public void onSafeBrowsingHit(WebView web, WebResourceRequest request, int type, SafeBrowsingResponse response) { response.backToSafety(true); }
+            @Override public boolean onRenderProcessGone(WebView web, RenderProcessGoneDetail detail) {
+                loading = false;
+                if (view == web) {
+                    view = null;
+                }
+                try { web.destroy(); } catch (RuntimeException ignored) {}
+                return true;
+            }
         });
         return view;
     }

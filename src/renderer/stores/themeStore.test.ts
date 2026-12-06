@@ -2,7 +2,15 @@
 
 import { beforeEach, describe, expect, it } from 'vitest'
 import { MOON_PAPER_THEME_ID } from '@/themes/moon-paper'
-import { applyActiveTheme, BUILT_IN_LIQUID_GLASS_THEME, BUILT_IN_LIQUID_GLASS_THEME_ID, loadActiveThemeId, useThemeStore } from './themeStore'
+import {
+  applyActiveTheme,
+  BUILT_IN_LIQUID_GLASS_THEME,
+  BUILT_IN_LIQUID_GLASS_THEME_ID,
+  loadActiveThemeId,
+  resolveSystemBarNavigationColor,
+  resolveThemeColorMeta,
+  useThemeStore,
+} from './themeStore'
 import { uiStore } from './uiStore'
 
 function theme(id: string, color: string) {
@@ -162,5 +170,34 @@ describe('themeStore', () => {
     applyActiveTheme()
     expect(brand()).toBe('#f09ab7')
     expect(background()).toBe('#171316')
+  })
+
+  it('syncs theme-color meta and resolves appearance-matched navigation bar colors', () => {
+    const meta = document.createElement('meta')
+    meta.setAttribute('name', 'theme-color')
+    meta.setAttribute('content', '#000000')
+    document.head.appendChild(meta)
+
+    try {
+      applyActiveTheme()
+      expect(meta.getAttribute('content')).toBe(resolveThemeColorMeta('flow-glass', 'light'))
+      expect(resolveSystemBarNavigationColor('flow-glass', 'light')).toBe('#ECF1F8F2')
+
+      uiStore.setState({ realTheme: 'dark' })
+      applyActiveTheme()
+      expect(meta.getAttribute('content')).toBe(resolveThemeColorMeta('flow-glass', 'dark'))
+      expect(resolveSystemBarNavigationColor('flow-glass', 'dark')).toBe('#0A0F18F2')
+
+      useThemeStore.getState().setActive(MOON_PAPER_THEME_ID)
+      expect(meta.getAttribute('content')).toBe(resolveThemeColorMeta('moon-paper', 'dark'))
+      expect(resolveSystemBarNavigationColor('moon-paper', 'dark')).toBe('#1D201EF2')
+
+      uiStore.setState({ realTheme: 'light' })
+      applyActiveTheme()
+      expect(meta.getAttribute('content')).toBe(resolveThemeColorMeta('moon-paper', 'light'))
+      expect(resolveSystemBarNavigationColor('moon-paper', 'light')).toBe('#F7F5F0F2')
+    } finally {
+      meta.remove()
+    }
   })
 })

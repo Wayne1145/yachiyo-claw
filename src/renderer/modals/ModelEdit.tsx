@@ -1,5 +1,5 @@
 import NiceModal, { useModal } from '@ebay/nice-modal-react'
-import { Button, Checkbox, Flex, Loader, NumberInput, Stack, Text, TextInput, Tooltip } from '@mantine/core'
+import { Button, Checkbox, Flex, NumberInput, Stack, Text, TextInput, Tooltip } from '@mantine/core'
 import { ModelProviderEnum, type ProviderModelInfo } from '@shared/types'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -100,26 +100,19 @@ const ModelEdit = NiceModal.create((props: { model?: ProviderModelInfo; provider
     >
       <Stack gap="md">
         {/* Model ID & NickName */}
-        <Stack gap="xs">
-          <Flex align="center" gap="lg">
-            <Stack gap={0}>
-              <Text>{t('Model ID')}</Text>
-              <Text className="select-none h-0 overflow-hidden opacity-0">{t('Nickname')}</Text>
-            </Stack>
-            <TextInput disabled={!isNew} flex={1} value={modelId} onChange={(e) => setModelId(e.currentTarget.value)} />
-          </Flex>
-          <Flex align="center" gap="lg">
-            <Stack gap={0}>
-              <Text className="select-none h-0 overflow-hidden opacity-0">{t('Model ID')}</Text>
-              <Text>{t('Nickname')}</Text>
-            </Stack>
-            <TextInput
-              placeholder={String(t('optional') ?? 'optional')}
-              flex={1}
-              value={nickname}
-              onChange={(e) => setNickname(e.target.value)}
-            />
-          </Flex>
+        <Stack gap="sm">
+          <TextInput
+            label={t('Model ID')}
+            disabled={!isNew}
+            value={modelId}
+            onChange={(e) => setModelId(e.currentTarget.value)}
+          />
+          <TextInput
+            label={t('Nickname')}
+            placeholder={String(t('optional') ?? 'optional')}
+            value={nickname}
+            onChange={(e) => setNickname(e.target.value)}
+          />
         </Stack>
 
         {/* Model Type */}
@@ -164,9 +157,9 @@ const ModelEdit = NiceModal.create((props: { model?: ProviderModelInfo; provider
         {type === 'chat' && (
           <Stack gap="xs">
             <Text fw="600">{t('Capabilities')}</Text>
-            <Flex align="center" gap="md">
+            <Flex align="center" gap="md" wrap="wrap">
               <Checkbox
-                flex={1}
+                style={{ flex: '1 1 96px', minWidth: 0 }}
                 label={t('Vision')}
                 checked={capabilities?.includes('vision')}
                 onChange={(e) => {
@@ -179,7 +172,7 @@ const ModelEdit = NiceModal.create((props: { model?: ProviderModelInfo; provider
                 }}
               />
               <Checkbox
-                flex={1}
+                style={{ flex: '1 1 96px', minWidth: 0 }}
                 label={t('Reasoning')}
                 checked={capabilities?.includes('reasoning')}
                 onChange={(e) => {
@@ -192,7 +185,7 @@ const ModelEdit = NiceModal.create((props: { model?: ProviderModelInfo; provider
                 }}
               />
               <Checkbox
-                flex={1}
+                style={{ flex: '1 1 96px', minWidth: 0 }}
                 label={t('Tool use')}
                 checked={capabilities?.includes('tool_use')}
                 onChange={(e) => {
@@ -211,8 +204,8 @@ const ModelEdit = NiceModal.create((props: { model?: ProviderModelInfo; provider
         {/* Context Window and Max Output */}
         <Stack gap="xs">
           <Text fw="600">{t('Advanced Settings')}</Text>
-          <Flex gap="md">
-            <Stack gap="xs" flex={1}>
+          <Flex gap="md" wrap="wrap">
+            <Stack gap="xs" style={{ flex: '1 1 150px', minWidth: 0 }}>
               <Text size="sm">{t('Context Window')}</Text>
               <NumberInput
                 placeholder={String(t('e.g. 128000'))}
@@ -225,7 +218,7 @@ const ModelEdit = NiceModal.create((props: { model?: ProviderModelInfo; provider
                 clampBehavior="strict"
               />
             </Stack>
-            <Stack gap="xs" flex={1}>
+            <Stack gap="xs" style={{ flex: '1 1 150px', minWidth: 0 }}>
               <Text size="sm">{t('Max Output Tokens')}</Text>
               <NumberInput
                 placeholder={String(t('e.g. 4096'))}
@@ -254,8 +247,13 @@ const ModelEdit = NiceModal.create((props: { model?: ProviderModelInfo; provider
             </Tooltip>
           ) : null}
           <AdaptiveModal.CloseButton onClick={handleCancel} />
-          <Button variant="light" onClick={handleTestModel}>
-            {testState.testing ? <Loader size="xs" /> : t('Test Model')}
+          <Button
+            variant="light"
+            loading={testState.testing}
+            disabled={testState.testing || !modelId || !props.providerId}
+            onClick={handleTestModel}
+          >
+            {t('Test Model')}
           </Button>
           <Button onClick={handleSave}>{t('Save')}</Button>
         </AdaptiveModal.Actions>

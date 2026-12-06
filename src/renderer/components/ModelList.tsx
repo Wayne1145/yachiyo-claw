@@ -108,7 +108,7 @@ export function ModelList({
                     </Badge>
                   )}
                   {model.labels?.includes('new') && (
-                    <Badge color="teal" size="xs" variant="light">
+                    <Badge color="chatbox-success" size="xs" variant="light">
                       New
                     </Badge>
                   )}
@@ -116,7 +116,11 @@ export function ModelList({
 
                 {(model.type !== 'chat' || model.capabilities?.length || model.contextWindow || model.maxOutput) && (
                   <Flex gap="xs" align="center" wrap="wrap">
-                    {model.type && model.type !== 'chat' && <Badge color="blue">{t(capitalize(model.type))}</Badge>}
+                    {model.type && model.type !== 'chat' && (
+                      <Badge color="chatbox-brand" size="xs" variant="light">
+                        {t(capitalize(model.type))}
+                      </Badge>
+                    )}
 
                     {model.capabilities?.includes('reasoning') && (
                       <Tooltip label={t('Reasoning')} events={{ hover: true, focus: true, touch: true }}>

@@ -70,23 +70,23 @@ export function FlowGlassFilterDefinitions() {
       <defs>
         <FlowDisplacementFilter
           id="yachiyo-flow-nav-refraction"
-          href="/liquid-glass/optics/compact-capsule-normal.png"
-          scale={3.2}
+          href="/liquid-glass/optics/compact-capsule-displacement.png"
+          scale={22}
         />
         <FlowDisplacementFilter
           id="yachiyo-flow-control-refraction"
-          href="/liquid-glass/optics/compact-circle-normal.png"
-          scale={2.4}
+          href="/liquid-glass/optics/compact-circle-displacement.png"
+          scale={16}
         />
         <FlowDisplacementFilter
           id="yachiyo-flow-composer-refraction"
-          href="/liquid-glass/optics/compact-rounded-rect-normal.png"
-          scale={2.8}
+          href="/liquid-glass/optics/compact-rounded-rect-displacement.png"
+          scale={18}
         />
         <FlowDisplacementFilter
           id="yachiyo-flow-popover-refraction"
-          href="/liquid-glass/optics/compact-rounded-rect-normal.png"
-          scale={2.2}
+          href="/liquid-glass/optics/compact-rounded-rect-displacement.png"
+          scale={13}
         />
       </defs>
     </svg>
@@ -95,11 +95,11 @@ export function FlowGlassFilterDefinitions() {
 
 function FlowDisplacementFilter({ id, href, scale }: { id: string; href: string; scale: number }) {
   return (
-    <filter id={id} x="-8%" y="-8%" width="116%" height="116%" colorInterpolationFilters="sRGB">
-      <feImage href={href} x="0" y="0" width="100%" height="100%" preserveAspectRatio="none" result="normalMap" />
+    <filter id={id} x="0%" y="0%" width="100%" height="100%" colorInterpolationFilters="sRGB">
+      <feImage href={href} x="0" y="0" width="100%" height="100%" preserveAspectRatio="none" result="displacementMap" />
       <feDisplacementMap
         in="SourceGraphic"
-        in2="normalMap"
+        in2="displacementMap"
         scale={scale}
         xChannelSelector="R"
         yChannelSelector="G"

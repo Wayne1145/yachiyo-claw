@@ -31,6 +31,9 @@ export function resolveLocalRuntimeCapabilities(
   ].map((value) => value.trim().toLowerCase())
   const isLiteRtLm = formats.has('litertlm')
   const isChatModel = isLiteRtLm || formats.has('gguf')
+  const isGemma4 = signals.some((signal) => /(?:^|[^a-z0-9])gemma[-_\s]?4(?:[^a-z0-9]|$)/i.test(signal))
+  const isGemma4EdgeMultimodal =
+    isLiteRtLm && isGemma4 && signals.some((signal) => /(?:^|[^a-z0-9])e[24]b(?:[^a-z0-9]|$)/i.test(signal))
   const advertisedVision = hasSignal(signals, [
     'vision',
     'multimodal',
@@ -47,17 +50,23 @@ export function resolveLocalRuntimeCapabilities(
   ])
   const advertisedSpeechOutput = hasSignal(signals, ['text-to-speech', 'speech-output', 'speech_output', 'tts'])
   const reasons: string[] = []
+  if (formats.has('task') && !isLiteRtLm) reasons.push('litert_task_bundle_not_supported')
   if (formats.has('gguf') && advertisedVision) reasons.push('gguf_vision_requires_mtmd_runtime')
   if (advertisedSpeechOutput) reasons.push('local_speech_decoder_not_bundled')
+  const supportsAudioInput = isLiteRtLm && (advertisedAudioInput || isGemma4EdgeMultimodal)
+  if (supportsAudioInput) reasons.push('local_audio_input_requires_audio_part')
 
   return {
     text: isChatModel,
-    vision: isLiteRtLm && advertisedVision,
-    audioInput: isLiteRtLm && advertisedAudioInput,
+    vision: isLiteRtLm && (advertisedVision || isGemma4EdgeMultimodal),
+    audioInput: supportsAudioInput,
     speechOutput: false,
-    reasoning: hasSignal(signals, ['reasoning', 'thinking']),
-    toolUse: isChatModel && hasSignal(signals, ['functiongemma', 'function-calling', 'function_calling', 'tool-use', 'tool_use']),
-    streaming: false,
+    reasoning: hasSignal(signals, ['reasoning', 'thinking']) || isGemma4,
+    toolUse:
+      isChatModel &&
+      (hasSignal(signals, ['functiongemma', 'function-calling', 'function_calling', 'tool-use', 'tool_use']) ||
+        isGemma4),
+    streaming: isChatModel,
     reasons,
   }
 }

@@ -1,6 +1,6 @@
 import * as Sentry from '@sentry/react'
 import { ApiError, NetworkError } from '@shared/models/errors'
-import type { ModelProvider } from '@shared/types'
+import { type ModelProvider, ModelProviderEnum } from '@shared/types'
 import { createModel } from '@/adapters'
 import { languageNameMap } from '@/i18n/locales'
 import { generateText } from '@/packages/model-calls'
@@ -47,6 +47,12 @@ async function _generateName(sessionId: string, modifyName: (sessionId: string, 
           modelId: globalSettings.threadNamingModel.model,
         }
       : {}),
+  }
+  // Avoid queuing background title generation on the single-threaded native local model:
+  // it would block Turn 2 and evict the active conversation's KV cache right after Turn 1.
+  if (settings.provider === ModelProviderEnum.Local) {
+    await modifyName(sessionId, fallbackSessionName(session.messages))
+    return
   }
   try {
     const model = await createModel(settings)

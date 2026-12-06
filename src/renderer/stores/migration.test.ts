@@ -532,4 +532,22 @@ describe('migrateStorage test', () => {
     expect(sqliteData[StorageKey.ChatSessionsList]).toBeDefined()
   })
 
+  it('fast-paths migrate() with a single ConfigVersion read when already at CurrentVersion', async () => {
+    const migration = await import('@/stores/migration')
+    const storage = (await import('@/storage')).default
+
+    sqliteData[StorageKey.ConfigVersion] = JSON.stringify(migration.CurrentVersion)
+    const getItemSpy = vi.spyOn(storage, 'getItem')
+
+    const result = await migration.migrate()
+
+    expect(result).toEqual({
+      migrated: false,
+      configVersion: migration.CurrentVersion,
+    })
+    expect(getItemSpy).toHaveBeenCalledTimes(1)
+    expect(getItemSpy).toHaveBeenCalledWith(StorageKey.ConfigVersion, 0)
+    getItemSpy.mockRestore()
+  })
+
 })

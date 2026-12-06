@@ -1,4 +1,5 @@
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useCallback, useMemo } from 'react'
 import platform from '@/platform'
 
 const useKnowledgeBases = () => {
@@ -52,12 +53,15 @@ const useKnowledgeBaseFiles = (kbId: number | null, pageSize = 20) => {
 const useKnowledgeBaseFilesActions = () => {
   const queryClient = useQueryClient()
 
-  const invalidateFiles = (kbId: number) => {
-    queryClient.invalidateQueries({ queryKey: ['knowledge-base-files', kbId] })
-    queryClient.invalidateQueries({ queryKey: ['knowledge-base-files-count', kbId] })
-  }
+  const invalidateFiles = useCallback(
+    (kbId: number) => {
+      void queryClient.invalidateQueries({ queryKey: ['knowledge-base-files', kbId] })
+      void queryClient.invalidateQueries({ queryKey: ['knowledge-base-files-count', kbId] })
+    },
+    [queryClient]
+  )
 
-  return { invalidateFiles }
+  return useMemo(() => ({ invalidateFiles }), [invalidateFiles])
 }
 
 export { useKnowledgeBases, useKnowledgeBaseFilesCount, useKnowledgeBaseFiles, useKnowledgeBaseFilesActions }

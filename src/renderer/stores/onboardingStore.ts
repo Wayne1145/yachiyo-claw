@@ -1,5 +1,5 @@
 import { createStore, useStore } from 'zustand'
-import { createJSONStorage, persist } from 'zustand/middleware'
+import { type PersistStorage, persist, type StorageValue } from 'zustand/middleware'
 import storage from '@/storage'
 
 export interface OnboardingState {
@@ -25,20 +25,19 @@ export const onboardingStore = createStore<OnboardingState & OnboardingActions>(
     }),
     {
       name: 'onboarding',
-      storage: createJSONStorage(() => ({
-        getItem: async (key) => {
+      storage: {
+        getItem: async (key): Promise<StorageValue<OnboardingState> | null> => {
           const res = await storage.getItem<OnboardingState | null>(key, null)
           if (res) {
-            return JSON.stringify({ state: res })
+            return { state: res }
           }
           return null
         },
         setItem: async (name, value) => {
-          const { state } = JSON.parse(value) as { state: OnboardingState }
-          await storage.setItem(name, state)
+          await storage.setItem(name, value.state)
         },
         removeItem: async (name) => await storage.removeItem(name),
-      })),
+      } satisfies PersistStorage<OnboardingState>,
       skipHydration: true,
     }
   )
@@ -54,13 +53,17 @@ export const useOnboardingCompleted = () => useOnboardingStore((s) => s.complete
 let _initOnboardingStorePromise: Promise<OnboardingState> | undefined
 export const initOnboardingStore = async () => {
   if (!_initOnboardingStorePromise) {
-    _initOnboardingStorePromise = new Promise<OnboardingState>((resolve) => {
-      const unsub = onboardingStore.persist.onFinishHydration((val) => {
-        unsub()
-        resolve(val)
+    if (onboardingStore.persist.hasHydrated()) {
+      _initOnboardingStorePromise = Promise.resolve(onboardingStore.getState())
+    } else {
+      _initOnboardingStorePromise = new Promise<OnboardingState>((resolve) => {
+        const unsub = onboardingStore.persist.onFinishHydration((val) => {
+          unsub()
+          resolve(val)
+        })
+        onboardingStore.persist.rehydrate()
       })
-      onboardingStore.persist.rehydrate()
-    })
+    }
   }
   return await _initOnboardingStorePromise
 }

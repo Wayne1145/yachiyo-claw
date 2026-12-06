@@ -5,6 +5,7 @@ import { getMessageText } from '@shared/utils/message'
 import { IconChevronDown, IconChevronUp, IconPencil, IconTrash } from '@tabler/icons-react'
 import { type FC, memo, useCallback, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useShallow } from 'zustand/react/shallow'
 import Markdown from '@/components/Markdown'
 import { cn } from '@/lib/utils'
 import { useSettingsStore } from '@/stores/settingsStore'
@@ -23,7 +24,13 @@ const SummaryMessage: FC<SummaryMessageProps> = ({ msg, className, isLatestSumma
   const { t } = useTranslation()
   const [expanded, setExpanded] = useState(false)
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false)
-  const { enableMarkdownRendering, enableLaTeXRendering, enableMermaidRendering } = useSettingsStore((state) => state)
+  const { enableMarkdownRendering, enableLaTeXRendering, enableMermaidRendering } = useSettingsStore(
+    useShallow((state) => ({
+      enableMarkdownRendering: state.enableMarkdownRendering,
+      enableLaTeXRendering: state.enableLaTeXRendering,
+      enableMermaidRendering: state.enableMermaidRendering,
+    }))
+  )
 
   const summaryText = getMessageText(msg)
 
@@ -77,7 +84,7 @@ const SummaryMessage: FC<SummaryMessageProps> = ({ msg, className, isLatestSumma
           )}
 
           {isLatestSummary && (
-            <Flex gap={0} mt="xs" className="opacity-0 group-hover/summary:opacity-100 transition-opacity">
+            <Flex gap={0} mt="xs" className="opacity-100 sm:opacity-0 sm:group-hover/summary:opacity-100 transition-opacity">
               <Tooltip label={t('Edit')} openDelay={1000} withArrow>
                 <ActionIcon
                   variant="subtle"

@@ -28,13 +28,11 @@ import useVersion from '@/hooks/useVersion'
 import platform from '@/platform'
 import {
   checkForUpdates,
-  downloadUpdate,
   openUpdateInstallPermissionSettings,
   requestInstallUpdate,
   reopenUpdateDialog,
   useUpdateStore,
 } from '@/stores/updateStore'
-import iconPNG from '../../../assets/brand/yachiyo-avatar.png'
 
 export const Route = createFileRoute('/about')({
   component: RouteComponent,
@@ -47,20 +45,44 @@ function RouteComponent() {
 
   return (
     <Page title={t('About')}>
-      <Container size="md" p={0}>
-        <Stack gap="xxl" px={isSmallScreen ? 'sm' : 'md'} py={isSmallScreen ? 'xl' : 'md'}>
-          <Flex gap="xxl" p="md" className="rounded-lg bg-chatbox-background-secondary">
-            <Image h={100} w={100} mah={'20vw'} maw={'20vw'} src={iconPNG} />
-            <Stack flex={1} gap="xxs">
+      <Container
+        size="md"
+        p={0}
+        style={{
+          paddingBottom: 'calc(var(--flow-nav-height, 0px) + var(--mobile-safe-area-inset-bottom, 0px) + 24px)',
+        }}
+      >
+        <Stack gap={isSmallScreen ? 'lg' : 'xxl'} px={isSmallScreen ? 'sm' : 'md'} py={isSmallScreen ? 'md' : 'md'}>
+          <Flex
+            gap={isSmallScreen ? 'md' : 'xl'}
+            p="md"
+            align="center"
+            className="bg-chatbox-background-secondary"
+            style={{
+              borderRadius: 'var(--yachiyo-r-surface, 18px)',
+              border: '1px solid var(--chatbox-border-primary)',
+            }}
+          >
+            <Image
+              h={isSmallScreen ? 68 : 96}
+              w={isSmallScreen ? 68 : 96}
+              radius="lg"
+              className="flex-shrink-0"
+              src="/yachiyo-avatar.png"
+              alt="Yachiyo Claw"
+            />
+            <Stack flex={1} gap={4} style={{ minWidth: 0 }}>
               <Flex justify="space-between" align="center" wrap="wrap" gap={isSmallScreen ? 'xs' : 'sm'} rowGap="xs">
-                <Title order={5} lh={1.5} lineClamp={1} title={`Yachiyo Claw v${version.version}`}>
+                <Title order={5} lh={1.4} lineClamp={1} title={`Yachiyo Claw v${version.version}`}>
                   Yachiyo Claw {/\d/.test(version.version) ? `(v${version.version})` : ''}
                 </Title>
 
                 <UpdateSection needCheckUpdate={version.needCheckUpdate} />
               </Flex>
-              <Text>Android-first AI chat and local device agent</Text>
-              <Text c="chatbox-tertiary">NewDreamStudio · GPL-3.0</Text>
+              <Text size="sm">{t('Android-first AI chat and local device agent')}</Text>
+              <Text size="xs" c="chatbox-tertiary">
+                NewDreamStudio · GPL-3.0
+              </Text>
             </Stack>
           </Flex>
 
@@ -133,7 +155,6 @@ function DesktopUpdateSection() {
   const status = useUpdateStore((s) => s.status)
   const progress = useUpdateStore((s) => s.progress)
   const updateVersion = useUpdateStore((s) => s.version)
-  const error = useUpdateStore((s) => s.error)
 
   const handleCheck = checkForUpdates
   const handleInstall = requestInstallUpdate
@@ -234,7 +255,14 @@ function DesktopUpdateSection() {
 
 function List(props: { children: ReactElement[] }) {
   return (
-    <Stack gap={0} className="rounded-lg bg-chatbox-background-secondary">
+    <Stack
+      gap={0}
+      className="bg-chatbox-background-secondary overflow-hidden"
+      style={{
+        borderRadius: 'var(--yachiyo-r-surface, 18px)',
+        border: '1px solid var(--chatbox-border-primary)',
+      }}
+    >
       {props.children.map((child, index) => (
         <Fragment key={`child-${index}`}>
           {child}
@@ -258,20 +286,12 @@ function ListItem({
   value?: string
   right?: ReactElement
 }) {
-  return (
-    <Flex
-      px="md"
-      py="sm"
-      gap="xs"
-      align="center"
-      className={link ? 'cursor-pointer' : ''}
-      onClick={() => link && platform.openLink(link)}
-      c="chatbox-tertiary"
-    >
-      <Box w={20} h={20} className="flex-shrink-0 " c="chatbox-primary">
+  const content = (
+    <>
+      <Box w={20} h={20} className="flex-shrink-0" c="chatbox-primary">
         {icon}
       </Box>
-      <Text flex={1} size="md">
+      <Text flex={1} size="md" c="chatbox-primary" ta="left" style={{ minWidth: 0 }}>
         {title}
       </Text>
 
@@ -280,13 +300,32 @@ function ListItem({
       ) : (
         <>
           {value && (
-            <Text size="md" c="chatbox-tertiary">
+            <Text size="sm" c="chatbox-tertiary" truncate style={{ maxWidth: '48%' }}>
               {value}
             </Text>
           )}
-          {link && <ScalableIcon icon={IconChevronRight} size={20} className="!text-inherit" />}
+          {link && <ScalableIcon icon={IconChevronRight} size={20} className="!text-inherit flex-shrink-0" />}
         </>
       )}
+    </>
+  )
+
+  if (link) {
+    return (
+      <button
+        type="button"
+        className="flex w-full items-center gap-2.5 border-0 bg-transparent px-4 py-3 text-left text-chatbox-tint-tertiary cursor-pointer active:bg-chatbox-background-tertiary/40 transition-colors"
+        style={{ minHeight: 52 }}
+        onClick={() => platform.openLink(link)}
+      >
+        {content}
+      </button>
+    )
+  }
+
+  return (
+    <Flex px="md" py="sm" gap="xs" align="center" style={{ minHeight: 52 }} c="chatbox-tertiary">
+      {content}
     </Flex>
   )
 }

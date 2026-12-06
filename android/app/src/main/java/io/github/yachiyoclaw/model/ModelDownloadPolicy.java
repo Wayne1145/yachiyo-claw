@@ -11,6 +11,9 @@ final class ModelDownloadPolicy {
     static final long MAX_MODEL_BYTES = 15L * 1024L * 1024L * 1024L;
     static final int MAX_REDIRECTS = 6;
     private static final Pattern SHA256 = Pattern.compile("(?i)^[0-9a-f]{64}$");
+    private static final Pattern MODELSCOPE_OSS_HOST = Pattern.compile(
+        "^(?:modelscope|ms-models|damo-modelscope|ali-modelscope|modelscope-studios)[a-z0-9-]*\\.oss-[a-z0-9-]+\\.aliyuncs\\.com$"
+    );
     private static final Set<String> INITIAL_HOSTS = Set.of("huggingface.co", "hf-mirror.com", "www.modelscope.cn", "modelscope.cn");
 
     private ModelDownloadPolicy() {}
@@ -25,12 +28,12 @@ final class ModelDownloadPolicy {
     static void requireAllowedRedirect(URL url) {
         if (!isHttps(url)) throw new IllegalArgumentException("model_redirect_not_allowed");
         String host = url.getHost().toLowerCase(Locale.ROOT);
-        boolean huggingFace = host.equals("huggingface.co") || host.equals("hf-mirror.com") || host.endsWith(".huggingface.co") ||
-            host.endsWith(".hf.co") || host.endsWith(".xethub.hf.co") || host.equals("cdn-lfs-us-1.hf.co");
-        boolean modelScope = host.equals("modelscope.cn") || host.endsWith(".modelscope.cn") ||
-            host.equals("modelscope.oss-cn-beijing.aliyuncs.com") ||
-            host.equals("modelscope.oss-cn-hangzhou.aliyuncs.com") ||
-            host.equals("ms-models.oss-cn-hangzhou.aliyuncs.com");
+        boolean huggingFace = host.equals("huggingface.co") || host.equals("hf-mirror.com") || host.equals("hf.co")
+            || host.endsWith(".huggingface.co") || host.endsWith(".hf-mirror.com")
+            || host.endsWith(".hf.co") || host.endsWith(".xethub.hf.co")
+            || host.equals("cdn-lfs-us-1.hf.co");
+        boolean modelScope = host.equals("modelscope.cn") || host.endsWith(".modelscope.cn")
+            || MODELSCOPE_OSS_HOST.matcher(host).matches();
         if (!huggingFace && !modelScope) throw new IllegalArgumentException("model_redirect_not_allowed");
     }
 
@@ -56,6 +59,7 @@ final class ModelDownloadPolicy {
     }
 
     private static boolean isHttps(URL url) {
-        return "https".equalsIgnoreCase(url.getProtocol()) && url.getUserInfo() == null && url.getPort() == -1;
+        int port = url.getPort();
+        return "https".equalsIgnoreCase(url.getProtocol()) && url.getUserInfo() == null && (port == -1 || port == 443);
     }
 }

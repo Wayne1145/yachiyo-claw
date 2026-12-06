@@ -5,6 +5,7 @@ import { generateText } from 'ai'
 import AbstractAISDKModel, { type CallSettings } from '../../../models/abstract-ai-sdk'
 import { ApiError } from '../../../models/errors'
 import type { CallChatCompletionOptions } from '../../../models/types'
+import { createFetchWithProxy } from '../../../models/utils/fetch-proxy'
 import type { ProviderModelInfo } from '../../../types'
 import type { ModelDependencies } from '../../../types/adapters'
 import { normalizeGoogleThinkingConfig } from '../../../utils/google-thinking'
@@ -45,6 +46,7 @@ export default class Gemini extends AbstractAISDKModel {
     return createGoogleGenerativeAI({
       apiKey: this.options.geminiAPIKey,
       baseURL: normalizeGeminiHost(this.options.geminiAPIHost).apiHost,
+      fetch: createFetchWithProxy(false, this.dependencies),
     })
   }
 

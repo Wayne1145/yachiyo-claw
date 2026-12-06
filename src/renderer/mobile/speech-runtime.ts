@@ -111,7 +111,7 @@ async function synthesizeWithBing(text: string, voice: string): Promise<Uint8Arr
       const data = new Uint8Array(event.data as ArrayBuffer)
       if (data.length < 2) return
       const headerLength = (data[0] << 8) | data[1]
-      if (headerLength > data.length) return
+      if (headerLength + 2 > data.length) return
       const frame = getHeadersAndData(data, headerLength)
       if (frame.headers.Path === 'audio' && frame.data.length > 0) audioChunks.push(frame.data)
     }
@@ -132,16 +132,27 @@ function authorizationHeaders(apiKey: string, additionalHeaders: string): Record
 
 async function captureRemoteSpeech(): Promise<Blob> {
   const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
-  const mimeType = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'].find((type) =>
-    MediaRecorder.isTypeSupported(type)
-  )
-  const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined)
+  const stopTracks = () => stream.getTracks().forEach((track) => track.stop())
+  if (remoteRecognitionStopRequested) {
+    stopTracks()
+    return new Blob([], { type: 'audio/webm' })
+  }
+  let recorder: MediaRecorder
+  try {
+    const mimeType = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'].find((type) =>
+      MediaRecorder.isTypeSupported(type)
+    )
+    recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined)
+  } catch (error) {
+    stopTracks()
+    throw error
+  }
   const chunks: BlobPart[] = []
   return await new Promise<Blob>((resolve, reject) => {
     const timeout = window.setTimeout(() => recorder.state !== 'inactive' && recorder.stop(), 8_000)
     const cleanup = () => {
       window.clearTimeout(timeout)
-      stream.getTracks().forEach((track) => track.stop())
+      stopTracks()
       activeRemoteRecognitionStop = undefined
     }
     recorder.ondataavailable = (event) => {
@@ -156,7 +167,13 @@ async function captureRemoteSpeech(): Promise<Blob> {
       resolve(new Blob(chunks, { type: recorder.mimeType || 'audio/webm' }))
     }
     activeRemoteRecognitionStop = () => recorder.state !== 'inactive' && recorder.stop()
-    recorder.start(250)
+    try {
+      recorder.start(250)
+    } catch (error) {
+      cleanup()
+      reject(error)
+      return
+    }
     if (remoteRecognitionStopRequested) queueMicrotask(() => activeRemoteRecognitionStop?.())
   })
 }
@@ -186,6 +203,41 @@ async function recognizeRemoteSpeech(callbacks: SpeechRecognitionCallbacks): Pro
   return text.trim()
 }
 
+export type OfflineAsrModelSource = 'downloaded' | 'bundled' | 'missing'
+
+export interface OfflineAsrModelStatus {
+  available: boolean
+  source: OfflineAsrModelSource
+  directory: string
+  missingFiles: string[]
+}
+
+interface OptionalOnDemandAsrNativeBridge {
+  getOfflineAsrStatus?: () => Promise<Partial<OfflineAsrModelStatus>>
+  installOfflineAsrModel?: (options: { sourceDir: string }) => Promise<Partial<OfflineAsrModelStatus>>
+}
+
+type RecognitionStatusWithOfflineDetails = NativeSpeechRecognitionStatus & {
+  offlineSource?: OfflineAsrModelSource
+  offlineDirectory?: string
+  offlineMissingFiles?: string[]
+}
+
+function normalizeOfflineAsrSource(value: unknown, available: boolean): OfflineAsrModelSource {
+  if (value === 'downloaded' || value === 'bundled' || value === 'missing') return value
+  return available ? 'bundled' : 'missing'
+}
+
+function normalizeOfflineAsrStatus(raw: Partial<OfflineAsrModelStatus> | undefined): OfflineAsrModelStatus {
+  const available = Boolean(raw?.available)
+  const source = normalizeOfflineAsrSource(raw?.source, available)
+  const directory = typeof raw?.directory === 'string' ? raw.directory : ''
+  const missingFiles = Array.isArray(raw?.missingFiles)
+    ? raw.missingFiles.filter((item): item is string => typeof item === 'string' && item.length > 0)
+    : []
+  return { available, source, directory, missingFiles }
+}
+
 const SPEECH_ERROR_MESSAGES: Record<string, string> = {
   microphone_permission_denied: '请授予麦克风权限后再使用语音输入。',
   speech_service_unavailable: '系统未安装或未启用语音识别服务，请安装语音服务或在语音设置中配置 ASR API。',
@@ -205,12 +257,24 @@ const SPEECH_ERROR_MESSAGES: Record<string, string> = {
   speech_recording_failed: '录音失败，请检查麦克风权限。',
   speech_recording_empty: '没有录到声音，请重试。',
   speech_asr_empty_result: '没有识别出清晰的语音。',
-  offline_asr_model_missing: '应用内置语音模型不完整，请重新安装应用。',
+  offline_asr_model_missing: '应用内置语音模型不完整或尚未下载，请下载离线语音模型、重新安装应用或切换其他识别方式。',
   offline_asr_runtime_unavailable: '当前设备无法加载内置语音识别运行库。',
   offline_asr_failed: '应用内置语音识别启动失败，请重试。',
+  offline_asr_install_invalid_path: '离线语音模型目录路径无效。',
+  offline_asr_install_path_traversal: '离线语音模型目录路径不安全。',
+  offline_asr_install_symlink_rejected: '离线语音模型目录不能包含符号链接。',
+  offline_asr_install_outside_allowed_roots: '离线语音模型目录超出应用可访问存储范围。',
+  offline_asr_install_same_directory: '离线语音模型源目录不能与目标模型目录重叠。',
+  offline_asr_install_missing_files: '离线语音模型文件不完整，请重新下载完整模型包。',
+  offline_asr_install_failed: '离线语音模型安装失败，请重试。',
+  offline_asr_install_unsupported: '当前环境不支持按需安装离线语音模型。',
 }
 
 export function getSpeechRecognitionErrorMessage(error: unknown): string {
+  if (typeof error === 'string') {
+    if (SPEECH_ERROR_MESSAGES[error]) return SPEECH_ERROR_MESSAGES[error]
+    return error || '语音识别失败，请稍后重试。'
+  }
   const candidate = error as { code?: unknown; message?: unknown }
   const code = typeof candidate?.code === 'string' ? candidate.code : ''
   const message = typeof candidate?.message === 'string' ? candidate.message : ''
@@ -223,6 +287,38 @@ export function getSpeechRecognitionErrorMessage(error: unknown): string {
 
 export function getAndroidSpeechRecognitionStatus(): Promise<NativeSpeechRecognitionStatus> {
   return yachiyoVoiceNative.getRecognitionStatus()
+}
+
+export async function getAndroidOfflineAsrStatus(): Promise<OfflineAsrModelStatus> {
+  const bridge = yachiyoVoiceNative as unknown as OptionalOnDemandAsrNativeBridge
+  if (typeof bridge.getOfflineAsrStatus === 'function') {
+    try {
+      return normalizeOfflineAsrStatus(await bridge.getOfflineAsrStatus())
+    } catch {
+      // Fall back to getRecognitionStatus() when the native bridge does not implement getOfflineAsrStatus.
+    }
+  }
+  const status = (await yachiyoVoiceNative.getRecognitionStatus()) as RecognitionStatusWithOfflineDetails
+  return normalizeOfflineAsrStatus({
+    available: status.offlineAvailable,
+    source: status.offlineSource,
+    directory: status.offlineDirectory,
+    missingFiles: status.offlineMissingFiles,
+  })
+}
+
+export async function installAndroidOfflineAsrModel(sourceDir: string): Promise<OfflineAsrModelStatus> {
+  const trimmed = sourceDir.trim()
+  if (!trimmed) throw new Error(getSpeechRecognitionErrorMessage({ code: 'offline_asr_install_invalid_path' }))
+  const bridge = yachiyoVoiceNative as unknown as OptionalOnDemandAsrNativeBridge
+  if (typeof bridge.installOfflineAsrModel !== 'function') {
+    throw new Error(getSpeechRecognitionErrorMessage({ code: 'offline_asr_install_unsupported' }))
+  }
+  try {
+    return normalizeOfflineAsrStatus(await bridge.installOfflineAsrModel({ sourceDir: trimmed }))
+  } catch (error) {
+    throw new Error(getSpeechRecognitionErrorMessage(error))
+  }
 }
 
 export async function recognizeAndroidSpeech(callbacks: SpeechRecognitionCallbacks = {}): Promise<string> {
@@ -283,10 +379,27 @@ export async function stopAndroidSpeechRecognition() {
   }
   await yachiyoVoiceNative.stopListening()
 }
+function stopActiveWebAudio(): void {
+  const audio = activeAudio
+  const url = activeAudioUrl
+  const cancel = activeAudioCancel
+  activeAudio = undefined
+  activeAudioUrl = undefined
+  activeAudioCancel = undefined
+  if (audio) {
+    audio.pause()
+    audio.removeAttribute('src')
+    audio.load()
+  }
+  if (cancel) cancel()
+  else if (url) URL.revokeObjectURL(url)
+}
+
 async function speakWithBing(text: string, voice: string, callbacks: SpeechPlaybackCallbacks, generation: number) {
   const chunks = await synthesizeWithBing(text, voice)
   if (generation !== playbackGeneration || chunks.length === 0) return
 
+  stopActiveWebAudio()
   const blob = new Blob(chunks as BlobPart[], { type: 'audio/mpeg' })
   const url = URL.createObjectURL(blob)
   const audio = new Audio(url)
@@ -368,6 +481,7 @@ async function speakWithRemote(text: string, callbacks: SpeechPlaybackCallbacks,
 }
 
 async function playAudioBlob(blob: Blob, callbacks: SpeechPlaybackCallbacks) {
+  stopActiveWebAudio()
   const url = URL.createObjectURL(blob)
   const audio = new Audio(url)
   activeAudio = audio
@@ -430,18 +544,6 @@ export async function speakText(text: string, callbacks: SpeechPlaybackCallbacks
 
 export async function stopSpeaking() {
   playbackGeneration += 1
-  const audio = activeAudio
-  const url = activeAudioUrl
-  const cancel = activeAudioCancel
-  activeAudio = undefined
-  activeAudioUrl = undefined
-  activeAudioCancel = undefined
-  if (audio) {
-    audio.pause()
-    audio.removeAttribute('src')
-    audio.load()
-  }
-  if (cancel) cancel()
-  else if (url) URL.revokeObjectURL(url)
+  stopActiveWebAudio()
   await yachiyoVoiceNative.stopSpeaking()
 }

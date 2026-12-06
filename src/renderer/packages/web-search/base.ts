@@ -53,6 +53,9 @@ abstract class WebSearch {
 
   async fetch(url: string, options: FetchOptions) {
     if (platform.type === 'mobile') {
+      if (options.signal?.aborted) {
+        throw new DOMException('The operation was aborted.', 'AbortError')
+      }
       const method = options.method ?? 'GET'
       const responseType =
         options.responseType === 'text' ? 'text' : options.responseType === 'json' ? 'json' : undefined
@@ -69,6 +72,12 @@ abstract class WebSearch {
         data: options.body,
         ...(responseType ? { responseType } : {}),
       })
+      if (options.signal?.aborted) {
+        throw new DOMException('The operation was aborted.', 'AbortError')
+      }
+      if (response.status >= 400) {
+        throw new Error(`HTTP ${response.status}`)
+      }
       return response.data
     } else {
       return ofetch(url, options)

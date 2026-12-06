@@ -157,6 +157,9 @@ async function requestNativeApproval(job: ApprovalJob): Promise<AgentApprovalAut
       job.bindingDigest
     )
   const remember = (authorization: AgentApprovalAuthorization): AgentApprovalAuthorization => {
+    if (job.cancelled || job.signal?.aborted) {
+      return { decision: 'deny' }
+    }
     if (
       authorization.decision === 'conversation' &&
       job.rememberConversationApproval &&
@@ -292,7 +295,18 @@ function pumpApprovalQueue(): void {
       )
       settleJob(job, authorization)
     })
-    .catch(() => settleJob(job, { decision: 'deny' }))
+    .catch(() => {
+      lifecycleListeners.forEach((listener) =>
+        listener({
+          state: 'resolved',
+          sessionId: job.sessionId,
+          runId: job.runId,
+          decision: 'deny',
+          principal: job.principal,
+        })
+      )
+      settleJob(job, { decision: 'deny' })
+    })
     .finally(() => {
       if (activeApproval === job) activeApproval = null
       pumpApprovalQueue()

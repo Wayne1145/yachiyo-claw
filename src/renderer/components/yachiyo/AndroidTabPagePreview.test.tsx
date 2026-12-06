@@ -1,8 +1,9 @@
 /** @vitest-environment jsdom */
 
+import { MantineProvider } from '@mantine/core'
 import { cleanup, render, screen } from '@testing-library/react'
 import type { ReactNode } from 'react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import {
   AndroidTabPagePreview,
   resolveAndroidTabPagePreview,
@@ -21,13 +22,27 @@ vi.mock('./AndroidSettingsStackSurface', () => ({
   AndroidSettingsStackSurface: ({ children }: { children: ReactNode }) => <>{children}</>,
 }))
 vi.mock('./AndroidSettingsHome', () => ({ AndroidSettingsHome: () => <div data-testid="settings-home" /> }))
-vi.mock('./ThemeCenter', () => ({ ThemeCenter: () => <div data-testid="theme-center" /> }))
-vi.mock('./PluginCenter', () => ({ PluginCenter: () => <div data-testid="plugin-center" /> }))
-vi.mock('./LocalModelCenter', () => ({ LocalModelCenter: () => <div data-testid="local-model-center" /> }))
-vi.mock('./DownloadsCenter', () => ({ DownloadsCenter: () => <div data-testid="downloads-center" /> }))
 vi.mock('./YachiyoChatLanding', () => ({ YachiyoChatLanding: () => <div data-testid="chat-landing" /> }))
 
+beforeAll(() => {
+  Object.defineProperty(window, 'matchMedia', {
+    configurable: true,
+    value: vi.fn().mockImplementation((query: string) => ({
+      matches: false,
+      media: query,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+    })),
+  })
+})
+
 afterEach(cleanup)
+
+function renderPreview(node: ReactNode) {
+  return render(<MantineProvider>{node}</MantineProvider>)
+}
 
 describe('resolveAndroidTabPagePreview', () => {
   it.each<[string, AndroidTabPreviewKind]>([
@@ -63,13 +78,13 @@ describe('resolveAndroidTabPagePreview', () => {
   })
 
   it('renders a dedicated development destination preview', () => {
-    const { container } = render(
+    const { container } = renderPreview(
       <AndroidTabPagePreview tab="develop" savedLocation={{ pathname: '/develop', search: {} }} fallbackRoute="/develop" />
     )
 
     expect(container.querySelector('[data-preview-kind="develop"]')).toBeTruthy()
     expect(container.querySelector('.coding-tab-preview')).toBeTruthy()
-    expect(screen.getByText('手机开发')).toBeTruthy()
+    expect(screen.getByRole('heading', { level: 2 }).textContent?.trim().length).toBeGreaterThan(0)
     expect(screen.queryByTestId('chat-landing')).toBeNull()
   })
 
@@ -93,22 +108,23 @@ describe('resolveAndroidTabPagePreview', () => {
 
 describe('AndroidTabPagePreview', () => {
   it.each([
-    ['/settings/themes', 'theme-center'],
-    ['/settings/plugins', 'plugin-center'],
-    ['/settings/local-models', 'local-model-center'],
-    ['/settings/downloads', 'downloads-center'],
-  ])('renders the reusable page component for %s', (pathname, testId) => {
-    const { container } = render(
+    ['/settings/themes', 'preview-settings-themes'],
+    ['/settings/plugins', 'preview-settings-plugins'],
+    ['/settings/local-models', 'preview-settings-local-models'],
+    ['/settings/downloads', 'preview-settings-downloads'],
+  ])('renders a side-effect-free static destination preview for %s without printing raw routes', (pathname, testId) => {
+    const { container } = renderPreview(
       <AndroidTabPagePreview tab="settings" savedLocation={{ pathname, search: {} }} fallbackRoute="/settings" />
     )
 
     expect(screen.getByTestId(testId)).toBeTruthy()
     expect(screen.queryByTestId('settings-home')).toBeNull()
+    expect(screen.queryByText(pathname)).toBeNull()
     expect(container.querySelector('[data-preview-path]')?.getAttribute('data-preview-path')).toBe(pathname)
   })
 
   it('renders saved chat and task paths without flashing the chat landing page', () => {
-    const { container, rerender } = render(
+    const { container, rerender } = renderPreview(
       <AndroidTabPagePreview
         tab="chat"
         savedLocation={{ pathname: '/session/chat-42', search: {} }}
@@ -119,7 +135,9 @@ describe('AndroidTabPagePreview', () => {
     expect(screen.queryByTestId('chat-landing')).toBeNull()
 
     rerender(
-      <AndroidTabPagePreview tab="chat" savedLocation={{ pathname: '/task/task-42', search: {} }} fallbackRoute="/" />
+      <MantineProvider>
+        <AndroidTabPagePreview tab="chat" savedLocation={{ pathname: '/task/task-42', search: {} }} fallbackRoute="/" />
+      </MantineProvider>
     )
     expect(container.querySelector('[data-preview-kind="task-session"]')).toBeTruthy()
     expect(screen.queryByTestId('chat-landing')).toBeNull()

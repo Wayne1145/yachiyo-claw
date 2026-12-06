@@ -206,4 +206,22 @@ describe('settingsStore persistence', () => {
     )
     expect(settingsStore.getState().providers?.yachiyo).toBeUndefined()
   })
+
+  it('runs v4-v7 migrations for persisted v3 settings instead of skipping them', async () => {
+    const persistedSettings = {
+      defaultPrompt: 'You are a helpful assistant.',
+      extension: {
+        webSearch: { provider: 'build-in' },
+        documentParser: { type: 'chatbox-ai' },
+      },
+      __version: 3,
+    }
+
+    const { initSettingsStore } = await loadSettingsStoreModule(persistedSettings)
+    const hydrated = await initSettingsStore()
+
+    expect(hydrated.defaultPrompt).not.toBe('You are a helpful assistant.')
+    expect(hydrated.extension?.webSearch?.provider).toBe('bing')
+    expect(hydrated.extension?.documentParser?.type).toBe('none')
+  })
 })

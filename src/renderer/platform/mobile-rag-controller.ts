@@ -1,3 +1,4 @@
+import { Capacitor } from '@capacitor/core'
 import type {
   FileMeta,
   KnowledgeBase,
@@ -11,6 +12,12 @@ import type {
 } from '@shared/types'
 import type { DocumentParserConfig } from '@shared/types/settings'
 import type { KnowledgeBaseController } from './knowledge-base/interface'
+import {
+  isRustCoreAvailable,
+  yachiyoRustCoreNative,
+  type RustRagChunkEmbeddingEntry,
+  type RustRagIndexedChunk,
+} from './native/yachiyo_rust_core'
 import type { SessionAttachmentRagController as SessionAttachmentRagContract } from './session-attachment-rag/interface'
 
 const INDEX_VERSION = 2
@@ -50,6 +57,7 @@ export interface MobileRagOptions {
   embeddingProvider?: MobileRagEmbeddingProvider
   defaultEmbeddingModel?: string
   limits?: Partial<MobileRagLimits>
+  useRustCore?: boolean
 }
 
 export interface MobileRagScoreExplanation {
@@ -122,6 +130,7 @@ interface RankedChunk {
 
 interface StorageCoordinator {
   tail: Promise<void>
+  metadataCache?: PersistedMetadata
 }
 
 interface LoadedState {
@@ -304,28 +313,45 @@ function resolveLimits(options?: MobileRagOptions): MobileRagLimits {
   return limits
 }
 
+async function embedTextsInBatches(
+  texts: string[],
+  options: MobileRagOptions,
+  model?: string
+): Promise<Array<number[] | undefined>> {
+  const results: Array<number[] | undefined> = new Array(texts.length).fill(undefined)
+  if (!options.embeddingProvider || texts.length === 0) return results
+  let expectedDimension: number | undefined
+  for (let offset = 0; offset < texts.length; offset += 32) {
+    const batch = texts.slice(offset, offset + 32)
+    try {
+      const embeddings = await options.embeddingProvider.embed({ texts: batch, model })
+      if (embeddings.length !== batch.length || !embeddings.every(isFiniteEmbedding)) continue
+      expectedDimension ??= embeddings[0].length
+      if (!embeddings.every((embedding) => embedding.length === expectedDimension)) continue
+      embeddings.forEach((embedding, index) => {
+        results[offset + index] = embedding
+      })
+    } catch {
+      // One failed provider batch does not make the local lexical index unavailable.
+    }
+  }
+  return results
+}
+
 async function prepareChunks(content: string, options: MobileRagOptions, model?: string): Promise<PreparedChunk[]> {
   const limits = resolveLimits(options)
   if (content.length > limits.maxDocumentCharacters) throw new MobileRagCapacityError('mobile_rag_document_too_large')
   const prepared = splitMobileRagText(content).map(prepareChunk)
   if (prepared.length > limits.maxChunksPerDocument)
     throw new MobileRagCapacityError('mobile_rag_document_has_too_many_chunks')
-  if (!options.embeddingProvider || prepared.length === 0) return prepared
-  let expectedDimension: number | undefined
-  for (let offset = 0; offset < prepared.length; offset += 32) {
-    const batch = prepared.slice(offset, offset + 32)
-    try {
-      const embeddings = await options.embeddingProvider.embed({ texts: batch.map((chunk) => chunk.text), model })
-      if (embeddings.length !== batch.length || !embeddings.every(isFiniteEmbedding)) continue
-      expectedDimension ??= embeddings[0].length
-      if (!embeddings.every((embedding) => embedding.length === expectedDimension)) continue
-      embeddings.forEach((embedding, index) => {
-        prepared[offset + index].embedding = embedding
-      })
-    } catch {
-      // One failed provider batch does not make the local lexical index unavailable.
-    }
-  }
+  const embeddings = await embedTextsInBatches(
+    prepared.map((chunk) => chunk.text),
+    options,
+    model
+  )
+  embeddings.forEach((embedding, index) => {
+    if (embedding) prepared[index].embedding = embedding
+  })
   return prepared
 }
 
@@ -532,6 +558,87 @@ export class MobileRagIndex {
     return manifest?.schemaVersion === INDEX_VERSION && typeof manifest.current === 'string' ? manifest : null
   }
 
+  private async readGenerationMetadata(generation: string): Promise<PersistedMetadata | null> {
+    const metadata = decodeEnvelope<PersistedMetadata>(
+      await this.storage.getStoreBlob(generationKey(generation, 'metadata')),
+    )
+    if (
+      !metadata ||
+      metadata.schemaVersion !== INDEX_VERSION ||
+      !Number.isSafeInteger(metadata.shardCount) ||
+      metadata.shardCount < 0 ||
+      metadata.shardCount > 1_024 ||
+      !Array.isArray(metadata.knowledgeBases) ||
+      !Array.isArray(metadata.files) ||
+      !Array.isArray(metadata.attachments) ||
+      !Array.isArray(metadata.parents)
+    )
+      return null
+    return metadata
+  }
+
+  private async loadMetadata(): Promise<PersistedMetadata> {
+    if (this.coordinator.metadataCache) {
+      return this.coordinator.metadataCache
+    }
+    const manifests = [await this.readManifest(), await this.readManifest(MANIFEST_BACKUP_KEY)].filter(
+      (manifest): manifest is MobileRagManifest => manifest !== null,
+    )
+    const attempted = new Set<string>()
+    for (const manifest of manifests) {
+      for (const generation of [manifest.current, manifest.previous]) {
+        if (!generation || attempted.has(generation)) continue
+        attempted.add(generation)
+        const metadata = await this.readGenerationMetadata(generation)
+        if (metadata) {
+          this.coordinator.metadataCache = metadata
+          return metadata
+        }
+      }
+    }
+    if (this.storage.listStoreBlobKeys) {
+      const generations = (await this.storage.listStoreBlobKeys())
+        .map((key) => /^yachiyo-mobile-rag-index-v2-(.+)-metadata$/.exec(key)?.[1])
+        .filter((generation): generation is string => Boolean(generation))
+        .sort()
+        .reverse()
+      for (const generation of generations) {
+        if (attempted.has(generation)) continue
+        const metadata = await this.readGenerationMetadata(generation)
+        if (metadata) {
+          this.coordinator.metadataCache = metadata
+          return metadata
+        }
+      }
+    }
+    const legacyRaw = await this.storage.getStoreBlob(LEGACY_STORAGE_KEY)
+    if (legacyRaw) {
+      const loaded = await this.loadState()
+      const meta: PersistedMetadata = {
+        schemaVersion: INDEX_VERSION,
+        nextId: loaded.state.nextId,
+        knowledgeBases: loaded.state.knowledgeBases,
+        files: loaded.state.files,
+        attachments: loaded.state.attachments,
+        parents: loaded.state.parents,
+        shardCount: Math.ceil(loaded.state.chunks.length / CHUNKS_PER_SHARD),
+      }
+      this.coordinator.metadataCache = meta
+      return meta
+    }
+    const empty: PersistedMetadata = {
+      schemaVersion: INDEX_VERSION,
+      nextId: 1,
+      knowledgeBases: [],
+      files: [],
+      attachments: [],
+      parents: [],
+      shardCount: 0,
+    }
+    this.coordinator.metadataCache = empty
+    return empty
+  }
+
   private async readGeneration(generation: string): Promise<MobileRagState | null> {
     const metadata = decodeEnvelope<PersistedMetadata>(
       await this.storage.getStoreBlob(generationKey(generation, 'metadata')),
@@ -657,11 +764,20 @@ export class MobileRagIndex {
       await this.removeGeneration(generation).catch(() => undefined)
       throw error
     }
+    this.coordinator.metadataCache = metadata
     const staleGenerations = new Set([oldManifest?.current, oldManifest?.previous])
     staleGenerations.delete(undefined)
     staleGenerations.delete(previous)
     void Promise.all([...staleGenerations].map((stale) => this.removeGeneration(stale))).catch(() => undefined)
     return generation
+  }
+
+  /**
+   * Reads ONLY persisted manifest + lightweight metadata (KBs, files, attachments, parents, shardCount).
+   * Zero chunk shards are read, hydrated, or `structuredClone`-d.
+   */
+  readMetadata(): Promise<PersistedMetadata> {
+    return this.enqueue(() => this.loadMetadata())
   }
 
   async read(): Promise<MobileRagState> {
@@ -684,6 +800,7 @@ export class MobileRagIndex {
   async clear(): Promise<void> {
     await this.enqueue(async () => {
       const manifest = await this.readManifest()
+      this.coordinator.metadataCache = undefined
       await this.storage.delStoreBlob(MANIFEST_KEY)
       await this.storage.delStoreBlob(MANIFEST_BACKUP_KEY)
       await this.storage.delStoreBlob(LEGACY_STORAGE_KEY)
@@ -817,6 +934,101 @@ function isOwnedMobileRagSource(key: string): boolean {
   return key.startsWith('mobile-rag-source-') || key.startsWith('parseFile-')
 }
 
+async function shouldUseRustRag(options: MobileRagOptions): Promise<boolean> {
+  if ((options.useRustCore ?? Capacitor.isNativePlatform()) !== true) return false
+  return isRustCoreAvailable('storage')
+}
+
+interface RustAuthoritativeIndexResult {
+  chunkCount: number
+  embeddedChunks: number
+  chunks: RustRagIndexedChunk[]
+}
+
+/**
+ * Uses Rust Core as the single chunking authority: Rust chunks and indexes the document first,
+ * returns its exact `(chunkId, chunkIndex, content)` chunks, JS computes optional embeddings on
+ * those exact chunks, and writes vectors back to Rust keyed by exact `chunkId`.
+ */
+async function indexDocumentAuthoritativelyInRust(
+  options: MobileRagOptions,
+  params: {
+    id: string
+    knowledgeBaseId: string
+    title: string
+    sourcePath?: string
+    mimeType?: string
+    content: string
+    embeddingModel?: string
+  }
+): Promise<RustAuthoritativeIndexResult | null> {
+  const limits = resolveLimits(options)
+  if (params.content.length > limits.maxDocumentCharacters) {
+    throw new MobileRagCapacityError('mobile_rag_document_too_large')
+  }
+  if (!params.content.trim()) {
+    return { chunkCount: 0, embeddedChunks: 0, chunks: [] }
+  }
+  if (!(await shouldUseRustRag(options))) return null
+  try {
+    const summary = await yachiyoRustCoreNative.ragIndexDocument({
+      id: params.id,
+      knowledgeBaseId: params.knowledgeBaseId,
+      title: params.title,
+      sourcePath: params.sourcePath,
+      mimeType: params.mimeType,
+      content: params.content,
+      chunkSize: 1_200,
+      chunkOverlap: 160,
+      includeChunks: true,
+    })
+    const chunks = Array.isArray(summary?.chunks) ? summary.chunks : []
+    const chunkCount = typeof summary?.chunkCount === 'number' ? summary.chunkCount : chunks.length
+    let embeddedChunks = 0
+    if (options.embeddingProvider && chunks.length > 0 && typeof yachiyoRustCoreNative.ragUpdateChunkEmbeddings === 'function') {
+      const vectors = await embedTextsInBatches(
+        chunks.map((chunk) => chunk.content),
+        options,
+        params.embeddingModel
+      )
+      const updates: RustRagChunkEmbeddingEntry[] = []
+      vectors.forEach((embedding, index) => {
+        if (embedding && chunks[index]?.chunkId) {
+          updates.push({ chunkId: chunks[index].chunkId, embedding })
+        }
+      })
+      if (updates.length > 0) {
+        try {
+          const result = await yachiyoRustCoreNative.ragUpdateChunkEmbeddings({
+            documentId: params.id,
+            embeddings: updates,
+          })
+          embeddedChunks = typeof result?.updated === 'number' ? result.updated : updates.length
+        } catch {
+          // Lexical Rust FTS5 index stays fully usable even if vector writeback fails.
+        }
+      }
+    }
+    return { chunkCount, embeddedChunks, chunks }
+  } catch (error) {
+    if (error instanceof MobileRagCapacityError) throw error
+    return null
+  }
+}
+
+async function deleteRustRagDocuments(options: MobileRagOptions, documentIds: string[]): Promise<void> {
+  if (documentIds.length === 0 || !(await shouldUseRustRag(options))) return
+  await Promise.all(
+    documentIds.map((documentId) => yachiyoRustCoreNative.ragDeleteDocument({ documentId }).catch(() => undefined))
+  )
+}
+
+function parsePrefixedNumericId(value: string, prefix: string): number | null {
+  if (!value.startsWith(prefix)) return null
+  const parsed = Number.parseInt(value.slice(prefix.length), 10)
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null
+}
+
 export class MobileKnowledgeBaseController implements KnowledgeBaseController {
   private readonly options: MobileRagOptions
   private readonly ragIndex: MobileRagIndex
@@ -833,7 +1045,7 @@ export class MobileKnowledgeBaseController implements KnowledgeBaseController {
     return this.ragIndex
   }
   async list(): Promise<KnowledgeBase[]> {
-    return (await this.index().read()).knowledgeBases
+    return [...(await this.index().readMetadata()).knowledgeBases]
   }
 
   async create(createParams: {
@@ -859,19 +1071,28 @@ export class MobileKnowledgeBaseController implements KnowledgeBaseController {
   }
 
   async delete(id: number): Promise<void> {
-    const ownedSources = await this.index().mutate((state) => {
+    const { ownedSources, deletedFileIds } = await this.index().mutate((state) => {
       state.knowledgeBases = state.knowledgeBases.filter((item) => item.id !== id)
       const deletedFiles = state.files.filter((file) => file.kb_id === id)
       const files = new Set(deletedFiles.map((file) => file.id))
       state.files = state.files.filter((file) => file.kb_id !== id)
       state.chunks = state.chunks.filter((chunk) => !files.has(chunk.ownerId))
-      return deletedFiles.map((file) => file.filepath).filter(isOwnedMobileRagSource)
+      return {
+        ownedSources: deletedFiles.map((file) => file.filepath).filter(isOwnedMobileRagSource),
+        deletedFileIds: deletedFiles.map((file) => file.id),
+      }
     })
-    await Promise.all(ownedSources.map((key) => this.storage.delStoreBlob(key))).catch(() => undefined)
+    await Promise.all([
+      Promise.all(ownedSources.map((key) => this.storage.delStoreBlob(key))).catch(() => undefined),
+      deleteRustRagDocuments(
+        this.options,
+        deletedFileIds.map((fileId) => `kb-file:${fileId}`)
+      ),
+    ])
   }
 
   async listFiles(kbId: number): Promise<KnowledgeBaseFile[]> {
-    return (await this.index().read()).files.filter((file) => file.kb_id === kbId)
+    return (await this.index().readMetadata()).files.filter((file) => file.kb_id === kbId)
   }
   async countFiles(kbId: number): Promise<number> {
     return (await this.listFiles(kbId)).length
@@ -887,11 +1108,70 @@ export class MobileKnowledgeBaseController implements KnowledgeBaseController {
     const limits = resolveLimits(this.options)
     validateDocumentInput({ key: file.path, filename: file.name, fileSize: file.size })
     if (file.size > limits.maxDocumentBytes) throw new MobileRagCapacityError('mobile_rag_document_too_large')
-    const snapshot = await this.index().read()
-    const base = snapshot.knowledgeBases.find((item) => item.id === kbId)
+    const meta = await this.index().readMetadata()
+    const base = meta.knowledgeBases.find((item) => item.id === kbId)
     if (!base) throw new Error('mobile_rag_knowledge_base_not_found')
     const content = await readContent(this.storage, file.path, true)
+    if (content.length > limits.maxDocumentCharacters) {
+      if (isOwnedMobileRagSource(file.path)) await this.storage.delStoreBlob(file.path).catch(() => undefined)
+      throw new MobileRagCapacityError('mobile_rag_document_too_large')
+    }
     try {
+      const useRust = await shouldUseRustRag(this.options)
+      if (useRust) {
+        const fileId = await this.index().mutate((state) => {
+          if (!state.knowledgeBases.some((item) => item.id === kbId))
+            throw new Error('mobile_rag_knowledge_base_not_found')
+          const id = this.index().allocate(state)
+          state.files.push({
+            id,
+            kb_id: kbId,
+            filename: file.name,
+            filepath: file.path,
+            mime_type: file.type,
+            file_size: file.size,
+            chunk_count: 0,
+            total_chunks: 0,
+            status: 'indexing',
+            error: '',
+            createdAt: Date.now(),
+            parsed_remotely: 0,
+          })
+          return id
+        })
+        const rustIndexed = await indexDocumentAuthoritativelyInRust(this.options, {
+          id: `kb-file:${fileId}`,
+          knowledgeBaseId: `kb:${kbId}`,
+          title: file.name,
+          sourcePath: file.path,
+          mimeType: file.type,
+          content,
+          embeddingModel: base.embeddingModel,
+        })
+        if (rustIndexed !== null) {
+          await this.index().mutate((state) => {
+            const current = state.files.find((item) => item.id === fileId)
+            if (!current) return
+            current.chunk_count = rustIndexed.chunkCount
+            current.total_chunks = rustIndexed.chunkCount
+            current.status = rustIndexed.chunkCount > 0 ? 'ready' : 'failed'
+            current.error = rustIndexed.chunkCount > 0 ? '' : 'file_text_unavailable'
+          })
+          return
+        }
+        // Rust indexing failed transiently; fall back to local JS chunking for this already-allocated fileId.
+        const prepared = await prepareChunks(content, this.options, base.embeddingModel)
+        await this.index().mutate((state) => {
+          const current = state.files.find((item) => item.id === fileId)
+          if (!current) return
+          addPreparedChunks(this.index(), state, fileId, file.name, prepared)
+          current.chunk_count = prepared.length
+          current.total_chunks = prepared.length
+          current.status = prepared.length ? 'ready' : 'failed'
+          current.error = prepared.length ? '' : 'file_text_unavailable'
+        })
+        return
+      }
       const prepared = await prepareChunks(content, this.options, base.embeddingModel)
       await this.index().mutate((state) => {
         if (!state.knowledgeBases.some((item) => item.id === kbId))
@@ -926,15 +1206,42 @@ export class MobileKnowledgeBaseController implements KnowledgeBaseController {
       state.chunks = state.chunks.filter((chunk) => chunk.ownerId !== fileId || chunk.attachment)
       return filepath && isOwnedMobileRagSource(filepath) ? filepath : undefined
     })
-    if (ownedSource) await this.storage.delStoreBlob(ownedSource).catch(() => undefined)
+    await Promise.all([
+      ownedSource ? this.storage.delStoreBlob(ownedSource).catch(() => undefined) : Promise.resolve(),
+      deleteRustRagDocuments(this.options, [`kb-file:${fileId}`]),
+    ])
   }
 
   async rebuildFile(fileId: number): Promise<void> {
-    const snapshot = await this.index().read()
-    const file = snapshot.files.find((item) => item.id === fileId)
+    const meta = await this.index().readMetadata()
+    const file = meta.files.find((item) => item.id === fileId)
     if (!file) return
-    const base = snapshot.knowledgeBases.find((item) => item.id === file.kb_id)
+    const base = meta.knowledgeBases.find((item) => item.id === file.kb_id)
     const content = await readContent(this.storage, file.filepath, true)
+    const rustIndexed = await indexDocumentAuthoritativelyInRust(this.options, {
+      id: `kb-file:${fileId}`,
+      knowledgeBaseId: `kb:${file.kb_id}`,
+      title: file.filename,
+      sourcePath: file.filepath,
+      mimeType: file.mime_type,
+      content,
+      embeddingModel: base?.embeddingModel,
+    })
+    if (rustIndexed !== null) {
+      await this.index().mutate((state) => {
+        const current = state.files.find((item) => item.id === fileId)
+        if (!current) return
+        state.chunks = state.chunks.filter((chunk) => chunk.ownerId !== fileId || chunk.attachment)
+        current.chunk_count = rustIndexed.chunkCount
+        current.total_chunks = rustIndexed.chunkCount
+        current.status = rustIndexed.chunkCount > 0 ? 'ready' : 'failed'
+        current.error = rustIndexed.chunkCount > 0 ? '' : 'file_text_unavailable'
+      })
+      if (rustIndexed.chunkCount === 0) {
+        await deleteRustRagDocuments(this.options, [`kb-file:${fileId}`])
+      }
+      return
+    }
     const prepared = await prepareChunks(content, this.options, base?.embeddingModel)
     await this.index().mutate((state) => {
       const current = state.files.find((item) => item.id === fileId)
@@ -946,6 +1253,9 @@ export class MobileKnowledgeBaseController implements KnowledgeBaseController {
       current.status = prepared.length ? 'ready' : 'failed'
       current.error = prepared.length ? '' : 'file_text_unavailable'
     })
+    if (prepared.length === 0) {
+      await deleteRustRagDocuments(this.options, [`kb-file:${fileId}`])
+    }
   }
 
   async rebuildKnowledgeBase(kbId: number): Promise<void> {
@@ -967,12 +1277,59 @@ export class MobileKnowledgeBaseController implements KnowledgeBaseController {
   }
 
   async search(kbId: number, query: string): Promise<ExplainedKnowledgeBaseSearchResult[]> {
-    const state = await this.index().read()
-    const base = state.knowledgeBases.find((item) => item.id === kbId)
+    const meta = await this.index().readMetadata()
+    const base = meta.knowledgeBases.find((item) => item.id === kbId)
     const queryEmbedding = await embedQuery(query, this.options, base?.embeddingModel)
-    const fileIds = new Set(
-      state.files.filter((file) => file.kb_id === kbId && file.status === 'ready').map((file) => file.id),
-    )
+    const readyFiles = meta.files.filter((file) => file.kb_id === kbId && file.status === 'ready')
+    const readyFileById = new Map(readyFiles.map((file) => [file.id, file]))
+    if (!query.trim() || readyFileById.size === 0) return []
+    if (await shouldUseRustRag(this.options)) {
+      try {
+        const response = await yachiyoRustCoreNative.ragSearch({
+          knowledgeBaseId: `kb:${kbId}`,
+          query,
+          limit: 20,
+          embedding: queryEmbedding,
+        })
+        const hits = Array.isArray(response?.hits) ? response.hits : []
+        const mapped: ExplainedKnowledgeBaseSearchResult[] = []
+        for (const hit of hits) {
+          const fileId = parsePrefixedNumericId(hit.documentId, 'kb-file:')
+          if (fileId === null) continue
+          const file = readyFileById.get(fileId)
+          if (!file) continue
+          const lexical = Number(hit.lexicalScore) || 0
+          const vector = Number(hit.vectorScore) || 0
+          const finalScore = Number(hit.score) || 0
+          mapped.push({
+            id: fileId * 10_000 + hit.chunkIndex,
+            score: finalScore,
+            text: hit.content,
+            fileId,
+            filename: file.filename,
+            mimeType: file.mime_type || 'text/plain',
+            chunkIndex: hit.chunkIndex,
+            explain: {
+              bm25: lexical,
+              characterNgram: 0,
+              vector,
+              phraseBonus: 0,
+              final: finalScore,
+              matchedTerms: [],
+              retrievalMode: vector > 0 ? 'hybrid' : 'lexical',
+            },
+          })
+        }
+        // When no legacy JS chunk shards exist, return Rust's authoritative result immediately
+        // without ever reading, validating, or structuredClone-ing JS shards.
+        if (mapped.length > 0 || meta.shardCount === 0) return mapped.slice(0, 20)
+      } catch {
+        if (meta.shardCount === 0) return []
+        // Fall back to local JS ranking only when legacy JS chunk shards exist.
+      }
+    }
+    const state = await this.index().read()
+    const fileIds = new Set(readyFileById.keys())
     return deduplicateRanked(
       rankChunks(
         state.chunks.filter((chunk) => !chunk.attachment && fileIds.has(chunk.ownerId)),
@@ -986,7 +1343,7 @@ export class MobileKnowledgeBaseController implements KnowledgeBaseController {
       text: chunk.text,
       fileId: chunk.ownerId,
       filename: chunk.filename,
-      mimeType: state.files.find((file) => file.id === chunk.ownerId)?.mime_type || 'text/plain',
+      mimeType: readyFileById.get(chunk.ownerId)?.mime_type || 'text/plain',
       chunkIndex: chunk.chunkIndex,
       explain,
     }))
@@ -1016,8 +1373,46 @@ export class MobileKnowledgeBaseController implements KnowledgeBaseController {
       }))
   }
   async readFileChunks(kbId: number, chunks: { fileId: number; chunkIndex: number }[]) {
+    const meta = await this.index().readMetadata()
+    const fileById = new Map(meta.files.filter((file) => file.kb_id === kbId).map((file) => [file.id, file]))
+    if (
+      chunks.length > 0 &&
+      (await shouldUseRustRag(this.options)) &&
+      typeof yachiyoRustCoreNative.ragGetChunks === 'function'
+    ) {
+      const selectors = chunks
+        .filter((chunk) => fileById.has(chunk.fileId))
+        .map((chunk) => ({ documentId: `kb-file:${chunk.fileId}`, chunkIndex: chunk.chunkIndex }))
+      if (selectors.length > 0) {
+        try {
+          const response = await yachiyoRustCoreNative.ragGetChunks({ selectors })
+          const items = Array.isArray(response?.items) ? response.items : []
+          if (items.length > 0 || meta.shardCount === 0) {
+            return items
+              .map((item) => {
+                const fileId = parsePrefixedNumericId(item.documentId, 'kb-file:')
+                if (fileId === null) return null
+                const file = fileById.get(fileId)
+                if (!file) return null
+                return {
+                  fileId,
+                  filename: file.filename,
+                  chunkIndex: item.chunkIndex,
+                  text: item.content,
+                }
+              })
+              .filter(
+                (entry): entry is { fileId: number; filename: string; chunkIndex: number; text: string } =>
+                  entry !== null
+              )
+          }
+        } catch {
+          if (meta.shardCount === 0) return []
+        }
+      }
+    }
     const state = await this.index().read()
-    const fileIds = new Set(state.files.filter((file) => file.kb_id === kbId).map((file) => file.id))
+    const fileIds = new Set(fileById.keys())
     const wanted = new Set(chunks.map((chunk) => `${chunk.fileId}:${chunk.chunkIndex}`))
     return state.chunks
       .filter(
@@ -1069,11 +1464,97 @@ export class MobileSessionAttachmentRagController implements SessionAttachmentRa
     if (params.fileSize > resolveLimits(this.options).maxDocumentBytes)
       throw new MobileRagCapacityError('mobile_rag_document_too_large')
     const content = await readContent(this.storage, params.attachmentStorageKey)
-    const prepared = await prepareChunks(content, this.options, this.options.defaultEmbeddingModel)
     const now = Date.now()
+    if (await shouldUseRustRag(this.options)) {
+      const placeholder = await this.index().mutate((state) => {
+        const id = this.index().allocate(state)
+        const created: SessionAttachment = {
+          id,
+          sessionId: params.sessionId,
+          messageId: params.messageId,
+          attachmentStorageKey: params.attachmentStorageKey,
+          filename: params.filename,
+          mimeType: params.mimeType,
+          fileSize: params.fileSize,
+          tokenEstimate: params.tokenEstimate,
+          chunkCount: 0,
+          totalChunks: 0,
+          embeddedChunks: 0,
+          indexingStage: 'chunking',
+          parserType: params.parserType,
+          availability: 'allowed',
+          indexStatus: 'indexing',
+          status: 'indexing',
+          createdAt: now,
+          processingStartedAt: now,
+        }
+        state.attachments.push(created)
+        return created
+      })
+      const rustIndexed = await indexDocumentAuthoritativelyInRust(this.options, {
+        id: `att:${placeholder.id}`,
+        knowledgeBaseId: 'session-att',
+        title: params.filename,
+        sourcePath: params.attachmentStorageKey,
+        mimeType: params.mimeType,
+        content,
+        embeddingModel: this.options.defaultEmbeddingModel,
+      })
+      if (rustIndexed !== null) {
+        return this.index().mutate((state) => {
+          const current = state.attachments.find((item) => item.id === placeholder.id)!
+          current.chunkCount = rustIndexed.chunkCount
+          current.totalChunks = rustIndexed.chunkCount
+          current.embeddedChunks = rustIndexed.embeddedChunks
+          current.indexingStage = 'ready'
+          current.indexStatus = rustIndexed.chunkCount > 0 ? 'ready' : 'failed'
+          current.status = current.indexStatus
+          current.error = rustIndexed.chunkCount > 0 ? undefined : 'attachment_text_unavailable'
+          current.completedAt = Date.now()
+          rustIndexed.chunks.forEach((chunk) => {
+            state.parents.push({
+              id: this.index().allocate(state),
+              attachmentId: placeholder.id,
+              filename: params.filename,
+              parentOrder: chunk.chunkIndex,
+              text: chunk.content,
+              tokenEstimate: Math.ceil(chunk.content.length / 4),
+              charCount: chunk.content.length,
+            })
+          })
+          return { ...current }
+        })
+      }
+      const prepared = await prepareChunks(content, this.options, this.options.defaultEmbeddingModel)
+      return this.index().mutate((state) => {
+        const current = state.attachments.find((item) => item.id === placeholder.id)!
+        current.chunkCount = prepared.length
+        current.totalChunks = prepared.length
+        current.embeddedChunks = prepared.filter((chunk) => chunk.embedding).length
+        current.indexingStage = 'ready'
+        current.indexStatus = prepared.length ? 'ready' : 'failed'
+        current.status = current.indexStatus
+        current.error = prepared.length ? undefined : 'attachment_text_unavailable'
+        current.completedAt = Date.now()
+        prepared.forEach((chunk, parentOrder) => {
+          state.parents.push({
+            id: this.index().allocate(state),
+            attachmentId: placeholder.id,
+            filename: params.filename,
+            parentOrder,
+            text: chunk.text,
+            tokenEstimate: Math.ceil(chunk.text.length / 4),
+            charCount: chunk.text.length,
+          })
+        })
+        addPreparedChunks(this.index(), state, placeholder.id, params.filename, prepared, true)
+        return { ...current }
+      })
+    }
+    const prepared = await prepareChunks(content, this.options, this.options.defaultEmbeddingModel)
     return this.index().mutate((state) => {
       const id = this.index().allocate(state)
-      const attachment: SessionAttachment = {
+      const created: SessionAttachment = {
         id,
         sessionId: params.sessionId,
         messageId: params.messageId,
@@ -1095,7 +1576,7 @@ export class MobileSessionAttachmentRagController implements SessionAttachmentRa
         processingStartedAt: now,
         completedAt: now,
       }
-      state.attachments.push(attachment)
+      state.attachments.push(created)
       prepared.forEach((chunk, parentOrder) => {
         state.parents.push({
           id: this.index().allocate(state),
@@ -1108,20 +1589,60 @@ export class MobileSessionAttachmentRagController implements SessionAttachmentRa
         })
       })
       addPreparedChunks(this.index(), state, id, params.filename, prepared, true)
-      return attachment
+      return created
     })
   }
 
   async getAttachments(ids: number[]): Promise<SessionAttachment[]> {
     const wanted = new Set(ids)
-    return (await this.index().read()).attachments.filter((item) => wanted.has(item.id))
+    return (await this.index().readMetadata()).attachments.filter((item) => wanted.has(item.id))
   }
 
   async rebuildAttachment(attachmentId: number): Promise<void> {
-    const snapshot = await this.index().read()
-    const attachment = snapshot.attachments.find((item) => item.id === attachmentId)
+    const meta = await this.index().readMetadata()
+    const attachment = meta.attachments.find((item) => item.id === attachmentId)
     if (!attachment) return
     const content = await readContent(this.storage, attachment.attachmentStorageKey)
+    const rustIndexed = await indexDocumentAuthoritativelyInRust(this.options, {
+      id: `att:${attachmentId}`,
+      knowledgeBaseId: 'session-att',
+      title: attachment.filename,
+      sourcePath: attachment.attachmentStorageKey,
+      mimeType: attachment.mimeType,
+      content,
+      embeddingModel: this.options.defaultEmbeddingModel,
+    })
+    if (rustIndexed !== null) {
+      await this.index().mutate((state) => {
+        const current = state.attachments.find((item) => item.id === attachmentId)
+        if (!current) return
+        state.parents = state.parents.filter((parent) => parent.attachmentId !== attachmentId)
+        state.chunks = state.chunks.filter((chunk) => !chunk.attachment || chunk.ownerId !== attachmentId)
+        rustIndexed.chunks.forEach((chunk) =>
+          state.parents.push({
+            id: this.index().allocate(state),
+            attachmentId,
+            filename: current.filename,
+            parentOrder: chunk.chunkIndex,
+            text: chunk.content,
+            tokenEstimate: Math.ceil(chunk.content.length / 4),
+            charCount: chunk.content.length,
+          }),
+        )
+        current.chunkCount = rustIndexed.chunkCount
+        current.totalChunks = rustIndexed.chunkCount
+        current.embeddedChunks = rustIndexed.embeddedChunks
+        current.indexStatus = rustIndexed.chunkCount > 0 ? 'ready' : 'failed'
+        current.status = current.indexStatus
+        current.indexingStage = 'ready'
+        current.error = rustIndexed.chunkCount > 0 ? undefined : 'attachment_text_unavailable'
+        current.completedAt = Date.now()
+      })
+      if (rustIndexed.chunkCount === 0) {
+        await deleteRustRagDocuments(this.options, [`att:${attachmentId}`])
+      }
+      return
+    }
     const prepared = await prepareChunks(content, this.options, this.options.defaultEmbeddingModel)
     await this.index().mutate((state) => {
       const current = state.attachments.find((item) => item.id === attachmentId)
@@ -1149,6 +1670,9 @@ export class MobileSessionAttachmentRagController implements SessionAttachmentRa
       current.error = prepared.length ? undefined : 'attachment_text_unavailable'
       current.completedAt = Date.now()
     })
+    if (prepared.length === 0) {
+      await deleteRustRagDocuments(this.options, [`att:${attachmentId}`])
+    }
   }
 
   async retryAttachment(attachmentId: number): Promise<void> {
@@ -1169,17 +1693,23 @@ export class MobileSessionAttachmentRagController implements SessionAttachmentRa
       state.parents = state.parents.filter((item) => item.attachmentId !== attachmentId)
       state.chunks = state.chunks.filter((item) => !item.attachment || item.ownerId !== attachmentId)
     })
+    await deleteRustRagDocuments(this.options, [`att:${attachmentId}`])
   }
 
   private async deleteMatching(predicate: (attachment: SessionAttachment) => boolean): Promise<number[]> {
-    return this.index().mutate((state) => {
-      const ids = state.attachments.filter(predicate).map((item) => item.id)
-      const wanted = new Set(ids)
+    const ids = await this.index().mutate((state) => {
+      const matched = state.attachments.filter(predicate).map((item) => item.id)
+      const wanted = new Set(matched)
       state.attachments = state.attachments.filter((item) => !wanted.has(item.id))
       state.parents = state.parents.filter((item) => !wanted.has(item.attachmentId))
       state.chunks = state.chunks.filter((item) => !item.attachment || !wanted.has(item.ownerId))
-      return ids
+      return matched
     })
+    await deleteRustRagDocuments(
+      this.options,
+      ids.map((id) => `att:${id}`)
+    )
+    return ids
   }
 
   async deleteMessageAttachments(messageId: string): Promise<number[]> {
@@ -1230,13 +1760,18 @@ export class MobileSessionAttachmentRagController implements SessionAttachmentRa
   }
 
   async clearAll(): Promise<number> {
-    return this.index().mutate((state) => {
-      const count = state.attachments.length
+    const deletedIds = await this.index().mutate((state) => {
+      const ids = state.attachments.map((item) => item.id)
       state.attachments = []
       state.parents = []
       state.chunks = state.chunks.filter((chunk) => !chunk.attachment)
-      return count
+      return ids
     })
+    await deleteRustRagDocuments(
+      this.options,
+      deletedIds.map((id) => `att:${id}`)
+    )
+    return deletedIds.length
   }
 
   async runMaintenance(params: { sessionIds: string[]; messageIds: string[] }) {
@@ -1249,11 +1784,60 @@ export class MobileSessionAttachmentRagController implements SessionAttachmentRa
     query: string
     plan: SessionAttachmentQueryPlan
   }): Promise<ExplainedSessionAttachmentSearchResult[]> {
-    const state = await this.index().read()
+    const meta = await this.index().readMetadata()
     const wanted = new Set(params.attachmentIds)
     const topK = Math.min(Math.max(params.plan.finalTopK || 8, 1), 50)
     const recallTopK = Math.min(Math.max(params.plan.recallTopK || topK, topK), 200)
     const queryEmbedding = await embedQuery(params.query, this.options, this.options.defaultEmbeddingModel)
+    if (!params.query.trim() || wanted.size === 0) return []
+    if (await shouldUseRustRag(this.options)) {
+      try {
+        const response = await yachiyoRustCoreNative.ragSearch({
+          knowledgeBaseId: 'session-att',
+          query: params.query,
+          limit: recallTopK,
+          embedding: queryEmbedding,
+        })
+        const hits = Array.isArray(response?.hits) ? response.hits : []
+        const attachmentById = new Map(meta.attachments.map((item) => [item.id, item]))
+        const mapped: ExplainedSessionAttachmentSearchResult[] = []
+        for (const hit of hits) {
+          const attachmentId = parsePrefixedNumericId(hit.documentId, 'att:')
+          if (attachmentId === null || !wanted.has(attachmentId)) continue
+          const attachment = attachmentById.get(attachmentId)
+          if (!attachment) continue
+          const parent = meta.parents.find(
+            (candidate) => candidate.attachmentId === attachmentId && candidate.parentOrder === hit.chunkIndex
+          )
+          const lexical = Number(hit.lexicalScore) || 0
+          const vector = Number(hit.vectorScore) || 0
+          const finalScore = Number(hit.score) || 0
+          mapped.push({
+            attachmentId,
+            parentId: parent?.id ?? attachmentId * 10_000 + hit.chunkIndex,
+            filename: attachment.filename,
+            chunkOrder: hit.chunkIndex,
+            text: hit.content,
+            score: finalScore,
+            explain: {
+              bm25: lexical,
+              characterNgram: 0,
+              vector,
+              phraseBonus: 0,
+              final: finalScore,
+              matchedTerms: [],
+              retrievalMode: vector > 0 ? 'hybrid' : 'lexical',
+            },
+          })
+          if (mapped.length >= topK) break
+        }
+        if (mapped.length > 0 || meta.shardCount === 0) return mapped
+      } catch {
+        if (meta.shardCount === 0) return []
+        // Fall back to local JS ranking only when legacy JS shards exist.
+      }
+    }
+    const state = await this.index().read()
     const recalled = rankChunks(
       state.chunks.filter((chunk) => chunk.attachment && wanted.has(chunk.ownerId)),
       params.query,
@@ -1273,9 +1857,9 @@ export class MobileSessionAttachmentRagController implements SessionAttachmentRa
   }
 
   async readParents(params: { parentIds: number[]; attachmentIds: number[] }): Promise<SessionAttachmentParent[]> {
-    const state = await this.index().read()
+    const meta = await this.index().readMetadata()
     const wanted = new Set(params.parentIds)
     const attachments = new Set(params.attachmentIds)
-    return state.parents.filter((parent) => wanted.has(parent.id) && attachments.has(parent.attachmentId))
+    return meta.parents.filter((parent) => wanted.has(parent.id) && attachments.has(parent.attachmentId))
   }
 }

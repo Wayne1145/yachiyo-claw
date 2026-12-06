@@ -14,7 +14,13 @@ vi.mock('@/native/stream-http', () => ({
   createNativeReadableStream: testState.createNativeReadableStream,
 }))
 
-import { bodyRequestsStream, handleMobileRequest, normalizeMobileTimeouts } from './mobile-request'
+import {
+  bodyRequestsStream,
+  handleMobileRequest,
+  isStreamingMobileRequest,
+  normalizeMobileTimeouts,
+  urlRequestsStream,
+} from './mobile-request'
 
 function textStream(text: string): ReadableStream<Uint8Array> {
   return new ReadableStream({
@@ -115,5 +121,27 @@ describe('mobile native requests', () => {
       readTimeoutMs: 3_600_000,
     })
     expect(() => normalizeMobileTimeouts({ readTimeoutMs: -1 })).toThrow(RangeError)
+  })
+
+  it('streams Gemini SSE endpoints and explicit text/event-stream Accept requests without stream:true in body', async () => {
+    expect(urlRequestsStream('https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse')).toBe(true)
+    expect(isStreamingMobileRequest('https://api.example/events', new Headers({ Accept: 'text/event-stream' }), undefined)).toBe(true)
+
+    testState.createNativeReadableStream.mockResolvedValue({
+      stream: textStream('data: {"candidates":[]}\n\n'),
+      status: 200,
+      headers: { 'content-type': 'text/event-stream' },
+    })
+
+    const response = await handleMobileRequest(
+      'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse',
+      'POST',
+      new Headers({ 'Content-Type': 'application/json' }),
+      JSON.stringify({ contents: [{ role: 'user', parts: [{ text: 'hi' }] }] })
+    )
+
+    expect(testState.createNativeReadableStream).toHaveBeenCalledOnce()
+    expect(testState.capacitorRequest).not.toHaveBeenCalled()
+    await expect(response.text()).resolves.toBe('data: {"candidates":[]}\n\n')
   })
 })

@@ -4,7 +4,7 @@ import { aiProviderNameHash } from '@shared/models'
 import type { Message } from '@shared/types'
 import { IconCheck, IconChevronDown, IconChevronUp, IconCopy, IconLanguage, IconReload } from '@tabler/icons-react'
 import type React from 'react'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
 import { useCopied } from '@/hooks/useCopied'
 import { navigateToSettings } from '@/modals/Settings'
@@ -114,6 +114,14 @@ export default function MessageErrTips(props: { msg: Message; onRetry?: () => vo
   const language = useLanguage()
   const [translatedText, setTranslatedText] = useState<string | null>(null)
   const [isTranslating, setIsTranslating] = useState(false)
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   const errorMessage = msg.errorExtra?.responseBody
     ? (() => {
@@ -150,11 +158,12 @@ export default function MessageErrTips(props: { msg: Message; onRetry?: () => vo
     setIsTranslating(true)
     try {
       const [result] = await translateTexts([errorMessage], language, { sourceLang: 'en' })
+      if (!mountedRef.current) return
       setTranslatedText(result ?? null)
     } catch {
       // ignore
     } finally {
-      setIsTranslating(false)
+      if (mountedRef.current) setIsTranslating(false)
     }
   }, [errorMessage, language, translatedText])
 
@@ -248,7 +257,7 @@ export default function MessageErrTips(props: { msg: Message; onRetry?: () => vo
       className={`message-error-tips text-sm text-chatbox-tint-error ${isBubbleLayout ? 'py-2' : 'px-4 py-3 rounded-lg border border-solid border-chatbox-border-error bg-chatbox-background-error-secondary'}`}
     >
       {tips.map((tip, i) => (
-        <b key={`${i}-${tip}`}>{tip}</b>
+        <b key={i}>{tip}</b>
       ))}
       {/* Intentional: icon + text label are separate click targets to enlarge the tap area */}
       {onRetry && (

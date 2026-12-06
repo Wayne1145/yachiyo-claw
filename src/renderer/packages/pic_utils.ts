@@ -25,34 +25,42 @@ export async function getImageBase64AndResize(file: File) {
     img.onload = () => {
       // 释放 object URL
       URL.revokeObjectURL(objectUrl)
-      // 获取原始图片尺寸
-      const originalWidth = img.width
-      const originalHeight = img.height
-      // 计算目标尺寸,保持宽高比
-      let newWidth = originalWidth
-      let newHeight = originalHeight
-      // 如果图片尺寸超过限制,则按比例缩小
-      if (originalWidth > maxPixelL1 || originalHeight > maxPixelL1) {
-        const scale = Math.min(maxPixelL1 / originalWidth, maxPixelL1 / originalHeight)
-        newWidth = Math.floor(originalWidth * scale)
-        newHeight = Math.floor(originalHeight * scale)
+      try {
+        // 获取原始图片尺寸
+        const originalWidth = img.width
+        const originalHeight = img.height
+        if (originalWidth <= 0 || originalHeight <= 0) {
+          reject(new Error('invalid image dimensions'))
+          return
+        }
+        // 计算目标尺寸,保持宽高比
+        let newWidth = originalWidth
+        let newHeight = originalHeight
+        // 如果图片尺寸超过限制,则按比例缩小
+        if (originalWidth > maxPixelL1 || originalHeight > maxPixelL1) {
+          const scale = Math.min(maxPixelL1 / originalWidth, maxPixelL1 / originalHeight)
+          newWidth = Math.max(1, Math.floor(originalWidth * scale))
+          newHeight = Math.max(1, Math.floor(originalHeight * scale))
+        }
+        // 确保短边不超过 maxPixelL2
+        const minSide = Math.min(newWidth, newHeight)
+        if (minSide > maxPixelL2) {
+          const scale = maxPixelL2 / minSide
+          newWidth = Math.max(1, Math.floor(newWidth * scale))
+          newHeight = Math.max(1, Math.floor(newHeight * scale))
+        }
+        // 设置canvas尺寸为缩放后的尺寸
+        canvas.width = newWidth
+        canvas.height = newHeight
+        // 绘制缩放后的图片
+        ctx.drawImage(img, 0, 0, newWidth, newHeight)
+        // 转换为base64,jpeg使用0.9质量以减小文件大小
+        const base64 =
+          file.type === 'image/jpeg' ? canvas.toDataURL('image/jpeg', 0.9) : canvas.toDataURL('image/png', 1.0)
+        resolve(base64)
+      } catch (error) {
+        reject(error)
       }
-      // 确保短边不超过 maxPixelL2
-      const minSide = Math.min(newWidth, newHeight)
-      if (minSide > maxPixelL2) {
-        const scale = maxPixelL2 / minSide
-        newWidth = Math.floor(newWidth * scale)
-        newHeight = Math.floor(newHeight * scale)
-      }
-      // 设置canvas尺寸为缩放后的尺寸
-      canvas.width = newWidth
-      canvas.height = newHeight
-      // 绘制缩放后的图片
-      ctx.drawImage(img, 0, 0, newWidth, newHeight)
-      // 转换为base64,jpeg使用0.9质量以减小文件大小
-      const base64 =
-        file.type === 'image/jpeg' ? canvas.toDataURL('image/jpeg', 0.9) : canvas.toDataURL('image/png', 1.0)
-      resolve(base64)
     }
     img.onerror = (error) => {
       // 发生错误时也要释放 object URL
@@ -96,18 +104,21 @@ export async function svgToPngBase64(svgBase64: string): Promise<string> {
       // console.log('img.width', img.width, 'img.height', img.height)
       // console.log('width', width, 'height', height)
 
+      const MAX_CANVAS_SIDE = 4096
+      const safeWidth = width > 0 ? width : 512
+      const safeHeight = height > 0 ? height : 512
+      const scale = Math.min(2, MAX_CANVAS_SIDE / Math.max(safeWidth, safeHeight))
       const canvas = document.createElement('canvas')
-      const scale = 2
-      canvas.width = width * scale
-      canvas.height = height * scale
+      canvas.width = Math.max(1, Math.round(safeWidth * scale))
+      canvas.height = Math.max(1, Math.round(safeHeight * scale))
       const ctx = canvas.getContext('2d')
       if (!ctx) {
         reject(new Error('cannot get canvas context'))
         return
       }
-      ctx.scale(scale, scale)
-      ctx.drawImage(img, 0, 0, width, height)
       try {
+        ctx.scale(scale, scale)
+        ctx.drawImage(img, 0, 0, safeWidth, safeHeight)
         const pngBase64 = canvas.toDataURL('image/png', 1.0) // 使用最高质量设置
         resolve(pngBase64)
       } catch (error) {

@@ -2,10 +2,11 @@ import { Avatar, type AvatarProps, type PolymorphicComponentProps } from '@manti
 import { IconSettingsFilled, IconUser } from '@tabler/icons-react'
 import clsx from 'clsx'
 import type { FC } from 'react'
-import yachiyoAvatar from '../../../../assets/brand/yachiyo-avatar.png'
 import { useSettingsStore } from '@/stores/settingsStore'
 import { ImageInStorage } from '../Image'
 import { ScalableIcon } from './ScalableIcon'
+
+const YACHIYO_AVATAR_URL = '/yachiyo-avatar.png'
 
 export type SystemAvatarProps = {
   size?: 'xs' | 'sm' | 'md' | 'lg' | 'xl' | number
@@ -92,7 +93,7 @@ export const AssistantAvatar: FC<AssistantAvatarProps> = ({
       classNames={{
         placeholder: 'border-0 bg-transparent flex flex-row items-center justify-center text-inherit',
       }}
-      src={!avatarKey ? picUrl || (!defaultAssistantAvatarKey ? yachiyoAvatar : undefined) : undefined}
+      src={!avatarKey ? picUrl || (!defaultAssistantAvatarKey ? YACHIYO_AVATAR_URL : undefined) : undefined}
       bg="white"
       color={type === 'chat' ? 'chatbox-primary' : 'white'}
       {...avatarProps}

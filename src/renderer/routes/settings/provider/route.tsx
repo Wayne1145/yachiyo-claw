@@ -2,22 +2,32 @@ import { SystemProviders } from '@shared/defaults'
 import type { ModelProviderEnum, ProviderInfo, ProviderSettings } from '@shared/types'
 import { createFileRoute, Outlet, useNavigate, useRouterState } from '@tanstack/react-router'
 import { zodValidator } from '@tanstack/zod-adapter'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { z } from 'zod'
-import { AddProviderModal } from '@/components/settings/provider/AddProviderModal'
-import { ImportProviderModal } from '@/components/settings/provider/ImportProviderModal'
 import { ProviderList } from '@/components/settings/provider/ProviderList'
 import ProviderSpotlight, { providerSpotlight } from '@/components/settings/provider/ProviderSpotlight'
 import { useInAndroidAppShell } from '@/components/yachiyo/AndroidAppShellContext'
 import { useProviderImport } from '@/hooks/useProviderImport'
 import { useIsSmallScreen } from '@/hooks/useScreenChange'
 import useVersion from '@/hooks/useVersion'
+import { normalizeAndroidShellPathname } from '@/mobile/android-app-shell'
 import { consumePendingProviderImport, MOBILE_PROVIDER_IMPORT_MARKER } from '@/platform/mobile_deep_link'
 import { useSettingsStore } from '@/stores/settingsStore'
 import { add as addToast } from '@/stores/toastActions'
 import { decodeBase64 } from '@/utils/base64'
 import { parseProviderFromJson } from '@/utils/provider-config'
+
+const AddProviderModal = lazy(() =>
+  import('@/components/settings/provider/AddProviderModal').then((module) => ({
+    default: module.AddProviderModal,
+  }))
+)
+const ImportProviderModal = lazy(() =>
+  import('@/components/settings/provider/ImportProviderModal').then((module) => ({
+    default: module.ImportProviderModal,
+  }))
+)
 
 const searchSchema = z.object({
   import: z.string().optional(), // base64 encoded config
@@ -29,7 +39,7 @@ export const Route = createFileRoute('/settings/provider')({
   validateSearch: zodValidator(searchSchema),
 })
 
-export function RouteComponent() {
+function RouteComponent() {
   const { t } = useTranslation()
   const navigate = useNavigate()
   const isSmallScreen = useIsSmallScreen()
@@ -109,8 +119,17 @@ export function RouteComponent() {
   useEffect(() => {
     if (searchParams.custom) {
       setNewProviderModalOpened(true)
+      navigate({
+        to: '/settings/provider',
+        search: (prev) => {
+          const next = { ...prev }
+          delete next.custom
+          return next
+        },
+        replace: true,
+      })
     }
-  }, [searchParams.custom])
+  }, [searchParams.custom, navigate])
   // Handle deep link import
   const [deepLinkConfig, setDeepLinkConfig] = useState<
     ProviderInfo | (ProviderSettings & { id: ModelProviderEnum }) | null
@@ -159,25 +178,32 @@ export function RouteComponent() {
     setDeepLinkConfig(null)
   }
 
+  const isProviderRoot = normalizeAndroidShellPathname(routerState.location.pathname) === '/settings/provider'
+
   return (
     <div className="settings-provider-layout">
-      {(!useSingleColumnLayout || routerState.location.pathname === '/settings/provider') && (
+      {(!useSingleColumnLayout || isProviderRoot) && (
         <ProviderList providers={providers} onAddProvider={handleOpenSpotlight} />
       )}
-      {!(useSingleColumnLayout && routerState.location.pathname === '/settings/provider') && (
+      {!(useSingleColumnLayout && isProviderRoot) && (
         <div className="settings-provider-content">
           <Outlet />
         </div>
       )}
 
-      <AddProviderModal opened={newProviderModalOpened} onClose={() => setNewProviderModalOpened(false)} />
-
-      <ImportProviderModal
-        opened={importModalOpened}
-        onClose={handleImportModalClose}
-        importedConfig={importedConfig}
-        existingProvider={existingProvider}
-      />
+      <Suspense fallback={null}>
+        {newProviderModalOpened && (
+          <AddProviderModal opened={newProviderModalOpened} onClose={() => setNewProviderModalOpened(false)} />
+        )}
+        {importModalOpened && (
+          <ImportProviderModal
+            opened={importModalOpened}
+            onClose={handleImportModalClose}
+            importedConfig={importedConfig}
+            existingProvider={existingProvider}
+          />
+        )}
+      </Suspense>
 
       <ProviderSpotlight
         allSystemProviders={allSystemProviders}

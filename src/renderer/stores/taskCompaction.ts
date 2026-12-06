@@ -153,18 +153,14 @@ export async function runTaskCompaction(
       createdAt: Date.now(),
     }
 
-    const nextSession: TaskSession = {
-      ...session,
-      messages: [...session.messages, summaryMessage],
-      compactionPoints: [...(session.compactionPoints ?? []), newCompactionPoint],
+    const persisted = await updateTaskSession(taskId, (current) => ({
+      messages: [...current.messages, summaryMessage],
+      compactionPoints: [...(current.compactionPoints ?? []), newCompactionPoint],
+    }))
+
+    if (persisted) {
+      queryClient.setQueryData([TASK_SESSION_QUERY_KEY, taskId], persisted)
     }
-
-    const persisted = await updateTaskSession(taskId, {
-      messages: nextSession.messages,
-      compactionPoints: nextSession.compactionPoints,
-    })
-
-    queryClient.setQueryData([TASK_SESSION_QUERY_KEY, taskId], persisted ?? nextSession)
     setCompactionUIState(taskId, { status: 'idle', error: null, streamingText: '' })
 
     return {

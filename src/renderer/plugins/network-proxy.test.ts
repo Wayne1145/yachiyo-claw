@@ -182,4 +182,45 @@ describe('pluginFetch', () => {
     controller.abort()
     await expect(pending).rejects.toThrow('fetch_cancelled')
   })
+
+  it('rejects non-empty request bodies on GET and HEAD before calling fetch', async () => {
+    const impl = fetchStub({})
+    await expect(pluginFetch({ url: 'https://api.example.com/', method: 'GET', body: 'oops' }, allowed, impl)).rejects.toThrow(
+      'body_not_allowed_for_method'
+    )
+    await expect(pluginFetch({ url: 'https://api.example.com/', method: 'HEAD', body: 'oops' }, allowed, impl)).rejects.toThrow(
+      'body_not_allowed_for_method'
+    )
+    expect(impl).not.toHaveBeenCalled()
+  })
+
+  it('cancels redirect response bodies and sanitizes malformed Location headers', async () => {
+    const cancel = vi.fn(async () => undefined)
+    const impl = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).includes('/hop')) {
+        return {
+          status: 302,
+          headers: new Headers({ location: 'https://cdn.example.org/final' }),
+          body: { cancel },
+        } as unknown as Response
+      }
+      if (String(input).includes('/bad-location')) {
+        return {
+          status: 302,
+          headers: new Headers({ location: 'http://[::1' }),
+          body: { cancel },
+        } as unknown as Response
+      }
+      return new Response('ok', { status: 200 })
+    }) as unknown as typeof fetch
+
+    const result = await pluginFetch({ url: 'https://api.example.com/hop' }, allowed, impl)
+    expect(result.body).toBe('ok')
+    expect(cancel).toHaveBeenCalledTimes(1)
+
+    await expect(pluginFetch({ url: 'https://api.example.com/bad-location' }, allowed, impl)).rejects.toThrow(
+      'redirect_location_invalid'
+    )
+    expect(cancel).toHaveBeenCalledTimes(2)
+  })
 })

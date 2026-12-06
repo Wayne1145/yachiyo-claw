@@ -1,6 +1,8 @@
 package io.github.yachiyoclaw.scheduler;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import org.junit.Test;
 
 public final class HeadlessAgentRuntimeTest {
@@ -18,5 +20,34 @@ public final class HeadlessAgentRuntimeTest {
     @Test public void sanitizesToolFailuresBeforeReturningThemToTheModel() {
         assertEquals("headless_tool_failed", HeadlessAgentRuntime.safeToolError(new Exception()));
         assertEquals("bad path", HeadlessAgentRuntime.safeToolError(new Exception("bad\0path")));
+    }
+
+    @Test public void resolvesRustProviderKindsAcrossAllSupportedProtocols() {
+        assertEquals("codexResponses", HeadlessAgentRuntime.resolveRustProviderKind("chatgpt-account", "https://chatgpt.com/backend-api/codex"));
+        assertEquals("anthropic", HeadlessAgentRuntime.resolveRustProviderKind("claude", "https://api.anthropic.com/v1"));
+        assertEquals("gemini", HeadlessAgentRuntime.resolveRustProviderKind("gemini", "https://generativelanguage.googleapis.com/v1beta"));
+        assertEquals("local", HeadlessAgentRuntime.resolveRustProviderKind("local", ""));
+        assertEquals("openaiResponses", HeadlessAgentRuntime.resolveRustProviderKind("openai-responses", "https://api.openai.com/v1/responses"));
+        assertEquals("openaiChat", HeadlessAgentRuntime.resolveRustProviderKind("openai", "https://api.openai.com/v1"));
+    }
+
+    @Test public void parsesPerStepCheckpointStreamEventsAndIgnoresOtherEvents() {
+        String checkpointEvent = "{\"streamId\":\"exec-9\",\"seq\":4,\"eventType\":\"checkpoint\","
+            + "\"data\":{\"phase\":\"tool_applied:workspace_read\",\"step\":2,\"messageCount\":5,"
+            + "\"stepsCompleted\":2,\"toolCallsExecuted\":1,\"timestampMs\":1710000001234}}";
+        HeadlessAgentRuntime.CheckpointEvent parsed =
+            HeadlessAgentRuntime.parseCheckpointStreamEvent(checkpointEvent);
+        assertNotNull(parsed);
+        assertEquals(2, parsed.step());
+        assertEquals("tool_applied:workspace_read", parsed.stage());
+        assertEquals(5, parsed.messageCount());
+        assertEquals(2, parsed.stepsCompleted());
+        assertEquals(1, parsed.toolCallsExecuted());
+        assertEquals(1710000001234L, parsed.timestampMs());
+        assertNull(parsed.result());
+
+        assertNull(HeadlessAgentRuntime.parseCheckpointStreamEvent("{\"streamId\":\"exec-9\",\"eventType\":\"delta\",\"data\":{\"text\":\"hi\"}}"));
+        assertNull(HeadlessAgentRuntime.parseCheckpointStreamEvent(""));
+        assertNull(HeadlessAgentRuntime.parseCheckpointStreamEvent(null));
     }
 }

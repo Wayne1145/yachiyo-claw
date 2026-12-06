@@ -41,7 +41,15 @@ export class ModelDownloadError extends Error {
 const MAX_SEGMENTS = 4
 const MAX_FILES = 2
 const RETRYABLE_STATUS = new Set([408, 425, 429, 500, 502, 503, 504])
+const DISCARDABLE_ERROR_CODES = new Set([
+  'size_mismatch',
+  'range_size_mismatch',
+  'etag_mismatch',
+  'hash_mismatch',
+  'cancelled',
+])
 const SECRET_QUERY = /(?:token|secret|password|passwd|api[-_]?key|access[-_]?key|authorization)/i
+const CONTENT_RANGE_RE = /^bytes\s+(\d+)-(\d+)\/(\d+|\*)$/i
 
 export function isRetryableDownloadStatus(status: number): boolean {
   return RETRYABLE_STATUS.has(status) || status >= 500
@@ -159,11 +167,6 @@ export class ModelDownloadManager {
     const job = cloneJob(jobInput)
     if (job.status === 'completed') return job
     if (job.status === 'cancelled') throw new ModelDownloadError('download is cancelled', 'cancelled')
-    if (this.hasFreeSpace && !(await this.hasFreeSpace(Math.ceil(job.bytesTotal * 1.1)))) {
-      throw new ModelDownloadError('not enough free storage', 'low_disk', false)
-    }
-    job.status = 'downloading'
-    await this.emit(job)
     const pending = job.artifacts.filter((artifact) => job.artifactIds.includes(artifact.id))
     let cursor = 0
     const worker = async () => {
@@ -173,6 +176,12 @@ export class ModelDownloadManager {
       }
     }
     try {
+      const remainingBytes = Math.max(0, job.bytesTotal - Math.max(0, job.bytesDownloaded))
+      if (this.hasFreeSpace && !(await this.hasFreeSpace(Math.ceil(remainingBytes * 1.1)))) {
+        throw new ModelDownloadError('not enough free storage', 'low_disk', false)
+      }
+      job.status = 'downloading'
+      await this.emit(job)
       await Promise.all(Array.from({ length: Math.min(this.maxFiles, pending.length) }, () => worker()))
       job.bytesDownloaded = job.bytesTotal
       job.status = 'completed'
@@ -195,6 +204,19 @@ export class ModelDownloadManager {
     }
   }
 
+  private async discardArtifactTemp(job: DownloadJob, artifactId: string, size: number): Promise<void> {
+    await this.options.store.discard?.(job.id, artifactId)
+    const resetSegment: DownloadSegment = {
+      artifactId,
+      start: 0,
+      end: Math.max(0, size - 1),
+      completedBytes: 0,
+      status: 'pending',
+    }
+    job.segments = [...job.segments.filter((segment) => segment.artifactId !== artifactId), resetSegment]
+    await this.updateBytes(job)
+  }
+
   private async downloadArtifact(job: DownloadJob, artifact: ModelArtifact, signal?: AbortSignal): Promise<void> {
     validateDownloadArtifact(artifact, job.allowUnpinnedRevision)
     const url = await this.resolveUrl(artifact)
@@ -203,12 +225,17 @@ export class ModelDownloadManager {
     let segments = job.segments.filter((segment) => segment.artifactId === artifact.id)
     const supportsRange = await this.probeRange(url, size, signal)
     if (!supportsRange) {
-      segments = [{ artifactId: artifact.id, start: 0, end: size - 1, completedBytes: 0, status: 'pending' }]
-      job.segments = [...job.segments.filter((segment) => segment.artifactId !== artifact.id), ...segments]
+      await this.discardArtifactTemp(job, artifact.id, size)
       await this.downloadSequential(job, artifact, url, signal)
       return
     }
-    if (segments.length <= 1 && segments[0]?.end === size - 1 && segments[0]?.start === 0) {
+    if (
+      segments.length === 0 ||
+      (segments.length === 1 &&
+        segments[0].start === 0 &&
+        segments[0].end === size - 1 &&
+        segments[0].completedBytes === 0)
+    ) {
       segments = splitDownloadRange(size, this.maxSegments).map((range) => ({
         artifactId: artifact.id,
         ...range,
@@ -217,42 +244,83 @@ export class ModelDownloadManager {
       }))
       job.segments = [...job.segments.filter((segment) => segment.artifactId !== artifact.id), ...segments]
     }
+    const etagRef: { value?: string } = {
+      value: artifact.etag || segments.find((segment) => segment.etag)?.etag,
+    }
+    const segmentAbort = new AbortController()
+    const onParentAbort = () => segmentAbort.abort()
+    if (signal?.aborted) segmentAbort.abort()
+    else signal?.addEventListener('abort', onParentAbort, { once: true })
+
     let next = 0
+    let firstError: unknown
     const runSegment = async () => {
-      while (next < segments.length) {
+      while (next < segments.length && !segmentAbort.signal.aborted) {
         const index = next++
-        await this.downloadSegment(job, artifact, url, segments[index], index, signal)
+        try {
+          await this.downloadSegment(job, artifact, url, segments[index], etagRef, segmentAbort.signal)
+        } catch (error) {
+          if (firstError === undefined) firstError = error
+          segmentAbort.abort()
+          return
+        }
       }
     }
-    await Promise.all(Array.from({ length: Math.min(this.maxSegments, segments.length) }, runSegment))
+    try {
+      await Promise.all(Array.from({ length: Math.min(this.maxSegments, segments.length) }, runSegment))
+    } finally {
+      signal?.removeEventListener('abort', onParentAbort)
+    }
+
+    if (firstError !== undefined) {
+      if (firstError instanceof ModelDownloadError && firstError.code === 'range_unsupported') {
+        await this.discardArtifactTemp(job, artifact.id, size)
+        await this.downloadSequential(job, artifact, url, signal)
+        return
+      }
+      if (firstError instanceof ModelDownloadError && DISCARDABLE_ERROR_CODES.has(firstError.code)) {
+        await this.discardArtifactTemp(job, artifact.id, size)
+      }
+      throw firstError
+    }
+
     const bytes = await this.options.store.read(job.id, artifact.id)
-    if (bytes.byteLength !== size) throw new ModelDownloadError('download size mismatch', 'size_mismatch')
+    if (bytes.byteLength !== size) {
+      await this.discardArtifactTemp(job, artifact.id, size)
+      throw new ModelDownloadError('download size mismatch', 'size_mismatch')
+    }
     const etags = new Set(segments.map((segment) => segment.etag).filter((etag): etag is string => Boolean(etag)))
     if (etags.size > 1 || (artifact.etag && etags.size === 1 && !etags.has(artifact.etag))) {
-      await this.options.store.discard?.(job.id, artifact.id)
+      await this.discardArtifactTemp(job, artifact.id, size)
       throw new ModelDownloadError('artifact ETag changed during download', 'etag_mismatch')
     }
-    await this.verifyArtifact(job.id, artifact, bytes)
+    await this.verifyArtifact(job, artifact, bytes)
     await this.options.store.finalize(job.id, artifact.id, artifact.filename)
   }
 
   private async downloadSequential(job: DownloadJob, artifact: ModelArtifact, url: string, signal?: AbortSignal): Promise<void> {
+    const size = artifact.sizeBytes ?? 0
     const response = await this.fetchWithRetry(url, undefined, signal)
+    const responseEtag = response.headers.get('etag')
+    if (artifact.etag && responseEtag && artifact.etag !== responseEtag) {
+      void response.body?.cancel?.().catch?.(() => undefined)
+      await this.discardArtifactTemp(job, artifact.id, size)
+      throw new ModelDownloadError('artifact ETag changed during download', 'etag_mismatch')
+    }
     const bytes = new Uint8Array(await response.arrayBuffer())
-    if (bytes.byteLength !== artifact.sizeBytes) throw new ModelDownloadError('download size mismatch', 'size_mismatch')
+    if (bytes.byteLength !== artifact.sizeBytes) {
+      await this.discardArtifactTemp(job, artifact.id, size)
+      throw new ModelDownloadError('download size mismatch', 'size_mismatch')
+    }
     await this.options.store.write(job.id, artifact.id, 0, bytes)
     const segment = job.segments.find((item) => item.artifactId === artifact.id)
     if (segment) {
       segment.completedBytes = bytes.byteLength
       segment.status = 'completed'
+      segment.etag = responseEtag || segment.etag
     }
     await this.updateBytes(job)
-    const responseEtag = response.headers.get('etag')
-    if (artifact.etag && responseEtag && artifact.etag !== responseEtag) {
-      await this.options.store.discard?.(job.id, artifact.id)
-      throw new ModelDownloadError('artifact ETag changed during download', 'etag_mismatch')
-    }
-    await this.verifyArtifact(job.id, artifact, bytes)
+    await this.verifyArtifact(job, artifact, bytes)
     await this.options.store.finalize(job.id, artifact.id, artifact.filename)
   }
 
@@ -261,9 +329,10 @@ export class ModelDownloadManager {
     artifact: ModelArtifact,
     url: string,
     segment: DownloadSegment,
-    segmentIndex: number,
+    etagRef: { value?: string },
     signal?: AbortSignal
   ): Promise<void> {
+    const size = artifact.sizeBytes ?? 0
     const expectedStart = segment.start + Math.max(0, segment.completedBytes)
     if (expectedStart > segment.end) {
       segment.status = 'completed'
@@ -272,21 +341,51 @@ export class ModelDownloadManager {
     segment.status = 'downloading'
     await this.emit(job, artifact.id, segment)
     const response = await this.fetchWithRetry(url, { Range: `bytes=${expectedStart}-${segment.end}` }, signal)
-    if (response.status === 200 && expectedStart !== 0) {
-      throw new ModelDownloadError('server does not support byte ranges', 'range_unsupported')
+    const responseEtag = response.headers.get('etag') || undefined
+    if (responseEtag) {
+      if (etagRef.value && etagRef.value !== responseEtag) {
+        void response.body?.cancel?.().catch?.(() => undefined)
+        throw new ModelDownloadError('artifact ETag changed during download', 'etag_mismatch')
+      }
+      etagRef.value = responseEtag
     }
+
+    const isFullSingleSegment = expectedStart === 0 && segment.start === 0 && segment.end === size - 1
+    if (response.status === 200) {
+      if (!isFullSingleSegment) {
+        void response.body?.cancel?.().catch?.(() => undefined)
+        throw new ModelDownloadError('server does not support byte ranges', 'range_unsupported')
+      }
+    } else if (response.status === 206) {
+      const contentRange = response.headers.get('content-range')
+      if (contentRange) {
+        const match = contentRange.trim().match(CONTENT_RANGE_RE)
+        const rangeStart = match ? Number(match[1]) : Number.NaN
+        const rangeEnd = match ? Number(match[2]) : Number.NaN
+        const declaredTotal = match && match[3] !== '*' ? Number(match[3]) : undefined
+        if (
+          !match ||
+          rangeStart !== expectedStart ||
+          rangeEnd !== segment.end ||
+          (declaredTotal !== undefined && declaredTotal !== size)
+        ) {
+          void response.body?.cancel?.().catch?.(() => undefined)
+          throw new ModelDownloadError('range content-range mismatch', 'range_size_mismatch')
+        }
+      }
+    }
+
     const bytes = new Uint8Array(await response.arrayBuffer())
     const expectedLength = segment.end - expectedStart + 1
-    if (bytes.byteLength !== expectedLength && !(response.status === 200 && expectedStart === 0 && segment.start === 0)) {
+    if (bytes.byteLength !== expectedLength) {
       throw new ModelDownloadError('range response size mismatch', 'range_size_mismatch')
     }
     await this.options.store.write(job.id, artifact.id, expectedStart, bytes)
     segment.completedBytes = expectedStart - segment.start + bytes.byteLength
     segment.status = 'completed'
-    segment.etag = response.headers.get('etag') || segment.etag
+    segment.etag = responseEtag || segment.etag
     await this.updateBytes(job)
     await this.emit(job, artifact.id, segment)
-    void segmentIndex
   }
 
   private async probeRange(url: string, size: number, signal?: AbortSignal): Promise<boolean> {
@@ -294,11 +393,18 @@ export class ModelDownloadManager {
       const head = await this.fetchWithRetry(url, undefined, signal, 'HEAD')
       const accepts = head.headers.get('accept-ranges')?.toLowerCase().includes('bytes')
       if (accepts) return true
+    } catch (error) {
+      // Many signed CDN URLs reject HEAD (403/405/501) while still supporting ranged GET.
+      if (!(error instanceof ModelDownloadError && (error.status === 403 || error.status === 405 || error.status === 501))) {
+        throw error
+      }
+    }
+    try {
       // A 206 probe is more reliable than a missing Accept-Ranges header.
       const probe = await this.fetchWithRetry(url, { Range: 'bytes=0-0' }, signal)
       return probe.status === 206 && size > 1
     } catch (error) {
-      if (error instanceof ModelDownloadError && error.status === 405) return false
+      if (error instanceof ModelDownloadError && (error.status === 405 || error.status === 416)) return false
       throw error
     }
   }
@@ -335,10 +441,10 @@ export class ModelDownloadManager {
     }
   }
 
-  private async verifyArtifact(jobId: string, artifact: ModelArtifact, bytes: Uint8Array): Promise<void> {
+  private async verifyArtifact(job: DownloadJob, artifact: ModelArtifact, bytes: Uint8Array): Promise<void> {
     const actual = await sha256Hex(bytes)
-    if (actual.toLowerCase() !== artifact.sha256!.toLowerCase()) {
-      await this.options.store.discard?.(jobId, artifact.id)
+    if (!artifact.sha256 || actual.toLowerCase() !== artifact.sha256.toLowerCase()) {
+      await this.discardArtifactTemp(job, artifact.id, artifact.sizeBytes ?? bytes.byteLength)
       throw new ModelDownloadError('artifact SHA-256 mismatch', 'hash_mismatch')
     }
   }

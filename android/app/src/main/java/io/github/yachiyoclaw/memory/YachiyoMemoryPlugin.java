@@ -10,11 +10,11 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 import io.github.yachiyoclaw.security.SecureStorageService;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 
 /**
- * Small native persistence boundary for the encrypted memory index. The JS
- * service performs content filtering and encryption; this plugin refuses
- * plaintext values so a renderer crash cannot leave memory records unprotected.
+ * Native encrypted `SharedPreferences` persistence boundary for long-term memory backup and fallback.
+ * Rust Core SQLite+FTS5+Vector operations go directly through `YachiyoRustCorePlugin`.
  */
 @CapacitorPlugin(name = "YachiyoMemory")
 public final class YachiyoMemoryPlugin extends Plugin {
@@ -29,6 +29,23 @@ public final class YachiyoMemoryPlugin extends Plugin {
         preferences = getContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
     }
 
+    private void submitOrReject(PluginCall call, Runnable task) {
+        SharedPreferences prefs = preferences;
+        if (prefs == null && getContext() != null) {
+            prefs = getContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+            preferences = prefs;
+        }
+        if (prefs == null || executor.isShutdown()) {
+            call.reject("Memory storage is unavailable.", "MEMORY_UNAVAILABLE");
+            return;
+        }
+        try {
+            executor.execute(task);
+        } catch (RejectedExecutionException rejected) {
+            call.reject("Memory storage is unavailable.", "MEMORY_UNAVAILABLE");
+        }
+    }
+
     @PluginMethod
     public void read(PluginCall call) {
         String key = safeKey(call.getString("key"));
@@ -36,7 +53,7 @@ public final class YachiyoMemoryPlugin extends Plugin {
             call.reject("Memory key is required.", "MEMORY_INVALID_INPUT");
             return;
         }
-        executor.execute(() -> {
+        submitOrReject(call, () -> {
             String value = preferences.getString(key, null);
             JSObject result = new JSObject();
             result.put("found", value != null);
@@ -53,7 +70,7 @@ public final class YachiyoMemoryPlugin extends Plugin {
             call.reject("Encrypted memory value is required.", "MEMORY_INVALID_INPUT");
             return;
         }
-        executor.execute(() -> {
+        submitOrReject(call, () -> {
             preferences.edit().putString(key, value).apply();
             call.resolve();
         });
@@ -66,7 +83,7 @@ public final class YachiyoMemoryPlugin extends Plugin {
             call.reject("Memory key is required.", "MEMORY_INVALID_INPUT");
             return;
         }
-        executor.execute(() -> {
+        submitOrReject(call, () -> {
             boolean existed = preferences.contains(key);
             preferences.edit().remove(key).apply();
             JSObject result = new JSObject();
@@ -77,7 +94,7 @@ public final class YachiyoMemoryPlugin extends Plugin {
 
     @PluginMethod
     public void clear(PluginCall call) {
-        executor.execute(() -> {
+        submitOrReject(call, () -> {
             preferences.edit().clear().apply();
             call.resolve();
         });
@@ -96,5 +113,3 @@ public final class YachiyoMemoryPlugin extends Plugin {
         return key;
     }
 }
-
-

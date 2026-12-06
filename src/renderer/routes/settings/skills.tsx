@@ -7,7 +7,7 @@ export const Route = createFileRoute('/settings/skills')({
   component: RouteComponent,
 })
 
-export function RouteComponent() {
+function RouteComponent() {
   const { t } = useTranslation()
 
   return (

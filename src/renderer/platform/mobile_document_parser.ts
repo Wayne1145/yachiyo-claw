@@ -1,9 +1,90 @@
+import { Capacitor } from '@capacitor/core'
 import JSZip from 'jszip'
+import { isRustCoreAvailable, yachiyoRustCoreNative } from './native/yachiyo_rust_core'
 
 const MAX_SOURCE_BYTES = 25 * 1024 * 1024
+const MAX_RUST_BASE64_BYTES = 2 * 1024 * 1024
 const MAX_EXTRACTED_CHARACTERS = 5_000_000
 const MAX_DOCX_XML_BYTES = 32 * 1024 * 1024
 const MAX_PDF_PAGES = 2_000
+
+export interface MobileDocumentParseOptions {
+  /** Native filesystem path or Android `content://` URI to avoid copying/Base64-encoding large files over WebView bridge. */
+  filePath?: string
+}
+
+function resolveNativeFilePath(file: File, options?: MobileDocumentParseOptions): string {
+  const explicit = options?.filePath?.trim()
+  if (explicit) return explicit
+  const attachedPath = (file as File & { path?: unknown }).path
+  return typeof attachedPath === 'string' ? attachedPath.trim() : ''
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  const chunkSize = 0x8000
+  const chunks: string[] = []
+  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+    const slice = bytes.subarray(offset, offset + chunkSize)
+    chunks.push(String.fromCharCode(...slice))
+  }
+  return btoa(chunks.join(''))
+}
+
+async function tryExtractDocumentTextViaRustPath(
+  file: File,
+  filePath: string,
+  fallbackExtension: string
+): Promise<string | null> {
+  if (!filePath || !Capacitor.isNativePlatform()) return null
+  if (!(await isRustCoreAvailable('storage'))) return null
+  try {
+    const result = await yachiyoRustCoreNative.extractDocumentText({
+      fileName: file.name || `document.${fallbackExtension}`,
+      mimeType: file.type || undefined,
+      filePath,
+      maxChars: MAX_EXTRACTED_CHARACTERS,
+    })
+    if (result.truncated || result.text.length > MAX_EXTRACTED_CHARACTERS) {
+      throw new MobileDocumentParseError('mobile_document_extracted_text_too_large')
+    }
+    if (!result.fallbackRequired && result.text.trim().length > 0) {
+      return result.text
+    }
+    return null
+  } catch (error) {
+    if (error instanceof MobileDocumentParseError) throw error
+    return null
+  }
+}
+
+async function tryExtractDocumentTextViaRustBytes(
+  file: File,
+  buffer: ArrayBuffer,
+  fallbackExtension: string
+): Promise<string | null> {
+  if (!Capacitor.isNativePlatform()) return null
+  // Never turn multi-megabyte files into giant Base64 JSON strings over the WebView bridge.
+  if (buffer.byteLength > MAX_RUST_BASE64_BYTES) return null
+  if (!(await isRustCoreAvailable('storage'))) return null
+  try {
+    const result = await yachiyoRustCoreNative.extractDocumentText({
+      fileName: file.name || `document.${fallbackExtension}`,
+      mimeType: file.type || undefined,
+      bytesBase64: bytesToBase64(new Uint8Array(buffer)),
+      maxChars: MAX_EXTRACTED_CHARACTERS,
+    })
+    if (result.truncated || result.text.length > MAX_EXTRACTED_CHARACTERS) {
+      throw new MobileDocumentParseError('mobile_document_extracted_text_too_large')
+    }
+    if (!result.fallbackRequired && result.text.trim().length > 0) {
+      return result.text
+    }
+    return null
+  } catch (error) {
+    if (error instanceof MobileDocumentParseError) throw error
+    return null
+  }
+}
 
 export class MobileDocumentParseError extends Error {
   constructor(public readonly code: string) {
@@ -25,17 +106,28 @@ function appendBounded(parts: string[], value: string, currentLength: number): n
   return nextLength
 }
 
-export async function parsePdfFileLocally(file: File): Promise<string> {
+export async function parsePdfFileLocally(file: File, options?: MobileDocumentParseOptions): Promise<string> {
   requireSupportedSize(file)
+  const filePath = resolveNativeFilePath(file, options)
+  if (filePath) {
+    const extractedFromPath = await tryExtractDocumentTextViaRustPath(file, filePath, 'pdf')
+    if (extractedFromPath !== null) return extractedFromPath
+  }
+  const buffer = await file.arrayBuffer()
+  if (!filePath) {
+    const rustExtracted = await tryExtractDocumentTextViaRustBytes(file, buffer, 'pdf')
+    if (rustExtracted !== null) return rustExtracted
+  }
   const { getDocument, GlobalWorkerOptions } = await import('pdfjs-dist/legacy/build/pdf.mjs')
-  if (typeof Worker === 'undefined') {
-    const workerModule = await import('pdfjs-dist/legacy/build/pdf.worker.mjs')
+  if (import.meta.env.MODE === 'test' && typeof Worker === 'undefined') {
+    const workerSpecifier = ['pdfjs-dist', 'legacy', 'build', 'pdf.worker.mjs'].join('/')
+    const workerModule = await import(/* @vite-ignore */ workerSpecifier)
     Object.assign(globalThis, { pdfjsWorker: workerModule })
   } else {
     GlobalWorkerOptions.workerSrc = (await import('pdfjs-dist/legacy/build/pdf.worker.min.mjs?url')).default
   }
   const loadingTask = getDocument({
-    data: new Uint8Array(await file.arrayBuffer()),
+    data: new Uint8Array(buffer),
     isEvalSupported: false,
     useWorkerFetch: false,
   })
@@ -106,9 +198,19 @@ function parseWordXml(xml: string): string {
   return parts.join('\n\n')
 }
 
-export async function parseDocxFileLocally(file: File): Promise<string> {
+export async function parseDocxFileLocally(file: File, options?: MobileDocumentParseOptions): Promise<string> {
   requireSupportedSize(file)
-  const zip = await JSZip.loadAsync(await file.arrayBuffer(), {
+  const filePath = resolveNativeFilePath(file, options)
+  if (filePath) {
+    const extractedFromPath = await tryExtractDocumentTextViaRustPath(file, filePath, 'docx')
+    if (extractedFromPath !== null) return extractedFromPath
+  }
+  const buffer = await file.arrayBuffer()
+  if (!filePath) {
+    const rustExtracted = await tryExtractDocumentTextViaRustBytes(file, buffer, 'docx')
+    if (rustExtracted !== null) return rustExtracted
+  }
+  const zip = await JSZip.loadAsync(buffer, {
     // CRC validation expands every entry; target entries are instead bounded by their declared size before extraction.
     checkCRC32: false,
     createFolders: false,

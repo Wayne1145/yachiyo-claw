@@ -6,11 +6,16 @@ import { IconPuzzle } from '@tabler/icons-react'
 
 const state = vi.hoisted(() => ({ enabled: true, allowPlugin: true, pathname: '/settings' }))
 vi.mock('@tanstack/react-router', () => ({
-  Link: ({ to, ...props }: AnchorHTMLAttributes<HTMLAnchorElement> & { to: string }) => <a href={to} {...props} />,
+  Link: ({ to, replace: _replace, ...props }: AnchorHTMLAttributes<HTMLAnchorElement> & { to: string; replace?: boolean }) => (
+    <a href={to} {...props} />
+  ),
   useRouterState: ({ select }: { select: (value: unknown) => unknown }) =>
     select({ location: { pathname: state.pathname } }),
 }))
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({ t: (key: string) => key }),
+  initReactI18next: { type: '3rdParty', init: () => {} },
+}))
 vi.mock('@/components/yachiyo/AndroidAppShellContext', () => ({ useInAndroidAppShell: () => true }))
 vi.mock('@/features/builtin-features', () => ({ registerBuiltinFeatures: vi.fn() }))
 vi.mock('@/features/builtin-feature-ui', () => ({ registerBuiltinFeatureUi: vi.fn() }))
@@ -47,6 +52,7 @@ vi.mock('@/plugins/plugin-manager', () => ({
 }))
 
 import { SettingsNavigation } from './SettingsNavigation'
+import { resolveSettingsEntrySummary } from './settings-catalog'
 
 afterEach(cleanup)
 beforeEach(() => {
@@ -90,5 +96,69 @@ describe('settings navigation', () => {
     expect(screen.getByRole('link', { name: 'Yachiyo API' }).getAttribute('aria-current')).toBe('page')
     expect(screen.getByRole('link', { name: '其他 API' }).getAttribute('aria-current')).toBeNull()
     expect(screen.getByRole('link', { name: 'Demo plugin' }).getAttribute('href')).toBe('/plugin/demo')
+  })
+
+  it('unifies Themes with /settings in wide split-pane mode and highlights normalized paths', () => {
+    state.pathname = '/settings/'
+    render(<SettingsNavigation compact widePane selectedRoute="/settings/themes" />)
+    const themesLink = screen.getByRole('link', { name: '主题外观' })
+    expect(themesLink.getAttribute('href')).toBe('/settings')
+    expect(themesLink.getAttribute('aria-current')).toBe('page')
+  })
+
+  it('clears search on Escape and resolves live Settings Home summaries cleanly', () => {
+    render(<SettingsNavigation />)
+    const searchbox = screen.getByRole('searchbox') as HTMLInputElement
+    fireEvent.change(searchbox, { target: { value: '备份' } })
+    expect(searchbox.value).toBe('备份')
+    fireEvent.keyDown(searchbox, { key: 'Escape' })
+    expect(searchbox.value).toBe('')
+
+    const identity = (key: string) => key
+    expect(
+      resolveSettingsEntrySummary(
+        '/settings/themes',
+        { activeThemeId: null, liquidGlassHardwareTier: 'HARDWARE_AGSL' },
+        identity
+      )
+    ).toEqual({ text: 'Yachiyo 流光玻璃', tone: 'default' })
+    expect(
+      resolveSettingsEntrySummary(
+        '/settings/themes',
+        { activeThemeId: 'yachiyo-moon-paper', liquidGlassHardwareTier: 'HARDWARE_AGSL' },
+        identity
+      )
+    ).toEqual({ text: '月白流云', tone: 'default' })
+    expect(
+      resolveSettingsEntrySummary(
+        '/settings/provider',
+        { providers: { openai: { apiKey: 'sk-1' }, yachiyo: { apiKey: 'sk-y' } } },
+        identity
+      )
+    ).toEqual({ text: '1 已配置', tone: 'positive' })
+    expect(
+      resolveSettingsEntrySummary(
+        '/settings/default-models',
+        {
+          providers: { openai: { models: [{ modelId: 'gpt-5', nickname: 'GPT-5' }] } },
+          defaultChatModel: { provider: 'openai', model: 'gpt-5' },
+        },
+        identity
+      )
+    ).toEqual({ text: 'GPT-5', tone: 'accent' })
+    expect(
+      resolveSettingsEntrySummary(
+        '/settings/mcp',
+        { mcp: { enabledBuiltinServers: ['time'], servers: [{ enabled: true }, { enabled: false }] } },
+        identity
+      )
+    ).toEqual({ text: '2 可用', tone: 'positive' })
+    expect(
+      resolveSettingsEntrySummary('/settings/skills', { skills: { enabledSkillNames: ['a', 'b', 'c'] } }, identity)
+    ).toEqual({ text: '3 可用', tone: 'positive' })
+    expect(resolveSettingsEntrySummary('/settings/user-memory', { hasSharedUserMemory: true }, identity)).toEqual({
+      text: '已配置',
+      tone: 'positive',
+    })
   })
 })

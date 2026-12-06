@@ -4,10 +4,32 @@ export interface Live2DTransform {
   scale: number
 }
 
+export type Live2DFramingPresetId = 'full' | 'half' | 'closeup'
+export type Live2DOrientation = 'portrait' | 'landscape'
+
+export interface Live2DViewportBounds {
+  stageWidth: number
+  stageHeight: number
+  modelWidth: number
+  modelHeight: number
+}
+
 export const DEFAULT_LIVE2D_TRANSFORM: Live2DTransform = {
   offsetX: 0,
   offsetY: 0,
   scale: 1,
+}
+
+const PORTRAIT_PRESETS: Record<Live2DFramingPresetId, Live2DTransform> = {
+  full: { offsetX: 0, offsetY: 0, scale: 1 },
+  half: { offsetX: 0, offsetY: 0.26, scale: 1.6 },
+  closeup: { offsetX: 0, offsetY: 0.56, scale: 2.35 },
+}
+
+const LANDSCAPE_PRESETS: Record<Live2DFramingPresetId, Live2DTransform> = {
+  full: { offsetX: 0, offsetY: 0, scale: 1 },
+  half: { offsetX: 0, offsetY: 0.34, scale: 1.9 },
+  closeup: { offsetX: 0, offsetY: 0.68, scale: 2.65 },
 }
 
 const STORAGE_PREFIX = 'yachiyo.interactive.live2d-transform.'
@@ -24,24 +46,120 @@ export function normalizeLive2DTransform(value?: Partial<Live2DTransform> | null
   }
 }
 
-export function loadLive2DTransform(modelId: string, fallback = DEFAULT_LIVE2D_TRANSFORM): Live2DTransform {
+/**
+ * Clamps offsets to keep a meaningful portion of the character visible inside the stage,
+ * so users can frame freely without accidentally dragging the Live2D model off-screen.
+ */
+export function clampLive2DTransformToStage(
+  value?: Partial<Live2DTransform> | null,
+  bounds?: Live2DViewportBounds
+): Live2DTransform {
+  const normalized = normalizeLive2DTransform(value)
+  if (
+    !bounds ||
+    !(bounds.stageWidth > 0) ||
+    !(bounds.stageHeight > 0) ||
+    !(bounds.modelWidth > 0) ||
+    !(bounds.modelHeight > 0)
+  ) {
+    return {
+      offsetX: Math.min(0.65, Math.max(-0.65, normalized.offsetX)),
+      offsetY: Math.min(0.85, Math.max(-0.75, normalized.offsetY)),
+      scale: normalized.scale,
+    }
+  }
+
+  const baseScale = Math.min(bounds.stageWidth / bounds.modelWidth, bounds.stageHeight / bounds.modelHeight) * 0.96
+  const renderedHalfWidthRatio = (bounds.modelWidth * baseScale * normalized.scale) / (2 * bounds.stageWidth)
+  const renderedHalfHeightRatio = (bounds.modelHeight * baseScale * normalized.scale) / (2 * bounds.stageHeight)
+  const minVisibleStageRatio = 0.22
+  const maxOffsetX = Math.max(0.26, Math.min(1.5, 0.5 + renderedHalfWidthRatio - minVisibleStageRatio))
+  const maxOffsetY = Math.max(0.26, Math.min(1.5, 0.5 + renderedHalfHeightRatio - minVisibleStageRatio))
+
+  return {
+    offsetX: Math.min(maxOffsetX, Math.max(-maxOffsetX, normalized.offsetX)),
+    offsetY: Math.min(maxOffsetY, Math.max(-maxOffsetY, normalized.offsetY)),
+    scale: normalized.scale,
+  }
+}
+
+export function getLive2DFramingPreset(
+  preset: Live2DFramingPresetId,
+  options?: { landscape?: boolean }
+): Live2DTransform {
+  const source = options?.landscape ? LANDSCAPE_PRESETS[preset] : PORTRAIT_PRESETS[preset]
+  return { ...source }
+}
+
+export function matchLive2DFramingPreset(
+  transform: Live2DTransform,
+  options?: { landscape?: boolean }
+): Live2DFramingPresetId | undefined {
+  const presets: Live2DFramingPresetId[] = ['full', 'half', 'closeup']
+  return presets.find((id) => {
+    const target = getLive2DFramingPreset(id, options)
+    return (
+      Math.abs(transform.scale - target.scale) <= 0.06 &&
+      Math.abs(transform.offsetX - target.offsetX) <= 0.04 &&
+      Math.abs(transform.offsetY - target.offsetY) <= 0.05
+    )
+  })
+}
+
+export function formatLive2DScalePercent(scale: number): string {
+  const safe = finiteOr(scale, 1)
+  return `${Math.round(Math.min(4, Math.max(0.25, safe)) * 100)}%`
+}
+
+function storageKey(modelId: string, orientation?: Live2DOrientation): string {
+  return orientation ? `${STORAGE_PREFIX}${modelId}.${orientation}` : `${STORAGE_PREFIX}${modelId}`
+}
+
+export function loadLive2DTransform(
+  modelId: string,
+  fallback = DEFAULT_LIVE2D_TRANSFORM,
+  orientation?: Live2DOrientation
+): Live2DTransform {
   try {
-    const stored = localStorage.getItem(`${STORAGE_PREFIX}${modelId}`)
-    return stored
-      ? normalizeLive2DTransform(JSON.parse(stored) as Partial<Live2DTransform>)
-      : { ...fallback }
+    const primary = localStorage.getItem(storageKey(modelId, orientation))
+    if (primary) {
+      return normalizeLive2DTransform(JSON.parse(primary) as Partial<Live2DTransform>)
+    }
+    // Preserve pre-existing unsuffixed user framing on portrait upgrades without polluting landscape framing.
+    if (orientation === 'portrait') {
+      const legacy = localStorage.getItem(storageKey(modelId))
+      if (legacy) {
+        return normalizeLive2DTransform(JSON.parse(legacy) as Partial<Live2DTransform>)
+      }
+    }
+    return { ...fallback }
   } catch {
     return { ...fallback }
   }
 }
 
-export function saveLive2DTransform(modelId: string, transform: Live2DTransform): Live2DTransform {
+export function saveLive2DTransform(
+  modelId: string,
+  transform: Live2DTransform,
+  orientation?: Live2DOrientation
+): Live2DTransform {
   const normalized = normalizeLive2DTransform(transform)
-  localStorage.setItem(`${STORAGE_PREFIX}${modelId}`, JSON.stringify(normalized))
+  try {
+    localStorage.setItem(storageKey(modelId, orientation), JSON.stringify(normalized))
+  } catch {
+    // WebView storage quota can be tight; still apply the normalized transform in-memory.
+  }
   return normalized
 }
 
-export function clearLive2DTransform(modelId: string): Live2DTransform {
-  localStorage.removeItem(`${STORAGE_PREFIX}${modelId}`)
+export function clearLive2DTransform(modelId: string, orientation?: Live2DOrientation): Live2DTransform {
+  try {
+    localStorage.removeItem(storageKey(modelId, orientation))
+    if (orientation === 'portrait') {
+      localStorage.removeItem(storageKey(modelId))
+    }
+  } catch {
+    // Ignore storage removal failures.
+  }
   return { ...DEFAULT_LIVE2D_TRANSFORM }
 }

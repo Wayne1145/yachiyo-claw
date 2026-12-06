@@ -75,11 +75,16 @@ describe('Android in-app update native contract', () => {
         service['android:name'] === 'androidx.work.impl.foreground.SystemForegroundService'
     )
     const notification = readFileSync(
-      'android/app/src/main/java/io/github/yachiyoclaw/model/YachiyoModelNotification.java',
+      'android/app/src/main/java/io/github/yachiyoclaw/download/DownloadNotifications.java',
+      'utf8'
+    )
+    const worker = readFileSync(
+      'android/app/src/main/java/io/github/yachiyoclaw/model/YachiyoModelDownloadWorker.java',
       'utf8'
     )
 
     expect(workManagerService['android:foregroundServiceType'].split('|')).toContain('dataSync')
     expect(notification).toContain('ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC')
+    expect(worker).toContain('DownloadNotifications.foreground(')
   })
 })

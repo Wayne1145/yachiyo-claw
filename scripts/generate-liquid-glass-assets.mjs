@@ -270,47 +270,72 @@ function roundedRectangleDistance(x, y, width, height, radius) {
 }
 
 function createOpticFields(width, height, radius) {
+  const bezelWidth = Math.max(10, Math.min(width, height) * 0.26)
+  const distances = new Float32Array(width * height)
   const heights = new Float32Array(width * height)
+  const bezelPull = new Float32Array(width * height)
   const alpha = new Uint8Array(width * height)
   for (let y = 0; y < height; y += 1) {
     for (let x = 0; x < width; x += 1) {
       const pixel = y * width + x
       const distance = roundedRectangleDistance(x + 0.5, y + 0.5, width, height, radius)
-      const interior = Math.max(0, Math.min(1, -distance / Math.max(1, radius * 0.82)))
-      heights[pixel] = Math.sin((interior * Math.PI) / 2) ** 0.72
-      alpha[pixel] = Math.round(Math.max(0, Math.min(1, 0.5 - distance / 3)) * 255)
+      distances[pixel] = distance
+      const alphaFloat = Math.max(0, Math.min(1, 0.5 - distance / 2))
+      alpha[pixel] = Math.round(alphaFloat * 255)
+      if (distance < 0) {
+        // Glisse convex bezel curve: concentrated strictly in the outer ~26% bezel band.
+        // Interior pixels stay flat (height = 1, pull = 0) so labels stay tack-sharp.
+        const bezelT = Math.max(0, Math.min(1, -distance / bezelWidth))
+        heights[pixel] = Math.sqrt((2 - bezelT) * bezelT)
+        bezelPull[pixel] = (1 - heights[pixel]) * alphaFloat
+      } else {
+        heights[pixel] = 0
+        bezelPull[pixel] = 0
+      }
     }
   }
-  return { heights, alpha }
+  return { distances, heights, bezelPull, alpha }
 }
 
 async function renderOpticMap(name, width, height, radius) {
-  const { heights, alpha } = createOpticFields(width, height, radius)
+  const { distances, heights, bezelPull, alpha } = createOpticFields(width, height, radius)
   const normal = Buffer.alloc(width * height * 4)
   const displacement = Buffer.alloc(width * height * 4)
-  const at = (x, y) => heights[Math.max(0, Math.min(height - 1, y)) * width + Math.max(0, Math.min(width - 1, x))]
+  const atHeight = (x, y) => heights[Math.max(0, Math.min(height - 1, y)) * width + Math.max(0, Math.min(width - 1, x))]
+  const atDistance = (x, y) =>
+    distances[Math.max(0, Math.min(height - 1, y)) * width + Math.max(0, Math.min(width - 1, x))]
 
   for (let y = 0; y < height; y += 1) {
     for (let x = 0; x < width; x += 1) {
       const pixel = y * width + x
       const offset = pixel * 4
-      const dx = (at(x + 1, y) - at(x - 1, y)) * 10
-      const dy = (at(x, y + 1) - at(x, y - 1)) * 10
-      const inverseLength = 1 / Math.hypot(dx, dy, 1)
-      const nx = -dx * inverseLength
-      const ny = -dy * inverseLength
-      const nz = inverseLength
-      const edgeWeight = (1 - heights[pixel]) ** 1.7 * (alpha[pixel] / 255)
+      const dhx = (atHeight(x + 1, y) - atHeight(x - 1, y)) * 10
+      const dhy = (atHeight(x, y + 1) - atHeight(x, y - 1)) * 10
+      const inverseNormalLength = 1 / Math.hypot(dhx, dhy, 1)
+      const nx = -dhx * inverseNormalLength
+      const ny = -dhy * inverseNormalLength
+      const nz = inverseNormalLength
+
+      // Negative SDF gradient points strictly inward from the nearest perimeter contour.
+      const ddx = atDistance(x + 1, y) - atDistance(x - 1, y)
+      const ddy = atDistance(x, y + 1) - atDistance(x, y - 1)
+      const gradLength = Math.hypot(ddx, ddy)
+      const inwardX = gradLength > 1e-5 ? -ddx / gradLength : 0
+      const inwardY = gradLength > 1e-5 ? -ddy / gradLength : 0
+      const pull = bezelPull[pixel]
 
       normal[offset] = Math.round((nx * 0.5 + 0.5) * 255)
       normal[offset + 1] = Math.round((ny * 0.5 + 0.5) * 255)
       normal[offset + 2] = Math.round((nz * 0.5 + 0.5) * 255)
       normal[offset + 3] = alpha[pixel]
 
-      displacement[offset] = Math.round((nx * edgeWeight * 0.5 + 0.5) * 255)
-      displacement[offset + 1] = Math.round((ny * edgeWeight * 0.5 + 0.5) * 255)
+      // Exact neutral 128 in the flat interior and outside the contour, with fully
+      // opaque alpha=255 everywhere so Skia's premultiplied RGBA decode in
+      // feDisplacementMap never zeroes R/G along curved corners.
+      displacement[offset] = pull === 0 ? 128 : Math.round((inwardX * pull * 0.5 + 0.5) * 255)
+      displacement[offset + 1] = pull === 0 ? 128 : Math.round((inwardY * pull * 0.5 + 0.5) * 255)
       displacement[offset + 2] = Math.round(heights[pixel] * 255)
-      displacement[offset + 3] = alpha[pixel]
+      displacement[offset + 3] = 255
     }
   }
 
@@ -335,9 +360,9 @@ for (const [index, scene] of scenes.entries()) {
 const environmentTotalBytes = environmentResults.reduce((total, result) => total + result.bytes, 0)
 const opticalPaths = (
   await Promise.all([
-  renderOpticMap('compact-circle', 256, 256, 128),
-  renderOpticMap('compact-capsule', 512, 256, 128),
-  renderOpticMap('compact-rounded-rect', 512, 320, 80),
+    renderOpticMap('compact-circle', 128, 128, 64),
+    renderOpticMap('compact-capsule', 256, 64, 32),
+    renderOpticMap('compact-rounded-rect', 256, 160, 40),
   ])
 ).flat()
 const opticalBytes = (

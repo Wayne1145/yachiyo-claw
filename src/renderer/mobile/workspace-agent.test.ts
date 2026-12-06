@@ -50,4 +50,43 @@ describe('WorkspaceAgentController', () => {
       allowed.apply(allowed.createPlan('ambiguous', [{ kind: 'update', path: 'src/a.ts', search: 'x', replace: 'y' }]))
     ).rejects.toThrow('workspace_search_not_unique')
   })
+
+  it('preserves literal dollar replacement patterns without String.replace expansion', async () => {
+    const files = { 'src/price.ts': 'const expr = PLACEHOLDER\n' }
+    const controller = new WorkspaceAgentController({
+      root: { id: 'root', displayName: 'repo', path: '/repo', platform: 'desktop' },
+      adapter: createAdapter(files),
+      approve: async () => true,
+    })
+    const literal = "cost = '$$100' + '$&' + '$`' + \"$'\""
+    const plan = controller.createPlan('preserve dollar patterns', [
+      { kind: 'update', path: 'src/price.ts', search: 'PLACEHOLDER', replace: literal },
+    ])
+    const result = await controller.apply(plan)
+    expect(result.state).toBe('completed')
+    expect(files['src/price.ts']).toBe(`const expr = ${literal}\n`)
+  })
+
+  it('rejects mismatched workspace roots in runTests and out-of-bounds checkpoints in apply', async () => {
+    const files = { 'src/a.ts': 'a\n' }
+    const controller = new WorkspaceAgentController({
+      root: { id: 'root-a', displayName: 'repo', path: '/repo', platform: 'desktop' },
+      adapter: {
+        ...createAdapter(files),
+        run: async () => ({ stdout: 'ok', stderr: '', exitCode: 0 }),
+      },
+      approve: async () => true,
+    })
+    const foreignPlan = {
+      ...controller.createPlan('run tests', [], ['npm test']),
+      root: { id: 'root-b', displayName: 'other', path: '/other', platform: 'desktop' as const },
+    }
+    await expect(controller.runTests(foreignPlan)).rejects.toThrow('workspace_root_mismatch')
+
+    const badCheckpointPlan = {
+      ...controller.createPlan('bad checkpoint', [{ kind: 'create', path: 'src/b.ts', content: 'b' }]),
+      checkpoint: 5,
+    }
+    await expect(controller.apply(badCheckpointPlan)).rejects.toThrow('workspace_invalid_checkpoint')
+  })
 })

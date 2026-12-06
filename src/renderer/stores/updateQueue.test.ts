@@ -54,6 +54,18 @@ describe('UpdateQueue concurrency', () => {
     expect(initialLoader).toHaveBeenCalledTimes(1)
   })
 
+  test('recovers instead of deadlocking when async initial loader rejects once', async () => {
+    const initialLoader = vi
+      .fn<() => Promise<State | null>>()
+      .mockRejectedValueOnce(new Error('storage offline'))
+      .mockResolvedValueOnce({ value: 10 })
+    const queue = new UpdateQueue<State>(initialLoader)
+
+    await expect(queue.set((prev) => ({ value: (prev?.value ?? 0) + 1 }))).rejects.toThrow('storage offline')
+    await expect(queue.set((prev) => ({ value: (prev?.value ?? 0) + 5 }))).resolves.toEqual({ value: 15 })
+    expect(initialLoader).toHaveBeenCalledTimes(2)
+  })
+
   test('continues processing after updater throws', async () => {
     const onChange = vi.fn()
     const queue = new UpdateQueue<State>({ value: 0 }, onChange)

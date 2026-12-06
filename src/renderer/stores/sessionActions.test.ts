@@ -20,6 +20,7 @@ const {
   createSessionMock,
   useSessionMock,
   getSessionMock,
+  listSessionsMetaMock,
   routerNavigateMock,
 } = vi.hoisted(() => ({
   updateSessionWithMessages: vi.fn(),
@@ -27,6 +28,7 @@ const {
   createSessionMock: vi.fn(),
   useSessionMock: vi.fn(),
   getSessionMock: vi.fn(),
+  listSessionsMetaMock: vi.fn(),
   routerNavigateMock: vi.fn(),
 }))
 
@@ -69,6 +71,7 @@ vi.mock('./chatStore', () => ({
   createSession: createSessionMock,
   getSession: getSessionMock,
   useSession: useSessionMock,
+  listSessionsMeta: listSessionsMetaMock,
 }))
 
 vi.mock('../platform', () => ({
@@ -167,6 +170,7 @@ beforeEach(() => {
   createSessionMock.mockReset()
   useSessionMock.mockReset()
   getSessionMock.mockReset()
+  listSessionsMetaMock.mockReset()
   routerNavigateMock.mockReset()
 })
 
@@ -673,6 +677,101 @@ describe('fork actions', () => {
     expect(routerNavigateMock).toHaveBeenCalledWith({
       to: '/session/$sessionId',
       params: { sessionId: 'new-session-copy' },
+    })
+  })
+
+  test('editThread updates current threadName even when session.threads is undefined', async () => {
+    const session: Session = {
+      id: 'session-no-history',
+      name: 'Chat',
+      messages: [],
+    }
+    getSessionMock.mockResolvedValue(session)
+    updateSessionMock.mockResolvedValue(undefined)
+
+    await sessionActions.editThread('session-no-history', 'session-no-history', { name: 'Renamed Topic' })
+
+    expect(updateSessionMock).toHaveBeenCalledWith('session-no-history', { threadName: 'Renamed Topic' })
+  })
+
+  test('switchThread preserves compactionPoints on both outgoing and incoming threads', async () => {
+    uuidQueue.push('archived-thread-id')
+    const currentPoints = [{ summaryMessageId: 'sum-a', boundaryMessageId: 'm-1', createdAt: 1 }]
+    const targetPoints = [{ summaryMessageId: 'sum-b', boundaryMessageId: 'm-2', createdAt: 2 }]
+    const session: Session = {
+      id: 'session-compaction',
+      name: 'Chat',
+      threadName: 'Current',
+      messages: [{ id: 'm-1', role: 'user', contentParts: [{ type: 'text', text: 'hi' }] }],
+      compactionPoints: currentPoints,
+      threads: [
+        {
+          id: 'thread-old',
+          name: 'Old',
+          messages: [{ id: 'm-2', role: 'user', contentParts: [{ type: 'text', text: 'old' }] }],
+          createdAt: 10,
+          compactionPoints: targetPoints,
+        },
+      ],
+    }
+    getSessionMock.mockResolvedValue(session)
+    updateSessionWithMessages.mockResolvedValue(undefined)
+
+    await sessionActions.switchThread('session-compaction', 'thread-old')
+
+    expect(updateSessionWithMessages).toHaveBeenCalledWith(
+      'session-compaction',
+      expect.objectContaining({
+        threadName: 'Old',
+        compactionPoints: targetPoints,
+        threads: [
+          expect.objectContaining({
+            id: 'archived-thread-id',
+            name: 'Current',
+            compactionPoints: currentPoints,
+          }),
+        ],
+      })
+    )
+  })
+
+  test('switchToNext returns cleanly without throwing when session list is empty', async () => {
+    listSessionsMetaMock.mockResolvedValue([])
+    await expect(sessionActions.switchToNext()).resolves.toBeUndefined()
+    expect(routerNavigateMock).not.toHaveBeenCalled()
+  })
+
+  test('clear removes threadName, compactionPoints, and messageForksHash along with messages', async () => {
+    const cancelSpy = vi.fn()
+    const systemMsg: Message = { id: 'sys-1', role: 'system', contentParts: [{ type: 'text', text: 'sys' }] }
+    const userMsg: Message = {
+      id: 'u-1',
+      role: 'user',
+      contentParts: [{ type: 'text', text: 'hello' }],
+      cancel: cancelSpy,
+    }
+    const session: Session = {
+      id: 'session-clear',
+      name: 'Chat',
+      threadName: 'Topic',
+      messages: [systemMsg, userMsg],
+      compactionPoints: [{ summaryMessageId: 's-1', boundaryMessageId: 'u-1', createdAt: 1 }],
+      messageForksHash: {
+        'u-1': { position: 0, lists: [{ id: 'l-1', messages: [] }], createdAt: 1 },
+      },
+    }
+    getSessionMock.mockResolvedValue(session)
+    updateSessionWithMessages.mockResolvedValue(undefined)
+
+    await sessionActions.clear('session-clear')
+
+    expect(cancelSpy).toHaveBeenCalledTimes(1)
+    expect(updateSessionWithMessages).toHaveBeenCalledWith('session-clear', {
+      messages: [systemMsg],
+      threads: undefined,
+      threadName: undefined,
+      compactionPoints: undefined,
+      messageForksHash: undefined,
     })
   })
 })

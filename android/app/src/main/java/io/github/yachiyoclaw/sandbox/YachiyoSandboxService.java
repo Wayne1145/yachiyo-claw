@@ -7,11 +7,15 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ServiceInfo;
+import android.os.Build;
 import android.os.IBinder;
 import android.os.SystemClock;
-import androidx.core.app.NotificationCompat;
+import androidx.core.app.ServiceCompat;
 import io.github.yachiyoclaw.MainActivity;
 import io.github.yachiyoclaw.R;
+import io.github.yachiyoclaw.liveisland.LiveIslandNotificationEnhancer;
+import io.github.yachiyoclaw.liveisland.LiveIslandSpec;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
@@ -38,36 +42,80 @@ public final class YachiyoSandboxService extends Service {
         super.onCreate();
         store = new SandboxJobStore(this);
         createChannel();
-        startForeground(NOTIFICATION_ID, notification("Linux 沙箱后台任务正在运行"));
+        promoteToForeground("Linux 沙箱后台任务正在运行");
         try { store.reconcile(System.currentTimeMillis()); } catch (Exception ignored) {}
         executor.execute(this::recoverQueuedJobs);
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
-        if (intent == null) return START_STICKY;
+        if (intent == null) {
+            promoteToForeground("Linux 沙箱后台任务正在运行");
+            return START_STICKY;
+        }
+        String action = intent.getAction();
         String id = intent.getStringExtra(EXTRA_JOB_ID);
+        if (ACTION_STOP.equals(action)) {
+            if (id != null && id.matches("[A-Za-z0-9_-]{8,80}")) {
+                stopJob(id);
+            } else {
+                stopIfIdle();
+            }
+            return START_NOT_STICKY;
+        }
+        promoteToForeground("Linux 沙箱后台任务正在运行");
         if (id == null || !id.matches("[A-Za-z0-9_-]{8,80}")) return START_STICKY;
-        if (ACTION_STOP.equals(intent.getAction())) stopJob(id);
-        else if (ACTION_START.equals(intent.getAction())) scheduleJob(id);
+        if (ACTION_START.equals(action)) scheduleJob(id);
         return START_STICKY;
+    }
+
+    @Override public void onTimeout(int startId, int fgsType) {
+        LiveIslandNotificationEnhancer.markDismissed("sandbox-jobs");
+        try {
+            stopForeground(STOP_FOREGROUND_REMOVE);
+        } catch (RuntimeException ignored) {}
+        stopSelf(startId);
     }
 
     @Override public IBinder onBind(Intent intent) { return null; }
 
     @Override public void onDestroy() {
         // Android may recreate this START_STICKY service. Never turn Activity destruction into job cancellation.
+        LiveIslandNotificationEnhancer.markDismissed("sandbox-jobs");
         executor.shutdown();
         super.onDestroy();
     }
 
     static void start(Context context, String id) {
         Intent intent = new Intent(context, YachiyoSandboxService.class).setAction(ACTION_START).putExtra(EXTRA_JOB_ID, id);
-        context.startForegroundService(intent);
+        try {
+            context.startForegroundService(intent);
+        } catch (IllegalStateException foregroundBlocked) {
+            try {
+                context.startService(intent);
+            } catch (IllegalStateException | SecurityException ignored) {
+                // Job remains persisted as queued and can be recovered on next foreground resume.
+            }
+        }
     }
 
     static void stop(Context context, String id) {
+        // Never use startForegroundService() for a stop command: if the service is already
+        // stopped or app is in background, FGS startup would throw or miss the 5s startForeground window.
         Intent intent = new Intent(context, YachiyoSandboxService.class).setAction(ACTION_STOP).putExtra(EXTRA_JOB_ID, id);
-        context.startForegroundService(intent);
+        try {
+            context.startService(intent);
+        } catch (IllegalStateException | SecurityException ignored) {
+            // Service is not running or background dispatch is restricted; store status handles cancellation.
+        }
+    }
+
+    private void promoteToForeground(String text) {
+        int serviceType = Build.VERSION.SDK_INT >= 34 ? ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE : 0;
+        try {
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification(text), serviceType);
+        } catch (RuntimeException ignored) {
+            // Background FGS restriction or revoked notification permission must not crash the sandbox process.
+        }
     }
 
     private void runJob(String id) {
@@ -213,7 +261,10 @@ public final class YachiyoSandboxService extends Service {
     }
 
     private void stopIfIdle() {
-        if (active.isEmpty() && launching.isEmpty()) stopSelf();
+        if (active.isEmpty() && launching.isEmpty()) {
+            LiveIslandNotificationEnhancer.markDismissed("sandbox-jobs");
+            stopSelf();
+        }
     }
 
     private void appendError(String id, String message) {
@@ -228,19 +279,39 @@ public final class YachiyoSandboxService extends Service {
     }
 
     private void createChannel() {
-        NotificationChannel channel = new NotificationChannel(CHANNEL_ID, "Linux 沙箱任务", NotificationManager.IMPORTANCE_LOW);
-        getSystemService(NotificationManager.class).createNotificationChannel(channel);
+        NotificationManager manager = getSystemService(NotificationManager.class);
+        if (manager == null) return;
+        NotificationChannel channel = new NotificationChannel(CHANNEL_ID, "Linux 沙箱任务", NotificationManager.IMPORTANCE_DEFAULT);
+        channel.setSound(null, null);
+        channel.enableVibration(false);
+        channel.enableLights(false);
+        channel.setShowBadge(false);
+        channel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+        manager.createNotificationChannel(channel);
     }
 
     private Notification notification(String text) {
         PendingIntent pendingIntent = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-        return new NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+        String safeText = text == null ? "" : text;
+        Notification.Builder builder = new Notification.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_launcher_monochrome)
             .setContentTitle("Yachiyo Claw")
-            .setContentText(text)
+            .setContentText(safeText)
             .setOngoing(true)
-            .setContentIntent(pendingIntent)
-            .build();
+            .setOnlyAlertOnce(true)
+            .setContentIntent(pendingIntent);
+        LiveIslandNotificationEnhancer.enhance(
+            this,
+            builder,
+            LiveIslandSpec.forSandboxBuild(
+                "sandbox-jobs",
+                "Yachiyo Claw 沙箱",
+                safeText,
+                "运行中",
+                true
+            )
+        );
+        return LiveIslandNotificationEnhancer.buildAndVerify(builder);
     }
 
     private record RuntimeFiles(File rootfs, File runtimeDirectory, SandboxProcessFactory.RuntimeConfig config) {}

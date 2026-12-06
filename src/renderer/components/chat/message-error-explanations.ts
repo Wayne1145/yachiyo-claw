@@ -32,10 +32,50 @@ export function explainRequestError(error: string, responseBody = '', status?: n
     return 'TLS 安全连接失败。请检查系统时间、证书、代理和 API 地址。'
   }
   if (/local_model_memory_insufficient/.test(value)) return '设备可用内存不足，无法安全加载该本地模型。'
+  if (/local_model_context_exceeded/.test(value)) {
+    return '对话内容超出本地模型上下文窗口上限。请新建对话、缩短输入或关闭部分工具后重试。'
+  }
+  if (/local_acceleration_backends_unavailable/.test(value)) {
+    return '当前设备的本地加速后端均未能初始化，请检查模型文件完整度或切换更小的量化版本。'
+  }
+  if (/local_inference_start_timeout/.test(value)) {
+    return '本地推理进程启动超时，请稍后重试；如持续出现请重启应用。'
+  }
+  if (/local_inference_stalled/.test(value)) {
+    return '本地模型长时间无输出，已自动中止。请重试或换用更轻量的模型。'
+  }
+  if (/local_inference_timeout/.test(value)) {
+    return '本地模型生成超时，请缩短输入或降低最大输出长度后重试。'
+  }
   if (/local_inference_process_crashed/.test(value)) return '本地推理进程异常退出。请尝试更小的模型或量化版本。'
+  if (/local_inference_cancelled/.test(value)) return '已取消本次本地模型生成。'
   if (/local_model_chat_template/.test(value)) return '本地模型的聊天模板暂不受支持。请换用带标准 ChatML/Gemma 模板的 GGUF。'
+  if (/local_model_(load_failed|context_init_failed)/.test(value)) {
+    return '本地模型加载失败。设备内存可能紧张，或模型文件与当前运行时不兼容。'
+  }
+  if (/local_model_(decode_failed|tokenize_failed|detokenize_failed|sampler_init_failed)/.test(value)) {
+    return '本地模型推理计算失败。请尝试切换 CPU/GPU 后端或重新下载模型。'
+  }
+  if (/local_model_thermal_limit|local_acceleration_thermal_pause/.test(value)) {
+    return '设备温度过高，已暂停本地模型推理或校准。请待设备降温后重试。'
+  }
+  if (/local_model_agent_step_limit/.test(value)) {
+    return '本地模型连续工具调用已达步数上限，请简化任务或分步执行。'
+  }
+  if (/local_model_(header_invalid|shard_missing|not_gguf|not_chat_model)/.test(value)) {
+    return '本地模型文件损坏、分片缺失或格式不受支持，请在本地模型页重新下载。'
+  }
+  if (/local_model_tool_unavailable/.test(value)) {
+    return '本地模型请求了当前不可用的工具。'
+  }
+  if (/local_model_image_generation_unsupported/.test(value)) {
+    return '当前本地模型不支持图像生成。'
+  }
   if (/local_model_(not_downloaded|file_missing)|local_model_not_available/.test(value)) {
     return '本地模型文件不可用。请在本地模型页确认下载完整并重新加载。'
+  }
+  if (/local_(model|inference|acceleration)_/.test(value)) {
+    return '本地模型运行失败。请查看下方错误详情，或在本地模型页检查模型状态与后端设置。'
   }
   if (/timeout|timed out/.test(value)) return HTTP_EXPLANATIONS[408]
   return '请求未能完成。请查看下方错误详情，检查网络、API 地址、密钥和模型设置后重试。'

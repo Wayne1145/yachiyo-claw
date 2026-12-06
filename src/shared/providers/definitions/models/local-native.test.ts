@@ -1,14 +1,38 @@
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { tool } from 'ai'
 import { z } from 'zod'
 import type { LocalInferenceAdapter, ModelDependencies } from '../../../types/adapters'
-import LocalNativeModel from './local-native'
+
+const rustCoreMocks = vi.hoisted(() => ({
+  isRustCoreAvailable: vi.fn(async (_engine?: string) => false),
+  localStabilizePrompt: vi.fn(),
+  localRepairToolCalls: vi.fn(),
+}))
+
+vi.mock('@/platform/native/yachiyo_rust_core', () => ({
+  isRustCoreAvailable: (engine?: string) => rustCoreMocks.isRustCoreAvailable(engine),
+  yachiyoRustCoreNative: {
+    localStabilizePrompt: (...args: unknown[]) => rustCoreMocks.localStabilizePrompt(...args),
+    localRepairToolCalls: (...args: unknown[]) => rustCoreMocks.localRepairToolCalls(...args),
+  },
+}))
+
+import LocalNativeModel, {
+  clearLocalSessionCaches,
+  repairLocalToolCallsWithRustFallback,
+  stabilizeLocalConversationWithRustFallback,
+} from './local-native'
 
 function dependencies(adapter: LocalInferenceAdapter): ModelDependencies {
   return { localInference: adapter } as ModelDependencies
 }
 
 describe('LocalNativeModel', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    clearLocalSessionCaches()
+    rustCoreMocks.isRustCoreAvailable.mockResolvedValue(false)
+  })
   it('reports the precise native availability failure', async () => {
     const adapter = {
       isAvailable: vi.fn(async () => false),
@@ -146,5 +170,616 @@ describe('LocalNativeModel', () => {
     )) {
       // Exhaust the stream so the adapter assertions run.
     }
+  })
+
+  it('defaults enableThinking to false, forwards sessionId, streams reasoning, and records native usage metrics', async () => {
+    const receivedInputs: Array<Record<string, unknown>> = []
+    const adapter: LocalInferenceAdapter = {
+      isAvailable: vi.fn(async () => true),
+      checkAvailability: vi.fn(async () => ({ available: true, runtime: 'litert-lm' })),
+      async *stream(_modelId, input) {
+        receivedInputs.push(input as unknown as Record<string, unknown>)
+        yield { type: 'reasoning', text: 'step 1' }
+        yield { type: 'text', text: 'final answer' }
+        yield { type: 'metrics', inputTokens: 120, outputTokens: 25, decodeTokensPerSecond: 36.2 }
+      },
+    }
+    const model = new LocalNativeModel({ modelId: 'gemma-4-e4b', capabilities: ['reasoning'] } as never, dependencies(adapter))
+
+    const defaultEvents = []
+    for await (const event of model.chatStream([{ role: 'user', content: 'hi' }], { sessionId: 'chat-1' })) {
+      defaultEvents.push(event)
+    }
+    expect(receivedInputs[0]).toMatchObject({ sessionId: 'chat-1', enableThinking: false })
+    expect(defaultEvents.map((event) => event.type)).toEqual(['reasoning-delta', 'text-delta', 'finish'])
+    expect(defaultEvents.at(-1)).toMatchObject({
+      type: 'finish',
+      totalUsage: { inputTokens: 120, outputTokens: 25, totalTokens: 145 },
+    })
+
+    for await (const _event of model.chatStream([{ role: 'user', content: 'hi' }], {
+      sessionId: 'chat-1',
+      providerOptions: { openai: { reasoningEffort: 'medium' } },
+    })) {
+      // Exhaust stream
+    }
+    expect(receivedInputs[1]).toMatchObject({ enableThinking: true })
+  })
+
+  it('compacts bloated system prompts, caps oversized tool sets, and trims long histories to a user-first window for 4B models', async () => {
+    let capturedMessages: Array<{ role: string; content: unknown }> = []
+    let capturedToolNames: string[] = []
+    const adapter: LocalInferenceAdapter = {
+      isAvailable: vi.fn(async () => true),
+      checkAvailability: vi.fn(async () => ({ available: true, runtime: 'litert-lm' })),
+      async *stream(_modelId, input) {
+        capturedMessages = input.messages as Array<{ role: string; content: unknown }>
+        capturedToolNames = Object.keys((input.tools as Record<string, unknown>) || {})
+        yield { type: 'text', text: 'ok' }
+      },
+    }
+    const tools = Object.fromEntries(
+      Array.from({ length: 14 }, (_, index) => [
+        index === 13 ? 'weather_lookup' : `tool_${index.toString().padStart(2, '0')}`,
+        tool({ description: `Tool ${index}`, inputSchema: z.object({}), execute: async () => ({}) }),
+      ]),
+    )
+    const longSystem = [
+      'Current model: gemma-4-e4b',
+      `<agent_soul>\nYou are Yachiyo.\n${'extra lore '.repeat(200)}\n</agent_soul>`,
+      `<agent_operating_instructions>\n${'long rule '.repeat(250)}\n</agent_operating_instructions>`,
+      '<shared_user_context>\nPrefers concise Chinese answers.\n</shared_user_context>',
+    ].join('\n\n')
+    const longHistory = Array.from({ length: 16 }, (_, index) => [
+      { role: 'user' as const, content: `Turn ${index}: ${'history '.repeat(120)}` },
+      { role: 'assistant' as const, content: `Reply ${index}: ${'answer '.repeat(120)}` },
+    ]).flat()
+    const model = new LocalNativeModel(
+      { modelId: 'litert-community/gemma-4-E4B-it-litert-lm', capabilities: ['tool_use'], contextWindow: 2048 } as never,
+      dependencies(adapter),
+    )
+
+    for await (const _event of model.chatStream(
+      [{ role: 'system', content: longSystem }, ...longHistory, { role: 'user', content: 'Use weather_lookup please' }],
+      { agentMode: true, tools },
+    )) {
+      // Exhaust stream
+    }
+
+    expect(capturedMessages[0].role).toBe('system')
+    expect(String(capturedMessages[0].content).length).toBeLessThanOrEqual(1600)
+    expect(capturedMessages[1].role).toBe('user')
+    expect(capturedMessages.length).toBeLessThan(longHistory.length + 2)
+    expect(capturedToolNames.length).toBeLessThanOrEqual(8)
+    expect(capturedToolNames).toContain('weather_lookup')
+    expect(capturedToolNames).toEqual([...capturedToolNames].sort())
+  })
+
+  it('stabilizes system prompt across turns when only volatile long-term memory drifts, and refreshes on static edits', async () => {
+    clearLocalSessionCaches()
+    const seenSystemPrompts: string[] = []
+    const adapter: LocalInferenceAdapter = {
+      isAvailable: vi.fn(async () => true),
+      checkAvailability: vi.fn(async () => ({ available: true, runtime: 'litert-lm' })),
+      async *stream(_modelId, input) {
+        const sys = (input.messages as Array<{ role: string; content: string }>)[0]
+        seenSystemPrompts.push(sys.content)
+        yield { type: 'text', text: 'ok' }
+      },
+    }
+    const model = new LocalNativeModel({ modelId: 'gemma-4-e4b', capabilities: [] } as never, dependencies(adapter))
+
+    const baseSystem = (memory: string, persona = 'You are Yachiyo.') =>
+      `<agent_soul>\n${persona}\n</agent_soul>\n<user_profile>\nPrefers concise answers.\n</user_profile>\n<relevant_long_term_memory>\n${memory}\n</relevant_long_term_memory>`
+
+    // Turn 1 seeds the session system prompt cache.
+    for await (const _e of model.chatStream(
+      [
+        { role: 'system', content: baseSystem('Memory from query A') },
+        { role: 'user', content: 'Turn 1' },
+      ],
+      { sessionId: 'stable-sys-1' },
+    )) {
+      // exhaust
+    }
+    // Turn 2 has different retrieved <relevant_long_term_memory>, but identical static instructions.
+    for await (const _e of model.chatStream(
+      [
+        { role: 'system', content: baseSystem('Completely different memory from query B') },
+        { role: 'user', content: 'Turn 1' },
+        { role: 'assistant', content: 'ok' },
+        { role: 'user', content: 'Turn 2' },
+      ],
+      { sessionId: 'stable-sys-1' },
+    )) {
+      // exhaust
+    }
+    // Turn 3 updates static persona text -> cache must invalidate and reflect the new persona.
+    for await (const _e of model.chatStream(
+      [
+        { role: 'system', content: baseSystem('Memory C', 'You are Yachiyo, updated mode.') },
+        { role: 'user', content: 'Turn 1' },
+        { role: 'assistant', content: 'ok' },
+        { role: 'user', content: 'Turn 2' },
+        { role: 'assistant', content: 'ok' },
+        { role: 'user', content: 'Turn 3' },
+      ],
+      { sessionId: 'stable-sys-1' },
+    )) {
+      // exhaust
+    }
+
+    expect(seenSystemPrompts[1]).toBe(seenSystemPrompts[0])
+    expect(seenSystemPrompts[2]).toContain('updated mode')
+    expect(seenSystemPrompts[2]).not.toBe(seenSystemPrompts[0])
+  })
+
+  it('pins the capped local tool subset per session across turns unless a new tool is explicitly named', async () => {
+    clearLocalSessionCaches()
+    const seenToolSets: string[][] = []
+    const adapter: LocalInferenceAdapter = {
+      isAvailable: vi.fn(async () => true),
+      checkAvailability: vi.fn(async () => ({ available: true, runtime: 'litert-lm' })),
+      async *stream(_modelId, input) {
+        seenToolSets.push(Object.keys((input.tools as Record<string, unknown>) || {}))
+        yield { type: 'text', text: 'ok' }
+      },
+    }
+    const tools = Object.fromEntries(
+      [
+        ['alpha_tool', 'Alpha helper'],
+        ['beta_tool', 'Beta helper'],
+        ['gamma_tool', 'Gamma helper'],
+        ['delta_tool', 'Delta helper'],
+        ['epsilon_tool', 'Epsilon helper'],
+        ['zeta_tool', 'Zeta helper'],
+        ['calendar_sync', 'Schedule appointments and reminders for meetings'],
+        ['weather_report', 'Forecast rain and sunshine'],
+      ].map(([name, description]) => [
+        name,
+        tool({ description, inputSchema: z.object({}), execute: async () => ({}) }),
+      ]),
+    )
+    const model = new LocalNativeModel(
+      { modelId: 'gemma-4-e4b', capabilities: ['tool_use'] } as never,
+      dependencies(adapter),
+    )
+
+    // Turn 1 picks top 6 chat tools.
+    for await (const _e of model.chatStream([{ role: 'user', content: 'Hello there' }], {
+      sessionId: 'stable-tools-1',
+      tools,
+    })) {
+      // exhaust
+    }
+    // Turn 2 mentions description keywords ("appointments", "reminders", "meetings") — must NOT churn tool subset.
+    for await (const _e of model.chatStream(
+      [
+        { role: 'user', content: 'Hello there' },
+        { role: 'assistant', content: 'ok' },
+        { role: 'user', content: 'Tell me about appointments and reminders for meetings' },
+      ],
+      { sessionId: 'stable-tools-1', tools },
+    )) {
+      // exhaust
+    }
+    // Turn 3 explicitly names `weather_report` — allowed to swap it into the pinned window.
+    for await (const _e of model.chatStream(
+      [
+        { role: 'user', content: 'Hello there' },
+        { role: 'assistant', content: 'ok' },
+        { role: 'user', content: 'Please call weather_report now' },
+      ],
+      { sessionId: 'stable-tools-1', tools },
+    )) {
+      // exhaust
+    }
+
+    expect(seenToolSets[0]).toHaveLength(6)
+    expect(seenToolSets[1]).toEqual(seenToolSets[0])
+    expect(seenToolSets[2]).toHaveLength(6)
+    expect(seenToolSets[2]).toContain('weather_report')
+  })
+
+  it('executes multiple tool calls per step and repairs fenced JSON and stringified schema fields', async () => {
+    let step = 0
+    const adapter: LocalInferenceAdapter = {
+      isAvailable: vi.fn(async () => true),
+      checkAvailability: vi.fn(async () => ({ available: true, runtime: 'litert-lm' })),
+      async *stream(_modelId, input) {
+        step += 1
+        if (step === 1) {
+          yield {
+            type: 'tool-call',
+            name: 'search_notes',
+            arguments: '```json\n{"limit": "5", "includeArchived": "true", "tags": "[\\"work\\"]",}\n```',
+            callId: 'call-a',
+          }
+          yield {
+            type: 'tool-call',
+            name: 'read_clock',
+            arguments: { tz: 'Asia/Tokyo' },
+            callId: 'call-b',
+          }
+        } else {
+          const serialized = JSON.stringify(input.messages)
+          expect(serialized).toContain('note-1')
+          expect(serialized).toContain('09:30')
+          yield { type: 'text', text: 'Found note-1 at 09:30.' }
+        }
+      },
+    }
+    const searchNotes = vi.fn(async (args) => ({ matched: 'note-1', args }))
+    const readClock = vi.fn(async () => ({ now: '09:30' }))
+    const model = new LocalNativeModel(
+      { modelId: 'gemma-4-e4b', capabilities: ['tool_use'] } as never,
+      dependencies(adapter),
+    )
+
+    const events = []
+    for await (const event of model.chatStream([{ role: 'user', content: 'Check notes and time' }], {
+      tools: {
+        search_notes: tool({
+          description: 'Search notes',
+          inputSchema: z.object({
+            limit: z.number().int(),
+            includeArchived: z.boolean(),
+            tags: z.array(z.string()),
+          }),
+          execute: searchNotes,
+        }),
+        read_clock: tool({
+          description: 'Read clock',
+          inputSchema: z.object({ tz: z.string() }),
+          execute: readClock,
+        }),
+      },
+    })) {
+      events.push(event)
+    }
+
+    expect(searchNotes).toHaveBeenCalledWith(
+      { limit: 5, includeArchived: true, tags: ['work'] },
+      expect.objectContaining({ toolCallId: 'call-a' }),
+    )
+    expect(readClock).toHaveBeenCalledWith({ tz: 'Asia/Tokyo' }, expect.objectContaining({ toolCallId: 'call-b' }))
+    expect(events.filter((event) => event.type === 'tool-result')).toHaveLength(2)
+    expect(events.at(-1)).toMatchObject({ type: 'finish', finishReason: 'stop' })
+  })
+
+  it('marks auxiliary chat() calls without sessionId as ephemeral to protect active KV cache', async () => {
+    const receivedInputs: Array<Record<string, unknown>> = []
+    const adapter: LocalInferenceAdapter = {
+      isAvailable: vi.fn(async () => true),
+      checkAvailability: vi.fn(async () => ({ available: true, runtime: 'litert-lm' })),
+      async *stream(_modelId, input) {
+        receivedInputs.push(input as unknown as Record<string, unknown>)
+        yield { type: 'text', text: 'summary' }
+      },
+    }
+    const model = new LocalNativeModel({ modelId: 'gemma-4-e4b', capabilities: [] } as never, dependencies(adapter))
+
+    const res1 = await model.chat([{ role: 'user', content: 'Summarize' }], {})
+    const res2 = await model.chat([{ role: 'user', content: 'Continue' }], { sessionId: 'active-chat' })
+
+    expect(res1.contentParts).toEqual([{ type: 'text', text: 'summary' }])
+    expect(res2.contentParts).toEqual([{ type: 'text', text: 'summary' }])
+    expect(receivedInputs[0].ephemeral).toBe(true)
+    expect(receivedInputs[1].ephemeral).toBeUndefined()
+  })
+
+  it('recovers unextracted tool-call markup and malformed tool arguments through adapter.repairToolCallOutput', async () => {
+    let step = 0
+    const repairToolCallOutput = vi.fn(async ({ rawOutput }: { rawOutput: string }) => {
+      if (rawOutput.includes("'city'")) {
+        return [{ callId: 'repaired-1', name: 'weather_lookup', arguments: { city: 'Tokyo' } }]
+      }
+      return []
+    })
+    const adapter: LocalInferenceAdapter = {
+      isAvailable: vi.fn(async () => true),
+      checkAvailability: vi.fn(async () => ({ available: true, runtime: 'litert-lm' })),
+      repairToolCallOutput,
+      async *stream(_modelId, input) {
+        step += 1
+        if (step === 1) {
+          // Simulate raw text markup that escaped primary extraction
+          yield {
+            type: 'text',
+            text: "<tool_call>{'name':'weather_lookup','arguments':{'city':'Tokyo'}}</tool_call>",
+          }
+        } else {
+          expect(JSON.stringify(input.messages)).toContain('Sunny 22C')
+          yield { type: 'text', text: 'Tokyo is sunny and 22C.' }
+        }
+      },
+    }
+    const weatherExecute = vi.fn(async (args) => ({ forecast: 'Sunny 22C', args }))
+    const model = new LocalNativeModel(
+      { modelId: 'gemma-4-e4b', capabilities: ['tool_use'] } as never,
+      dependencies(adapter),
+    )
+
+    const events = []
+    for await (const event of model.chatStream([{ role: 'user', content: 'Weather in Tokyo?' }], {
+      tools: {
+        weather_lookup: tool({
+          description: 'Weather lookup',
+          inputSchema: z.object({ city: z.string() }),
+          execute: weatherExecute,
+        }),
+      },
+    })) {
+      events.push(event)
+    }
+
+    expect(repairToolCallOutput).toHaveBeenCalledTimes(1)
+    expect(weatherExecute).toHaveBeenCalledWith(
+      { city: 'Tokyo' },
+      expect.objectContaining({ toolCallId: 'repaired-1' }),
+    )
+    expect(events.at(-1)).toMatchObject({ type: 'finish', finishReason: 'stop' })
+  })
+
+  it('delegates prompt stabilization to Rust Core when localIpc is available and keeps Turn-1 KV-cache hash identical across volatile memory drift', async () => {
+    rustCoreMocks.isRustCoreAvailable.mockResolvedValue(true)
+    rustCoreMocks.localStabilizePrompt.mockImplementation(async (req: { messages: Array<{ role: string; content: string }>; tools: Array<{ name: string }> }) => {
+      const sys = req.messages.find((m) => m.role === 'system')?.content || ''
+      const memMatch = sys.match(/<relevant_long_term_memory>([\s\S]*?)<\/relevant_long_term_memory>/i)
+      const staticSys = sys.replace(/<relevant_long_term_memory>[\s\S]*?<\/relevant_long_term_memory>/gi, '').trim()
+      const userMessages = req.messages.filter((m) => m.role !== 'system')
+      const lastUser = userMessages.at(-1)
+      const updatedHistory = userMessages.map((m, idx) =>
+        idx === userMessages.length - 1 && memMatch
+          ? { ...m, content: `<relevant_long_term_memory>\n${memMatch[1].trim()}\n</relevant_long_term_memory>\n\n${m.content}` }
+          : m,
+      )
+      return {
+        messages: [
+          { role: 'system', content: staticSys },
+          ...updatedHistory,
+        ],
+        systemPrompt: staticSys,
+        turn1Hash: 'sha256-turn1-identical-hash',
+        toolsSignature: 'sig-24-hex-chars',
+        pinnedToolNames: req.tools.map((t) => t.name).sort().slice(0, 2),
+        extractedMemoryContext: memMatch ? memMatch[1].trim() : undefined,
+        trimmedMessageCount: 0,
+        estimatedTokens: lastUser ? 48 : 24,
+      }
+    })
+
+    const tools = {
+      zeta_tool: tool({ description: 'Zeta', inputSchema: z.object({ q: z.string() }), execute: async () => ({}) }),
+      alpha_tool: tool({ description: 'Alpha', inputSchema: z.object({ a: z.number() }), execute: async () => ({}) }),
+      beta_tool: tool({ description: 'Beta', inputSchema: z.object({}), execute: async () => ({}) }),
+    }
+    const modelInfo = { modelId: 'gemma-4-e4b', capabilities: ['tool_use'] } as never
+
+    const turn1 = await stabilizeLocalConversationWithRustFallback({
+      messages: [
+        { role: 'system', content: '<agent_soul>You are Yachiyo.</agent_soul>\n<relevant_long_term_memory>Lives in Tokyo</relevant_long_term_memory>' },
+        { role: 'user', content: 'Turn 1' },
+      ],
+      model: modelInfo,
+      maxContextTokens: 4096,
+      candidateTools: tools,
+      agentMode: false,
+      enableThinking: false,
+      sessionId: 'rust-kv-session',
+    })
+
+    const turn2 = await stabilizeLocalConversationWithRustFallback({
+      messages: [
+        { role: 'system', content: '<agent_soul>You are Yachiyo.</agent_soul>\n<relevant_long_term_memory>Prefers green tea</relevant_long_term_memory>' },
+        { role: 'user', content: 'Turn 1' },
+        { role: 'assistant', content: 'Hello' },
+        { role: 'user', content: 'Turn 2' },
+      ],
+      model: modelInfo,
+      maxContextTokens: 4096,
+      candidateTools: tools,
+      agentMode: false,
+      enableThinking: false,
+      sessionId: 'rust-kv-session',
+    })
+
+    expect(turn1.usedRustCore).toBe(true)
+    expect(turn2.usedRustCore).toBe(true)
+    expect(turn1.turn1Hash).toBe('sha256-turn1-identical-hash')
+    expect(turn2.turn1Hash).toBe(turn1.turn1Hash)
+    expect(turn1.messages[0]).toEqual({ role: 'system', content: '<agent_soul>You are Yachiyo.</agent_soul>' })
+    expect(turn2.messages[0]).toEqual(turn1.messages[0])
+    expect(String(turn2.messages.at(-1)?.content)).toContain('Prefers green tea')
+    expect(Object.keys(turn1.tools || {})).toEqual(['alpha_tool', 'beta_tool'])
+    expect(rustCoreMocks.localStabilizePrompt).toHaveBeenCalledWith(
+      expect.objectContaining({
+        modelFamily: 'gemma-4-e4b',
+        maxSystemChars: 1600,
+        maxContextChars: 7987,
+        maxTools: 6,
+        suppressThinking: true,
+      }),
+    )
+
+    // Multimodal parts stay intact when Rust Core stabilizes the conversation.
+    const multimodal = await stabilizeLocalConversationWithRustFallback({
+      messages: [
+        { role: 'system', content: '<agent_soul>You are Yachiyo.</agent_soul>\n<relevant_long_term_memory>Likes cats</relevant_long_term_memory>' },
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: 'Describe this photo' },
+            { type: 'image', image: 'aW1hZ2U=', mediaType: 'image/png' },
+          ],
+        },
+      ],
+      model: modelInfo,
+      maxContextTokens: 4096,
+      candidateTools: tools,
+      agentMode: false,
+      enableThinking: false,
+      sessionId: 'rust-kv-session',
+    })
+    expect(multimodal.usedRustCore).toBe(true)
+    expect(Array.isArray(multimodal.messages[1].content)).toBe(true)
+    expect(JSON.stringify(multimodal.messages[1].content)).toContain('"type":"image"')
+    expect(JSON.stringify(multimodal.messages[1].content)).toContain('Likes cats')
+
+    // Transient Rust Core error falls back cleanly while keeping Turn-1 cached system prompt byte-identical!
+    rustCoreMocks.localStabilizePrompt.mockRejectedValueOnce(new Error('jni_transient_error'))
+    const fallbackTurn = await stabilizeLocalConversationWithRustFallback({
+      messages: [
+        { role: 'system', content: '<agent_soul>You are Yachiyo.</agent_soul>\n<relevant_long_term_memory>Turn 3 drift</relevant_long_term_memory>' },
+        { role: 'user', content: 'Turn 1' },
+        { role: 'assistant', content: 'Hello' },
+        { role: 'user', content: 'Turn 3' },
+      ],
+      model: modelInfo,
+      maxContextTokens: 4096,
+      candidateTools: tools,
+      agentMode: false,
+      enableThinking: false,
+      sessionId: 'rust-kv-session',
+    })
+    expect(fallbackTurn.usedRustCore).toBe(false)
+    expect(fallbackTurn.messages[0]).toEqual(turn1.messages[0])
+  })
+
+  it('delegates multi-tool repair directly to yachiyoRustCoreNative.localRepairToolCalls and falls back identically to TS when unavailable or on error', async () => {
+    rustCoreMocks.isRustCoreAvailable.mockResolvedValue(true)
+    rustCoreMocks.localStabilizePrompt.mockRejectedValue(new Error('stabilize_fallback'))
+    rustCoreMocks.localRepairToolCalls.mockResolvedValue({
+      events: [
+        { type: 'text', text: 'Checking ' },
+        { type: 'toolCall', callId: 'rust-1', name: 'weather_lookup', arguments: { city: 'Tokyo' }, repaired: true },
+        { type: 'toolCall', callId: 'rust-2', name: 'clock_now', arguments: { tz: 'Asia/Tokyo' }, repaired: false },
+        { type: 'toolCall', callId: 'rust-blocked', name: 'forbidden_shell', arguments: {}, repaired: false },
+      ],
+      repairedCount: 1,
+      droppedCount: 0,
+      safePrefixLen: 9,
+    })
+
+    let step = 0
+    const adapter: LocalInferenceAdapter = {
+      isAvailable: vi.fn(async () => true),
+      checkAvailability: vi.fn(async () => ({ available: true, runtime: 'litert-lm' })),
+      async *stream(_modelId, input) {
+        step += 1
+        if (step === 1) {
+          yield {
+            type: 'text',
+            text: "Checking <tool_call>{'name':'weather_lookup','arguments':{'city':'Tokyo',}}</tool_call><tool_call>{\"name\":\"clock_now\",\"arguments\":{\"tz\":\"Asia/Tokyo\"}}</tool_call>",
+          }
+        } else {
+          const serialized = JSON.stringify(input.messages)
+          expect(serialized).toContain('Sunny 22C')
+          expect(serialized).toContain('12:00')
+          yield { type: 'text', text: 'Tokyo is Sunny 22C at 12:00.' }
+        }
+      },
+    }
+    const weatherExecute = vi.fn(async () => ({ forecast: 'Sunny 22C' }))
+    const clockExecute = vi.fn(async () => ({ time: '12:00' }))
+    const model = new LocalNativeModel(
+      { modelId: 'gemma-4-e4b', capabilities: ['tool_use'] } as never,
+      dependencies(adapter),
+    )
+
+    const events = []
+    for await (const event of model.chatStream([{ role: 'user', content: 'Weather and time?' }], {
+      tools: {
+        weather_lookup: tool({
+          description: 'Weather',
+          inputSchema: z.object({ city: z.string() }),
+          execute: weatherExecute,
+        }),
+        clock_now: tool({
+          description: 'Clock',
+          inputSchema: z.object({ tz: z.string() }),
+          execute: clockExecute,
+        }),
+      },
+    })) {
+      events.push(event)
+    }
+
+    expect(rustCoreMocks.localRepairToolCalls).toHaveBeenCalledTimes(1)
+    expect(weatherExecute).toHaveBeenCalledWith({ city: 'Tokyo' }, expect.objectContaining({ toolCallId: 'rust-1' }))
+    expect(clockExecute).toHaveBeenCalledWith({ tz: 'Asia/Tokyo' }, expect.objectContaining({ toolCallId: 'rust-2' }))
+    expect(events.filter((event) => event.type === 'tool-result')).toHaveLength(2)
+    expect(events.at(-1)).toMatchObject({ type: 'finish', finishReason: 'stop' })
+
+    // When Rust Core errors or is unavailable, pure-TS fallback produces identical repaired multi-tool calls.
+    rustCoreMocks.localRepairToolCalls.mockRejectedValueOnce(new Error('bridge_down'))
+    const tsMulti = await repairLocalToolCallsWithRustFallback({
+      rawOutput:
+        "Checking <tool_call>```json\n{'name':'weather_lookup','arguments':{'city':'Tokyo','metric':True,},}\n```</tool_call>" +
+        '<tool_call>{"name":"clock_now","arguments":{"tz":"Asia/Tokyo"}}</tool_call>' +
+        '<tool_call>{"name":"shell_exec","arguments":{}}</tool_call>',
+      allowedTools: ['weather_lookup', 'clock_now'],
+      requestId: 'req-ts',
+      maxCalls: 4,
+    })
+    expect(tsMulti.usedRustCore).toBe(false)
+    expect(tsMulti.calls).toEqual([
+      { callId: 'req-ts-tool-1', name: 'weather_lookup', arguments: { city: 'Tokyo', metric: true } },
+      { callId: 'req-ts-tool-2', name: 'clock_now', arguments: { tz: 'Asia/Tokyo' } },
+    ])
+
+    // FunctionGemma fallback when Rust Core is unavailable.
+    rustCoreMocks.isRustCoreAvailable.mockResolvedValue(false)
+    const fg = await repairLocalToolCallsWithRustFallback({
+      rawOutput: '<start_function_call>call:weather_lookup{city:<escape>Tokyo<escape>,days:3}<end_function_call>',
+      allowedTools: ['weather_lookup'],
+      requestId: 'fg-1',
+    })
+    expect(fg.usedRustCore).toBe(false)
+    expect(fg.calls).toEqual([
+      { callId: 'fg-1-tool-1', name: 'weather_lookup', arguments: { city: 'Tokyo', days: 3 } },
+    ])
+  })
+
+  it('honors providerOptions.local.enableThinking, truncates huge tool outputs, and trims multi-step loops', async () => {
+    const seenInputs: Array<{ enableThinking?: boolean; messages: unknown[] }> = []
+    let callCount = 0
+    const adapter: LocalInferenceAdapter = {
+      isAvailable: vi.fn(async () => true),
+      checkAvailability: vi.fn(async () => ({ available: true, runtime: 'llama.cpp' })),
+      async *stream(_modelId, input) {
+        callCount += 1
+        seenInputs.push({ enableThinking: input.enableThinking, messages: [...input.messages] })
+        if (callCount === 1) {
+          yield { type: 'text', text: 'partial before crash' }
+          yield { type: 'reset' }
+          yield { type: 'tool-call', name: 'read_big', arguments: {}, callId: 'big-1' }
+        } else {
+          yield { type: 'text', text: 'Done safely.' }
+        }
+      },
+    }
+    const model = new LocalNativeModel(
+      { modelId: 'qwen3-4b-gguf', capabilities: ['tool_use', 'reasoning'], contextWindow: 2048 } as never,
+      dependencies(adapter),
+    )
+
+    for await (const _event of model.chatStream([{ role: 'user', content: 'Read big file' }], {
+      providerOptions: { local: { enableThinking: true } },
+      tools: {
+        read_big: tool({
+          description: 'Reads a large file',
+          inputSchema: z.object({}),
+          execute: async () => ({ content: 'x'.repeat(25_000) }),
+        }),
+      },
+    })) {
+      // Exhaust stream
+    }
+
+    expect(seenInputs[0].enableThinking).toBe(true)
+    const step2Json = JSON.stringify(seenInputs[1].messages)
+    expect(step2Json).not.toContain('partial before crash')
+    expect(step2Json.length).toBeLessThan(6_000)
   })
 })

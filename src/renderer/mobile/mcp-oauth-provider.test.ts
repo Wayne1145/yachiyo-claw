@@ -1,6 +1,7 @@
 import type { MCPSecretRefValue } from '@shared/types/mcp'
 import { describe, expect, it, vi } from 'vitest'
 import {
+  beginMcpOAuth,
   consumePendingMcpOAuthCallback,
   createSafeMcpOAuthFetch,
   MobileMcpOAuthProvider,
@@ -108,5 +109,53 @@ describe('MobileMcpOAuthProvider', () => {
     const safeFetch = createSafeMcpOAuthFetch(fetchImpl as typeof fetch)
     await safeFetch('https://auth.example.test/token', { method: 'POST' })
     await expect(safeFetch('http://auth.example.test/token')).rejects.toThrow('mcp_https_required')
+  })
+
+  it('clears pending state when beginMcpOAuth fails after generating state so retry is not locked out', async () => {
+    const storage = makeStorage()
+    const vault = makeVault()
+    const openExternal = vi
+      .fn<(url: string) => Promise<void>>()
+      .mockRejectedValueOnce(new Error('browser_unavailable'))
+      .mockResolvedValueOnce(undefined)
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      const url = input instanceof Request ? input.url : input.toString()
+      if (url.includes('oauth-protected-resource')) {
+        return new Response(
+          JSON.stringify({
+            resource: 'https://mcp.example.test/mcp',
+            authorization_servers: ['https://auth.example.test'],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        )
+      }
+      if (url.includes('oauth-authorization-server')) {
+        return new Response(
+          JSON.stringify({
+            issuer: 'https://auth.example.test',
+            authorization_endpoint: 'https://auth.example.test/authorize',
+            token_endpoint: 'https://auth.example.test/token',
+            response_types_supported: ['code'],
+            code_challenge_methods_supported: ['S256'],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        )
+      }
+      return new Response('{}', { status: 404 })
+    })
+
+    const options = {
+      config,
+      storage,
+      vault,
+      protect: async (value: string) => value,
+      now: () => 10_000,
+      openExternal,
+      fetchImpl: fetchImpl as typeof fetch,
+    }
+
+    await expect(beginMcpOAuth(options)).rejects.toThrow('browser_unavailable')
+    await expect(beginMcpOAuth(options)).resolves.toBeUndefined()
+    expect(openExternal).toHaveBeenCalledTimes(2)
   })
 })

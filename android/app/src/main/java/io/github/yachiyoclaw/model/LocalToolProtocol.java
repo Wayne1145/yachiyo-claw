@@ -7,21 +7,27 @@ import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.json.JSONArray;
-import org.json.JSONTokener;
 import org.json.JSONObject;
+import org.json.JSONTokener;
 
 /** Converts model-authored structured calls into inert events; execution remains in the WebView Tool Broker. */
 final class LocalToolProtocol {
-    private static final Pattern TOOL_CALL = Pattern.compile("<tool_call>\\s*(\\{.*?\\})\\s*</tool_call>", Pattern.DOTALL);
+    private static final Pattern TOOL_CALL = Pattern.compile(
+        "<tool_call>\\s*(?:```(?:json)?\\s*)?(\\{.*?\\})(?:\\s*```)?\\s*</tool_call>",
+        Pattern.DOTALL | Pattern.CASE_INSENSITIVE
+    );
     private static final Pattern TOOL_NAME = Pattern.compile("\"name\"\\s*:\\s*\"([A-Za-z0-9._:-]{1,120})\"");
     private static final Pattern FUNCTION_GEMMA_CALL = Pattern.compile(
         "<start_function_call>\\s*call:([A-Za-z0-9._:-]{1,120})\\{(.*?)\\}\\s*<end_function_call>",
         Pattern.DOTALL
     );
-    private static final int MAX_TOOL_PROMPT_CHARS = 80_000;
+    private static final int MAX_TOOL_PROMPT_CHARS = 4_096;
+    private static final int MAX_SINGLE_TOOL_DESC_CHARS = 220;
+    private static final int MAX_SINGLE_TOOL_SCHEMA_CHARS = 640;
     private static final int MAX_CALLS = 4;
     private static final int MAX_LITERT_SYSTEM_CHARS = 2_400;
 
@@ -77,13 +83,26 @@ final class LocalToolProtocol {
     }
 
     private static String findTaggedBlock(String instruction, String tag) {
-        String open = "<" + tag + ">";
+        String openPrefix = "<" + tag;
         String close = "</" + tag + ">";
-        int start = instruction.indexOf(open);
-        if (start < 0) return null;
-        int bodyStart = start + open.length();
-        int end = instruction.indexOf(close, bodyStart);
-        return end < 0 ? null : instruction.substring(bodyStart, end).trim();
+        int searchFrom = 0;
+        while (searchFrom < instruction.length()) {
+            int start = instruction.indexOf(openPrefix, searchFrom);
+            if (start < 0) return null;
+            int afterName = start + openPrefix.length();
+            if (afterName >= instruction.length()) return null;
+            char boundary = instruction.charAt(afterName);
+            if (boundary != '>' && !Character.isWhitespace(boundary)) {
+                searchFrom = afterName;
+                continue;
+            }
+            int openEnd = instruction.indexOf('>', afterName);
+            if (openEnd < 0) return null;
+            int bodyStart = openEnd + 1;
+            int end = instruction.indexOf(close, bodyStart);
+            return end < 0 ? null : instruction.substring(bodyStart, end).trim();
+        }
+        return null;
     }
 
     private static String compactTaggedBlock(String tag, String body, int maxChars) {
@@ -95,28 +114,71 @@ final class LocalToolProtocol {
     }
 
     static JSONArray prepareMessages(JSONArray messages, JSONObject tools) throws Exception {
+        return prepareMessages(messages, tools, 4096);
+    }
+
+    static JSONArray prepareMessages(JSONArray messages, JSONObject tools, int maxContextTokens) throws Exception {
         JSONArray prepared = new JSONArray(messages.toString());
         if (tools == null || tools.length() == 0) return prepared;
+        int charBudget = Math.min(
+            MAX_TOOL_PROMPT_CHARS,
+            Math.max(1_024, (int) Math.floor(Math.max(512, maxContextTokens) * 0.6))
+        );
+        TreeSet<String> sortedNames = new TreeSet<>();
+        Iterator<String> rawNames = tools.keys();
+        while (rawNames.hasNext()) sortedNames.add(rawNames.next());
+
         StringBuilder definitions = new StringBuilder();
-        Iterator<String> names = tools.keys();
-        while (names.hasNext() && definitions.length() < MAX_TOOL_PROMPT_CHARS) {
-            String name = names.next();
+        for (String name : sortedNames) {
+            if (definitions.length() >= charBudget) break;
             JSONObject definition = tools.optJSONObject(name);
             if (definition == null) continue;
-            definitions.append("\n- ").append(name);
-            String description = definition.optString("description");
-            if (!description.isBlank()) definitions.append(": ").append(description);
-            definitions.append("\n  input_schema: ").append(definition.opt("inputSchema"));
+            StringBuilder entry = new StringBuilder();
+            entry.append("\n- ").append(name);
+            String description = definition.optString("description").trim();
+            if (!description.isEmpty()) {
+                if (description.length() > MAX_SINGLE_TOOL_DESC_CHARS) {
+                    description = description.substring(0, MAX_SINGLE_TOOL_DESC_CHARS) + "...";
+                }
+                entry.append(": ").append(description);
+            }
+            Object rawSchema = definition.opt("inputSchema");
+            if (rawSchema != null && rawSchema != JSONObject.NULL) {
+                String schemaText = rawSchema.toString();
+                if (schemaText.length() > MAX_SINGLE_TOOL_SCHEMA_CHARS) {
+                    schemaText = schemaText.substring(0, MAX_SINGLE_TOOL_SCHEMA_CHARS) + "...";
+                }
+                entry.append("\n  input_schema: ").append(schemaText);
+            }
+            if (definitions.length() > 0 && definitions.length() + entry.length() > charBudget) break;
+            definitions.append(entry);
         }
+        if (definitions.length() == 0) return prepared;
         String instruction =
             "You have local tools. When a tool is needed, stop your answer and emit exactly one call in this form: " +
             "<tool_call>{\"name\":\"tool_name\",\"arguments\":{}}</tool_call>. " +
             "Do not wrap it in Markdown. Use only a listed tool and arguments matching its schema. " +
             "After the app returns a tool result, continue the task and call another tool if needed. Available tools:" +
-            definitions.substring(0, Math.min(definitions.length(), MAX_TOOL_PROMPT_CHARS));
-        // Keep the final user turn last. LiteRT-LM treats only that position as the active prompt.
-        JSONArray ordered = new JSONArray().put(new JSONObject().put("role", "system").put("content", instruction));
-        for (int index = 0; index < prepared.length(); index++) ordered.put(prepared.get(index));
+            definitions.substring(0, Math.min(definitions.length(), charBudget));
+        // Merge into an existing leading system message so strict templates never see duplicate system turns.
+        JSONArray ordered = new JSONArray();
+        boolean mergedIntoSystem = false;
+        for (int index = 0; index < prepared.length(); index++) {
+            JSONObject item = prepared.optJSONObject(index);
+            if (!mergedIntoSystem && item != null && "system".equals(item.optString("role"))) {
+                String existing = item.optString("content", "");
+                String combined = existing.isBlank() ? instruction : existing + "\n\n" + instruction;
+                ordered.put(new JSONObject().put("role", "system").put("content", combined));
+                mergedIntoSystem = true;
+            } else {
+                ordered.put(prepared.get(index));
+            }
+        }
+        if (!mergedIntoSystem) {
+            JSONArray withLeadingSystem = new JSONArray().put(new JSONObject().put("role", "system").put("content", instruction));
+            for (int index = 0; index < ordered.length(); index++) withLeadingSystem.put(ordered.get(index));
+            return withLeadingSystem;
+        }
         return ordered;
     }
 
@@ -135,7 +197,7 @@ final class LocalToolProtocol {
         for (ProtocolMatch match : findKnownCalls(output, allowedTools)) {
             JSONObject call;
             try {
-                call = new JSONObject(match.payload);
+                call = new JSONObject(sanitizeToolCallJson(match.payload));
             } catch (Exception ignored) {
                 continue;
             }
@@ -228,6 +290,50 @@ final class LocalToolProtocol {
         } catch (Exception ignored) {
             return null;
         }
+    }
+
+    static String sanitizeToolCallJson(String raw) {
+        if (raw == null) return "";
+        String trimmed = raw.trim();
+        if (trimmed.startsWith("```") && trimmed.endsWith("```") && trimmed.length() >= 6) {
+            int firstNewline = trimmed.indexOf('\n');
+            if (firstNewline > 0 && firstNewline < trimmed.length() - 3) {
+                trimmed = trimmed.substring(firstNewline + 1, trimmed.length() - 3).trim();
+            }
+        }
+        StringBuilder out = new StringBuilder(trimmed.length());
+        boolean inString = false;
+        boolean escaped = false;
+        for (int i = 0; i < trimmed.length(); i++) {
+            char ch = trimmed.charAt(i);
+            if (inString) {
+                out.append(ch);
+                if (escaped) {
+                    escaped = false;
+                } else if (ch == '\\') {
+                    escaped = true;
+                } else if (ch == '"') {
+                    inString = false;
+                }
+                continue;
+            }
+            if (ch == '"') {
+                inString = true;
+                out.append(ch);
+                continue;
+            }
+            if (ch == ',') {
+                int lookahead = i + 1;
+                while (lookahead < trimmed.length() && Character.isWhitespace(trimmed.charAt(lookahead))) {
+                    lookahead++;
+                }
+                if (lookahead < trimmed.length() && (trimmed.charAt(lookahead) == '}' || trimmed.charAt(lookahead) == ']')) {
+                    continue;
+                }
+            }
+            out.append(ch);
+        }
+        return out.toString();
     }
 
     static List<ProtocolMatch> findKnownCalls(String output, Set<String> allowedTools) {

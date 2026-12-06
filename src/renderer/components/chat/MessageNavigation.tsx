@@ -1,7 +1,8 @@
 import { Box, Button, Divider, Stack } from '@mantine/core'
 import { IconArrowDown, IconChevronDown, IconChevronsDown, IconChevronsUp, IconChevronUp } from '@tabler/icons-react'
 import { clsx } from 'clsx'
-import { type CSSProperties, type FC, memo, useCallback, useRef } from 'react'
+import { type CSSProperties, type FC, memo, useCallback, useEffect, useRef } from 'react'
+import { useTranslation } from 'react-i18next'
 
 export type MessageNavigationProps = {
   visible: boolean
@@ -20,7 +21,17 @@ export const MessageNavigation: FC<MessageNavigationProps> = ({
   onScrollToPrev,
   onScrollToNext,
 }) => {
+  const { t } = useTranslation()
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  useEffect(
+    () => () => {
+      if (timerRef.current) {
+        clearTimeout(timerRef.current)
+      }
+    },
+    []
+  )
 
   const handleMouseEnter = useCallback(() => {
     if (timerRef.current) {
@@ -51,16 +62,28 @@ export const MessageNavigation: FC<MessageNavigationProps> = ({
     >
       <Stack
         gap={6}
-        p={'xxs'}
-        className="rounded border border-solid border-chatbox-border-primary bg-chatbox-background-primary [&>.mantine-Divider-root]:border-chatbox-border-primary"
+        p="xxs"
+        className="rounded-xl border border-solid border-[var(--flow-divider,var(--chatbox-border-primary))] bg-chatbox-background-primary shadow-sm [&>.mantine-Divider-root]:border-chatbox-border-primary"
       >
-        <MessageNavigationButton icon={<IconChevronsUp />} onClick={onScrollToTop} />
+        <MessageNavigationButton
+          icon={<IconChevronsUp />}
+          label={String(t('Return to the top'))}
+          onClick={onScrollToTop}
+        />
         <Divider />
-        <MessageNavigationButton icon={<IconChevronUp />} onClick={onScrollToPrev} />
+        <MessageNavigationButton
+          icon={<IconChevronUp />}
+          label={String(t('Back to previous message'))}
+          onClick={onScrollToPrev}
+        />
         <Divider />
-        <MessageNavigationButton icon={<IconChevronDown />} onClick={onScrollToNext} />
+        <MessageNavigationButton icon={<IconChevronDown />} label={String(t('Next'))} onClick={onScrollToNext} />
         <Divider />
-        <MessageNavigationButton icon={<IconChevronsDown />} onClick={onScrollToBottom} />
+        <MessageNavigationButton
+          icon={<IconChevronsDown />}
+          label={String(t('Scroll to bottom'))}
+          onClick={onScrollToBottom}
+        />
       </Stack>
     </div>
   )
@@ -68,13 +91,24 @@ export const MessageNavigation: FC<MessageNavigationProps> = ({
 
 export default memo(MessageNavigation)
 
-const MessageNavigationButton = ({ icon, ...others }: { icon: React.ReactElement; onClick?: () => void }) => {
+const MessageNavigationButton = ({
+  icon,
+  label,
+  ...others
+}: {
+  icon: React.ReactElement
+  label: string
+  onClick?: () => void
+}) => {
   const iconSize = 16
   return (
     <button
+      type="button"
+      aria-label={label}
+      title={label}
       className={clsx(
-        'flex border-0 outline-none [-webkit-tap-highlight-color:transparent] p-0 cursor-pointer text-chatbox-tint-tertiary active:translate-y-px',
-        'bg-transparent hover:text-chatbox-tint-secondary'
+        'flex border-0 outline-none [-webkit-tap-highlight-color:transparent] p-0.5 cursor-pointer text-chatbox-tint-tertiary active:translate-y-px',
+        'bg-transparent hover:text-chatbox-tint-primary transition-colors'
       )}
       {...others}
     >
@@ -85,22 +119,44 @@ const MessageNavigationButton = ({ icon, ...others }: { icon: React.ReactElement
   )
 }
 
-export const ScrollToBottomButton = ({ onClick, style }: { onClick?(): void; style?: CSSProperties }) => {
-  return (
-    <Box className="absolute bottom-5 right-2">
-      <Button
-        w={38}
-        h={38}
-        radius="var(--yachiyo-r-surface)"
-        p={0}
-        bg="var(--chatbox-background-primary)"
-        c="chatbox-primary"
-        className="shadow-xl border-chatbox-border-primary"
-        onClick={onClick}
-        style={style}
+export const ScrollToBottomButton = memo(
+  ({
+    onClick,
+    style,
+    inAndroidAppShell = false,
+  }: {
+    onClick?(): void
+    style?: CSSProperties
+    inAndroidAppShell?: boolean
+  }) => {
+    const { t } = useTranslation()
+    const label = String(t('Scroll to bottom'))
+
+    return (
+      <Box
+        className={clsx('absolute right-3 z-20', !inAndroidAppShell && 'bottom-4 right-3')}
+        style={
+          inAndroidAppShell
+            ? { bottom: 'calc(var(--yachiyo-message-footer-clearance, 0px) + 10px)' }
+            : undefined
+        }
       >
-        <IconArrowDown size={20} />
-      </Button>
-    </Box>
-  )
-}
+        <Button
+          w={inAndroidAppShell ? 42 : 36}
+          h={inAndroidAppShell ? 42 : 36}
+          radius="xl"
+          p={0}
+          bg="var(--chatbox-background-primary)"
+          c="chatbox-primary"
+          aria-label={label}
+          title={label}
+          className="yachiyo-scroll-to-bottom shadow-md border border-solid border-[var(--flow-divider,var(--chatbox-border-primary))]"
+          onClick={onClick}
+          style={style}
+        >
+          <IconArrowDown size={18} stroke={2} />
+        </Button>
+      </Box>
+    )
+  }
+)

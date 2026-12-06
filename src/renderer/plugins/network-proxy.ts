@@ -112,6 +112,9 @@ export async function pluginFetch(
   const method = (request.method ?? 'GET').toUpperCase()
   if (!ALLOWED_METHODS.has(method)) throw new Error('method_not_allowed')
   if (request.body !== undefined && typeof request.body !== 'string') throw new Error('body_must_be_string')
+  if ((method === 'GET' || method === 'HEAD') && request.body !== undefined && request.body.length > 0) {
+    throw new Error('body_not_allowed_for_method')
+  }
   if (request.body && new TextEncoder().encode(request.body).byteLength > PLUGIN_FETCH_LIMITS.maxBodyBytes) {
     throw new Error('body_too_large')
   }
@@ -144,15 +147,20 @@ export async function pluginFetch(
       const response = await fetchImpl(url, {
         method: hop === 0 ? method : 'GET',
         headers: hop === 0 ? headers : {},
-        body: hop === 0 ? request.body : undefined,
+        body: hop === 0 && method !== 'GET' && method !== 'HEAD' ? request.body : undefined,
         redirect: 'manual',
         signal: controller.signal,
       })
       phase = 'response'
       if (REDIRECT_STATUSES.has(response.status)) {
         const location = response.headers.get('location')
+        await response.body?.cancel?.().catch(() => {})
         if (!location) throw new Error('redirect_without_location')
-        url = new URL(location, url).toString()
+        try {
+          url = new URL(location, url).toString()
+        } catch {
+          throw new Error('redirect_location_invalid')
+        }
         continue
       }
 

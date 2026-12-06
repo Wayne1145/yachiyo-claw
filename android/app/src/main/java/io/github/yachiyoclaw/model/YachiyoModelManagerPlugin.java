@@ -2,6 +2,12 @@ package io.github.yachiyoclaw.model;
 
 import android.app.ActivityManager;
 import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.HandlerThread;
+import android.os.Parcel;
+import android.os.Process;
+import android.os.ResultReceiver;
 import android.os.StatFs;
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
@@ -12,13 +18,18 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 import java.io.File;
 import android.content.Intent;
 import androidx.core.content.ContextCompat;
+import java.lang.ref.WeakReference;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.Set;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import androidx.work.Constraints;
 import androidx.work.ExistingWorkPolicy;
 import androidx.work.NetworkType;
@@ -36,11 +47,24 @@ public final class YachiyoModelManagerPlugin extends Plugin {
     private static final long INFERENCE_TIMEOUT_MS = 30L * 60L * 1000L;
     private static final long STARTUP_TIMEOUT_MS = 20L * 1000L;
     private static final long HEARTBEAT_STALE_MS = 15L * 1000L;
+    private static final long PROCESS_CHECK_INTERVAL_MS = 500L;
+    private static final long PROCESS_CRASH_GRACE_MS = 1_500L;
     private static final long HEARTBEAT_STALL_MS = 2L * 60L * 1000L;
     private static final long STALE_INFERENCE_FILE_MS = 2L * 60L * 60L * 1000L;
+    private static final long STREAM_POLL_MS = 16L;
+    private static final long IDLE_POLL_MS = 50L;
+    private static final long WATCHDOG_POLL_MS = 200L;
+    private static final long FINAL_BINDER_DRAIN_MS = 150L;
+    private static final int MAX_CRASH_FALLBACK_ATTEMPTS = 3;
+    private static final CopyOnWriteArrayList<WeakReference<YachiyoModelManagerPlugin>> ACTIVE_INSTANCES =
+        new CopyOnWriteArrayList<>();
     private final ExecutorService inferenceExecutor = Executors.newSingleThreadExecutor();
-    // Request ids the caller asked to cancel; observed by the polling loop for a clean cancelled state.
+    // Request ids the caller asked to cancel; observed by the wait loop for a clean cancelled state.
     private final Set<String> cancelledRequests = ConcurrentHashMap.newKeySet();
+    private final ConcurrentHashMap<String, CountDownLatch> activeSignals = new ConcurrentHashMap<>();
+    private volatile long lastKnownInferenceResidentBytes = 0L;
+    private HandlerThread eventThread;
+    private Handler eventHandler;
     private ModelRegistryStore store;
     private AccelerationCoordinator acceleration;
 
@@ -48,7 +72,62 @@ public final class YachiyoModelManagerPlugin extends Plugin {
     public void load() {
         store = new ModelRegistryStore(getContext());
         acceleration = new AccelerationCoordinator(getContext());
+        ensureEventHandler();
         clearStaleInferenceFiles();
+        ACTIVE_INSTANCES.add(new WeakReference<>(this));
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        ACTIVE_INSTANCES.removeIf(ref -> ref.get() == null || ref.get() == this);
+        synchronized (this) {
+            if (eventThread != null) {
+                eventThread.quitSafely();
+                eventThread = null;
+                eventHandler = null;
+            }
+        }
+        super.handleOnDestroy();
+    }
+
+    /** Pushes native model download status/completion updates to active WebView listeners. */
+    static void dispatchDownloadProgress(
+        String jobId,
+        String modelId,
+        String status,
+        long bytesDownloaded,
+        long bytesTotal,
+        String errorCode
+    ) {
+        if (ACTIVE_INSTANCES.isEmpty()) return;
+        JSObject payload = new JSObject();
+        payload.put("jobId", jobId == null ? "" : jobId);
+        payload.put("modelId", modelId == null ? "" : modelId);
+        payload.put("status", status == null || status.isEmpty() ? "unknown" : status);
+        payload.put("bytesDownloaded", Math.max(0L, bytesDownloaded));
+        payload.put("bytesTotal", Math.max(0L, bytesTotal));
+        if (errorCode != null && !errorCode.isEmpty()) payload.put("errorCode", errorCode);
+        for (WeakReference<YachiyoModelManagerPlugin> ref : ACTIVE_INSTANCES) {
+            YachiyoModelManagerPlugin plugin = ref.get();
+            if (plugin == null) {
+                ACTIVE_INSTANCES.remove(ref);
+                continue;
+            }
+            try {
+                plugin.notifyListeners("progress", payload);
+            } catch (Throwable ignored) {
+                // Bridge teardown must never interrupt WorkManager download commits.
+            }
+        }
+    }
+
+    private synchronized Handler ensureEventHandler() {
+        if (eventThread == null || !eventThread.isAlive() || eventHandler == null) {
+            eventThread = new HandlerThread("yachiyo-model-ipc", Process.THREAD_PRIORITY_MORE_FAVORABLE);
+            eventThread.start();
+            eventHandler = new Handler(eventThread.getLooper());
+        }
+        return eventHandler;
     }
 
     /** Drop IPC files left behind by an inference process that was killed before the caller consumed them. */
@@ -78,23 +157,27 @@ public final class YachiyoModelManagerPlugin extends Plugin {
     public void deviceProfile(PluginCall call) {
         ActivityManager manager = getContext().getSystemService(ActivityManager.class);
         ActivityManager.MemoryInfo memory = new ActivityManager.MemoryInfo();
-        manager.getMemoryInfo(memory);
+        if (manager != null) manager.getMemoryInfo(memory);
+        long procAvailable = readProcMemAvailableBytes();
+        long effectiveAvailableRam = Math.max(memory.availMem, procAvailable);
         StatFs storage = new StatFs(getContext().getFilesDir().getAbsolutePath());
         JSArray supportedAbis = new JSArray();
         for (String abi : Build.SUPPORTED_ABIS) supportedAbis.put(abi);
         JSObject result = new JSObject();
         result.put("androidApi", Build.VERSION.SDK_INT);
         result.put("supportedAbis", supportedAbis);
-        result.put("availableRamBytes", memory.availMem);
+        result.put("availableRamBytes", effectiveAvailableRam);
         result.put("ramBytes", memory.totalMem);
         result.put("availableStorageBytes", storage.getAvailableBytes());
         result.put("storageBytes", storage.getTotalBytes());
         result.put("supportedRuntimes", new JSArray().put("litert-lm").put("llama.cpp").put("mediapipe-text"));
         result.put("supportedFormats", new JSArray().put("litertlm").put("gguf").put("tflite"));
-        result.put("soc", Build.VERSION.SDK_INT >= 31 ? Build.SOC_MANUFACTURER + " " + Build.SOC_MODEL : Build.HARDWARE);
+        result.put("soc", AccelerationRuntimeSupport.socModel());
         result.put("cpu", Build.HARDWARE);
         result.put("gpu", getContext().getPackageManager().hasSystemFeature(
-            android.content.pm.PackageManager.FEATURE_VULKAN_HARDWARE_LEVEL) ? "vulkan" : "");
+            android.content.pm.PackageManager.FEATURE_VULKAN_HARDWARE_LEVEL)
+            ? "vulkan"
+            : (AccelerationRuntimeSupport.hasLiteRtGpuSupport(getContext()) ? "opencl" : ""));
         result.put("npu", AccelerationRuntimeSupport.npuDispatchDirectory(getContext()) == null
             ? "" : AccelerationRuntimeSupport.socModel());
         call.resolve(result);
@@ -238,6 +321,10 @@ public final class YachiyoModelManagerPlugin extends Plugin {
         // Must match the service default; a smaller value silently truncates chat output when the
         // caller omits maxTokens.
         int maxTokens = call.getInt("maxTokens", 2048);
+        int maxContextTokens = call.getInt("maxContextTokens", 0);
+        boolean enableThinking = Boolean.TRUE.equals(call.getBoolean("enableThinking", false));
+        boolean ephemeral = Boolean.TRUE.equals(call.getBoolean("ephemeral", false));
+        String sessionId = call.getString("sessionId", "");
         inferenceExecutor.execute(() -> {
             try {
                 JSONObject job = store.findCompletedModel(modelId);
@@ -249,8 +336,14 @@ public final class YachiyoModelManagerPlugin extends Plugin {
                 JSONObject payload = new JSONObject().put("op", "chat").put("modelPath", modelPath)
                     .put("messages", new JSONArray(messages.toString()))
                     .put("tools", new JSONObject(tools.toString())).put("requestId", requestId).put("maxTokens", maxTokens)
+                    .put("maxContextTokens", maxContextTokens)
+                    .put("enableThinking", enableThinking)
+                    .put("ephemeral", ephemeral)
+                    .put("sessionId", sessionId == null ? "" : sessionId)
+                    .put("totalRamBytes", totalDeviceRamBytes())
                     .put("configuration", configuration);
                 JSObject result = runWithBackendCrashFallback(payload, requestId, modelId, false);
+                rememberInferenceResidentBytes(result);
                 acceleration.recordPerformance(modelId, configuration.optJSONObject("profile"), result.optJSONObject("acceleration"));
                 if (!requestId.isBlank()) result.put("requestId", requestId);
                 call.resolve(result);
@@ -264,6 +357,7 @@ public final class YachiyoModelManagerPlugin extends Plugin {
     @PluginMethod
     public void loadModel(PluginCall call) {
         String modelId = call.getString("modelId", "");
+        int maxContextTokens = call.getInt("maxContextTokens", 0);
         String requestId = "load-" + java.util.UUID.randomUUID();
         inferenceExecutor.execute(() -> {
             try {
@@ -275,8 +369,11 @@ public final class YachiyoModelManagerPlugin extends Plugin {
                 boolean eager = requireInferenceMemory(modelPath, true);
                 JSONObject payload = new JSONObject().put("op", "load").put("modelId", modelId)
                     .put("modelPath", modelPath).put("requestId", requestId).put("eager", eager)
+                    .put("maxContextTokens", maxContextTokens)
+                    .put("totalRamBytes", totalDeviceRamBytes())
                     .put("configuration", configuration);
                 JSObject result = runWithBackendCrashFallback(payload, requestId, modelId, eager);
+                rememberInferenceResidentBytes(result);
                 result.put("modelId", modelId);
                 call.resolve(result);
             } catch (Throwable error) {
@@ -294,6 +391,18 @@ public final class YachiyoModelManagerPlugin extends Plugin {
             try {
                 JSONObject job = store.findCompletedModel(modelId);
                 if (job == null) throw new IllegalArgumentException("local_model_not_downloaded");
+                if (!isInferenceProcessRunning()) {
+                    call.resolve(new JSObject()
+                        .put("modelId", modelId)
+                        .put("loaded", false)
+                        .put("runtime", "")
+                        .put("eager", false)
+                        .put("modelBytes", 0L)
+                        .put("residentBytes", 0L)
+                        .put("loadDurationMs", 0L)
+                        .put("acceleration", new JSObject()));
+                    return;
+                }
                 List<File> models = store.resolveRuntimeFiles(job);
                 String modelPath = models.get(0).getPath();
                 JSONArray modelPaths = new JSONArray();
@@ -301,6 +410,7 @@ public final class YachiyoModelManagerPlugin extends Plugin {
                 JSONObject payload = new JSONObject().put("op", "status").put("modelId", modelId)
                     .put("modelPath", modelPath).put("modelPaths", modelPaths).put("requestId", requestId);
                 JSObject result = runInIsolatedProcess(payload, requestId, modelId);
+                rememberInferenceResidentBytes(result);
                 result.put("modelId", modelId);
                 call.resolve(result);
             } catch (Throwable error) {
@@ -358,11 +468,17 @@ public final class YachiyoModelManagerPlugin extends Plugin {
     @PluginMethod
     public void cancelInference(PluginCall call) {
         String requestId = call.getString("requestId", "");
-        // Flag the request so the polling loop reports a clean cancellation, then stop the native work.
-        if (requestId != null && !requestId.isEmpty()) cancelledRequests.add(requestId);
-        startInferenceService(new Intent(getContext(), LocalInferenceService.class)
-            .setAction(LocalInferenceService.ACTION_CANCEL)
-            .putExtra(LocalInferenceService.EXTRA_REQUEST_ID, requestId));
+        // Flag the request and wake the wait latch so cancellation responds immediately, then stop native work.
+        if (requestId != null && !requestId.isEmpty()) {
+            cancelledRequests.add(requestId);
+            CountDownLatch signal = activeSignals.get(requestId);
+            if (signal != null) signal.countDown();
+        }
+        if (isInferenceProcessRunning()) {
+            startInferenceServiceQuietly(new Intent(getContext(), LocalInferenceService.class)
+                .setAction(LocalInferenceService.ACTION_CANCEL)
+                .putExtra(LocalInferenceService.EXTRA_REQUEST_ID, requestId));
+        }
         call.resolve(new JSObject().put("cancelled", true));
     }
 
@@ -403,10 +519,15 @@ public final class YachiyoModelManagerPlugin extends Plugin {
      * Temporary files are always removed.
      */
     private JSObject runInIsolatedProcess(JSONObject payload, String requestId, String modelId) throws Exception {
+        return runInIsolatedProcess(payload, requestId, requestId, modelId);
+    }
+
+    private JSObject runInIsolatedProcess(JSONObject payload, String requestId, String ipcFileId, String modelId) throws Exception {
         File directory = new File(getContext().getCacheDir(), "local-inference");
         if (!directory.isDirectory() && !directory.mkdirs()) throw new IllegalStateException("local_inference_storage_unavailable");
         String safeId = requestId != null && requestId.matches("[A-Za-z0-9._-]{1,100}") ? requestId : java.util.UUID.randomUUID().toString();
-        File request = new File(directory, safeId + ".json");
+        String safeFileId = ipcFileId != null && ipcFileId.matches("[A-Za-z0-9._-]{1,110}") ? ipcFileId : safeId;
+        File request = new File(directory, safeFileId + ".json");
         File resultFile = new File(request.getPath() + ".result");
         File errorFile = new File(request.getPath() + ".error");
         File heartbeatFile = new File(request.getPath() + ".heartbeat");
@@ -419,49 +540,74 @@ public final class YachiyoModelManagerPlugin extends Plugin {
         Files.deleteIfExists(streamFile.toPath());
         boolean track = requestId != null && !requestId.isEmpty();
         if (track) cancelledRequests.remove(requestId); // clear any stale flag before a fresh run
-        try {
+        boolean isChatOp = "chat".equals(payload.optString("op", "chat"));
+        CountDownLatch completionSignal = new CountDownLatch(1);
+        AtomicBoolean sawBinderDelta = new AtomicBoolean(false);
+        AtomicBoolean sawBinderProgress = new AtomicBoolean(false);
+        AtomicBoolean callSettled = new AtomicBoolean(false);
+        if (track) activeSignals.put(requestId, completionSignal);
+        ResultReceiver ipcReceiver = createIpcEventReceiver(
+            modelId,
+            safeId,
+            isChatOp,
+            sawBinderDelta,
+            sawBinderProgress,
+            callSettled,
+            completionSignal
+        );
+        try (Utf8StreamTailer tailer = new Utf8StreamTailer()) {
             Files.write(request.toPath(), payload.toString().getBytes(StandardCharsets.UTF_8));
-            startInferenceService(new Intent(getContext(), LocalInferenceService.class).putExtra(LocalInferenceService.EXTRA_REQUEST, request.getAbsolutePath()));
+            Intent serviceIntent = new Intent(getContext(), LocalInferenceService.class)
+                .putExtra(LocalInferenceService.EXTRA_REQUEST, request.getAbsolutePath())
+                .putExtra(LocalInferenceService.EXTRA_REQUEST_ID, safeId);
+            if (ipcReceiver != null) {
+                serviceIntent.putExtra(LocalInferenceService.EXTRA_EVENT_RECEIVER, ipcReceiver);
+            }
+            startInferenceService(serviceIntent);
             long startedAt = System.currentTimeMillis();
             long deadline = startedAt + INFERENCE_TIMEOUT_MS;
             boolean heartbeatSeen = false;
+            long lastProcessCheckAt = 0L;
+            boolean lastProcessAlive = true;
+            long processMissingSince = 0L;
             long progressModified = 0L;
-            long streamOffset = 0L;
             while (!resultFile.isFile() && !errorFile.isFile()) {
                 if (track && cancelledRequests.remove(requestId)) throw new IllegalStateException("local_inference_cancelled");
                 long now = System.currentTimeMillis();
+                long heartbeatAge = 0L;
+                if (sawBinderDelta.get() || sawBinderProgress.get()) {
+                    heartbeatSeen = true;
+                }
                 if (heartbeatFile.isFile()) {
                     heartbeatSeen = true;
-                    long heartbeatAge = now - heartbeatFile.lastModified();
-                    if (heartbeatAge > HEARTBEAT_STALE_MS && !isInferenceProcessRunning()) {
-                        throw new IllegalStateException("local_inference_process_crashed");
-                    }
+                    heartbeatAge = now - heartbeatFile.lastModified();
                     if (heartbeatAge > HEARTBEAT_STALL_MS) {
                         throw new IllegalStateException("local_inference_stalled");
                     }
                 }
-                // Tail the token stream file so the WebView renders text as it is sampled.
-                long streamLength = streamFile.isFile() ? streamFile.length() : 0L;
-                if (streamLength > streamOffset) {
-                    try (java.io.RandomAccessFile tail = new java.io.RandomAccessFile(streamFile, "r")) {
-                        tail.seek(streamOffset);
-                        byte[] chunk = new byte[(int) Math.min(streamLength - streamOffset, 256 * 1024)];
-                        int read = tail.read(chunk);
-                        if (read > 0) {
-                            streamOffset += read;
-                            JSObject delta = new JSObject();
-                            delta.put("modelId", modelId);
-                            delta.put("requestId", safeId);
-                            delta.put("delta", new String(chunk, 0, read, StandardCharsets.UTF_8));
-                            notifyListeners("inferDelta", delta);
-                        }
-                    } catch (Exception ignored) {
-                        // The writer may be replacing the file; the next tick retries.
+                // Throttle ActivityManager Binder IPC to ~2 Hz while keeping crash detection responsive.
+                if (heartbeatSeen && (now - lastProcessCheckAt >= PROCESS_CHECK_INTERVAL_MS || heartbeatAge > HEARTBEAT_STALE_MS)) {
+                    lastProcessCheckAt = now;
+                    lastProcessAlive = isInferenceProcessRunning();
+                    if (!lastProcessAlive && heartbeatAge > HEARTBEAT_STALE_MS) {
+                        throw new IllegalStateException("local_inference_process_crashed");
                     }
-                } else if (streamLength > 0L && streamLength < streamOffset) {
-                    streamOffset = 0L; // The stream file was truncated by a newer attempt.
                 }
-                if (progressFile.isFile() && progressFile.lastModified() != progressModified) {
+                if (heartbeatSeen && !lastProcessAlive) {
+                    if (processMissingSince == 0L) processMissingSince = now;
+                    else if (now - processMissingSince >= PROCESS_CRASH_GRACE_MS
+                        && !resultFile.isFile() && !errorFile.isFile() && !isInferenceProcessRunning()) {
+                        throw new IllegalStateException("local_inference_process_crashed");
+                    }
+                } else {
+                    processMissingSince = 0L;
+                }
+                // File-based tailer fallback when Binder ResultReceiver is unavailable or inactive.
+                if (isChatOp && !sawBinderDelta.get() && streamFile.isFile()) {
+                    String chunk = tailer.readAvailable(streamFile);
+                    if (!chunk.isEmpty()) emitInferDelta(modelId, safeId, chunk, StreamDeltaBatcher.KIND_TEXT);
+                }
+                if (!sawBinderProgress.get() && progressFile.isFile() && progressFile.lastModified() != progressModified) {
                     progressModified = progressFile.lastModified();
                     try {
                         JSObject progress = new JSObject(new String(Files.readAllBytes(progressFile.toPath()), StandardCharsets.UTF_8));
@@ -473,12 +619,31 @@ public final class YachiyoModelManagerPlugin extends Plugin {
                 }
                 if (!heartbeatSeen && now - startedAt > STARTUP_TIMEOUT_MS) throw new IllegalStateException("local_inference_start_timeout");
                 if (now > deadline) throw new IllegalStateException("local_inference_timeout");
-                Thread.sleep(100);
+                long waitMs = ipcReceiver != null
+                    ? WATCHDOG_POLL_MS
+                    : (isChatOp && heartbeatSeen ? STREAM_POLL_MS : IDLE_POLL_MS);
+                if (completionSignal.getCount() == 0L) {
+                    Thread.sleep(IDLE_POLL_MS);
+                } else {
+                    completionSignal.await(waitMs, TimeUnit.MILLISECONDS);
+                }
             }
             if (errorFile.isFile()) throw new IllegalStateException(new String(Files.readAllBytes(errorFile.toPath()), StandardCharsets.US_ASCII));
+            if (ipcReceiver != null && isChatOp && completionSignal.getCount() > 0L) {
+                // Ensure any final FIFO-ordered Binder EVENT_DELTA queued ahead of EVENT_FINISHED has been dispatched.
+                completionSignal.await(FINAL_BINDER_DRAIN_MS, TimeUnit.MILLISECONDS);
+            }
+            if (isChatOp && !sawBinderDelta.get() && streamFile.isFile()) {
+                String tail = tailer.drainFinal(streamFile);
+                if (!tail.isEmpty()) emitInferDelta(modelId, safeId, tail, StreamDeltaBatcher.KIND_TEXT);
+            }
             return new JSObject(new String(Files.readAllBytes(resultFile.toPath()), StandardCharsets.UTF_8));
         } finally {
-            if (track) cancelledRequests.remove(requestId);
+            callSettled.set(true);
+            if (track) {
+                activeSignals.remove(requestId, completionSignal);
+                cancelledRequests.remove(requestId);
+            }
             resultFile.delete();
             errorFile.delete();
             heartbeatFile.delete();
@@ -488,30 +653,120 @@ public final class YachiyoModelManagerPlugin extends Plugin {
         }
     }
 
+    private ResultReceiver createIpcEventReceiver(
+        String modelId,
+        String requestId,
+        boolean isChatOp,
+        AtomicBoolean sawBinderDelta,
+        AtomicBoolean sawBinderProgress,
+        AtomicBoolean callSettled,
+        CountDownLatch completionSignal
+    ) {
+        try {
+            ResultReceiver local = new ResultReceiver(ensureEventHandler()) {
+                @Override
+                protected void onReceiveResult(int resultCode, Bundle resultData) {
+                    if (resultCode == LocalInferenceService.EVENT_FINISHED) {
+                        completionSignal.countDown();
+                        return;
+                    }
+                    if (callSettled.get() || resultData == null) return;
+                    if (resultCode == LocalInferenceService.EVENT_DELTA) {
+                        if (!isChatOp) return;
+                        String chunk = resultData.getString(LocalInferenceService.KEY_DELTA);
+                        if (chunk == null || chunk.isEmpty()) return;
+                        String kind = resultData.getString(LocalInferenceService.KEY_KIND, StreamDeltaBatcher.KIND_TEXT);
+                        sawBinderDelta.set(true);
+                        emitInferDelta(modelId, requestId, chunk, kind);
+                    } else if (resultCode == LocalInferenceService.EVENT_PROGRESS) {
+                        sawBinderProgress.set(true);
+                        JSObject progress = new JSObject();
+                        progress.put("stage", resultData.getString(LocalInferenceService.KEY_STAGE, "starting"));
+                        progress.put("percent", resultData.getInt(LocalInferenceService.KEY_PERCENT, 0));
+                        progress.put("indeterminate", resultData.getBoolean(LocalInferenceService.KEY_INDETERMINATE, false));
+                        progress.put("modelId", modelId);
+                        notifyListeners("loadProgress", progress);
+                    }
+                }
+            };
+            return toCrossProcessReceiver(local);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    /** Strips the anonymous ResultReceiver subclass so the isolated :local_model process can unparcel it safely. */
+    private static ResultReceiver toCrossProcessReceiver(ResultReceiver local) {
+        Parcel parcel = Parcel.obtain();
+        try {
+            local.writeToParcel(parcel, 0);
+            parcel.setDataPosition(0);
+            return ResultReceiver.CREATOR.createFromParcel(parcel);
+        } finally {
+            parcel.recycle();
+        }
+    }
+
+    private void emitInferDelta(String modelId, String requestId, String chunk, String kind) {
+        JSObject delta = new JSObject();
+        delta.put("modelId", modelId);
+        delta.put("requestId", requestId);
+        delta.put("delta", chunk);
+        String resolvedKind = "reset".equals(kind)
+            ? "reset"
+            : (StreamDeltaBatcher.KIND_REASONING.equals(kind)
+                ? StreamDeltaBatcher.KIND_REASONING
+                : StreamDeltaBatcher.KIND_TEXT);
+        delta.put("kind", resolvedKind);
+        notifyListeners("inferDelta", delta);
+    }
+
     private JSObject runWithBackendCrashFallback(
         JSONObject payload,
         String requestId,
         String modelId,
         boolean eager
     ) throws Exception {
-        try {
-            return runInIsolatedProcess(payload, requestId, modelId);
-        } catch (IllegalStateException error) {
-            if (!"local_inference_process_crashed".equals(error.getMessage())) throw error;
-            JSONObject configuration = payload.optJSONObject("configuration");
-            if (configuration == null) throw error;
-            JSONObject fallback = acceleration.quarantineAndFallback(
-                modelId,
-                configuration.optJSONObject("profile"),
-                configuration.optString("selectedBackend"),
-                "native_process_crash");
-            String fallbackPath = fallback.getString("modelPath");
-            boolean effectiveEager = requireInferenceMemory(fallbackPath, eager);
-            replaceJsonObject(configuration, fallback);
-            payload.put("modelPath", fallbackPath).put("configuration", configuration);
-            if (payload.has("eager")) payload.put("eager", effectiveEager);
-            return runInIsolatedProcess(payload, requestId, modelId);
+        IllegalStateException lastCrash = null;
+        boolean retriedAfterRestart = false;
+        boolean isChatOp = "chat".equals(payload.optString("op", "chat"));
+        int retryNonce = 0;
+        for (int attempt = 0; attempt < MAX_CRASH_FALLBACK_ATTEMPTS; attempt++) {
+            String ipcFileId = retryNonce == 0 ? requestId : requestId + "-r" + retryNonce;
+            try {
+                return runInIsolatedProcess(payload, requestId, ipcFileId, modelId);
+            } catch (IllegalStateException error) {
+                if (LiteRtSessionPolicy.shouldRetrySameBackendWithoutQuarantine(error.getMessage())
+                    && !retriedAfterRestart) {
+                    // Previous turn's cancel watchdog restarted :local_model while this request was queued;
+                    // retry once on the same backend without falsely quarantining GPU/NPU.
+                    retriedAfterRestart = true;
+                    lastKnownInferenceResidentBytes = 0L;
+                    retryNonce++;
+                    if (isChatOp) emitInferDelta(modelId, requestId, "", "reset");
+                    attempt--;
+                    continue;
+                }
+                if (!"local_inference_process_crashed".equals(error.getMessage())) throw error;
+                lastCrash = error;
+                lastKnownInferenceResidentBytes = 0L;
+                JSONObject configuration = payload.optJSONObject("configuration");
+                if (configuration == null) throw error;
+                JSONObject fallback = acceleration.quarantineAndFallback(
+                    modelId,
+                    configuration.optJSONObject("profile"),
+                    configuration.optString("selectedBackend"),
+                    "native_process_crash");
+                String fallbackPath = fallback.getString("modelPath");
+                boolean effectiveEager = requireInferenceMemory(fallbackPath, eager);
+                replaceJsonObject(configuration, fallback);
+                payload.put("modelPath", fallbackPath).put("configuration", configuration);
+                if (payload.has("eager")) payload.put("eager", effectiveEager);
+                retryNonce++;
+                if (isChatOp) emitInferDelta(modelId, requestId, "", "reset");
+            }
         }
+        throw lastCrash != null ? lastCrash : new IllegalStateException("local_inference_process_crashed");
     }
 
     private static void replaceJsonObject(JSONObject target, JSONObject source) {
@@ -529,7 +784,10 @@ public final class YachiyoModelManagerPlugin extends Plugin {
     @PluginMethod
     public void unload(PluginCall call) {
         inferenceExecutor.execute(() -> {
-            startInferenceService(new Intent(getContext(), LocalInferenceService.class).setAction(LocalInferenceService.ACTION_UNLOAD));
+            lastKnownInferenceResidentBytes = 0L;
+            if (isInferenceProcessRunning()) {
+                startInferenceServiceQuietly(new Intent(getContext(), LocalInferenceService.class).setAction(LocalInferenceService.ACTION_UNLOAD));
+            }
             call.resolve();
         });
     }
@@ -549,8 +807,23 @@ public final class YachiyoModelManagerPlugin extends Plugin {
     @PluginMethod
     public void deleteModel(PluginCall call) {
         try {
-            startInferenceService(new Intent(getContext(), LocalInferenceService.class).setAction(LocalInferenceService.ACTION_UNLOAD));
-            store.deleteModel(call.getString("modelId", ""));
+            String modelId = call.getString("modelId", "");
+            lastKnownInferenceResidentBytes = 0L;
+            if (isInferenceProcessRunning()) {
+                startInferenceServiceQuietly(new Intent(getContext(), LocalInferenceService.class).setAction(LocalInferenceService.ACTION_UNLOAD));
+            }
+            JSONObject existing = store.findCompletedModel(modelId);
+            if (existing != null) {
+                try {
+                    for (File file : store.resolveRuntimeFiles(existing)) {
+                        if (LocalModelFormat.isLiteRtLm("", file.getPath())) {
+                            LiteRtLmRunner.clearCacheForModel(getContext(), file.getPath());
+                        }
+                    }
+                } catch (Exception ignored) {}
+            }
+            acceleration.clearProfile(modelId);
+            store.deleteModel(modelId);
             call.resolve();
         } catch (Exception error) {
             call.reject(safeError(error), error);
@@ -583,6 +856,7 @@ public final class YachiyoModelManagerPlugin extends Plugin {
                 0,
                 null
             );
+            dispatchDownloadProgress(jobId, job.optString("modelId"), status, downloaded, job.optLong("bytesTotal", 0), null);
             call.resolve(new JSObject().put("accepted", true).put("jobId", jobId));
         } catch (Exception error) {
             call.reject(safeError(error), error);
@@ -666,15 +940,84 @@ public final class YachiyoModelManagerPlugin extends Plugin {
         if (manager == null) throw new IllegalStateException("local_model_memory_status_unavailable");
         ActivityManager.MemoryInfo memory = new ActivityManager.MemoryInfo();
         manager.getMemoryInfo(memory);
-        LocalModelMemoryPolicy.Decision decision =
-            LocalModelMemoryPolicy.decide(memory.totalMem, memory.availMem, model.length(), eager);
+        long procAvailable = readProcMemAvailableBytes();
+        long effectiveAvailable = Math.max(memory.availMem, procAvailable);
+        long reusableProcessBytes = inferenceProcessResidentBytes();
+        LocalModelMemoryPolicy.Decision decision = LocalModelMemoryPolicy.decide(
+            memory.totalMem, effectiveAvailable, model.length(), eager, reusableProcessBytes);
         // OEM lowMemory thresholds are advisory and often trigger well before mmap inference is unsafe.
         if (!decision.runnable()) throw new IllegalStateException("local_model_memory_insufficient");
         return decision.eager();
     }
 
+    private long totalDeviceRamBytes() {
+        ActivityManager manager = getContext().getSystemService(ActivityManager.class);
+        if (manager == null) return 0L;
+        ActivityManager.MemoryInfo memory = new ActivityManager.MemoryInfo();
+        manager.getMemoryInfo(memory);
+        return Math.max(0L, memory.totalMem);
+    }
+
+    private static long readProcMemAvailableBytes() {
+        File meminfo = new File("/proc/meminfo");
+        if (!meminfo.isFile()) return -1L;
+        try {
+            return LocalModelMemoryPolicy.parseProcMemAvailableBytes(
+                new String(Files.readAllBytes(meminfo.toPath()), StandardCharsets.US_ASCII));
+        } catch (Throwable ignored) {
+            return -1L;
+        }
+    }
+
+    private void rememberInferenceResidentBytes(JSObject result) {
+        if (result == null) return;
+        long bytes = result.optLong("residentBytes", 0L);
+        if (bytes <= 0L) {
+            JSONObject accel = result.optJSONObject("acceleration");
+            if (accel != null) bytes = accel.optLong("residentBytes", 0L);
+        }
+        if (bytes > 0L) {
+            lastKnownInferenceResidentBytes = bytes;
+        } else if (result.has("loaded") && !result.optBoolean("loaded", false)) {
+            lastKnownInferenceResidentBytes = 0L;
+        }
+    }
+
+    private long inferenceProcessResidentBytes() {
+        ActivityManager manager = getContext().getSystemService(ActivityManager.class);
+        if (manager == null) {
+            lastKnownInferenceResidentBytes = 0L;
+            return 0L;
+        }
+        List<ActivityManager.RunningAppProcessInfo> processes = manager.getRunningAppProcesses();
+        if (processes == null) {
+            lastKnownInferenceResidentBytes = 0L;
+            return 0L;
+        }
+        String expected = getContext().getPackageName() + ":local_model";
+        for (ActivityManager.RunningAppProcessInfo process : processes) {
+            if (!expected.equals(process.processName)) continue;
+            try {
+                android.os.Debug.MemoryInfo[] infos = manager.getProcessMemoryInfo(new int[] { process.pid });
+                if (infos != null && infos.length > 0 && infos[0] != null) {
+                    long measured = Math.max(0L, infos[0].getTotalPss()) * 1024L;
+                    if (measured > 0L) {
+                        lastKnownInferenceResidentBytes = measured;
+                        return measured;
+                    }
+                }
+            } catch (Throwable ignored) {
+                // Fall back to self-reported residentBytes when Android 10+ rate-limits cross-PID queries.
+            }
+            return lastKnownInferenceResidentBytes;
+        }
+        lastKnownInferenceResidentBytes = 0L;
+        return 0L;
+    }
+
     private boolean isInferenceProcessRunning() {
         ActivityManager manager = getContext().getSystemService(ActivityManager.class);
+        if (manager == null) return false;
         java.util.List<ActivityManager.RunningAppProcessInfo> processes = manager.getRunningAppProcesses();
         if (processes == null) return false;
         String expected = getContext().getPackageName() + ":local_model";
@@ -683,7 +1026,25 @@ public final class YachiyoModelManagerPlugin extends Plugin {
     }
 
     private void startInferenceService(Intent intent) {
-        ContextCompat.startForegroundService(getContext(), intent);
+        try {
+            ContextCompat.startForegroundService(getContext(), intent);
+        } catch (IllegalStateException foregroundBlocked) {
+            // Android 12+ throws ForegroundServiceStartNotAllowedException when starting FGS
+            // from background. Attempt regular service dispatch before surfacing a clean error.
+            try {
+                getContext().startService(intent);
+            } catch (IllegalStateException serviceBlocked) {
+                throw new IllegalStateException("local_inference_foreground_blocked", serviceBlocked);
+            }
+        }
+    }
+
+    private void startInferenceServiceQuietly(Intent intent) {
+        try {
+            ContextCompat.startForegroundService(getContext(), intent);
+        } catch (IllegalStateException ignored) {
+            // Android 12+ can reject background FGS starts; cancel/unload best-effort must not crash.
+        }
     }
 
     private static String safeError(Throwable error) {

@@ -144,4 +144,41 @@ describe('genuine realtime session', () => {
     expect(native.startMicrophone).not.toHaveBeenCalled()
     expect(callbacks.onError).toHaveBeenCalledWith('unsupported_model')
   })
+
+  it('does not start microphone or emit connected if closed mid-history replay', async () => {
+    const { call, native, emit, callbacks } = fixture()
+    let releaseHistorySend!: () => void
+    let callCount = 0
+    native.sendEvent.mockImplementation(async () => {
+      callCount += 1
+      if (callCount === 1) {
+        await new Promise<void>((resolve) => {
+          releaseHistorySend = resolve
+        })
+      }
+    })
+
+    await call.connect('test-key', 'persona', [], {}, [{ role: 'user', text: 'earlier message' }])
+    emit({ type: 'session.updated' })
+    await vi.waitFor(() => expect(callCount).toBe(1))
+
+    await call.close()
+    releaseHistorySend()
+    await new Promise((resolve) => setTimeout(resolve, 10))
+
+    expect(native.startMicrophone).not.toHaveBeenCalled()
+    expect(callbacks.onState).not.toHaveBeenCalledWith('connected')
+  })
+
+  it('does not re-emit already completed transcripts when closing the call', async () => {
+    const { call, emit, callbacks } = fixture()
+    await call.connect('test-key', 'persona', [], {}, [])
+    emit({ type: 'session.updated' })
+    emit({ type: 'response.output_audio_transcript.delta', item_id: 'done-item', delta: 'Hi' })
+    emit({ type: 'response.output_audio_transcript.done', item_id: 'done-item', transcript: 'Hi there' })
+    await vi.waitFor(() => expect(callbacks.onTranscript).toHaveBeenCalledTimes(1))
+
+    await call.close()
+    expect(callbacks.onTranscript).toHaveBeenCalledTimes(1)
+  })
 })

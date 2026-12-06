@@ -29,6 +29,9 @@ const GOOGLE_BUDGET: Record<Exclude<ReasoningStrength, 'off'>, number> = {
 export function getSessionReasoningStrength(settings?: SessionSettings): ReasoningStrength | undefined {
   if (settings?.reasoningStrength) return settings.reasoningStrength
 
+  const localThinking = settings?.providerOptions?.local?.enableThinking
+  if (typeof localThinking === 'boolean') return localThinking ? 'medium' : 'off'
+
   const openaiEffort = settings?.providerOptions?.openai?.reasoningEffort
   if (openaiEffort === 'none') return 'off'
   if (openaiEffort === 'xhigh') return 'max'
@@ -140,6 +143,17 @@ export function mapReasoningStrength(
     }
   }
 
+  if (provider === ModelProviderEnum.Local) {
+    const enabled = strength !== 'off'
+    return {
+      providerOptions: {
+        local: { enableThinking: enabled },
+      },
+      effectiveLabel: enabled ? 'on' : 'off',
+      exact: !enabled,
+    }
+  }
+
   return { effectiveLabel: 'model fixed', exact: false }
 }
 
@@ -160,5 +174,6 @@ export function resolveReasoningProviderOptions(settings?: SessionSettings): Pro
     openrouter: mapped.openrouter
       ? { ...settings?.providerOptions?.openrouter, ...mapped.openrouter }
       : settings?.providerOptions?.openrouter,
+    local: mapped.local ? { ...settings?.providerOptions?.local, ...mapped.local } : settings?.providerOptions?.local,
   }
 }

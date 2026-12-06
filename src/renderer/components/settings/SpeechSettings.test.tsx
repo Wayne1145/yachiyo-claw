@@ -2,9 +2,12 @@
 import { MantineProvider } from '@mantine/core'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { ComponentType } from 'react'
 import type { SpeechCredentials } from '@/mobile/speech-credentials'
 import { DEFAULT_SPEECH_SETTINGS } from '@/mobile/speech-settings'
-import { SpeechSettingsPage } from '@/routes/settings/speech'
+import { Route as SpeechSettingsRoute } from '@/routes/settings/speech'
+
+const SpeechSettingsPage = SpeechSettingsRoute.options.component as ComponentType
 
 const mocks = vi.hoisted(() => ({ read: vi.fn(), saveCredentials: vi.fn(), saveSettings: vi.fn() }))
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))

@@ -1,0 +1,29 @@
+# Yachiyo Claw Rust cross-compilation configuration for Android NDK 28.1.13356709 (API 30)
+# All Cargo caches and build artifacts MUST stay on D: (set by scripts/build-rust-core.ps1).
+
+[env]
+CC_aarch64_linux_android = { value = "../../.tools/android-sdk/ndk/28.1.13356709/toolchains/llvm/prebuilt/windows-x86_64/bin/clang.exe", relative = true }
+CXX_aarch64_linux_android = { value = "../../.tools/android-sdk/ndk/28.1.13356709/toolchains/llvm/prebuilt/windows-x86_64/bin/clang++.exe", relative = true }
+AR_aarch64_linux_android = { value = "../../.tools/android-sdk/ndk/28.1.13356709/toolchains/llvm/prebuilt/windows-x86_64/bin/llvm-ar.exe", relative = true }
+CFLAGS_aarch64_linux_android = "--target=aarch64-linux-android30"
+CXXFLAGS_aarch64_linux_android = "--target=aarch64-linux-android30"
+
+CC_x86_64_linux_android = { value = "../../.tools/android-sdk/ndk/28.1.13356709/toolchains/llvm/prebuilt/windows-x86_64/bin/clang.exe", relative = true }
+CXX_x86_64_linux_android = { value = "../../.tools/android-sdk/ndk/28.1.13356709/toolchains/llvm/prebuilt/windows-x86_64/bin/clang++.exe", relative = true }
+AR_x86_64_linux_android = { value = "../../.tools/android-sdk/ndk/28.1.13356709/toolchains/llvm/prebuilt/windows-x86_64/bin/llvm-ar.exe", relative = true }
+CFLAGS_x86_64_linux_android = "--target=x86_64-linux-android30"
+CXXFLAGS_x86_64_linux_android = "--target=x86_64-linux-android30"
+
+[target.aarch64-linux-android]
+# scripts/build-rust-core.ps1 also injects CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER pointing to NDK clang.exe.
+rustflags = [
+    "-C", "link-arg=--target=aarch64-linux-android30",
+    "-C", "link-arg=-Wl,-z,max-page-size=16384",
+]
+
+[target.x86_64-linux-android]
+# scripts/build-rust-core.ps1 also injects CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER pointing to NDK clang.exe.
+rustflags = [
+    "-C", "link-arg=--target=x86_64-linux-android30",
+    "-C", "link-arg=-Wl,-z,max-page-size=16384",
+]

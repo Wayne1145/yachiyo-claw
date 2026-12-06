@@ -9,7 +9,6 @@ import {
   Group,
   List,
   Menu,
-  Modal,
   Stack,
   Switch,
   Text,
@@ -20,6 +19,7 @@ import {
   IconArrowBackUp,
   IconArrowLeft,
   IconBrandGithub,
+  IconChevronDown,
   IconDownload,
   IconExternalLink,
   IconPuzzle,
@@ -27,6 +27,7 @@ import {
   IconSearch,
   IconTrash,
   IconUpload,
+  IconX,
 } from '@tabler/icons-react'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -34,6 +35,7 @@ import { isPluginCompatible, type PluginHealth } from '@shared/plugins/lifecycle
 import type { PluginMarketplaceEntry } from '@shared/plugins/marketplace'
 import { isPluginCapabilityImplemented, isTrustedUbuntuPlugin } from '@shared/plugins/device-policy'
 import { PLUGIN_PACKAGE_LIMITS } from '@shared/plugins/package'
+import { AdaptiveModal } from '@/components/common/AdaptiveModal'
 import { readAgentAudit } from '@/mobile/agent-broker'
 import platform from '@/platform'
 import { router } from '@/router'
@@ -244,17 +246,17 @@ function PluginDetail({ record, onChanged }: { record: InstalledPluginRecord; on
   return (
     <Stack gap="sm" mt="sm">
       {health?.disabledReason && (
-        <Alert color="red" title={t('已自动禁用')}>
-          <Group justify="space-between">
-            <Text size="sm">
-              {health.disabledReason}
-              {health.lastError ? t(' · 最近错误: {{error}}', { error: health.lastError }) : ''}
-            </Text>
-            <Button size="compact-sm" onClick={() => void reenableDisabledPlugin(record.manifest.id).then(onChanged).then(reload)}>
-              {t('重新启用')}
-            </Button>
-          </Group>
-        </Alert>
+          <Alert color="red" title={t('已自动禁用')}>
+            <Group justify="space-between" align="center" wrap="wrap" gap="sm">
+              <Text size="sm" style={{ flex: '1 1 180px', minWidth: 0, overflowWrap: 'anywhere' }}>
+                {health.disabledReason}
+                {health.lastError ? t(' · 最近错误: {{error}}', { error: health.lastError }) : ''}
+              </Text>
+              <Button size="compact-sm" onClick={() => void reenableDisabledPlugin(record.manifest.id).then(onChanged).then(reload)}>
+                {t('重新启用')}
+              </Button>
+            </Group>
+          </Alert>
       )}
       <Text size="sm" fw={600}>
         {t('能力授权')}
@@ -275,8 +277,8 @@ function PluginDetail({ record, onChanged }: { record: InstalledPluginRecord; on
               isDevice ? { border: '1px solid var(--mantine-color-red-4)', borderRadius: 'var(--yachiyo-r-sm)', padding: 8 } : undefined
             }
           >
-            <Group justify="space-between" align="flex-start">
-              <div style={{ flex: 1 }}>
+            <Group justify="space-between" align="flex-start" wrap="nowrap" gap="md">
+              <div style={{ flex: 1, minWidth: 0, overflowWrap: 'anywhere' }}>
                 <Text size="sm" fw={isDevice ? 650 : 500} c={isDevice ? 'red' : undefined}>
                   {capabilityLabel(t, grant.capability)}
                 </Text>
@@ -304,6 +306,7 @@ function PluginDetail({ record, onChanged }: { record: InstalledPluginRecord; on
                 )}
               </div>
               <Switch
+                style={{ flexShrink: 0 }}
                 checked={grant.state === 'granted'}
                 disabled={unavailable || requiresTrustedSignature}
                 onChange={(event) => {
@@ -320,7 +323,7 @@ function PluginDetail({ record, onChanged }: { record: InstalledPluginRecord; on
           </div>
         )
       })}
-      <Modal
+      <AdaptiveModal
         opened={deviceWarningOpen}
         onClose={() => setDeviceWarningOpen(false)}
         title={t('授予第三方插件设备控制')}
@@ -335,7 +338,7 @@ function PluginDetail({ record, onChanged }: { record: InstalledPluginRecord; on
               '此插件将能够读取当前屏幕上的全部文字内容（包括其他应用里的）、点击和滚动界面元素、代你输入文字、启动任意已安装应用，以及按下返回、主屏和最近任务等系统按键。'
             )}
           </Text>
-          <Code block>
+          <Code block style={{ overflowWrap: 'anywhere', whiteSpace: 'pre-wrap' }}>
             {t('插件 ID: {{id}}\n版本: {{version}}\n签名: {{signature}}\n申请理由: {{reason}}', {
               id: record.manifest.id,
               version: record.manifest.version,
@@ -348,7 +351,7 @@ function PluginDetail({ record, onChanged }: { record: InstalledPluginRecord; on
             onChange={(event) => setDeviceRiskAccepted(event.currentTarget.checked)}
             label={t('我理解此插件可以控制手机并读取其他应用界面，仍然要授予')}
           />
-          <Group justify="flex-end">
+          <AdaptiveModal.Actions>
             <Button variant="default" onClick={() => setDeviceWarningOpen(false)}>
               {t('取消')}
             </Button>
@@ -364,9 +367,9 @@ function PluginDetail({ record, onChanged }: { record: InstalledPluginRecord; on
             >
               {t('授予设备控制')}
             </Button>
-          </Group>
+          </AdaptiveModal.Actions>
         </Stack>
-      </Modal>
+      </AdaptiveModal>
       <Group justify="space-between">
         <Text size="sm" fw={600}>
           {t('活动日志')}
@@ -443,7 +446,7 @@ export function PluginCenter({ focusPluginId }: { focusPluginId?: string } = {})
   const setEnabled = usePluginStore((state) => state.setEnabled)
 
   const [error, setError] = useState<string | null>(null)
-  const [busy, setBusy] = useState(false)
+  const [busyAction, setBusyAction] = useState<string | null>(null)
   const [granted, setGranted] = useState<string[]>([])
   const [detailId, setDetailId] = useState<string | null>(focusPluginId ?? null)
   const focusInstalled = !!focusPluginId && installed.some((record) => record.manifest.id === focusPluginId)
@@ -455,7 +458,7 @@ export function PluginCenter({ focusPluginId }: { focusPluginId?: string } = {})
   const [sourceUrl, setSourceUrl] = useState('')
   const [marketplaceUrl, setMarketplaceUrl] = useState(readPluginMarketplaceUrl)
   const [marketplace, setMarketplace] = useState<PluginMarketplaceEntry[] | null>(null)
-  const [marketLoading, setMarketLoading] = useState(false)
+  const [marketAction, setMarketAction] = useState<string | null>(null)
   const [marketSearch, setMarketSearch] = useState('')
   const [notice, setNotice] = useState<string | null>(null)
   const [availableUpdates, setAvailableUpdates] = useState<Map<string, PluginMarketplaceEntry>>(new Map())
@@ -463,9 +466,13 @@ export function PluginCenter({ focusPluginId }: { focusPluginId?: string } = {})
   const [appVersion, setAppVersion] = useState<string | null>(null)
   const [uninstallTarget, setUninstallTarget] = useState<InstalledPluginRecord | null>(null)
 
+  const busy = busyAction !== null
+  const marketLoading = marketAction !== null
+  const blockingActionLoading = busy || (marketLoading && marketAction !== 'browse-market')
+
   const openMarketplace = async () => {
     const catalogUrl = marketplaceUrl.trim() || DEFAULT_PLUGIN_MARKETPLACE_URL
-    setMarketLoading(true)
+    setMarketAction('browse-market')
     setError(null)
     try {
       const entries = await loadPluginMarketplace(catalogUrl)
@@ -474,7 +481,7 @@ export function PluginCenter({ focusPluginId }: { focusPluginId?: string } = {})
     } catch (marketError) {
       setError(pluginCenterErrorMessage(t, marketError, t('插件市场加载失败，请检查市场地址后重试。')))
     } finally {
-      setMarketLoading(false)
+      setMarketAction((current) => (current === 'browse-market' ? null : current))
     }
   }
 
@@ -522,10 +529,10 @@ export function PluginCenter({ focusPluginId }: { focusPluginId?: string } = {})
     }
   }, [pendingConsent])
 
-  const installFromFile = async (file: File | null) => {
+  const installFromFile = async (file: File | null, actionKey = 'sideload') => {
     if (!file) return
     setError(null)
-    setBusy(true)
+    setBusyAction(actionKey)
     try {
       if (file.size > PLUGIN_PACKAGE_LIMITS.maxArchiveBytes) throw new Error(t('插件包过大'))
       // Sideload warning is part of the consent sheet below; source marks it unsigned-by-default.
@@ -533,14 +540,14 @@ export function PluginCenter({ focusPluginId }: { focusPluginId?: string } = {})
     } catch (requestError) {
       setError(pluginCenterErrorMessage(t, requestError, t('插件包无效，请检查文件后重试。')))
     } finally {
-      setBusy(false)
+      setBusyAction((current) => (current === actionKey ? null : current))
     }
   }
 
   const installFromUrl = async () => {
     setError(null)
     setNotice(null)
-    setBusy(true)
+    setBusyAction('install-url')
     try {
       const originalUrl = new URL(sourceUrl.trim()).toString()
       const source = await resolvePluginPackageSource(originalUrl)
@@ -569,17 +576,19 @@ export function PluginCenter({ focusPluginId }: { focusPluginId?: string } = {})
     } catch (requestError) {
       setError(pluginCenterErrorMessage(t, requestError, t('插件下载或校验失败，请检查地址后重试。')))
     } finally {
-      setBusy(false)
+      setBusyAction((current) => (current === 'install-url' ? null : current))
     }
   }
 
   const installMarketplaceEntry = async (
     entry: PluginMarketplaceEntry,
-    marketplaceUrl = DEFAULT_PLUGIN_MARKETPLACE_URL
+    marketplaceUrl = DEFAULT_PLUGIN_MARKETPLACE_URL,
+    actionKeyOverride?: string
   ) => {
+    const actionKey = actionKeyOverride ?? `install-market:${entry.id}:${entry.version}`
     setError(null)
     setNotice(null)
-    setBusy(true)
+    setBusyAction(actionKey)
     try {
       const source = marketplacePackage(entry, marketplaceUrl)
       if (!source.bundledAssetUrl) {
@@ -618,14 +627,14 @@ export function PluginCenter({ focusPluginId }: { focusPluginId?: string } = {})
     } catch (requestError) {
       setError(pluginCenterErrorMessage(t, requestError, t('市场插件安装失败，请稍后重试。')))
     } finally {
-      setBusy(false)
+      setBusyAction((current) => (current === actionKey ? null : current))
     }
   }
 
   const checkAllUpdates = async () => {
     setError(null)
     setNotice(null)
-    setMarketLoading(true)
+    setMarketAction('check-all-updates')
     try {
       const catalogUrls = new Set(
         installed
@@ -653,15 +662,16 @@ export function PluginCenter({ focusPluginId }: { focusPluginId?: string } = {})
     } catch (checkError) {
       setError(pluginCenterErrorMessage(t, checkError, t('插件更新检查失败，请稍后重试。')))
     } finally {
-      setMarketLoading(false)
+      setMarketAction((current) => (current === 'check-all-updates' ? null : current))
     }
   }
 
   const checkOneUpdate = async (record: InstalledPluginRecord) => {
+    const actionKey = `check-update:${record.manifest.id}`
     setError(null)
     setNotice(null)
     if (record.source === 'marketplace' || record.updateSource?.kind === 'marketplace') {
-      setMarketLoading(true)
+      setMarketAction(actionKey)
       try {
         const catalogUrl = record.updateSource?.url ?? DEFAULT_PLUGIN_MARKETPLACE_URL
         const entries = await loadPluginMarketplace(catalogUrl)
@@ -671,16 +681,16 @@ export function PluginCenter({ focusPluginId }: { focusPluginId?: string } = {})
           return
         }
         setAvailableUpdates((previous) => new Map(previous).set(record.manifest.id, candidate))
-        await installMarketplaceEntry(candidate, catalogUrl)
+        await installMarketplaceEntry(candidate, catalogUrl, actionKey)
       } catch (checkError) {
         setError(pluginCenterErrorMessage(t, checkError, t('插件更新检查失败，请稍后重试。')))
       } finally {
-        setMarketLoading(false)
+        setMarketAction((current) => (current === actionKey ? null : current))
       }
       return
     }
     if (record.updateSource?.kind === 'url') {
-      setBusy(true)
+      setBusyAction(actionKey)
       try {
         const source = await resolvePluginPackageSource(record.updateSource.url)
         const request = await pluginPackageDownloadRequest(
@@ -719,7 +729,7 @@ export function PluginCenter({ focusPluginId }: { focusPluginId?: string } = {})
           setNotice(t('{{name}} 已是最新版本。', { name: record.manifest.displayName }))
         else setError(pluginCenterErrorMessage(t, checkError, t('插件更新检查失败，请稍后重试。')))
       } finally {
-        setBusy(false)
+        setBusyAction((current) => (current === actionKey ? null : current))
       }
       return
     }
@@ -727,8 +737,9 @@ export function PluginCenter({ focusPluginId }: { focusPluginId?: string } = {})
   }
 
   const uninstallPlugin = async (record: InstalledPluginRecord) => {
+    const actionKey = `uninstall:${record.manifest.id}`
     setError(null)
-    setBusy(true)
+    setBusyAction(actionKey)
     try {
       await uninstall(record.manifest.id)
     } catch (uninstallError) {
@@ -740,7 +751,7 @@ export function PluginCenter({ focusPluginId }: { focusPluginId?: string } = {})
         )
       )
     } finally {
-      setBusy(false)
+      setBusyAction((current) => (current === actionKey ? null : current))
     }
   }
 
@@ -756,8 +767,8 @@ export function PluginCenter({ focusPluginId }: { focusPluginId?: string } = {})
   return (
     <main className="settings-surface local-model-center local-model-download-queue">
       <header className="local-model-queue-heading settings-page-heading">
-        <Group justify="space-between" gap="sm" wrap="wrap" w="100%">
-          <Group gap="sm">
+        <Group justify="space-between" align="center" gap="sm" wrap="wrap" w="100%">
+          <Group gap="sm" wrap="nowrap" style={{ flex: '1 1 200px', minWidth: 0 }}>
             {!inAndroidAppShell && (
               <ActionIcon
                 variant="subtle"
@@ -767,7 +778,7 @@ export function PluginCenter({ focusPluginId }: { focusPluginId?: string } = {})
                 <IconArrowLeft />
               </ActionIcon>
             )}
-            <div>
+            <div style={{ minWidth: 0 }}>
               <Title order={2}>{t('插件')}</Title>
               <Text size="sm" c="dimmed">
                 {t('安装并管理第三方插件，系统能力均通过受控接口调用')}
@@ -779,7 +790,8 @@ export function PluginCenter({ focusPluginId }: { focusPluginId?: string } = {})
               size="compact-sm"
               variant="default"
               leftSection={<IconRefresh size={15} />}
-              loading={marketLoading}
+              loading={marketAction === 'check-all-updates'}
+              disabled={blockingActionLoading && marketAction !== 'check-all-updates'}
               onClick={() => void checkAllUpdates()}
             >
               {t('检查全部更新')}
@@ -788,139 +800,65 @@ export function PluginCenter({ focusPluginId }: { focusPluginId?: string } = {})
         </Group>
       </header>
 
-      <section className="local-model-queue-row">
-        <Stack gap="xs">
-          <details>
-            <summary>
-              <Text span fw={650}>{t('高级与开发者安装')}</Text>
-            </summary>
-            <Stack gap="xs" mt="sm">
-          <Group align="flex-end">
-            <TextInput
-              style={{ flex: '1 1 190px' }}
-              label={t('HTTPS 或 GitHub 地址')}
-              placeholder="https://github.com/owner/plugin"
-              value={sourceUrl}
-              onChange={(event) => setSourceUrl(event.currentTarget.value)}
-            />
-            <Button
-              leftSection={<IconBrandGithub size={15} />}
-              loading={busy}
-              disabled={!sourceUrl.trim()}
-              onClick={() => void installFromUrl()}
-            >
-              {t('下载并检查')}
-            </Button>
-          </Group>
-          <Group gap="xs">
-            <FileButton accept=".zip,application/zip" onChange={(file) => void installFromFile(file)}>
-              {(props) => (
-                <Button variant="default" leftSection={<IconUpload size={15} />} loading={busy} {...props}>
-                  {t('从 ZIP 侧载')}
-                </Button>
-              )}
-            </FileButton>
-          </Group>
-          <Group align="flex-end" gap="xs">
-            <TextInput
-              style={{ flex: '1 1 240px' }}
-              label={t('插件市场地址')}
-              placeholder={DEFAULT_PLUGIN_MARKETPLACE_URL}
-              value={marketplaceUrl}
-              onChange={(event) => setMarketplaceUrl(event.currentTarget.value)}
-            />
-            <Button
-              variant="default"
-              leftSection={<IconRefresh size={15} />}
-              loading={marketLoading}
-              disabled={!marketplaceUrl.trim()}
-              onClick={() => void openMarketplace()}
-            >
-              {t('浏览插件市场')}
-            </Button>
-            <Button
-              variant="subtle"
-              color="gray"
-              onClick={() => {
-                setMarketplaceUrl(resetPluginMarketplaceUrl())
-                setMarketplace(null)
-              }}
-            >
-              {t('恢复默认')}
-            </Button>
-          </Group>
-            </Stack>
-          </details>
-          {error && (
-            <Text size="xs" c="red" role="alert">
-              {error}
-            </Text>
-          )}
-          {notice && (
-            <Text size="xs" c="dimmed" role="status">
-              {notice}
-            </Text>
-          )}
-        </Stack>
-      </section>
-
-      {marketplace && (
+      {(error || notice) && (
         <section className="local-model-queue-row">
-          <Stack gap="sm">
-            <Group justify="space-between">
-              <Text fw={650}>{t('插件市场')}</Text>
-              <Badge variant="light">{marketplace.length}</Badge>
-            </Group>
-            <TextInput
-              value={marketSearch}
-              onChange={(event) => setMarketSearch(event.currentTarget.value)}
-              placeholder={t('搜索插件')}
-              leftSection={<IconSearch size={16} />}
-              aria-label={t('搜索插件')}
-            />
-            {marketplace.length === 0 && (
-              <Text size="sm" c="dimmed">
-                {t('市场暂时没有已验签的插件。')}
+          <Stack gap={4}>
+            {error && (
+              <Text size="xs" c="red" role="alert" style={{ overflowWrap: 'anywhere' }}>
+                {error}
               </Text>
             )}
-            {visibleMarketplace.map((entry) => (
-              <Group key={`${entry.id}:${entry.version}`} justify="space-between" align="flex-start" wrap="wrap">
-                <div style={{ flex: '1 1 190px' }}>
-                  <Text size="sm" fw={600}>
-                    {entry.name}{' '}
-                    <Text span size="xs" c="dimmed">
-                      v{entry.version}
-                    </Text>
-                  </Text>
-                  <Text size="xs" c="dimmed">
-                    {entry.description}
-                  </Text>
-                </div>
-                <Button
-                  size="compact-sm"
-                  leftSection={<IconDownload size={14} />}
-                  loading={busy}
-                  disabled={installed.some(
-                    (record) => record.manifest.id === entry.id && record.manifest.version === entry.version,
-                  )}
-                  onClick={() => void installMarketplaceEntry(entry, marketplaceUrl)}
-                >
-                  {installed.some(
-                    (record) => record.manifest.id === entry.id && record.manifest.version === entry.version,
-                  )
-                    ? t('已安装')
-                    : t('安装')}
-                </Button>
-              </Group>
-            ))}
+            {notice && (
+              <Text size="xs" c="dimmed" role="status" style={{ overflowWrap: 'anywhere' }}>
+                {notice}
+              </Text>
+            )}
           </Stack>
         </section>
       )}
 
-      {installed.length === 0 && (
-        <Text c="dimmed" ta="center" py="md">
-          {t('尚未安装任何插件')}
-        </Text>
+      {installed.length === 0 ? (
+        <Stack
+          align="center"
+          gap={8}
+          py="lg"
+          px="md"
+          style={{
+            border: '1px solid var(--yachiyo-border, var(--chatbox-border-primary))',
+            borderRadius: 'var(--yachiyo-r-surface, 18px)',
+            background: 'var(--yachiyo-surface, var(--chatbox-background-primary))',
+            textAlign: 'center',
+          }}
+        >
+          <span
+            aria-hidden="true"
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              width: 44,
+              height: 44,
+              borderRadius: 999,
+              background: 'var(--chatbox-background-brand-secondary)',
+              color: 'var(--chatbox-tint-brand)',
+            }}
+          >
+            <IconPuzzle size={22} />
+          </span>
+          <Text fw={650} size="sm">
+            {t('尚未安装任何插件')}
+          </Text>
+          <Text c="dimmed" size="xs" ta="center" style={{ maxWidth: 300, lineHeight: 1.55 }}>
+            {t('从下方插件市场一键浏览并安装受控扩展。')}
+          </Text>
+        </Stack>
+      ) : (
+        <Group justify="space-between" align="center" px={4}>
+          <Text fw={650} size="sm">
+            {t('已安装插件')}
+          </Text>
+          <Badge variant="light">{installed.length}</Badge>
+        </Group>
       )}
 
       {installed.map((record) => {
@@ -937,6 +875,10 @@ export function PluginCenter({ focusPluginId }: { focusPluginId?: string } = {})
         const signerLabel = record.signerKeyId?.split(':')[0]?.slice(0, 24)
         const available = availableUpdates.get(record.manifest.id)
         const detailLabel = String(detailId === record.manifest.id ? t('收起') : t('权限与活动'))
+        const checkUpdateKey = `check-update:${record.manifest.id}`
+        const updatePackageKey = `update-package:${record.manifest.id}`
+        const checkingThisPlugin = busyAction === checkUpdateKey || marketAction === checkUpdateKey
+        const updatingThisPackage = busyAction === updatePackageKey
         const pluginActions: AdaptiveActionDescriptor[] = [
           {
             id: 'enabled',
@@ -960,13 +902,14 @@ export function PluginCenter({ focusPluginId }: { focusPluginId?: string } = {})
                   icon: IconRefresh,
                   priority: 50,
                   collapseStrategy: 'icon-then-overflow' as const,
-                  disabled: busy || marketLoading,
+                  disabled: blockingActionLoading,
                   renderControl: ({ presentation }: { presentation: 'labelled' | 'icon' }) =>
                     presentation === 'labelled' ? (
                       <Button
                         variant="default"
                         leftSection={<IconRefresh size={14} />}
-                        loading={busy || marketLoading}
+                        loading={checkingThisPlugin}
+                        disabled={blockingActionLoading && !checkingThisPlugin}
                         onClick={() => void checkOneUpdate(record)}
                       >
                         {available ? t('查看更新') : t('检查更新')}
@@ -975,7 +918,8 @@ export function PluginCenter({ focusPluginId }: { focusPluginId?: string } = {})
                       <ActionIcon
                         size={44}
                         variant="default"
-                        loading={busy || marketLoading}
+                        loading={checkingThisPlugin}
+                        disabled={blockingActionLoading && !checkingThisPlugin}
                         aria-label={available ? t('查看更新') : t('检查更新')}
                         onClick={() => void checkOneUpdate(record)}
                       >
@@ -983,7 +927,7 @@ export function PluginCenter({ focusPluginId }: { focusPluginId?: string } = {})
                       </ActionIcon>
                     ),
                   menuAction: {
-                    disabled: busy || marketLoading,
+                    disabled: blockingActionLoading,
                     onSelect: () => void checkOneUpdate(record),
                   },
                 },
@@ -997,14 +941,30 @@ export function PluginCenter({ focusPluginId }: { focusPluginId?: string } = {})
             collapseStrategy: 'icon-then-overflow',
             disabled: busy,
             renderControl: ({ presentation }) => (
-              <FileButton accept=".zip,application/zip" onChange={(file) => void installFromFile(file)}>
+              <FileButton
+                accept=".zip,application/zip"
+                onChange={(file) => void installFromFile(file, updatePackageKey)}
+              >
                 {(props) =>
                   presentation === 'labelled' ? (
-                    <Button variant="default" leftSection={<IconUpload size={14} />} loading={busy} {...props}>
+                    <Button
+                      variant="default"
+                      leftSection={<IconUpload size={14} />}
+                      loading={updatingThisPackage}
+                      disabled={busy && !updatingThisPackage}
+                      {...props}
+                    >
                       {t('更新包')}
                     </Button>
                   ) : (
-                    <ActionIcon size={44} variant="default" loading={busy} aria-label={t('更新包')} {...props}>
+                    <ActionIcon
+                      size={44}
+                      variant="default"
+                      loading={updatingThisPackage}
+                      disabled={busy && !updatingThisPackage}
+                      aria-label={t('更新包')}
+                      {...props}
+                    >
                       <IconUpload size={18} />
                     </ActionIcon>
                   )
@@ -1017,7 +977,7 @@ export function PluginCenter({ focusPluginId }: { focusPluginId?: string } = {})
                   accept=".zip,application/zip"
                   onChange={(file) => {
                     closeMenu()
-                    void installFromFile(file)
+                    void installFromFile(file, updatePackageKey)
                   }}
                 >
                   {(props) => (
@@ -1091,12 +1051,14 @@ export function PluginCenter({ focusPluginId }: { focusPluginId?: string } = {})
         return (
           <section id={`plugin-permissions-${record.manifest.id}`} key={record.manifest.id} className="local-model-queue-row">
             <Stack gap="sm">
-              <Group justify="space-between" align="flex-start" wrap="wrap">
+              <Group justify="space-between" align="flex-start" wrap="wrap" gap="xs">
                 <div style={{ flex: '1 1 190px', minWidth: 0 }}>
-                  <Text fw={650} lineClamp={1} title={record.manifest.displayName}>
-                    <IconPuzzle size={15} style={{ verticalAlign: 'text-bottom', marginRight: 4 }} />
-                    {record.manifest.displayName}
-                  </Text>
+                  <Group gap={6} wrap="nowrap" align="center">
+                    <IconPuzzle size={16} style={{ flexShrink: 0, color: 'var(--yachiyo-accent)' }} aria-hidden="true" />
+                    <Text fw={650} lineClamp={1} title={record.manifest.displayName} style={{ minWidth: 0 }}>
+                      {record.manifest.displayName}
+                    </Text>
+                  </Group>
                   <Text size="xs" c="dimmed" lineClamp={2} style={{ overflowWrap: 'anywhere' }}>
                     {record.manifest.id} · v{record.manifest.version} ·{' '}
                     {record.manifest.author?.name ?? t('作者未声明')}
@@ -1107,14 +1069,14 @@ export function PluginCenter({ focusPluginId }: { focusPluginId?: string } = {})
                       ? t('签名者 {{signer}}', { signer: signerLabel ?? t('已验证') })
                       : t('无法验证作者与下载完整性')}
                   </Text>
-                  <Text size="xs" c="dimmed">
+                  <Text size="xs" c="dimmed" style={{ fontVariantNumeric: 'tabular-nums' }}>
                     {t('代码 {{codeSize}} · 数据 {{dataSize}}', {
                       codeSize: formatBytes(pluginCodeBytes(record)),
                       dataSize: formatBytes(stats?.dataBytes ?? 0),
                     })}
                   </Text>
                 </div>
-                <Group gap={6} wrap="wrap" justify="flex-end">
+                <Group gap={6} wrap="wrap" justify="flex-end" style={{ flexShrink: 0 }}>
                   {available && (
                     <Badge color="chatbox-brand">{t('可更新至 v{{version}}', { version: available.version })}</Badge>
                   )}
@@ -1145,19 +1107,24 @@ export function PluginCenter({ focusPluginId }: { focusPluginId?: string } = {})
                       size="compact-sm"
                       variant="default"
                       leftSection={<IconRefresh size={14} />}
-                      loading={busy || marketLoading}
+                      loading={checkingThisPlugin}
+                      disabled={blockingActionLoading && !checkingThisPlugin}
                       onClick={() => void checkOneUpdate(record)}
                     >
                       {available ? t('查看更新') : t('检查更新')}
                     </Button>
                   )}
-                  <FileButton accept=".zip,application/zip" onChange={(file) => void installFromFile(file)}>
+                  <FileButton
+                    accept=".zip,application/zip"
+                    onChange={(file) => void installFromFile(file, updatePackageKey)}
+                  >
                     {(props) => (
                       <Button
                         size="compact-sm"
                         variant="default"
                         leftSection={<IconUpload size={14} />}
-                        loading={busy}
+                        loading={updatingThisPackage}
+                        disabled={busy && !updatingThisPackage}
                         {...props}
                       >
                         {t('更新包')}
@@ -1197,7 +1164,169 @@ export function PluginCenter({ focusPluginId }: { focusPluginId?: string } = {})
         )
       })}
 
-      <Modal opened={uninstallTarget !== null} onClose={() => setUninstallTarget(null)} title={t('卸载插件')} centered>
+      {marketplace && (
+        <section className="local-model-queue-row">
+          <Stack gap="sm">
+            <Group justify="space-between" align="center" wrap="nowrap">
+              <Text fw={650}>{t('插件市场')}</Text>
+              <Badge variant="light" style={{ flexShrink: 0 }}>
+                {marketplace.length}
+              </Badge>
+            </Group>
+            <TextInput
+              value={marketSearch}
+              onChange={(event) => setMarketSearch(event.currentTarget.value)}
+              placeholder={t('搜索插件')}
+              leftSection={<IconSearch size={16} />}
+              rightSectionWidth={44}
+              rightSection={
+                marketSearch ? (
+                  <ActionIcon
+                    variant="subtle"
+                    color="gray"
+                    size={40}
+                    aria-label={t('清除搜索')}
+                    onClick={() => setMarketSearch('')}
+                  >
+                    <IconX size={16} />
+                  </ActionIcon>
+                ) : null
+              }
+              aria-label={t('搜索插件')}
+            />
+            {marketplace.length === 0 ? (
+              <Text size="sm" c="dimmed">
+                {t('市场暂时没有已验签的插件。')}
+              </Text>
+            ) : visibleMarketplace.length === 0 ? (
+              <Stack align="center" gap="xs" py="md">
+                <Text size="sm" c="dimmed">
+                  {t('未找到匹配的插件')}
+                </Text>
+                <Button size="xs" variant="subtle" onClick={() => setMarketSearch('')}>
+                  {t('清除搜索')}
+                </Button>
+              </Stack>
+            ) : null}
+            {visibleMarketplace.map((entry) => {
+              const marketEntryKey = `install-market:${entry.id}:${entry.version}`
+              const entryInstalled = installed.some(
+                (record) => record.manifest.id === entry.id && record.manifest.version === entry.version,
+              )
+              return (
+                <Group
+                  key={`${entry.id}:${entry.version}`}
+                  justify="space-between"
+                  align="center"
+                  wrap="wrap"
+                  gap="sm"
+                  style={{
+                    paddingTop: 8,
+                    borderTop: '1px solid var(--settings-line, var(--yachiyo-border))',
+                  }}
+                >
+                  <div style={{ flex: '1 1 190px', minWidth: 0, overflowWrap: 'anywhere' }}>
+                    <Text size="sm" fw={600}>
+                      {entry.name}{' '}
+                      <Text span size="xs" c="dimmed">
+                        v{entry.version}
+                      </Text>
+                    </Text>
+                    <Text size="xs" c="dimmed">
+                      {entry.description}
+                    </Text>
+                  </div>
+                  <Button
+                    size="compact-sm"
+                    leftSection={<IconDownload size={14} />}
+                    loading={busyAction === marketEntryKey}
+                    disabled={entryInstalled || (busy && busyAction !== marketEntryKey)}
+                    onClick={() => void installMarketplaceEntry(entry, marketplaceUrl)}
+                  >
+                    {entryInstalled ? t('已安装') : t('安装')}
+                  </Button>
+                </Group>
+              )
+            })}
+          </Stack>
+        </section>
+      )}
+
+      <section className="local-model-queue-row">
+        <Stack gap="xs">
+          <details className="settings-inline-disclosure">
+            <summary className="settings-inline-disclosure-summary">
+              <Text span fw={650}>{t('高级与开发者安装')}</Text>
+              <IconChevronDown size={18} className="settings-inline-disclosure-chevron" aria-hidden="true" />
+            </summary>
+            <Stack gap="sm" mt="sm">
+              <Group align="flex-end" wrap="wrap" gap="xs">
+                <TextInput
+                  style={{ flex: '1 1 200px', minWidth: 0 }}
+                  label={t('HTTPS 或 GitHub 地址')}
+                  placeholder="https://github.com/owner/plugin"
+                  value={sourceUrl}
+                  onChange={(event) => setSourceUrl(event.currentTarget.value)}
+                />
+                <Button
+                  leftSection={<IconBrandGithub size={15} />}
+                  loading={busyAction === 'install-url'}
+                  disabled={!sourceUrl.trim() || (busy && busyAction !== 'install-url')}
+                  onClick={() => void installFromUrl()}
+                >
+                  {t('下载并检查')}
+                </Button>
+              </Group>
+              <Group gap="xs" wrap="wrap">
+                <FileButton accept=".zip,application/zip" onChange={(file) => void installFromFile(file, 'sideload')}>
+                  {(props) => (
+                    <Button
+                      variant="default"
+                      leftSection={<IconUpload size={15} />}
+                      loading={busyAction === 'sideload'}
+                      disabled={busy && busyAction !== 'sideload'}
+                      {...props}
+                    >
+                      {t('从 ZIP 侧载')}
+                    </Button>
+                  )}
+                </FileButton>
+              </Group>
+              <Group align="flex-end" gap="xs" wrap="wrap">
+                <TextInput
+                  style={{ flex: '1 1 220px', minWidth: 0 }}
+                  label={t('插件市场地址')}
+                  placeholder={DEFAULT_PLUGIN_MARKETPLACE_URL}
+                  value={marketplaceUrl}
+                  onChange={(event) => setMarketplaceUrl(event.currentTarget.value)}
+                />
+                <Button
+                  variant="default"
+                  leftSection={<IconRefresh size={15} />}
+                  loading={marketAction === 'browse-market'}
+                  disabled={!marketplaceUrl.trim() || (blockingActionLoading && marketAction !== 'browse-market')}
+                  onClick={() => void openMarketplace()}
+                >
+                  {t('浏览插件市场')}
+                </Button>
+                <Button
+                  variant="subtle"
+                  color="gray"
+                  disabled={blockingActionLoading}
+                  onClick={() => {
+                    setMarketplaceUrl(resetPluginMarketplaceUrl())
+                    setMarketplace(null)
+                  }}
+                >
+                  {t('恢复默认')}
+                </Button>
+              </Group>
+            </Stack>
+          </details>
+        </Stack>
+      </section>
+
+      <AdaptiveModal opened={uninstallTarget !== null} onClose={() => setUninstallTarget(null)} title={t('卸载插件')} centered>
         {uninstallTarget && (
           <Stack gap="sm">
             <Text size="sm">
@@ -1208,7 +1337,7 @@ export function PluginCenter({ focusPluginId }: { focusPluginId?: string } = {})
             <Text size="xs" c="dimmed">
               {t('如果只是暂时不使用，可以停用插件并保留数据。')}
             </Text>
-            <Group justify="flex-end" gap="xs" wrap="wrap">
+            <AdaptiveModal.Actions>
               <Button variant="default" onClick={() => setUninstallTarget(null)}>
                 {t('取消')}
               </Button>
@@ -1220,17 +1349,18 @@ export function PluginCenter({ focusPluginId }: { focusPluginId?: string } = {})
               </Button>
               <Button
                 color="red"
-                loading={busy}
+                loading={busyAction === `uninstall:${uninstallTarget.manifest.id}`}
+                disabled={busy && busyAction !== `uninstall:${uninstallTarget.manifest.id}`}
                 onClick={() => void uninstallPlugin(uninstallTarget).finally(() => setUninstallTarget(null))}
               >
                 {t('删除并卸载')}
               </Button>
-            </Group>
+            </AdaptiveModal.Actions>
           </Stack>
         )}
-      </Modal>
+      </AdaptiveModal>
 
-      <Modal
+      <AdaptiveModal
         opened={pendingConsent !== null}
         onClose={cancelInstall}
         title={updating ? t('更新插件') : t('安装插件')}
@@ -1250,7 +1380,7 @@ export function PluginCenter({ focusPluginId }: { focusPluginId?: string } = {})
               </Text>
             </div>
             {updating && (
-              <Alert color="blue" title={`v${updating.manifest.version} → v${manifest.version}`}>
+              <Alert color="chatbox-brand" title={`v${updating.manifest.version} → v${manifest.version}`}>
                 <Stack gap={4}>
                   <Text size="sm">{t('更新由你确认后才会安装，不会自动运行新代码。')}</Text>
                   {updateChanges?.capabilityChanges.added.map((capability) => (
@@ -1349,27 +1479,28 @@ export function PluginCenter({ focusPluginId }: { focusPluginId?: string } = {})
                 {t('此插件未请求任何能力。')}
               </Text>
             )}
-            <Group justify="flex-end" gap="xs">
-              <Button variant="default" onClick={cancelInstall}>
+            <AdaptiveModal.Actions>
+              <Button variant="default" disabled={busyAction === 'confirm-install'} onClick={cancelInstall}>
                 {t('取消')}
               </Button>
               <Button
-                loading={busy}
+                loading={busyAction === 'confirm-install'}
+                disabled={busy && busyAction !== 'confirm-install'}
                 onClick={() => {
-                  setBusy(true)
+                  setBusyAction('confirm-install')
                   void confirmInstall(granted)
                     .catch((confirmError) =>
                       setError(pluginCenterErrorMessage(t, confirmError, t('插件安装失败，请检查插件包后重试。')))
                     )
-                    .finally(() => setBusy(false))
+                    .finally(() => setBusyAction((current) => (current === 'confirm-install' ? null : current)))
                 }}
               >
                 {updating ? t('确认更新') : t('安装')}
               </Button>
-            </Group>
+            </AdaptiveModal.Actions>
           </Stack>
         )}
-      </Modal>
+      </AdaptiveModal>
     </main>
   )
 }

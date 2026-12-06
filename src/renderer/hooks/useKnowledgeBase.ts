@@ -1,6 +1,6 @@
 import type { KnowledgeBase } from '@shared/types'
 import { useAtomValue } from 'jotai'
-import { useCallback } from 'react'
+import { useCallback, useMemo } from 'react'
 import * as atoms from '@/stores/atoms'
 import { useUIStore } from '@/stores/uiStore'
 
@@ -8,17 +8,17 @@ export function useKnowledgeBase({ isNewSession, sessionId }: { isNewSession: bo
   const selectedSessionId = useAtomValue(atoms.currentSessionIdAtom)
   const currentSessionId = sessionId || selectedSessionId
 
-  const newSessionState = useUIStore((s) => s.newSessionState)
+  const knowledgeBase = useUIStore((s) =>
+    isNewSession
+      ? s.newSessionState.knowledgeBase
+      : currentSessionId
+        ? s.sessionKnowledgeBaseMap[currentSessionId]
+        : undefined,
+  )
   const setNewSessionState = useUIStore((s) => s.setNewSessionState)
-  const sessionKnowledgeBaseMap = useUIStore((s) => s.sessionKnowledgeBaseMap)
   const addSessionKnowledgeBase = useUIStore((s) => s.addSessionKnowledgeBase)
   const removeSessionKnowledgeBase = useUIStore((s) => s.removeSessionKnowledgeBase)
 
-  const knowledgeBase = isNewSession
-    ? newSessionState.knowledgeBase
-    : currentSessionId
-      ? sessionKnowledgeBaseMap[currentSessionId]
-      : undefined
   const setKnowledgeBase = useCallback(
     (value: Pick<KnowledgeBase, 'id' | 'name'> | undefined) => {
       if (isNewSession) {
@@ -33,5 +33,5 @@ export function useKnowledgeBase({ isNewSession, sessionId }: { isNewSession: bo
     },
     [currentSessionId, isNewSession, setNewSessionState, addSessionKnowledgeBase, removeSessionKnowledgeBase],
   )
-  return { knowledgeBase, setKnowledgeBase }
+  return useMemo(() => ({ knowledgeBase, setKnowledgeBase }), [knowledgeBase, setKnowledgeBase])
 }

@@ -17,6 +17,9 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.InetAddress;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
@@ -43,6 +46,14 @@ public final class YachiyoSandboxPlugin extends Plugin {
     private static final long MAX_FILE_BYTES = 4L * 1024L * 1024L;
     private static final int MAX_OUTPUT_BYTES = 2 * 1024 * 1024;
     private static final int MAX_WALK_ENTRIES = 20_000;
+    private static final int BINARY_PROBE_BYTES = 8_192;
+    static final Set<String> PRUNED_WALK_DIRS = Set.of(
+        "node_modules", ".git", ".gradle", "dist", ".next", ".cache",
+        "target", "__pycache__", ".venv", "venv", ".idea", ".cxx", ".nuxt", ".svelte-kit"
+    );
+    static final Set<String> APK_PRUNED_BUILD_DIRS = Set.of(
+        "intermediates", "tmp", "generated", "kotlin", "caches", "reports", "test-results"
+    );
     private static final String TOOLCHAIN_PACKAGES =
         "bash git python3 py3-pip nodejs npm openssh-client curl ca-certificates build-base";
 
@@ -419,7 +430,9 @@ public final class YachiyoSandboxPlugin extends Plugin {
             File target = resolveWorkspace(call.getString("filePath", ""));
             if (!target.isFile() || Files.isSymbolicLink(target.toPath())) throw new IOException("sandbox_file_not_found");
             if (target.length() > MAX_FILE_BYTES) throw new IOException("sandbox_file_too_large");
-            String content = new String(Files.readAllBytes(target.toPath()), StandardCharsets.UTF_8);
+            byte[] raw = Files.readAllBytes(target.toPath());
+            if (isLikelyBinary(raw, raw.length)) throw new IOException("sandbox_binary_file");
+            String content = new String(raw, StandardCharsets.UTF_8);
             call.resolve(new JSObject().put("success", true).put("content", content));
         } catch (Exception error) {
             call.resolve(fileError(error, "sandbox_read_failed"));
@@ -535,11 +548,55 @@ public final class YachiyoSandboxPlugin extends Plugin {
         }
     }
 
+    /** Stops active jobs and removes the on-disk directory for a deleted coding project workspace. */
+    @PluginMethod
+    public void deleteWorkspace(PluginCall call) {
+        String requested = call.getString("workingDirectory", "");
+        if (requested == null || !requested.startsWith("coding:") || requested.length() > 128) {
+            call.reject("sandbox_workspace_key_invalid");
+            return;
+        }
+        executor.execute(() -> {
+            try {
+                File target = workspaceFor(requested).getCanonicalFile();
+                List<String> jobIds = jobStore == null
+                    ? java.util.Collections.emptyList()
+                    : SandboxJobStore.jobIdsForWorkspace(jobStore.list(), target.getCanonicalPath());
+                for (String jobId : jobIds) YachiyoSandboxService.stop(getContext(), jobId);
+
+                boolean removed = !target.exists();
+                if (target.exists()) {
+                    File quarantine = new File(target.getParentFile(), target.getName() + ".deleting-" + System.nanoTime());
+                    try {
+                        Files.move(target.toPath(), quarantine.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+                    } catch (java.nio.file.AtomicMoveNotSupportedException ignored) {
+                        Files.move(target.toPath(), quarantine.toPath());
+                    }
+                    deleteTree(quarantine);
+                    removed = !quarantine.exists();
+                }
+                if (jobStore != null && !jobIds.isEmpty()) jobStore.removeJobs(jobIds);
+                File currentWorkspace = workspace;
+                if (currentWorkspace != null && currentWorkspace.getCanonicalFile().equals(target)) {
+                    workspace = workspaceFor("default");
+                }
+                call.resolve(new JSObject()
+                    .put("success", true)
+                    .put("stoppedJobs", jobIds.size())
+                    .put("removedWorkspace", removed));
+            } catch (Exception error) {
+                call.resolve(fileError(error, "sandbox_workspace_delete_failed"));
+            }
+        });
+    }
+
     @PluginMethod
     public void edit(PluginCall call) {
         try {
             File target = resolveWorkspace(call.getString("filePath", ""));
-            if (!target.isFile() || target.length() > MAX_FILE_BYTES) throw new IOException("sandbox_file_unavailable");
+            if (!target.isFile() || Files.isSymbolicLink(target.toPath()) || target.length() > MAX_FILE_BYTES) {
+                throw new IOException("sandbox_file_unavailable");
+            }
             String search = call.getString("search", "");
             String replacement = call.getString("replace", "");
             if (search.isEmpty()) throw new IOException("sandbox_edit_search_empty");
@@ -606,10 +663,12 @@ public final class YachiyoSandboxPlugin extends Plugin {
     @PluginMethod
     public void find(PluginCall call) {
         try {
-            Pattern pattern = globPattern(call.getString("pattern", "*"));
+            String rawPattern = call.getString("pattern", "*");
+            boolean apkScan = rawPattern != null && rawPattern.toLowerCase(Locale.ROOT).endsWith(".apk");
+            Pattern pattern = globPattern(rawPattern);
             File directory = resolveWorkspace(call.getString("dirPath", "."));
             StringBuilder output = new StringBuilder();
-            walkFiles(directory, (file, relative) -> {
+            walkFiles(directory, apkScan, (file, relative) -> {
                 if (pattern.matcher(file.getName()).matches() && output.length() < MAX_OUTPUT_BYTES) output.append(relative).append('\n');
             });
             call.resolve(new JSObject().put("success", true).put("content", output.toString()));
@@ -689,15 +748,22 @@ public final class YachiyoSandboxPlugin extends Plugin {
         Thread errThread = new Thread(stderr, "yachiyo-sandbox-stderr");
         outThread.start();
         errThread.start();
-        boolean completed = process.waitFor(timeoutMs, TimeUnit.MILLISECONDS);
-        if (!completed) {
+        try {
+            boolean completed = process.waitFor(timeoutMs, TimeUnit.MILLISECONDS);
+            if (!completed) {
+                killProcessTree(process);
+                process.waitFor(2, TimeUnit.SECONDS);
+            }
+            outThread.join(2_000);
+            errThread.join(2_000);
+            return new CommandResult(stdout.text(), stderr.text(), completed ? process.exitValue() : 124);
+        } catch (InterruptedException interrupted) {
             killProcessTree(process);
-            process.waitFor(2, TimeUnit.SECONDS);
+            Thread.currentThread().interrupt();
+            throw interrupted;
+        } finally {
+            activeProcess.compareAndSet(process, null);
         }
-        outThread.join(2_000);
-        errThread.join(2_000);
-        activeProcess.compareAndSet(process, null);
-        return new CommandResult(stdout.text(), stderr.text(), completed ? process.exitValue() : 124);
     }
 
     private void killProcessTree(Process process) {
@@ -989,11 +1055,64 @@ public final class YachiyoSandboxPlugin extends Plugin {
         void accept(File file, String relative) throws Exception;
     }
 
+    static boolean shouldSkipWalkDirectory(String dirName, boolean apkScan) {
+        if (dirName == null || dirName.isEmpty()) return false;
+        if (PRUNED_WALK_DIRS.contains(dirName)) return true;
+        if (!apkScan && "build".equals(dirName)) return true;
+        return apkScan && APK_PRUNED_BUILD_DIRS.contains(dirName);
+    }
+
+    static boolean isLikelyBinary(byte[] bytes, int length) {
+        if (bytes == null || length <= 0) return false;
+        int actualLength = Math.min(bytes.length, length);
+        int limit = Math.min(actualLength, BINARY_PROBE_BYTES);
+        int controlCount = 0;
+        for (int i = 0; i < limit; i++) {
+            int value = bytes[i] & 0xFF;
+            if (value == 0) return true;
+            if (value < 0x09 || (value > 0x0D && value < 0x20)) controlCount += 1;
+        }
+        if (controlCount * 10 > limit) return true;
+        int decodeLimit = limit;
+        if (actualLength > limit) {
+            // Avoid falsely rejecting a valid multi-byte UTF-8 sequence split across the 8 KB probe boundary.
+            while (decodeLimit > 0 && (bytes[decodeLimit - 1] & 0xC0) == 0x80) decodeLimit -= 1;
+            if (decodeLimit > 0 && (bytes[decodeLimit - 1] & 0x80) != 0) decodeLimit -= 1;
+        }
+        if (decodeLimit <= 0) return false;
+        try {
+            StandardCharsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+                .decode(ByteBuffer.wrap(bytes, 0, decodeLimit));
+            return false;
+        } catch (CharacterCodingException invalidUtf8) {
+            return true;
+        }
+    }
+
     private void walkFiles(File directory, FileConsumer consumer) throws Exception {
+        walkFiles(directory, false, consumer);
+    }
+
+    private void walkFiles(File directory, boolean apkScan, FileConsumer consumer) throws Exception {
         if (!directory.isDirectory()) throw new IOException("sandbox_directory_not_found");
         Path root = workspace.getCanonicalFile().toPath();
+        Path startPath = directory.getCanonicalFile().toPath();
         int[] entries = {0};
-        Files.walkFileTree(directory.toPath(), new SimpleFileVisitor<>() {
+        Files.walkFileTree(startPath, new SimpleFileVisitor<>() {
+            @Override
+            public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
+                if (!dir.equals(startPath)) {
+                    if (attrs.isSymbolicLink()) return FileVisitResult.SKIP_SUBTREE;
+                    Path fileName = dir.getFileName();
+                    if (fileName != null && shouldSkipWalkDirectory(fileName.toString(), apkScan)) {
+                        return FileVisitResult.SKIP_SUBTREE;
+                    }
+                }
+                return FileVisitResult.CONTINUE;
+            }
+
             @Override
             public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
                 if (++entries[0] > MAX_WALK_ENTRIES) throw new IOException("sandbox_walk_limit");
@@ -1006,6 +1125,11 @@ public final class YachiyoSandboxPlugin extends Plugin {
                         throw new IOException("sandbox_walk_failed", error);
                     }
                 }
+                return FileVisitResult.CONTINUE;
+            }
+
+            @Override
+            public FileVisitResult visitFileFailed(Path file, IOException exc) {
                 return FileVisitResult.CONTINUE;
             }
         });

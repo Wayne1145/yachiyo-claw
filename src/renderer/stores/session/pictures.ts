@@ -37,8 +37,10 @@ export async function orchestratePictureGeneration(
   trackGenerateEvent(sessionId, settings, globalSettings, session.type, options)
 
   // Reset message state to initial state
+  const controller = new AbortController()
   targetMsg = {
     ...(await initializeTargetMessage(targetMsg, settings, globalSettings, session.type)),
+    cancel: () => controller.abort(),
     // FIXME: For picture message generation, need to show placeholder
     // pictures: session.type === 'picture' ? createLoadingPictures(settings.imageGenerateNum) : targetMsg.pictures,
     style: session.type === 'picture' ? settings.dalleStyle : undefined,
@@ -50,17 +52,18 @@ export async function orchestratePictureGeneration(
   let messages = session.messages
   let targetMsgIx = messages.findIndex((m) => m.id === targetMsg.id)
   if (targetMsgIx <= 0) {
-    if (!session.threads) {
-      return
-    }
-    for (const t of session.threads) {
-      messages = t.messages
-      targetMsgIx = messages.findIndex((m) => m.id === targetMsg.id)
-      if (targetMsgIx > 0) {
-        break
+    if (session.threads) {
+      for (const t of session.threads) {
+        messages = t.messages
+        targetMsgIx = messages.findIndex((m) => m.id === targetMsg.id)
+        if (targetMsgIx > 0) {
+          break
+        }
       }
     }
     if (targetMsgIx <= 0) {
+      targetMsg = { ...targetMsg, generating: false, cancel: undefined, status: [] }
+      await modifyMessage(sessionId, targetMsg, true)
       return
     }
   }
@@ -78,8 +81,12 @@ export async function orchestratePictureGeneration(
       }
 
       const insertImage = async (image: MessageImagePart) => {
-        targetMsg.contentParts.push(image)
-        targetMsg.status = []
+        if (controller.signal.aborted) return
+        targetMsg = {
+          ...targetMsg,
+          contentParts: [...(targetMsg.contentParts || []), image],
+          status: [],
+        }
         await modifyMessage(sessionId, targetMsg, true)
       }
       let imageIndex = 0
@@ -90,6 +97,7 @@ export async function orchestratePictureGeneration(
           num: settings.imageGenerateNum || 1,
         },
         async (picBase64) => {
+          if (controller.signal.aborted) return
           const storageKey = StorageKeyGenerator.picture(`${session.id}:${targetMsg.id}:${imageIndex++}`)
           // Image needs to be stored in indexedDB, if using OpenAI's image link directly, the link will expire over time
           await storage.setBlob(storageKey, picBase64)
@@ -107,6 +115,16 @@ export async function orchestratePictureGeneration(
       throw new Error(`Unknown session type: ${session.type}, generate failed`)
     }
   } catch (err: unknown) {
+    if (controller.signal.aborted) {
+      targetMsg = {
+        ...targetMsg,
+        generating: false,
+        cancel: undefined,
+        status: [],
+      }
+      await modifyMessage(sessionId, targetMsg, true)
+      return
+    }
     targetMsg = handleGenerationError(err, targetMsg, settings)
     await modifyMessage(sessionId, targetMsg, true)
   }

@@ -72,22 +72,23 @@ export function ImageMiniCard(props: { storageKey: string; onDelete: () => void 
   return (
     <div
       key={storageKey}
-      className="w-[100px] h-[100px] p-1 m-1 inline-flex items-center justify-center
-                                bg-white shadow-sm rounded-md border-solid border-gray-400/20
-                                hover:shadow-lg hover:cursor-pointer hover:scale-105 transition-all duration-200
-                                group/image-mini-card"
+      className="relative shrink-0 w-[68px] h-[68px] p-1 inline-flex items-center justify-center overflow-hidden
+                 bg-chatbox-background-primary rounded-xl border border-solid border-[var(--flow-divider,var(--chatbox-border-primary))]
+                 hover:border-chatbox-border-brand transition-colors duration-150
+                 group/image-mini-card"
     >
       <ImageInStorage storageKey={storageKey} />
       {onDelete && (
         <MiniButton
-          className="hidden group-hover/image-mini-card:inline-block
-                    absolute top-0 right-0 m-1 p-1 rounded-full shadow-lg bg-white/90 dark:bg-gray-800/90 text-red-500 hover:bg-white dark:hover:bg-gray-800"
+          className="inline-flex sm:hidden sm:group-hover/image-mini-card:inline-flex
+                    absolute top-1 right-1 p-1 rounded-full shadow-sm border border-solid border-chatbox-border-primary
+                    bg-chatbox-background-primary text-chatbox-tint-error hover:bg-chatbox-background-error-secondary"
           onClick={(e) => {
             e.stopPropagation()
             onDelete()
           }}
         >
-          <Trash2 size="22" strokeWidth={2} />
+          <Trash2 size="14" strokeWidth={2} />
         </MiniButton>
       )}
     </div>
@@ -138,10 +139,10 @@ export function FileMiniCard(props: {
 
   return (
     <div
-      className="w-[132px] h-[108px] px-2.5 pt-2 pb-3 m-1 inline-flex items-center justify-center
-                                bg-white shadow-sm rounded-md border-solid border-gray-400/20
-                                hover:shadow-lg hover:cursor-pointer hover:scale-105 transition-all duration-200
-                                group/file-mini-card relative"
+      className="shrink-0 w-[164px] h-[68px] px-2.5 py-2 inline-flex items-center gap-2
+                 bg-chatbox-background-primary text-chatbox-tint-primary rounded-xl border border-solid border-[var(--flow-divider,var(--chatbox-border-primary))]
+                 hover:border-chatbox-border-brand hover:cursor-pointer transition-colors duration-150
+                 group/file-mini-card relative overflow-hidden"
       onClick={handleClick}
     >
       <Tooltip
@@ -153,56 +154,63 @@ export function FileMiniCard(props: {
               : name
         }
       >
-        <div className="flex flex-col justify-center items-center min-w-0 w-full">
-          <FileIcon filename={name} className="w-8 h-8 text-black mb-1" />
-          <Typography className="w-full px-1 text-black text-center" noWrap sx={{ fontSize: '12px', lineHeight: 1.25 }}>
-            {name}
-          </Typography>
-          {displayedStatusText && (
-            <div className="mt-1 flex items-center justify-center gap-1 w-full min-w-0">
-              {status === 'processing' && <Loader2 size="12" className="animate-spin text-blue-500 shrink-0" />}
-              <Typography
-                className={
-                  status === 'error'
-                    ? 'min-w-0 text-red-500 text-center'
-                    : isTakingLong
-                      ? 'min-w-0 text-amber-600 text-center'
-                      : 'min-w-0 text-gray-500 text-center'
-                }
-                noWrap
-                sx={{ fontSize: '11px', lineHeight: 1.2 }}
-              >
-                {displayedStatusText}
-              </Typography>
-            </div>
-          )}
+        <div className="flex items-center gap-2 min-w-0 w-full pr-4">
+          <div className="w-8 h-8 rounded-lg bg-chatbox-background-secondary flex items-center justify-center shrink-0">
+            <FileIcon filename={name} className="w-5 h-5 text-chatbox-tint-primary" />
+          </div>
+          <div className="flex flex-col justify-center min-w-0 flex-1">
+            <Typography
+              className="w-full text-chatbox-tint-primary"
+              noWrap
+              sx={{ fontSize: '12px', fontWeight: 500, lineHeight: 1.3 }}
+            >
+              {name}
+            </Typography>
+            {displayedStatusText ? (
+              <div className="mt-0.5 flex items-center gap-1 w-full min-w-0">
+                {status === 'processing' && <Loader2 size="12" className="animate-spin text-chatbox-tint-brand shrink-0" />}
+                <Typography
+                  className={
+                    status === 'error'
+                      ? 'min-w-0 text-chatbox-tint-error'
+                      : isTakingLong
+                        ? 'min-w-0 text-chatbox-tint-warning'
+                        : 'min-w-0 text-chatbox-tint-tertiary'
+                  }
+                  noWrap
+                  sx={{ fontSize: '11px', lineHeight: 1.25 }}
+                >
+                  {displayedStatusText}
+                </Typography>
+              </div>
+            ) : status ? (
+              <div className="mt-0.5 flex items-center gap-1">
+                {status === 'processing' && <Loader2 size="12" className="animate-spin text-chatbox-tint-brand" />}
+                {status === 'completed' && <CheckCircle size="12" className="text-chatbox-tint-success" />}
+                {status === 'error' && <AlertCircle size="12" className="text-chatbox-tint-error" />}
+              </div>
+            ) : null}
+          </div>
         </div>
       </Tooltip>
 
-      {/* Status indicator */}
-      {status && (
-        <div className="absolute top-1.5 left-1.5">
-          {status === 'processing' && !statusText && <Loader2 size="16" className="animate-spin text-blue-500" />}
-          {status === 'completed' && <CheckCircle size="16" className="text-green-500" />}
-          {status === 'error' && <AlertCircle size="16" className="text-red-500" />}
-        </div>
-      )}
       {status === 'processing' && clampedProgressValue !== undefined && (
-        <div className="absolute bottom-0 left-0 right-0 h-1.5 bg-blue-100 rounded-b-md overflow-hidden">
-          <div className="h-full bg-blue-500 transition-all" style={{ width: `${clampedProgressValue}%` }} />
+        <div className="absolute bottom-0 left-0 right-0 h-1 bg-chatbox-background-tertiary overflow-hidden">
+          <div className="h-full bg-chatbox-tint-brand transition-all" style={{ width: `${clampedProgressValue}%` }} />
         </div>
       )}
 
       {onDelete && (
         <MiniButton
-          className="hidden group-hover/file-mini-card:inline-block
-                    absolute top-0 right-0 m-1 p-1 rounded-full shadow-lg text-red-500"
+          className="inline-flex sm:hidden sm:group-hover/file-mini-card:inline-flex
+                    absolute top-1.5 right-1.5 p-1 rounded-full shadow-sm border border-solid border-chatbox-border-primary
+                    bg-chatbox-background-primary text-chatbox-tint-error hover:bg-chatbox-background-error-secondary"
           onClick={(e) => {
             e.stopPropagation()
             onDelete()
           }}
         >
-          <Trash2 size="18" strokeWidth={2} />
+          <Trash2 size="13" strokeWidth={2} />
         </MiniButton>
       )}
     </div>
@@ -379,22 +387,25 @@ export function MessageAttachment(props: {
           effectiveIndexStatus !== 'failed' &&
           progressValue !== undefined && (
             <div className="absolute bottom-0 left-0 right-0 h-0.5 bg-chatbox-background-tertiary overflow-hidden">
-              <div className="h-full bg-blue-500 transition-all" style={{ width: `${progressValue}%` }} />
+              <div
+                className="h-full bg-chatbox-background-brand-primary transition-all"
+                style={{ width: `${progressValue}%` }}
+              />
             </div>
           )}
         {showStatus && effectiveAvailability === 'blocked' && (
           <AlertCircle className="flex-none w-3.5 h-3.5 text-amber-500" strokeWidth={1.5} />
         )}
         {showStatus && effectiveAvailability !== 'blocked' && effectiveIndexStatus === 'indexing' && (
-          <Loader2 className="flex-none w-3.5 h-3.5 text-blue-500 animate-spin" strokeWidth={1.5} />
+          <Loader2 className="flex-none w-3.5 h-3.5 text-chatbox-tint-brand animate-spin" strokeWidth={1.5} />
         )}
         {showStatus && effectiveAvailability !== 'blocked' && effectiveIndexStatus === 'pending' && (
-          <Loader2 className="flex-none w-3.5 h-3.5 text-blue-500 animate-spin" strokeWidth={1.5} />
+          <Loader2 className="flex-none w-3.5 h-3.5 text-chatbox-tint-brand animate-spin" strokeWidth={1.5} />
         )}
         {showStatus && effectiveAvailability !== 'blocked' && effectiveIndexStatus === 'ready' && (
           <CheckCircle className="flex-none w-3.5 h-3.5 text-green-500" strokeWidth={1.5} />
         )}
-        {showStatus && effectiveAvailability !== 'blocked' && effectiveIndexStatus === 'failed' && (
+        {showStatus && effectiveAvailability !== 'blocked' && effectiveIndexStatus === 'failed' && !retrying && (
           <AlertCircle className="flex-none w-3.5 h-3.5 text-amber-500" strokeWidth={1.5} />
         )}
         {showStatus && effectiveAvailability !== 'blocked' && effectiveIndexStatus === 'failed' && onRetry && (
@@ -445,40 +456,47 @@ export function LinkMiniCard(props: {
 
   return (
     <div
-      className="w-[100px] h-[100px] p-1 m-1 inline-flex items-center justify-center
-                                bg-white shadow-sm rounded-md border-solid border-gray-400/20
-                                hover:shadow-lg hover:cursor-pointer hover:scale-105 transition-all duration-200
-                                group/file-mini-card relative"
+      className="shrink-0 w-[152px] h-[68px] px-2.5 py-2 inline-flex items-center gap-2
+                 bg-chatbox-background-primary text-chatbox-tint-primary rounded-xl border border-solid border-[var(--flow-divider,var(--chatbox-border-primary))]
+                 hover:border-chatbox-border-brand hover:cursor-pointer transition-colors duration-150
+                 group/file-mini-card relative overflow-hidden"
       onClick={handleClick}
     >
       <Tooltip title={status === 'error' && translatedError ? translatedError : url}>
-        <div className="flex flex-col justify-center items-center">
-          <Link className="w-8 h-8 text-black" strokeWidth={1} />
-          <Typography className="w-20 pt-1 text-black text-center" noWrap sx={{ fontSize: '10px' }}>
-            {label}
-          </Typography>
+        <div className="flex items-center gap-2 min-w-0 w-full pr-4">
+          <div className="w-8 h-8 rounded-lg bg-chatbox-background-secondary flex items-center justify-center shrink-0">
+            <Link className="w-4 h-4 text-chatbox-tint-secondary" strokeWidth={1.7} />
+          </div>
+          <div className="flex flex-col justify-center min-w-0 flex-1">
+            <Typography
+              className="w-full text-chatbox-tint-primary"
+              noWrap
+              sx={{ fontSize: '12px', fontWeight: 500, lineHeight: 1.3 }}
+            >
+              {label}
+            </Typography>
+            {status && (
+              <div className="mt-0.5 flex items-center gap-1">
+                {status === 'processing' && <Loader2 size="12" className="animate-spin text-chatbox-tint-brand" />}
+                {status === 'completed' && <CheckCircle size="12" className="text-chatbox-tint-success" />}
+                {status === 'error' && <AlertCircle size="12" className="text-chatbox-tint-error" />}
+              </div>
+            )}
+          </div>
         </div>
       </Tooltip>
 
-      {/* Status indicator */}
-      {status && (
-        <div className="absolute bottom-1 left-1">
-          {status === 'processing' && <Loader2 size="16" className="animate-spin text-blue-500" />}
-          {status === 'completed' && <CheckCircle size="16" className="text-green-500" />}
-          {status === 'error' && <AlertCircle size="16" className="text-red-500" />}
-        </div>
-      )}
-
       {onDelete && (
         <MiniButton
-          className="hidden group-hover/file-mini-card:inline-block
-                    absolute top-0 right-0 m-1 p-1 rounded-full shadow-lg text-red-500"
+          className="inline-flex sm:hidden sm:group-hover/file-mini-card:inline-flex
+                    absolute top-1.5 right-1.5 p-1 rounded-full shadow-sm border border-solid border-chatbox-border-primary
+                    bg-chatbox-background-primary text-chatbox-tint-error hover:bg-chatbox-background-error-secondary"
           onClick={(e) => {
             e.stopPropagation()
             onDelete()
           }}
         >
-          <Trash2 size="18" strokeWidth={2} />
+          <Trash2 size="13" strokeWidth={2} />
         </MiniButton>
       )}
     </div>

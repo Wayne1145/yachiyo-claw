@@ -213,9 +213,12 @@ export function startPendingThemeImportRecovery(onRestored: () => void): () => v
     if (running) return
     running = true
     try {
-      if ((await resumePendingThemeImport()) === 'restored') {
+      const status = await resumePendingThemeImport()
+      if (status === 'restored' || status === 'none' || status === 'failed') {
         if (recoveryTimer !== undefined) window.clearInterval(recoveryTimer)
         recoveryTimer = undefined
+      }
+      if (status === 'restored') {
         onRestored()
       }
     } finally {

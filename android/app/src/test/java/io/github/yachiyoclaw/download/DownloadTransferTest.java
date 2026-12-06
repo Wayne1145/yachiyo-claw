@@ -145,6 +145,19 @@ public class DownloadTransferTest {
         assertFalse(target.exists());
     }
 
+    @Test public void oversizedStreamWithoutContentLengthFailsFastWithoutUnboundedWrite() {
+        server.supportRange = false;
+        server.omitContentLength = true;
+        File target = new File(folder.getRoot(), "oversized.bin");
+        long expectedSize = 128_000L;
+        IllegalStateException error = assertThrows(IllegalStateException.class, () ->
+            DownloadTransfer.download(target, expectedSize, "", 1, 0, 100_000, factory(), noProgress, noStop));
+        assertEquals("download_size_mismatch", error.getMessage());
+        assertFalse("oversized stream must not publish target", target.exists());
+        File part = new File(new File(target.getPath() + ".segments"), "000.part");
+        assertTrue("segment file must never exceed expectedSize", !part.exists() || part.length() <= expectedSize);
+    }
+
     // --- resume behaviour ---
 
     @Test public void resumesFromPreexistingPartialSegments() throws Exception {
@@ -310,6 +323,7 @@ public class DownloadTransferTest {
         private final byte[] payload;
         final String url;
         volatile boolean supportRange = true;
+        volatile boolean omitContentLength = false;
         final AtomicLong servedBytes = new AtomicLong();
         final AtomicInteger forcedFailures = new AtomicInteger();
         final AtomicInteger truncatedResponses = new AtomicInteger();
@@ -377,7 +391,9 @@ public class DownloadTransferTest {
                 int len = Math.max(0, endInclusive - start + 1);
                 StringBuilder head = new StringBuilder();
                 head.append("HTTP/1.1 ").append(code).append(' ').append(reason).append("\r\n");
-                head.append("Content-Length: ").append(len).append("\r\n");
+                if (!omitContentLength) {
+                    head.append("Content-Length: ").append(len).append("\r\n");
+                }
                 if (partial) head.append("Content-Range: bytes ").append(start).append('-').append(endInclusive).append('/').append(payload.length).append("\r\n");
                 head.append("Accept-Ranges: bytes\r\n");
                 head.append("Connection: close\r\n\r\n");

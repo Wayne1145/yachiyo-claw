@@ -1,75 +1,130 @@
 .yachiyo-project-delivery {
-  min-inline-size: 0;
-  margin-block: 0.55rem 0.2rem;
+  min-width: 0;
+  margin-top: 0.55rem;
+  margin-bottom: 0.2rem;
 }
+
 .yachiyo-project-preview-card {
-  inline-size: min(100%, 32rem);
-  min-inline-size: 0;
+  width: min(100%, 32rem);
+  min-width: 0;
+  min-height: 58px;
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
   gap: 0.75rem;
   padding: 0.7rem 0.85rem;
-  text-align: start;
+  text-align: left;
   color: inherit;
   cursor: pointer;
-  background: var(--chatbox-background-secondary);
+  background: var(--chatbox-background-primary);
   border: 1px solid var(--chatbox-border-primary);
-  border-radius: var(--yachiyo-r-content, 16px);
+  border-radius: var(--yachiyo-r-control, 14px);
+  transition:
+    border-color 140ms ease-out,
+    background-color 140ms ease-out;
 }
+
+.yachiyo-project-preview-card:hover {
+  border-color: var(--chatbox-border-brand, var(--chatbox-border-secondary));
+}
+
+.yachiyo-project-preview-card:disabled {
+  opacity: 0.65;
+  cursor: progress;
+}
+
 html[data-yachiyo-appearance="flow-glass"] .yachiyo-project-preview-card {
+  border-color: var(--flow-divider, var(--chatbox-border-primary));
   background: var(--flow-content-fill, var(--chatbox-background-secondary));
-  box-shadow: var(--flow-content-shadow, inset 0 1px 0 rgba(255, 255, 255, 0.24));
+  box-shadow: var(--flow-shadow-card, inset 0 1px 0 rgba(255, 255, 255, 0.24));
 }
+
 .yachiyo-project-preview-mark {
   display: grid;
   place-items: center;
-  inline-size: 2.6rem;
-  aspect-ratio: 1;
-  border-radius: 0.65rem;
-  color: var(--chatbox-tint-brand-primary, currentColor);
+  width: 2.5rem;
+  height: 2.5rem;
+  border-radius: var(--yachiyo-r-sm, 10px);
+  color: var(--chatbox-tint-brand, currentColor);
   background: var(--chatbox-background-brand-secondary);
 }
+
 .yachiyo-project-preview-copy {
   display: grid;
   gap: 0.1rem;
-  min-inline-size: 0;
+  min-width: 0;
 }
-.yachiyo-project-preview-copy :is(strong, small) {
+
+.yachiyo-project-preview-copy strong,
+.yachiyo-project-preview-copy small {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
 .yachiyo-project-preview-copy strong {
-  font-size: 0.95rem;
+  font-size: 0.92rem;
   font-weight: 650;
 }
+
 .yachiyo-project-preview-copy small {
   color: var(--chatbox-tint-secondary);
-  font:
-    0.76rem / 1.7 ui-monospace,
-    monospace;
-  text-align: start;
+  font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  font-size: 0.75rem;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+  text-align: left;
 }
+
 .yachiyo-project-preview-action {
   display: inline-flex;
   align-items: center;
   gap: 0.2rem;
-  color: var(--chatbox-tint-brand-primary, currentColor);
-  font-size: 0.77rem;
+  padding: 0.3rem 0.55rem;
+  border-radius: var(--yachiyo-r-pill, 999px);
+  color: var(--chatbox-tint-brand, currentColor);
+  background: var(--chatbox-background-brand-secondary);
+  font-size: 0.76rem;
+  font-weight: 600;
 }
+
 .yachiyo-project-preview-card:focus-visible {
-  outline: 2px solid currentColor;
+  outline: 2px solid var(--chatbox-tint-brand, currentColor);
   outline-offset: 2px;
 }
+
 .yachiyo-project-delivery p {
-  margin-block: 0.25rem;
+  margin-top: 0.25rem;
+  margin-bottom: 0.25rem;
   font-size: 0.8rem;
   color: var(--chatbox-tint-error);
 }
+
 @media (max-width: 360px) {
   .yachiyo-project-preview-card {
-    gap: 0.4rem;
-    padding-inline: 0.55rem;
+    gap: 0.45rem;
+    padding-left: 0.6rem;
+    padding-right: 0.6rem;
+  }
+
+  .yachiyo-project-preview-action {
+    padding-left: 0.4rem;
+    padding-right: 0.4rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .yachiyo-project-preview-card {
+    transition: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .yachiyo-project-preview-card {
+    border: 1px solid CanvasText;
+    color: CanvasText;
+    background: Canvas;
+    box-shadow: none;
+    forced-color-adjust: auto;
   }
 }

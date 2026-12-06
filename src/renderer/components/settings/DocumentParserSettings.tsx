@@ -1,4 +1,4 @@
-import { Button, Flex, PasswordInput, Stack, Text, Title } from '@mantine/core'
+import { Badge, Button, PasswordInput, Stack, Text, Title } from '@mantine/core'
 import type { DocumentParserType } from '@shared/types/settings'
 import { useCallback, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -46,6 +46,7 @@ export function DocumentParserSettings({ showTitle = true }: DocumentParserSetti
   }, [])
 
   const currentParserType = documentParser?.type || getPlatformDefaultDocumentParser().type
+  const currentOption = parserOptions.find((opt) => opt.value === currentParserType) ?? parserOptions[0]
 
   const handleParserTypeChange = useCallback(
     (value: string | null) => {
@@ -98,38 +99,57 @@ export function DocumentParserSettings({ showTitle = true }: DocumentParserSetti
   }, [mineruToken])
 
   return (
-    <Stack p="md" gap="xxl">
+    <Stack gap="md">
       {showTitle && <Title order={5}>{t('Document Parser')}</Title>}
 
-      <AdaptiveSelect
-        comboboxProps={{ withinPortal: true, withArrow: true }}
-        data={parserOptions.map((opt) => ({
-          value: opt.value,
-          label: t(opt.label),
-        }))}
-        value={currentParserType}
-        onChange={handleParserTypeChange}
-        label={t('Parser Type')}
-        maw={320}
-      />
+      {parserOptions.length <= 1 && currentOption ? (
+        <div className="settings-subcard">
+          <Stack gap={6}>
+            <div className="settings-font-header">
+              <Text size="sm" fw={600}>
+                {t('Parser Type')}
+              </Text>
+              <Badge variant="light" color="chatbox-brand" size="sm">
+                {t(currentOption.label)}
+              </Badge>
+            </div>
+            <Text size="xs" c="chatbox-tertiary">
+              {t(PARSER_DESCRIPTIONS[currentParserType])}
+            </Text>
+          </Stack>
+        </div>
+      ) : (
+        <>
+          <AdaptiveSelect
+            comboboxProps={{ withinPortal: true, withArrow: true }}
+            data={parserOptions.map((opt) => ({
+              value: opt.value,
+              label: t(opt.label),
+            }))}
+            value={currentParserType}
+            onChange={handleParserTypeChange}
+            label={t('Parser Type')}
+          />
 
-      <Text size="xs" c="chatbox-gray">
-        {t(PARSER_DESCRIPTIONS[currentParserType])}
-      </Text>
+          <Text size="xs" c="chatbox-tertiary">
+            {t(PARSER_DESCRIPTIONS[currentParserType])}
+          </Text>
+        </>
+      )}
 
       {currentParserType === 'mineru' && (
         <Stack gap="xs">
-          <Text fw="600">{t('MinerU API Token')}</Text>
-          <Flex align="center" gap="xs">
+          <Text size="sm" fw={600}>
+            {t('MinerU API Token')}
+          </Text>
+          <div className="settings-inline-row">
             <PasswordInput
-              flex={1}
-              maw={320}
               value={mineruToken}
               onChange={(e) => handleMineruTokenChange(e.currentTarget.value)}
               error={connectionResult === false}
             />
             <Button
-              color="blue"
+              color="chatbox-brand"
               variant="light"
               onClick={handleTestConnection}
               loading={testingConnection}
@@ -137,7 +157,7 @@ export function DocumentParserSettings({ showTitle = true }: DocumentParserSetti
             >
               {t('Check')}
             </Button>
-          </Flex>
+          </div>
 
           {typeof connectionResult === 'boolean' ? (
             connectionResult ? (

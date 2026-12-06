@@ -354,7 +354,7 @@ const SkillsSpotlight: FC<{
               {t('Installed')}
             </Badge>
           ) : installing === entryKey ? (
-            <Badge size="xs" color="blue">
+            <Badge size="xs" color="chatbox-brand">
               {t('Installing')}
             </Badge>
           ) : (
@@ -413,7 +413,7 @@ const SkillsSpotlight: FC<{
                 {t('Installed')}
               </Badge>
             ) : installing === skillKey ? (
-              <Badge size="xs" color="blue">
+              <Badge size="xs" color="chatbox-brand">
                 {t('Installing')}
               </Badge>
             ) : (
@@ -483,7 +483,7 @@ const SkillsSpotlight: FC<{
             description: hasNextPage
               ? String(t('More results will load automatically when you reach the bottom'))
               : String(t('No more marketplace results for current query')),
-            leftSection: isFetchingNextPage ? <Loader size="xs" /> : <ScalableIcon icon={IconSearch} size={12} />,
+            leftSection: <ScalableIcon icon={IconSearch} size={12} />,
           },
         ],
       })
@@ -514,7 +514,7 @@ const SkillsSpotlight: FC<{
       actions={actions}
       nothingFound={String(t('Nothing found...'))}
       scrollable
-      maxHeight={600}
+      maxHeight="min(540px, calc(100vh - 180px))"
       shortcut={null}
       closeOnActionTrigger={false}
       onQueryChange={handleSearch}

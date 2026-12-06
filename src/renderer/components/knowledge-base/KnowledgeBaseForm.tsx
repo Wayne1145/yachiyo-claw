@@ -158,11 +158,11 @@ export const KnowledgeBaseFormActions: React.FC<KnowledgeBaseFormActionsProps> =
 
   if (showDelete && onDelete) {
     return (
-      <Group justify="space-between">
+      <Group justify="space-between" wrap="wrap" gap="xs">
         <Button variant="outline" color="red" leftSection={<IconTrash size={16} />} onClick={onDelete}>
           {t('Delete')}
         </Button>
-        <Group>
+        <Group gap="xs" wrap="wrap">
           <Button variant="default" onClick={onCancel}>
             {t('Cancel')}
           </Button>
@@ -175,7 +175,7 @@ export const KnowledgeBaseFormActions: React.FC<KnowledgeBaseFormActionsProps> =
   }
 
   return (
-    <Group justify="flex-end">
+    <Group justify="flex-end" wrap="wrap" gap="xs">
       <Button variant="default" onClick={onCancel}>
         {t('Cancel')}
       </Button>
@@ -360,7 +360,7 @@ export const DocumentParserSelector: React.FC<DocumentParserSelectorProps> = ({
                 ) : (
                   <>
                     <ScalableIcon icon={IconX} size={16} color="red" />
-                    <Text size="xs" c="red">
+                    <Text size="xs" c="red" style={{ overflowWrap: 'anywhere' }}>
                       {connectionResult.error || t('Failed')}
                     </Text>
                   </>

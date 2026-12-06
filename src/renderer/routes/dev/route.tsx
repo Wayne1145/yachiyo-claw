@@ -44,5 +44,3 @@ function DevLayout() {
     </Box>
   )
 }
-
-export default DevLayout

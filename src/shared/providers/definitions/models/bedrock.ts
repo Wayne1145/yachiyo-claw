@@ -1,6 +1,7 @@
 import { createAmazonBedrock } from '@ai-sdk/amazon-bedrock'
 import AbstractAISDKModel, { type CallSettings } from '../../../models/abstract-ai-sdk'
 import type { CallChatCompletionOptions } from '../../../models/types'
+import { createFetchWithProxy } from '../../../models/utils/fetch-proxy'
 import type { ProviderModelInfo } from '../../../types'
 import type { ModelDependencies } from '../../../types/adapters'
 
@@ -31,10 +32,12 @@ export default class Bedrock extends AbstractAISDKModel {
       accessKeyId: string
       secretAccessKey: string
       sessionToken?: string
+      fetch: ReturnType<typeof createFetchWithProxy>
     } = {
       region: this.options.region,
       accessKeyId: this.options.accessKey,
       secretAccessKey: this.options.secretKey,
+      fetch: createFetchWithProxy(false, this.dependencies),
     }
 
     if (this.options.sessionToken) {

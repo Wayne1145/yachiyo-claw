@@ -19,6 +19,7 @@ import compact from 'lodash/compact'
 import isEmpty from 'lodash/isEmpty'
 import { useMemo } from 'react'
 import { v4 as uuidv4 } from 'uuid'
+import { useShallow } from 'zustand/react/shallow'
 import platform from '@/platform'
 import storage, { StorageKey } from '@/storage'
 import type { SessionMetaStorage } from '@/storage/SessionMetaStorage'
@@ -33,9 +34,12 @@ import { uiStore } from './uiStore'
 const log = getLogger('chat-store')
 
 import { clearScrollPositionCache } from '@/components/chat/MessageList'
+import { clearCompactionUIState } from './atoms/compactionAtoms'
 import { cleanupSessionAtomCache } from './atoms/throttleWriteSessionAtom'
+import { inputBoxLinksFamily, inputBoxPreConstructedMessageFamily } from './atoms/uiAtoms'
 import { lastUsedModelStore } from './lastUsedModelStore'
 import queryClient from './queryClient'
+import { cancelPendingNameGeneration } from './session/state'
 import { getSessionMeta } from './sessionHelpers'
 import { settingsStore, useSettingsStore } from './settingsStore'
 import { UpdateQueue } from './updateQueue'
@@ -49,13 +53,26 @@ export const QueryKeys = {
 // MARK: session meta storage
 
 let _metaStorage: SessionMetaStorage | null = null
+let _metaStorageInitPromise: Promise<SessionMetaStorage> | null = null
 
 export async function getMetaStorage(): Promise<SessionMetaStorage> {
-  if (!_metaStorage) {
-    _metaStorage = platform.getSessionMetaStorage()
-    await _metaStorage.initialize()
+  if (_metaStorage) {
+    return _metaStorage
   }
-  return _metaStorage
+  if (!_metaStorageInitPromise) {
+    const instance = platform.getSessionMetaStorage()
+    _metaStorageInitPromise = instance
+      .initialize()
+      .then(() => {
+        _metaStorage = instance
+        return instance
+      })
+      .catch((error) => {
+        _metaStorageInitPromise = null
+        throw error
+      })
+  }
+  return _metaStorageInitPromise
 }
 
 // MARK: session list operations
@@ -235,26 +252,92 @@ export async function createSession(newSession: Omit<Session, 'id'>, previousId?
   return session
 }
 
-const sessionUpdateQueues: Record<string, UpdateQueue<Session>> = {}
+const MAX_IDLE_SESSION_QUEUES = 24
+const sessionUpdateQueues = new Map<string, UpdateQueue<Session>>()
 
-export async function updateSessionWithMessages(sessionId: string, updater: Updater<Session>) {
-  if (!sessionUpdateQueues[sessionId]) {
-    // do not use await here to avoid data race
-    sessionUpdateQueues[sessionId] = new UpdateQueue<Session>(
-      () => getSession(sessionId),
-      async (session) => {
-        if (session) {
-          console.debug('chatStore', 'persist session', sessionId)
-          await storage.setItemNow(StorageKeyGenerator.session(sessionId), session)
-        }
-      }
-    )
+function evictIdleSessionQueues(keepSessionId?: string) {
+  if (sessionUpdateQueues.size <= MAX_IDLE_SESSION_QUEUES) {
+    return
   }
+  for (const [id, queue] of sessionUpdateQueues) {
+    if (sessionUpdateQueues.size <= MAX_IDLE_SESSION_QUEUES) {
+      break
+    }
+    if (id !== keepSessionId && queue.isIdle()) {
+      sessionUpdateQueues.delete(id)
+    }
+  }
+}
+
+function getOrCreateSessionUpdateQueue(sessionId: string): UpdateQueue<Session> {
+  const existing = sessionUpdateQueues.get(sessionId)
+  if (existing) {
+    // Refresh LRU position
+    sessionUpdateQueues.delete(sessionId)
+    sessionUpdateQueues.set(sessionId, existing)
+    return existing
+  }
+  // do not use await here to avoid data race
+  const queue = new UpdateQueue<Session>(
+    () => getSession(sessionId),
+    async (session) => {
+      if (session) {
+        console.debug('chatStore', 'persist session', sessionId)
+        await storage.setItemNow(StorageKeyGenerator.session(sessionId), session)
+      }
+    }
+  )
+  sessionUpdateQueues.set(sessionId, queue)
+  evictIdleSessionQueues(sessionId)
+  return queue
+}
+
+function isSameBackgroundImage(
+  a: Session['backgroundImage'],
+  b: Session['backgroundImage']
+): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  if (a.type !== b.type) return false
+  if (a.type === 'storage-key' && b.type === 'storage-key') {
+    return a.storageKey === b.storageKey
+  }
+  if (a.type === 'url' && b.type === 'url') {
+    return a.url === b.url
+  }
+  return false
+}
+
+export function haveSessionMetaFieldsChanged(prev: Session, next: Session): boolean {
+  return (
+    prev.id !== next.id ||
+    prev.name !== next.name ||
+    prev.starred !== next.starred ||
+    prev.hidden !== next.hidden ||
+    prev.assistantAvatarKey !== next.assistantAvatarKey ||
+    prev.picUrl !== next.picUrl ||
+    prev.type !== next.type ||
+    !isSameBackgroundImage(prev.backgroundImage, next.backgroundImage)
+  )
+}
+
+export function getActiveSessionUpdateQueueCount(): number {
+  return sessionUpdateQueues.size
+}
+
+export async function updateSessionWithMessages(
+  sessionId: string,
+  updater: Updater<Session>,
+  options?: { skipCacheUpdate?: boolean }
+) {
+  const queue = getOrCreateSessionUpdateQueue(sessionId)
   let needUpdateSessionList = true
-  const updated = await sessionUpdateQueues[sessionId].set((prev) => {
+  let prevSnapshot: Session | undefined
+  const updated = await queue.set((prev) => {
     if (!prev) {
       throw new Error(`Session ${sessionId} not found`)
     }
+    prevSnapshot = prev
     if (typeof updater === 'function') {
       return updater(prev)
     } else {
@@ -264,7 +347,8 @@ export async function updateSessionWithMessages(sessionId: string, updater: Upda
       return { ...prev, ...updater }
     }
   })
-  if (needUpdateSessionList) {
+  const metaChanged = !prevSnapshot || haveSessionMetaFieldsChanged(prevSnapshot, updated)
+  if (needUpdateSessionList && metaChanged) {
     const newMeta = getSessionMeta(updated)
     const metaStorage = await getMetaStorage()
     await metaStorage.update(sessionId, newMeta)
@@ -272,7 +356,10 @@ export async function updateSessionWithMessages(sessionId: string, updater: Upda
       sortSessionRecords(items.map((s) => (s.id === sessionId ? { ...s, ...newMeta } : s)))
     )
   }
-  _setSessionCache(sessionId, updated)
+  if (!options?.skipCacheUpdate) {
+    _setSessionCache(sessionId, updated)
+  }
+  evictIdleSessionQueues(sessionId)
   return updated
 }
 
@@ -292,7 +379,10 @@ export async function updateSession(sessionId: string, updater: Updater<Omit<Ses
 
 // only update session cache without touching storage, for performance sensitive usage
 export async function updateSessionCache(sessionId: string, updater: Updater<Session>) {
-  const session = await getSession(sessionId)
+  let session = queryClient.getQueryData<Session | null>(QueryKeys.ChatSession(sessionId))
+  if (session === undefined) {
+    session = await getSession(sessionId)
+  }
   if (!session) {
     throw new Error(`Session ${sessionId} not found`)
   }
@@ -308,8 +398,35 @@ export async function updateSessionCache(sessionId: string, updater: Updater<Ses
   })
 }
 
+function cancelActiveSessionGenerations(sessionId: string) {
+  const cached = queryClient.getQueryData<Session | null>(QueryKeys.ChatSession(sessionId))
+  if (!cached) return
+  for (const msg of cached.messages) {
+    msg?.cancel?.()
+  }
+  for (const thread of cached.threads ?? []) {
+    for (const msg of thread.messages) {
+      msg?.cancel?.()
+    }
+  }
+}
+
+function cleanupSessionRuntimeState(id: string) {
+  uiStore.getState().clearSessionWebBrowsing(id)
+  uiStore.getState().removeSessionKnowledgeBase(id)
+  clearCompactionUIState(id)
+  cancelPendingNameGeneration(id)
+  inputBoxLinksFamily.remove(id)
+  inputBoxPreConstructedMessageFamily.remove(id)
+  cleanupSessionAtomCache(id)
+  clearScrollPositionCache(id)
+  sessionUpdateQueues.delete(id)
+  queryClient.removeQueries({ queryKey: QueryKeys.ChatSession(id), exact: true, type: 'inactive' })
+}
+
 export async function deleteSession(id: string) {
   console.debug('chatStore', 'deleteSession', id)
+  cancelActiveSessionGenerations(id)
   if (platform.type === 'mobile') {
     try {
       await platform.getSessionAttachmentRagController().deleteSessionAttachments(id)
@@ -323,16 +440,16 @@ export async function deleteSession(id: string) {
   await metaStorage.delete(id)
   updateSessionListData((items) => items.filter((session) => session.id !== id))
   // Clean up UI state and caches to prevent memory leaks
-  uiStore.getState().clearSessionWebBrowsing(id)
-  uiStore.getState().removeSessionKnowledgeBase(id)
-  cleanupSessionAtomCache(id)
-  clearScrollPositionCache(id)
-  delete sessionUpdateQueues[id]
+  cleanupSessionRuntimeState(id)
 }
 
 export async function deleteSessions(ids: string[]) {
   const uniqueIds = [...new Set(ids)]
   if (uniqueIds.length === 0) return
+
+  for (const id of uniqueIds) {
+    cancelActiveSessionGenerations(id)
+  }
 
   if (platform.type === 'mobile') {
     await runInChunks(uniqueIds, 10, async (id) => {
@@ -357,11 +474,7 @@ export async function deleteSessions(ids: string[]) {
   await refreshSessionListCache()
 
   for (const id of uniqueIds) {
-    uiStore.getState().clearSessionWebBrowsing(id)
-    uiStore.getState().removeSessionKnowledgeBase(id)
-    cleanupSessionAtomCache(id)
-    clearScrollPositionCache(id)
-    delete sessionUpdateQueues[id]
+    cleanupSessionRuntimeState(id)
   }
 }
 
@@ -385,7 +498,7 @@ export async function pruneAbandonedEmptySessions(graceMs = 60_000, protectedIds
 
 // MARK: session settings operations
 
-function mergeDefaultSessionSettings(session: Session): SessionSettings {
+function mergeDefaultSessionSettings(session: Pick<Session, 'type' | 'settings'>): SessionSettings {
   if (session.type === 'picture') {
     return SessionSettingsSchema.parse({
       ...defaults.pictureSessionSettings(),
@@ -398,19 +511,51 @@ function mergeDefaultSessionSettings(session: Session): SessionSettings {
     })
   }
 }
+
+function selectSessionSettingsSlice(session: Session | null | undefined): Pick<Session, 'type' | 'settings'> | null {
+  if (!session) {
+    return null
+  }
+  return {
+    type: session.type,
+    settings: session.settings,
+  }
+}
+
 // session settings is copied from global settings when session is created, so no need to merge global settings here
 export function useSessionSettings(sessionId: string | null) {
-  const { session } = useSession(sessionId)
-  const globalSettings = useSettingsStore((state) => state)
+  // Select only type + settings so TanStack Query structural sharing prevents re-renders on every streaming token.
+  const { data: sessionSlice } = useQuery({
+    ...getSessionQueryOptions(sessionId ?? ''),
+    enabled: !!sessionId,
+    select: selectSessionSettingsSlice,
+  })
+  const hasSession = sessionSlice !== null && sessionSlice !== undefined
+  const globalFallbackSettings = useSettingsStore(
+    useShallow((state) => {
+      if (hasSession) {
+        return null
+      }
+      return {
+        maxContextMessageCount: state.maxContextMessageCount,
+        temperature: state.temperature,
+        topP: state.topP,
+        maxTokens: state.maxTokens,
+        stream: state.stream,
+        reasoningStrength: state.reasoningStrength,
+        autoCompaction: state.autoCompaction,
+      }
+    })
+  )
 
   const sessionSettings = useMemo(() => {
-    if (!session) {
-      return SessionSettingsSchema.parse(globalSettings)
+    if (!sessionSlice) {
+      return SessionSettingsSchema.parse(globalFallbackSettings ?? {})
     }
-    return mergeDefaultSessionSettings(session)
-  }, [session, globalSettings])
+    return mergeDefaultSessionSettings(sessionSlice)
+  }, [sessionSlice, globalFallbackSettings])
 
-  return { sessionSettings }
+  return useMemo(() => ({ sessionSettings }), [sessionSettings])
 }
 
 export async function getSessionSettings(sessionId: string) {
@@ -512,11 +657,10 @@ export async function updateMessage(
   sessionId: string,
   messageId: string,
   updater: Updater<Message>,
-  onlyUpdateCache?: boolean
+  onlyUpdateCache?: boolean,
+  options?: { skipCacheUpdate?: boolean }
 ) {
-  const updateFn = onlyUpdateCache ? updateSessionCache : updateSessionWithMessages
-
-  await updateFn(sessionId, (session) => {
+  const applyUpdater = (session: Session | null | undefined) => {
     if (!session) {
       throw new Error(`session ${sessionId} not found`)
     }
@@ -563,7 +707,15 @@ export async function updateMessage(
     }
 
     return session
-  })
+  }
+
+  if (onlyUpdateCache) {
+    await updateSessionCache(sessionId, applyUpdater)
+  } else if (options) {
+    await updateSessionWithMessages(sessionId, applyUpdater, options)
+  } else {
+    await updateSessionWithMessages(sessionId, applyUpdater)
+  }
 }
 
 export async function removeMessage(sessionId: string, messageId: string) {
@@ -572,7 +724,10 @@ export async function removeMessage(sessionId: string, messageId: string) {
       throw new Error(`session ${sessionId} not found`)
     }
 
-    const messageToDelete = session.messages.find((m) => m.id === messageId)
+    const messageToDelete =
+      session.messages.find((m) => m.id === messageId) ??
+      session.threads?.flatMap((thread) => thread.messages).find((m) => m.id === messageId)
+    messageToDelete?.cancel?.()
     const isSummaryMessage = messageToDelete?.isSummary === true
 
     const newMessages = session.messages.filter((m) => m.id !== messageId)

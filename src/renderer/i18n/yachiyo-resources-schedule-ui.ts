@@ -9,6 +9,8 @@ export const scheduleUiEnglish: Record<string, string> = {
   等待审批: 'Awaiting approval',
   等待应用打开: 'Waiting for app to open',
   '删除定时任务“{{name}}”？': 'Delete the scheduled task “{{name}}”?',
+  编辑定时任务: 'Edit scheduled task',
+  编辑: 'Edit',
 }
 
 export const scheduleUiTraditionalChinese: Record<string, string> = {
@@ -22,4 +24,6 @@ export const scheduleUiTraditionalChinese: Record<string, string> = {
   等待审批: '等待核准',
   等待应用打开: '等待開啟應用程式',
   '删除定时任务“{{name}}”？': '刪除定時任務「{{name}}」？',
+  编辑定时任务: '編輯定時任務',
+  编辑: '編輯',
 }

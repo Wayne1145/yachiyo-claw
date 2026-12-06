@@ -6,6 +6,7 @@ import * as dom from '@/hooks/dom'
 import * as chatStore from '../chatStore'
 import * as scrollActions from '../scrollActions'
 import { _copySession as copySession, switchCurrentSession } from './crud'
+import { sanitizeArchivedMessages } from './utils'
 
 /**
  * Edit a thread (currently only supports name modification)
@@ -15,13 +16,15 @@ import { _copySession as copySession, switchCurrentSession } from './crud'
  */
 export async function editThread(sessionId: string, threadId: string, newThread: Pick<Partial<SessionThread>, 'name'>) {
   const session = await chatStore.getSession(sessionId)
-  if (!session || !session.threads) return
+  if (!session) return
 
   // Special case: if editing the current thread, modify threadName directly
   if (threadId === sessionId) {
     await chatStore.updateSession(sessionId, { threadName: newThread.name })
     return
   }
+
+  if (!session.threads) return
 
   const targetThread = session.threads.find((t) => t.id === threadId)
   if (!targetThread) return
@@ -67,21 +70,21 @@ export async function switchThread(sessionId: string, threadId: string) {
   if (!target) {
     return
   }
-  for (const m of session.messages) {
-    m?.cancel?.()
-  }
+  const archivedMessages = sanitizeArchivedMessages(session.messages)
   const newThreads = session.threads.filter((h) => h.id !== threadId)
   newThreads.push({
     id: uuidv4(),
     name: session.threadName || session.name,
-    messages: session.messages,
+    messages: archivedMessages,
     createdAt: Date.now(),
+    compactionPoints: session.compactionPoints,
   })
   await chatStore.updateSessionWithMessages(session.id, {
     ...session,
     threads: newThreads,
     messages: target.messages,
     threadName: target.name,
+    compactionPoints: target.compactionPoints,
   })
   setTimeout(() => scrollActions.scrollToBottom('smooth'), 300)
 }
@@ -95,14 +98,13 @@ export async function refreshContextAndCreateNewThread(sessionId: string) {
   if (!session) {
     return
   }
-  for (const m of session.messages) {
-    m?.cancel?.()
-  }
+  const archivedMessages = sanitizeArchivedMessages(session.messages)
   const newThread: SessionThread = {
     id: uuidv4(),
     name: session.threadName || session.name,
-    messages: session.messages,
+    messages: archivedMessages,
     createdAt: Date.now(),
+    compactionPoints: session.compactionPoints,
   }
 
   let systemPrompt = session.messages.find((m) => m.role === 'system')
@@ -114,6 +116,7 @@ export async function refreshContextAndCreateNewThread(sessionId: string) {
     threads: session.threads ? [...session.threads, newThread] : [newThread],
     messages: systemPrompt ? [systemPrompt] : [createMessage('system', defaults.getDefaultPrompt())],
     threadName: '',
+    compactionPoints: undefined,
   })
 }
 
@@ -134,16 +137,21 @@ export async function removeCurrentThread(sessionId: string) {
   if (!session) {
     return
   }
+  for (const m of session.messages) {
+    m?.cancel?.()
+  }
   const updatedSession: Session = {
     ...session,
     messages: session.messages.filter((m) => m.role === 'system').slice(0, 1), // Keep only one system prompt
     threadName: undefined,
+    compactionPoints: undefined,
   }
   if (session.threads && session.threads.length > 0) {
     const lastThread = session.threads[session.threads.length - 1]
     updatedSession.messages = lastThread.messages
     updatedSession.threads = session.threads.slice(0, session.threads.length - 1)
     updatedSession.threadName = lastThread.name
+    updatedSession.compactionPoints = lastThread.compactionPoints
   }
   await chatStore.updateSession(session.id, updatedSession)
 }
@@ -159,17 +167,15 @@ export async function compressAndCreateThread(sessionId: string, summary: string
     return
   }
 
-  // Cancel all ongoing message generations
-  for (const m of session.messages) {
-    m?.cancel?.()
-  }
+  const archivedMessages = sanitizeArchivedMessages(session.messages)
 
   // Create new thread with all messages
   const newThread: SessionThread = {
     id: uuidv4(),
     name: session.threadName || session.name,
-    messages: session.messages,
+    messages: archivedMessages,
     createdAt: Date.now(),
+    compactionPoints: session.compactionPoints,
   }
 
   // Get original system prompt (if exists)
@@ -198,6 +204,7 @@ export async function compressAndCreateThread(sessionId: string, summary: string
     messages: newMessages,
     threadName: '',
     messageForksHash: undefined,
+    compactionPoints: undefined,
   })
 
   // Auto-scroll to bottom and focus input
@@ -241,7 +248,7 @@ export async function moveCurrentThreadToConversations(sessionId: string) {
   const newSession = await copySession({
     ...session,
     name: session.threadName || session.name,
-    messages: session.messages,
+    messages: sanitizeArchivedMessages(session.messages),
     threads: [],
     threadName: undefined,
     messageForksHash: session.messageForksHash,

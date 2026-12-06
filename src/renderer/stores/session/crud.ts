@@ -190,7 +190,7 @@ export async function switchToIndex(index: number) {
  */
 export async function switchToNext(reversed?: boolean) {
   const sessions = await chatStore.listSessionsMeta()
-  if (!sessions) {
+  if (!sessions?.length) {
     return
   }
   const store = getDefaultStore()
@@ -257,6 +257,9 @@ export async function clear(sessionId: string) {
   return await chatStore.updateSessionWithMessages(session.id, {
     messages: session.messages.filter((m) => m.role === 'system').slice(0, 1),
     threads: undefined,
+    threadName: undefined,
+    compactionPoints: undefined,
+    messageForksHash: undefined,
   })
 }
 

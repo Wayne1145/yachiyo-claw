@@ -1,10 +1,11 @@
-import { useSettingsConfirmation } from '@/components/settings/useSettingsConfirmation'
+import { formatMemoryKindLabel } from '@/components/settings/settings-catalog'
 import { SettingsActions, SettingsPage, SettingsSection } from '@/components/settings/SettingsPage'
+import { useSettingsConfirmation } from '@/components/settings/useSettingsConfirmation'
 import { ActionIcon, Badge, Button, Group, Loader, Stack, Text, Textarea } from '@mantine/core'
 import type { MemoryItem } from '@shared/memory'
-import { IconRefresh, IconTrash } from '@tabler/icons-react'
+import { IconCheck, IconRefresh, IconTrash } from '@tabler/icons-react'
 import { createFileRoute } from '@tanstack/react-router'
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { createDefaultLongTermMemoryService } from '@/mobile/long-term-memory'
 import { getSharedUserContext, saveSharedUserContext, type SharedUserContext } from '@/mobile/shared-user-context'
@@ -13,71 +14,171 @@ export const Route = createFileRoute('/settings/user-memory')({ component: UserM
 
 function UserMemorySettingsPage() {
   const { confirm, confirmation } = useSettingsConfirmation()
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const [value, setValue] = useState(getSharedUserContext)
   const [saved, setSaved] = useState(false)
+  const [saveError, setSaveError] = useState('')
   const [records, setRecords] = useState<MemoryItem[]>([])
+  const [dirtyRecordIds, setDirtyRecordIds] = useState<Record<string, boolean>>({})
+  const [hasLoadedOnce, setHasLoadedOnce] = useState(false)
   const [loadingRecords, setLoadingRecords] = useState(true)
+  const [savingRecordId, setSavingRecordId] = useState<string | null>(null)
+  const [savedRecordId, setSavedRecordId] = useState<string | null>(null)
+  const [deletingRecordId, setDeletingRecordId] = useState<string | null>(null)
+  const [clearingRecords, setClearingRecords] = useState(false)
   const [recordError, setRecordError] = useState('')
   const [lastDeleted, setLastDeleted] = useState<MemoryItem>()
   const memoryService = useMemo(() => createDefaultLongTermMemoryService(), [])
+  const mountedRef = useRef(true)
+  const refreshSeqRef = useRef(0)
+  const tRef = useRef(t)
+  tRef.current = t
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      refreshSeqRef.current += 1
+    }
+  }, [])
+
   const patch = (next: Partial<SharedUserContext>) => {
     setSaved(false)
+    setSaveError('')
     setValue((current) => ({ ...current, ...next }))
   }
 
   const save = () => {
-    saveSharedUserContext(value)
-    setSaved(true)
-  }
-
-  const refreshRecords = async () => {
-    setLoadingRecords(true)
-    setRecordError('')
+    setSaveError('')
     try {
-      setRecords((await memoryService.list({ includeSensitive: false })).sort((a, b) => b.updatedAt - a.updatedAt))
+      saveSharedUserContext(value)
+      setSaved(true)
     } catch (cause) {
-      setRecordError(cause instanceof Error ? cause.message : String(t('无法读取长期记忆')))
-    } finally {
-      setLoadingRecords(false)
+      setSaved(false)
+      setSaveError(cause instanceof Error ? cause.message : String(t('无法保存记忆')))
     }
   }
 
-  useEffect(() => {
-    void refreshRecords()
-  }, [])
-
-  const updateRecord = async (record: MemoryItem) => {
+  const refreshRecords = useCallback(async () => {
+    const seq = ++refreshSeqRef.current
+    setLoadingRecords(true)
     setRecordError('')
     try {
-      await memoryService.update(record.id, { content: record.content, kind: record.kind, tags: record.tags })
-      await refreshRecords()
+      const nextRecords = (await memoryService.list({ includeSensitive: false })).sort(
+        (a, b) => b.updatedAt - a.updatedAt
+      )
+      if (!mountedRef.current || refreshSeqRef.current !== seq) return
+      setRecords(nextRecords)
+      setDirtyRecordIds({})
+      setHasLoadedOnce(true)
     } catch (cause) {
+      if (!mountedRef.current || refreshSeqRef.current !== seq) return
+      setRecordError(cause instanceof Error ? cause.message : String(tRef.current('无法读取长期记忆')))
+      setHasLoadedOnce(true)
+    } finally {
+      if (mountedRef.current && refreshSeqRef.current === seq) {
+        setLoadingRecords(false)
+      }
+    }
+  }, [memoryService])
+
+  useEffect(() => {
+    void refreshRecords()
+  }, [refreshRecords])
+
+  const updateRecord = async (record: MemoryItem) => {
+    if (savingRecordId === record.id) return
+    setRecordError('')
+    setSavingRecordId(record.id)
+    setSavedRecordId((current) => (current === record.id ? null : current))
+    try {
+      const updated = await memoryService.update(record.id, {
+        content: record.content,
+        kind: record.kind,
+        tags: record.tags,
+      })
+      if (!mountedRef.current) return
+      // Update only this record in place so unsaved edits in sibling textareas are preserved.
+      const updatedAt = updated?.updatedAt ?? Date.now()
+      setRecords((current) =>
+        current.map((item) =>
+          item.id === record.id ? { ...item, ...(updated ?? {}), content: record.content, updatedAt } : item
+        )
+      )
+      setDirtyRecordIds((current) => {
+        if (!current[record.id]) return current
+        const next = { ...current }
+        delete next[record.id]
+        return next
+      })
+      setSavedRecordId(record.id)
+    } catch (cause) {
+      if (!mountedRef.current) return
       setRecordError(cause instanceof Error ? cause.message : String(t('无法保存记忆')))
+    } finally {
+      if (mountedRef.current) {
+        setSavingRecordId((current) => (current === record.id ? null : current))
+      }
     }
   }
 
   const deleteRecord = async (record: MemoryItem) => {
-    if (!(await memoryService.remove(record.id))) return
-    setLastDeleted(record)
-    await refreshRecords()
+    if (deletingRecordId === record.id) return
+    setRecordError('')
+    setDeletingRecordId(record.id)
+    try {
+      if (!(await memoryService.remove(record.id))) return
+      if (!mountedRef.current) return
+      setLastDeleted(record)
+      setRecords((current) => current.filter((item) => item.id !== record.id))
+      setDirtyRecordIds((current) => {
+        if (!current[record.id]) return current
+        const next = { ...current }
+        delete next[record.id]
+        return next
+      })
+      setSavedRecordId((current) => (current === record.id ? null : current))
+    } catch (cause) {
+      if (!mountedRef.current) return
+      setRecordError(cause instanceof Error ? cause.message : String(t('无法保存记忆')))
+    } finally {
+      if (mountedRef.current) {
+        setDeletingRecordId((current) => (current === record.id ? null : current))
+      }
+    }
   }
 
   const undoDelete = async () => {
     if (!lastDeleted) return
-    await memoryService.saveCandidate({
-      content: lastDeleted.content,
-      kind: lastDeleted.kind,
-      confidence: lastDeleted.confidence,
-      sensitivity: lastDeleted.sensitivity,
-      tags: lastDeleted.tags,
-      sourceSessionId: lastDeleted.sourceSessionId,
-      sourceMessageId: lastDeleted.sourceMessageId,
-      expiresAt: lastDeleted.expiresAt,
-    })
-    setLastDeleted(undefined)
-    await refreshRecords()
+    const restoring = lastDeleted
+    setRecordError('')
+    try {
+      const restored = await memoryService.saveCandidate({
+        content: restoring.content,
+        kind: restoring.kind,
+        confidence: restoring.confidence,
+        sensitivity: restoring.sensitivity,
+        tags: restoring.tags,
+        sourceSessionId: restoring.sourceSessionId,
+        sourceMessageId: restoring.sourceMessageId,
+        expiresAt: restoring.expiresAt,
+      })
+      if (!mountedRef.current) return
+      setLastDeleted(undefined)
+      if (restored) {
+        setRecords((current) =>
+          [restored, ...current.filter((item) => item.id !== restored.id)].sort((a, b) => b.updatedAt - a.updatedAt)
+        )
+      } else {
+        await refreshRecords()
+      }
+    } catch (cause) {
+      if (!mountedRef.current) return
+      setRecordError(cause instanceof Error ? cause.message : String(t('无法保存记忆')))
+    }
   }
+
+  const showInitialLoader = loadingRecords && !hasLoadedOnce
 
   return (
     <SettingsPage
@@ -90,8 +191,8 @@ function UserMemorySettingsPage() {
           description={t('填写称呼、偏好、背景和沟通习惯。')}
           placeholder={String(t('例如：称呼我为 Wayne；优先使用中文回答。'))}
           autosize
-          minRows={7}
-          maxRows={16}
+          minRows={4}
+          maxRows={14}
           value={value.userProfile}
           onChange={(event) => patch({ userProfile: event.currentTarget.value })}
         />
@@ -102,42 +203,47 @@ function UserMemorySettingsPage() {
           description={t('记录需要跨对话保留的事实和约定。')}
           placeholder={String(t('例如：项目默认使用 pnpm；修改后运行 Android 检查。'))}
           autosize
-          minRows={10}
-          maxRows={22}
+          minRows={5}
+          maxRows={16}
           value={value.memory}
           onChange={(event) => patch({ memory: event.currentTarget.value })}
         />
-        <SettingsActions>
-          <Button onClick={save}>{t('保存用户与记忆')}</Button>
-          {saved && (
-            <Text size="sm" c="green" role="status">
-              {t('已保存，将从下一次模型请求开始生效。')}
-            </Text>
-          )}
-        </SettingsActions>
       </SettingsSection>
-      <SettingsSection>
-        <Group justify="space-between" align="center">
-          <div>
-            <Text fw={700}>{t('自动长期记忆')}</Text>
-            <Text size="sm" c="dimmed">
-              {t('模型和宿主从明确表达中保存的稳定信息。凭据和敏感内容不会写入。')}
-            </Text>
-          </div>
+      <SettingsActions>
+        <Button onClick={save}>{t('保存用户与记忆')}</Button>
+        {saved && (
+          <Text size="sm" c="chatbox-success" role="status">
+            {t('已保存，将从下一次模型请求开始生效。')}
+          </Text>
+        )}
+        {saveError && (
+          <Text size="sm" c="chatbox-error" role="alert">
+            {saveError}
+          </Text>
+        )}
+      </SettingsActions>
+
+      <SettingsSection
+        title={t('自动长期记忆')}
+        description={t('模型和宿主从明确表达中保存的稳定信息。凭据和敏感内容不会写入。')}
+        action={
           <ActionIcon
             variant="subtle"
             color="gray"
             aria-label={t('刷新长期记忆')}
+            loading={loadingRecords && hasLoadedOnce}
+            disabled={loadingRecords}
             onClick={() => void refreshRecords()}
           >
             <IconRefresh size={18} />
           </ActionIcon>
-        </Group>
+        }
+      >
         {lastDeleted && (
           <Group
             justify="space-between"
             p="sm"
-            style={{ borderRadius: 'var(--yachiyo-r-sm)', background: 'var(--chatbox-background-brand-secondary)' }}
+            style={{ borderRadius: 'var(--yachiyo-r-control)', background: 'var(--chatbox-background-brand-secondary)' }}
           >
             <Text size="sm">{t('已删除一条记忆')}</Text>
             <Button size="compact-sm" variant="subtle" color="chatbox-brand" onClick={() => void undoDelete()}>
@@ -146,91 +252,110 @@ function UserMemorySettingsPage() {
           </Group>
         )}
         {recordError && (
-          <Text size="sm" c="red" role="alert">
+          <Text size="sm" c="chatbox-error" role="alert">
             {recordError}
           </Text>
         )}
-        {loadingRecords ? (
+        {showInitialLoader ? (
           <Loader color="chatbox-brand" size="sm" />
         ) : records.length === 0 ? (
-          <Text size="sm" c="dimmed">
+          <Text size="sm" c="chatbox-tertiary">
             {t('还没有自动长期记忆。')}
           </Text>
         ) : (
           <Stack gap="sm">
-            {records.map((record) => (
-              <section
-                key={record.id}
-                style={{
-                  border: '1px solid var(--chatbox-border-primary)',
-                  borderRadius: 'var(--yachiyo-r-control)',
-                  padding: 14,
+            {records.map((record) => {
+              const isSaving = savingRecordId === record.id
+              const isSaved = savedRecordId === record.id
+              const isDirty = Boolean(dirtyRecordIds[record.id])
+              const isDeleting = deletingRecordId === record.id
+              return (
+                <section key={record.id} className="settings-subcard">
+                  <Group justify="space-between" align="flex-start" wrap="nowrap" gap="xs" mb="xs">
+                    <Group gap={6} wrap="wrap" style={{ flex: 1, minWidth: 0 }}>
+                      <Badge color="chatbox-brand" variant="light">
+                        {formatMemoryKindLabel(record.kind, i18n.resolvedLanguage || i18n.language)}
+                      </Badge>
+                      {record.tags.map((tag) => (
+                        <Badge key={tag} color="gray" variant="light">
+                          {tag}
+                        </Badge>
+                      ))}
+                    </Group>
+                    <ActionIcon
+                      color="red"
+                      variant="subtle"
+                      aria-label={t('删除记忆')}
+                      loading={isDeleting}
+                      disabled={isSaving || isDeleting || clearingRecords}
+                      onClick={() => void deleteRecord(record)}
+                    >
+                      <IconTrash size={17} />
+                    </ActionIcon>
+                  </Group>
+                  <Textarea
+                    autosize
+                    minRows={2}
+                    maxRows={8}
+                    value={record.content}
+                    onChange={(event) => {
+                      const content = event.currentTarget.value
+                      setSavedRecordId((current) => (current === record.id ? null : current))
+                      setDirtyRecordIds((current) => ({ ...current, [record.id]: true }))
+                      setRecords((current) =>
+                        current.map((item) => (item.id === record.id ? { ...item, content } : item))
+                      )
+                    }}
+                  />
+                  <Group justify="space-between" mt="xs" gap="xs" wrap="wrap">
+                    <Text size="xs" c="chatbox-tertiary">
+                      {record.sourceSessionId ? `${t('来源对话')} ${record.sourceSessionId.slice(0, 8)} · ` : ''}
+                      {new Date(record.updatedAt).toLocaleString(i18n.resolvedLanguage || i18n.language)}
+                    </Text>
+                    <Button
+                      size="compact-sm"
+                      variant={isDirty || isSaved ? 'light' : 'subtle'}
+                      color={isSaved ? 'chatbox-success' : isDirty ? 'chatbox-brand' : 'gray'}
+                      leftSection={isSaved && !isSaving ? <IconCheck size={14} /> : undefined}
+                      loading={isSaving}
+                      disabled={!isDirty || isDeleting || clearingRecords}
+                      onClick={() => void updateRecord(record)}
+                    >
+                      {t('保存修改')}
+                    </Button>
+                  </Group>
+                </section>
+              )
+            })}
+            <div className="settings-danger-footer">
+              <Button
+                variant="subtle"
+                color="red"
+                size="xs"
+                loading={clearingRecords}
+                disabled={clearingRecords}
+                onClick={async () => {
+                  if (!(await confirm(String(t('确定清空全部自动长期记忆吗？此操作不可撤销。'))))) return
+                  setClearingRecords(true)
+                  setRecordError('')
+                  try {
+                    await memoryService.clear()
+                    if (!mountedRef.current) return
+                    setRecords([])
+                    setDirtyRecordIds({})
+                    setLastDeleted(undefined)
+                    setSavedRecordId(null)
+                  } catch (cause) {
+                    if (!mountedRef.current) return
+                    setRecordError(cause instanceof Error ? cause.message : String(t('无法清空记忆')))
+                  } finally {
+                    if (mountedRef.current) setClearingRecords(false)
+                  }
                 }}
               >
-                <Group justify="space-between" mb="xs">
-                  <Group gap={6}>
-                    <Badge color="chatbox-brand" variant="light">
-                      {record.kind}
-                    </Badge>
-                    {record.tags.map((tag) => (
-                      <Badge key={tag} color="gray" variant="light">
-                        {tag}
-                      </Badge>
-                    ))}
-                  </Group>
-                  <ActionIcon
-                    color="red"
-                    variant="subtle"
-                    aria-label={t('删除记忆')}
-                    onClick={() => void deleteRecord(record)}
-                  >
-                    <IconTrash size={17} />
-                  </ActionIcon>
-                </Group>
-                <Textarea
-                  autosize
-                  minRows={2}
-                  maxRows={8}
-                  value={record.content}
-                  onChange={(event) => {
-                    const content = event.currentTarget.value
-                    setRecords((current) =>
-                      current.map((item) => (item.id === record.id ? { ...item, content } : item))
-                    )
-                  }}
-                />
-                <Group justify="space-between" mt="xs">
-                  <Text size="xs" c="dimmed">
-                    {record.sourceSessionId ? `${t('来源对话')} ${record.sourceSessionId.slice(0, 8)} · ` : ''}
-                    {new Date(record.updatedAt).toLocaleString()}
-                  </Text>
-                  <Button
-                    size="compact-sm"
-                    radius="xl"
-                    variant="light"
-                    color="chatbox-brand"
-                    onClick={() => void updateRecord(record)}
-                  >
-                    {t('保存修改')}
-                  </Button>
-                </Group>
-              </section>
-            ))}
-            <Button
-              variant="subtle"
-              color="red"
-              onClick={async () => {
-                if (!(await confirm(String(t('确定清空全部自动长期记忆吗？此操作不可撤销。'))))) return
-                try {
-                  await memoryService.clear()
-                  await refreshRecords()
-                } catch (cause) {
-                  setRecordError(cause instanceof Error ? cause.message : String(t('无法清空记忆')))
-                }
-              }}
-            >
-              {t('清空自动长期记忆')}
-            </Button>
+                {t('清空自动长期记忆')}
+              </Button>
+            </div>
           </Stack>
         )}
       </SettingsSection>

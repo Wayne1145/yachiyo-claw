@@ -178,6 +178,32 @@ export const yachiyoUtilityEnglish: Record<string, string> = {
   '确定删除主题“{{name}}”？此操作无法撤销。': 'Delete “{{name}}”? This action cannot be undone.',
   '当前正在使用此主题，删除后将恢复内置的 Yachiyo 流光玻璃主题。':
     'This theme is currently active. Deleting it will restore the built-in Yachiyo Flow Glass theme.',
+  液态玻璃渲染: 'Liquid Glass rendering',
+  渲染档位: 'Rendering tier',
+  自动: 'Auto',
+  极致折射: 'Full refraction',
+  均衡流光: 'Balanced frost',
+  省电轻量: 'Battery saver',
+  '当前：{{tier}}': 'Active: {{tier}}',
+  'AGSL 硬件着色器': 'AGSL hardware shader',
+  'HWUI 硬件模糊': 'HWUI hardware blur',
+  轻量透明层: 'Lightweight surface',
+  '已启用 Android 原生 AGSL 曲面折射与立体高光，兼顾通透质感与高帧流畅。':
+    'Android native AGSL refraction and directional rim highlights are active for crisp high-refresh clarity.',
+  '已启用曲面边缘折射与立体高光，适合高刷新率旗舰设备。':
+    'Curved edge refraction and directional highlights are active for high-refresh flagship devices.',
+  '已遵循系统辅助显示设置，关闭模糊以确保最高文字对比度。':
+    'Following system accessibility preferences: blur is disabled for maximum text contrast.',
+  '已检测到系统省电模式，自动切换为省电轻量以延长续航。':
+    'System power-saver mode detected: switched to lightweight rendering to extend battery life.',
+  '检测到设备温控限制，已自动切换为均衡流光以维持帧率稳定。':
+    'Device thermal throttling detected: switched to balanced frost to keep frame rates steady.',
+  '关闭实时背景模糊，保留简洁层次并降低 GPU 功耗。':
+    'Live backdrop blur is turned off to preserve clean hierarchy and reduce GPU power use.',
+  '当前 WebView 暂不支持曲面折射，已自动使用均衡流光。':
+    'This WebView does not support edge refraction, so balanced frost is used automatically.',
+  '仅对悬浮导航与工具栏启用流光磨砂，兼顾通透质感与高帧流畅。':
+    'Applies frosted glass only to floating navigation and toolbars for clarity and smooth frame rates.',
   '系统 WebView 版本过旧，连续圆角与部分视觉效果已切换为兼容模式。':
     'The system WebView is outdated, so continuous corners and some visual effects are in compatibility mode.',
   '更新 Android System WebView 后即可恢复完整效果。':
@@ -185,6 +211,91 @@ export const yachiyoUtilityEnglish: Record<string, string> = {
   '更新 WebView': 'Update WebView',
   取消: 'Cancel',
   确认删除: 'Delete',
+  下载设置已保存: 'Download settings saved',
+  '确定要取消“{{title}}”的下载吗？': 'Cancel the download of “{{title}}”?',
+  '模型、插件与开发环境下载会显示在这里。': 'Model, plugin, and development environment downloads appear here.',
+  浏览本地模型: 'Browse local models',
+  置顶: 'Pinned',
+  今天: 'Today',
+  昨天: 'Yesterday',
+  '近 7 天': 'Past 7 days',
+  更早: 'Earlier',
+  '{{count}} 条消息': '{{count}} msgs',
+  开启新对话: 'Start a new chat',
+  '所有聊天与 Agent 会话都会按时间归档在这里。': 'Your chats and Agent sessions will be organized by time here.',
+  '换个关键词试试，或清除搜索查看全部会话。': 'Try another keyword or clear the search to see all conversations.',
+  最近使用: 'Recent',
+  本机运行: 'On-device & Local',
+  账号授权: 'Account OAuth',
+  云端模型: 'Cloud APIs',
+  本机: 'Local',
+  视觉: 'Vision',
+  推理: 'Reasoning',
+  工具: 'Tools',
+  '灵动岛 / 超级岛实时活动': 'Live Island / Super Island activities',
+  '在状态栏胶囊与锁屏实时展示 AI 生成、本地模型与下载进度。':
+    'Show live AI generation, local model, and download progress in status-bar capsules and on the lock screen.',
+  启用实时活动胶囊: 'Enable live activity capsules',
+  小米澎湃超级岛: 'Xiaomi HyperOS Super Island',
+  'ColorOS 流体云': 'ColorOS Fluid Cloud',
+  'OriginOS 原子岛': 'OriginOS Atomic Island',
+  'MagicOS 灵动胶囊': 'MagicOS Magic Capsule',
+  'HarmonyOS 实况窗': 'HarmonyOS Live View',
+  'One UI Now Bar': 'One UI Now Bar',
+  'Flyme 实况通知': 'Flyme Live Capsule',
+  'Android 16 Live Updates': 'Android 16 Live Updates',
+  标准实时通知: 'Standard live notifications',
+  发送测试岛: 'Send test island',
+  通知权限设置: 'Notification permissions',
+  前往系统通知设置: 'Open notification settings',
+  开启超级岛权限: 'Enable Super Island permission',
+  开启实时活动权限: 'Enable Live Updates permission',
+  '系统通知权限未开启，实时活动胶囊无法显示。':
+    'System notification permission is off, so live activity capsules cannot appear.',
+  '小米焦点通知（超级岛）权限未开启，请在系统通知设置中允许焦点通知。':
+    'Xiaomi Focus Notification (Super Island) permission is off. Allow Focus Notifications in system notification settings.',
+  'Android 16 实时更新权限未开启，请在系统设置中允许发布实时活动。':
+    'Android 16 Live Updates permission is off. Allow promoted ongoing notifications in system settings.',
+  '已发送 8 秒测试胶囊，请查看顶部状态栏或锁屏。':
+    'Sent an 8-second test capsule. Check the top status bar or lock screen.',
+  '测试通知未发送，请检查系统通知权限。':
+    'Test notification could not be posted. Check system notification permissions.',
+  登录方式说明: 'Sign-in method details',
+  数据备份与恢复: 'Backup and recovery',
+  '导出备份、从文件恢复数据，或扫描找回缺失会话。':
+    'Export backups, restore from a file, or scan for missing conversations.',
+  运行诊断详情: 'Runtime diagnostics',
+  运行环境诊断: 'Runtime environment diagnostics',
+  '仅后台显示（推荐）': 'Background only (Recommended)',
+  '仅在切出应用后显示聊天生成胶囊，避免前台对话时通知栏刷屏。':
+    'Show chat generation capsules only while the app is in the background to avoid foreground status-bar noise.',
+  原生协议适配: 'Native protocol',
+  'Android 16 通用实时更新': 'Android 16 Live Updates',
+  厂商最佳适配: 'Vendor best-effort',
+  标准常驻通知: 'Standard ongoing',
+  '已发送系统原生实时胶囊协议；非官方应用商店侧载安装时，系统白名单可能限制胶囊展开并自动回退为标准通知。':
+    'Uses the vendor live-capsule protocol. Sideloaded APKs outside the vendor store may be restricted by ROM whitelists and fall back to standard notifications.',
+  '已通过 Android 16 通用实时更新通道发布，系统支持时会自动提升为状态栏与锁屏实时胶囊。':
+    'Uses Android 16 universal Live Updates, which the system promotes into status-bar and lock-screen capsules when permitted.',
+  '当前系统版本（Android {{api}}）未开放第三方实时胶囊接口，已以高优先级进度通知展示；升级至 Android 16 后将自动启用通用实时更新。':
+    'This system version (Android {{api}}) restricts third-party live capsules, so progress is shown as a high-priority ongoing notification. Upgrading to Android 16 enables universal Live Updates automatically.',
+  '当前设备使用标准常驻进度通知展示后台任务状态。':
+    'This device displays background task progress using standard ongoing notifications.',
+  '小米澎湃 OS 2/3 支持焦点通知超级岛协议；若为侧载安装，系统白名单限制下可能无法开启“焦点通知”开关并回退为普通通知。':
+    'Xiaomi HyperOS 2/3 uses the Focus Notification Super Island protocol. On sideloaded APKs, ROM whitelist rules may hide the Focus Notification toggle and fall back to standard notifications.',
+  'vivo / iQOO OriginOS 已注入原子岛协议；若系统白名单未放行侧载应用，将回退为进度通知，升级至 OriginOS 6（Android 16）可获原生通用支持。':
+    'vivo / iQOO OriginOS injects the Atomic Island protocol. If ROM whitelists block sideloaded apps, it falls back to progress notifications; OriginOS 6 (Android 16) adds universal Live Updates.',
+  '华为 HarmonyOS / EMUI 已注入实况窗协议；侧载 APK 若受系统签名白名单限制，将自动回退为标准进度通知。':
+    'Huawei HarmonyOS / EMUI injects the Live View protocol. Sideloaded APKs restricted by system whitelists fall back to standard progress notifications.',
+  '魅族 Flyme 已注入实况胶囊协议（支持创建、更新与结束状态）；若受系统白名单限制将回退为标准通知。':
+    'Meizu Flyme injects the Live Capsule protocol (create, update, and end states). If restricted by ROM whitelists, it falls back to standard notifications.',
+  'OPPO / 一加 / 真我 ColorOS 在 Android 15 及以下不开放第三方流体云白名单，当前以增强进度通知展示；升级至 ColorOS 16（Android 16）后自动支持原生胶囊。':
+    'OPPO / OnePlus / Realme ColorOS on Android 15 and below restricts Fluid Cloud to whitelisted partners, so enhanced progress notifications are used; ColorOS 16 (Android 16) enables native capsules.',
+  '荣耀 MagicOS 在 Android 15 及以下需合作白名单方可上岛，当前以增强进度通知展示；升级至 MagicOS 10（Android 16）后自动支持原生胶囊。':
+    'Honor MagicOS on Android 15 and below requires partner whitelisting for Magic Capsule, so enhanced progress notifications are used; MagicOS 10 (Android 16) enables native capsules.',
+  '三星 One UI 7 及以下未开放第三方 Now Bar 接口，当前以增强进度通知展示；升级至 One UI 8（Android 16）后自动映射原生实时胶囊。':
+    'Samsung One UI 7 and below restricts Now Bar to partners, so enhanced progress notifications are used; One UI 8 (Android 16) maps Android 16 Live Updates natively.',
+  '当前通道已通过系统实时胶囊资格校验。': 'Verified eligible for system live-capsule promotion.',
 }
 
 export const yachiyoUtilityTraditionalChinese: Record<string, string> = {
@@ -356,10 +467,111 @@ export const yachiyoUtilityTraditionalChinese: Record<string, string> = {
   删除主题: '刪除主題',
   '确定删除主题“{{name}}”？此操作无法撤销。': '確定刪除主題「{{name}}」？此操作無法復原。',
   '当前正在使用此主题，删除后将恢复内置的 Yachiyo 流光玻璃主题。': '目前正在使用此主題，刪除後將恢復內建的 Yachiyo 流光玻璃主題。',
+  液态玻璃渲染: '液態玻璃算繪',
+  渲染档位: '算繪檔位',
+  自动: '自動',
+  极致折射: '極致折射',
+  均衡流光: '均衡流光',
+  省电轻量: '省電輕量',
+  '当前：{{tier}}': '目前：{{tier}}',
+  'AGSL 硬件着色器': 'AGSL 硬體著色器',
+  'HWUI 硬件模糊': 'HWUI 硬體模糊',
+  轻量透明层: '輕量透明層',
+  '已启用 Android 原生 AGSL 曲面折射与立体高光，兼顾通透质感与高帧流畅。':
+    '已啟用 Android 原生 AGSL 曲面折射與立體高光，兼顧通透質感與高幀流暢。',
+  '已启用曲面边缘折射与立体高光，适合高刷新率旗舰设备。': '已啟用曲面邊緣折射與立體高光，適合高更新率旗艦裝置。',
+  '已遵循系统辅助显示设置，关闭模糊以确保最高文字对比度。': '已遵循系統輔助顯示設定，關閉模糊以確保最高文字對比度。',
+  '已检测到系统省电模式，自动切换为省电轻量以延长续航。': '已偵測到系統省電模式，自動切換為省電輕量以延長續航。',
+  '检测到设备温控限制，已自动切换为均衡流光以维持帧率稳定。': '偵測到裝置溫控限制，已自動切換為均衡流光以維持幀率穩定。',
+  '关闭实时背景模糊，保留简洁层次并降低 GPU 功耗。': '關閉即時背景模糊，保留簡潔層次並降低 GPU 功耗。',
+  '当前 WebView 暂不支持曲面折射，已自动使用均衡流光。': '目前 WebView 暫不支援曲面折射，已自動使用均衡流光。',
+  '仅对悬浮导航与工具栏启用流光磨砂，兼顾通透质感与高帧流畅。': '僅對懸浮導覽與工具列啟用流光磨砂，兼顧通透質感與高幀流暢。',
   '系统 WebView 版本过旧，连续圆角与部分视觉效果已切换为兼容模式。':
     '系統 WebView 版本過舊，連續圓角與部分視覺效果已切換為相容模式。',
   '更新 Android System WebView 后即可恢复完整效果。': '更新 Android System WebView 後即可恢復完整效果。',
   '更新 WebView': '更新 WebView',
   取消: '取消',
   确认删除: '確認刪除',
+  下载设置已保存: '下載設定已儲存',
+  '确定要取消“{{title}}”的下载吗？': '確定要取消「{{title}}」的下載嗎？',
+  '模型、插件与开发环境下载会显示在这里。': '模型、外掛與開發環境下載會顯示在這裡。',
+  浏览本地模型: '瀏覽本機模型',
+  置顶: '置頂',
+  今天: '今天',
+  昨天: '昨天',
+  '近 7 天': '近 7 天',
+  更早: '更早',
+  '{{count}} 条消息': '{{count}} 則訊息',
+  开启新对话: '開始新對話',
+  '所有聊天与 Agent 会话都会按时间归档在这里。': '所有聊天與 Agent 對話都會依時間歸檔在這裡。',
+  '换个关键词试试，或清除搜索查看全部会话。': '換個關鍵字試試，或清除搜尋檢視全部對話。',
+  最近使用: '最近使用',
+  本机运行: '本機執行',
+  账号授权: '帳號授權',
+  云端模型: '雲端模型',
+  本机: '本機',
+  视觉: '視覺',
+  推理: '推理',
+  工具: '工具',
+  '灵动岛 / 超级岛实时活动': '靈動島 / 超級島即時活動',
+  '在状态栏胶囊与锁屏实时展示 AI 生成、本地模型与下载进度。':
+    '在狀態列膠囊與鎖定畫面即時顯示 AI 生成、本機模型與下載進度。',
+  启用实时活动胶囊: '啟用即時活動膠囊',
+  小米澎湃超级岛: '小米澎湃超級島',
+  'ColorOS 流体云': 'ColorOS 流體雲',
+  'OriginOS 原子岛': 'OriginOS 原子島',
+  'MagicOS 灵动胶囊': 'MagicOS 靈動膠囊',
+  'HarmonyOS 实况窗': 'HarmonyOS 實況窗',
+  'One UI Now Bar': 'One UI Now Bar',
+  'Flyme 实况通知': 'Flyme 實況通知',
+  'Android 16 Live Updates': 'Android 16 Live Updates',
+  标准实时通知: '標準即時通知',
+  发送测试岛: '傳送測試島',
+  通知权限设置: '通知權限設定',
+  前往系统通知设置: '前往系統通知設定',
+  开启超级岛权限: '開啟超級島權限',
+  开启实时活动权限: '開啟即時活動權限',
+  '系统通知权限未开启，实时活动胶囊无法显示。': '系統通知權限未開啟，即時活動膠囊無法顯示。',
+  '小米焦点通知（超级岛）权限未开启，请在系统通知设置中允许焦点通知。':
+    '小米焦點通知（超級島）權限未開啟，請在系統通知設定中允許焦點通知。',
+  'Android 16 实时更新权限未开启，请在系统设置中允许发布实时活动。':
+    'Android 16 即時更新權限未開啟，請在系統設定中允許發布即時活動。',
+  '已发送 8 秒测试胶囊，请查看顶部状态栏或锁屏。': '已傳送 8 秒測試膠囊，請查看頂部狀態列或鎖定畫面。',
+  '测试通知未发送，请检查系统通知权限。': '測試通知未傳送，請檢查系統通知權限。',
+  登录方式说明: '登入方式說明',
+  数据备份与恢复: '資料備份與還原',
+  '导出备份、从文件恢复数据，或扫描找回缺失会话。':
+    '匯出備份、從檔案還原資料，或掃描找回遺失的對話。',
+  运行诊断详情: '執行診斷詳情',
+  运行环境诊断: '執行環境診斷',
+  '仅后台显示（推荐）': '僅背景顯示（推薦）',
+  '仅在切出应用后显示聊天生成胶囊，避免前台对话时通知栏刷屏。':
+    '僅在切出應用程式後顯示聊天生成膠囊，避免前景對話時通知列頻繁提示。',
+  原生协议适配: '原生協定適配',
+  'Android 16 通用实时更新': 'Android 16 通用即時更新',
+  厂商最佳适配: '廠商最佳適配',
+  标准常驻通知: '標準常駐通知',
+  '已发送系统原生实时胶囊协议；非官方应用商店侧载安装时，系统白名单可能限制胶囊展开并自动回退为标准通知。':
+    '已傳送系統原生即時膠囊協定；非官方應用商店側載安裝時，系統白名單可能限制膠囊展開並自動回退為標準通知。',
+  '已通过 Android 16 通用实时更新通道发布，系统支持时会自动提升为状态栏与锁屏实时胶囊。':
+    '已透過 Android 16 通用即時更新通道發布，系統支援時會自動提升為狀態列與鎖定畫面即時膠囊。',
+  '当前系统版本（Android {{api}}）未开放第三方实时胶囊接口，已以高优先级进度通知展示；升级至 Android 16 后将自动启用通用实时更新。':
+    '目前系統版本（Android {{api}}）未開放第三方即時膠囊介面，已以高優先級進度通知展示；升級至 Android 16 後將自動啟用通用即時更新。',
+  '当前设备使用标准常驻进度通知展示后台任务状态。':
+    '目前裝置使用標準常駐進度通知展示背景任務狀態。',
+  '小米澎湃 OS 2/3 支持焦点通知超级岛协议；若为侧载安装，系统白名单限制下可能无法开启“焦点通知”开关并回退为普通通知。':
+    '小米澎湃 OS 2/3 支援焦點通知超級島協定；若為側載安裝，系統白名單限制下可能無法開啟「焦點通知」開關並回退為一般通知。',
+  'vivo / iQOO OriginOS 已注入原子岛协议；若系统白名单未放行侧载应用，将回退为进度通知，升级至 OriginOS 6（Android 16）可获原生通用支持。':
+    'vivo / iQOO OriginOS 已注入原子島協定；若系統白名單未放行側載應用程式，將回退為進度通知，升級至 OriginOS 6（Android 16）可獲原生通用支援。',
+  '华为 HarmonyOS / EMUI 已注入实况窗协议；侧载 APK 若受系统签名白名单限制，将自动回退为标准进度通知。':
+    '華為 HarmonyOS / EMUI 已注入實況窗協定；側載 APK 若受系統簽章白名單限制，將自動回退為標準進度通知。',
+  '魅族 Flyme 已注入实况胶囊协议（支持创建、更新与结束状态）；若受系统白名单限制将回退为标准通知。':
+    '魅族 Flyme 已注入實況膠囊協定（支援建立、更新與結束狀態）；若受系統白名單限制將回退為標準通知。',
+  'OPPO / 一加 / 真我 ColorOS 在 Android 15 及以下不开放第三方流体云白名单，当前以增强进度通知展示；升级至 ColorOS 16（Android 16）后自动支持原生胶囊。':
+    'OPPO / 一加 / 真我 ColorOS 在 Android 15 及以下未開放第三方流體雲白名單，目前以增強進度通知展示；升級至 ColorOS 16（Android 16）後自動支援原生膠囊。',
+  '荣耀 MagicOS 在 Android 15 及以下需合作白名单方可上岛，当前以增强进度通知展示；升级至 MagicOS 10（Android 16）后自动支持原生胶囊。':
+    '榮耀 MagicOS 在 Android 15 及以下需合作白名單方可上島，目前以增強進度通知展示；升級至 MagicOS 10（Android 16）後自動支援原生膠囊。',
+  '三星 One UI 7 及以下未开放第三方 Now Bar 接口，当前以增强进度通知展示；升级至 One UI 8（Android 16）后自动映射原生实时胶囊。':
+    '三星 One UI 7 及以下未開放第三方 Now Bar 介面，目前以增強進度通知展示；升級至 One UI 8（Android 16）後自動對應原生即時膠囊。',
+  '当前通道已通过系统实时胶囊资格校验。': '目前通道已通過系統即時膠囊資格校驗。',
 }

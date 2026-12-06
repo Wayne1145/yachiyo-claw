@@ -1,0 +1,141 @@
+/* Editorial history timeline grouping, metadata, and calm empty states (Android 11 Chromium 83 safe). */
+
+.yachiyo-history-toolbar {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.yachiyo-history-toolbar > * + * {
+  margin-left: 8px;
+}
+
+.yachiyo-history-new-btn.mantine-Button-root {
+  flex: 0 0 auto;
+  min-height: 44px;
+  border-radius: var(--yachiyo-r-pill, 999px);
+  padding-left: 14px;
+  padding-right: 14px;
+  font-weight: 600;
+}
+
+.yachiyo-history-group {
+  display: grid;
+  gap: 6px;
+}
+
+.yachiyo-history-group + .yachiyo-history-group {
+  margin-top: 8px;
+}
+
+.yachiyo-history-group-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px 6px 2px 8px;
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  color: var(--yachiyo-text-muted, var(--chatbox-tint-tertiary));
+}
+
+.yachiyo-history-group-count {
+  margin-left: 8px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+  opacity: 0.85;
+}
+
+.yachiyo-history-meta-line {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  color: var(--yachiyo-text-muted, var(--chatbox-tint-tertiary));
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+.yachiyo-history-meta-line > * + * {
+  margin-left: 5px;
+}
+
+.yachiyo-history-meta-time,
+.yachiyo-history-meta-count {
+  flex: 0 0 auto;
+  font-variant-numeric: tabular-nums;
+}
+
+.yachiyo-history-meta-sep {
+  flex: 0 0 auto;
+  opacity: 0.55;
+}
+
+.yachiyo-history-meta-model {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0 5px;
+  border-radius: 6px;
+  background: var(--yachiyo-surface-muted, var(--chatbox-background-secondary));
+  color: var(--yachiyo-text-muted, var(--chatbox-tint-secondary));
+  font-size: 10.5px;
+  line-height: 1.45;
+}
+
+html[data-yachiyo-appearance='flow-glass'] .yachiyo-history-meta-model {
+  background: var(--flow-field-fill, var(--chatbox-background-secondary));
+  color: var(--flow-text-secondary, var(--chatbox-tint-secondary));
+}
+
+.yachiyo-history-empty {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: 10px;
+  padding: 32px 20px;
+  margin: auto 4px;
+  border: 1px solid var(--yachiyo-border, var(--chatbox-border-primary));
+  border-radius: var(--yachiyo-r-surface, 18px);
+  background: var(--yachiyo-surface, var(--chatbox-background-primary));
+  text-align: center;
+}
+
+html[data-yachiyo-appearance='flow-glass'] .yachiyo-history-empty {
+  border-color: var(--flow-divider, var(--chatbox-border-primary));
+  background: var(--flow-group-fill, var(--chatbox-background-primary));
+}
+
+.yachiyo-history-empty-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 52px;
+  height: 52px;
+  border-radius: 999px;
+  background: var(--chatbox-background-brand-secondary);
+  color: var(--chatbox-tint-brand);
+}
+
+.yachiyo-history-empty-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 650;
+  color: var(--yachiyo-text, var(--chatbox-tint-primary));
+}
+
+.yachiyo-history-empty-copy {
+  margin: 0;
+  max-width: 280px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--yachiyo-text-muted, var(--chatbox-tint-tertiary));
+}
+
+@media (forced-colors: active) {
+  .yachiyo-history-empty {
+    background: Canvas;
+    color: CanvasText;
+    border-color: CanvasText;
+  }
+}

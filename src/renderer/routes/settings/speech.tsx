@@ -1,7 +1,8 @@
 import { SettingsActions, SettingsPage, SettingsSection } from '@/components/settings/SettingsPage'
 import { Button, PasswordInput, Select, Text, Textarea, TextInput } from '@mantine/core'
+import { IconChevronDown } from '@tabler/icons-react'
 import { createFileRoute } from '@tanstack/react-router'
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { getSpeechCredentials, saveSpeechCredentials, type SpeechCredentials } from '@/mobile/speech-credentials'
 import {
@@ -34,7 +35,18 @@ const TTS_PROVIDERS = [
   { value: 'custom', label: '自定义 HTTP API' },
 ]
 
-export function SpeechSettingsPage() {
+function isValidHeadersJson(raw: string): boolean {
+  const trimmed = raw.trim()
+  if (!trimmed) return true
+  try {
+    const parsed = JSON.parse(trimmed)
+    return Boolean(parsed && typeof parsed === 'object' && !Array.isArray(parsed))
+  } catch {
+    return false
+  }
+}
+
+function SpeechSettingsPage() {
   const { t } = useTranslation()
   const [value, setValue] = useState(getSpeechSettings)
   const [credentials, setCredentials] = useState<SpeechCredentials>({
@@ -47,40 +59,53 @@ export function SpeechSettingsPage() {
   const [saved, setSaved] = useState(false)
   const [error, setError] = useState('')
   const [credentialsState, setCredentialsState] = useState<'loading' | 'ready' | 'error'>('loading')
-  const [loadAttempt, setLoadAttempt] = useState(0)
+  const tRef = useRef(t)
+  tRef.current = t
+  const legacyHeadersRef = useRef({ asrHeaders: value.asrHeaders, ttsHeaders: value.ttsHeaders })
+  legacyHeadersRef.current = { asrHeaders: value.asrHeaders, ttsHeaders: value.ttsHeaders }
+  const mountedRef = useRef(true)
+  const loadSeqRef = useRef(0)
+
   const patch = (next: Partial<SpeechSettings>) => {
     setSaved(false)
+    setError('')
     setValue((current) => ({ ...current, ...next }))
   }
 
-  useEffect(() => {
-    let active = true
+  const loadCredentials = useCallback(() => {
+    const seq = ++loadSeqRef.current
     setCredentialsState('loading')
     setError('')
     void getSpeechCredentials()
       .then((stored) => {
-        if (!active) return
+        if (!mountedRef.current || loadSeqRef.current !== seq) return
         // Versions before 0.0.11 stored custom headers in plaintext settings. Keep them visible until
         // the next save, which moves them into the context-bound Keystore envelope.
         setCredentials({
           ...stored,
-          asrHeaders: stored.asrHeaders || value.asrHeaders,
-          ttsHeaders: stored.ttsHeaders || value.ttsHeaders,
+          asrHeaders: stored.asrHeaders || legacyHeadersRef.current.asrHeaders,
+          ttsHeaders: stored.ttsHeaders || legacyHeadersRef.current.ttsHeaders,
         })
         setCredentialsState('ready')
       })
       .catch((cause) => {
-        if (!active) return
+        if (!mountedRef.current || loadSeqRef.current !== seq) return
         setCredentialsState('error')
-        setError(cause instanceof Error ? cause.message : String(t('无法读取语音配置')))
+        setError(cause instanceof Error ? cause.message : String(tRef.current('无法读取语音配置')))
       })
+  }, [])
+
+  useEffect(() => {
+    mountedRef.current = true
+    loadCredentials()
     return () => {
-      active = false
+      mountedRef.current = false
     }
-  }, [loadAttempt])
+  }, [loadCredentials])
 
   const patchCredentials = (next: Partial<SpeechCredentials>) => {
     setSaved(false)
+    setError('')
     setCredentials((current) => ({ ...current, ...next }))
   }
 
@@ -94,8 +119,17 @@ export function SpeechSettingsPage() {
     patch({ ttsProvider: provider, ttsBaseUrl: defaults.baseUrl, ttsModel: defaults.model })
   }
 
+  const remoteAsr = value.asrProvider !== 'yachiyo-offline' && value.asrProvider !== 'android-system'
+  const remoteTts = value.ttsProvider !== 'bing' && value.ttsProvider !== 'android-system'
+  const asrHeadersInvalid = remoteAsr && !isValidHeadersJson(credentials.asrHeaders)
+  const ttsHeadersInvalid = remoteTts && !isValidHeadersJson(credentials.ttsHeaders)
+
   const save = async () => {
     if (credentialsState !== 'ready' || saving) return
+    if (asrHeadersInvalid || ttsHeadersInvalid) {
+      setError(String(t('语音设置保存失败')))
+      return
+    }
     setSaving(true)
     setSaved(false)
     try {
@@ -110,9 +144,6 @@ export function SpeechSettingsPage() {
     }
   }
 
-  const remoteAsr = value.asrProvider !== 'yachiyo-offline' && value.asrProvider !== 'android-system'
-  const remoteTts = value.ttsProvider !== 'bing' && value.ttsProvider !== 'android-system'
-
   return (
     <SettingsPage title={t('语音服务')} description={t('识别你的声音，选择角色的音色')}>
       <SettingsSection title={t('语音识别（ASR）')}>
@@ -124,7 +155,7 @@ export function SpeechSettingsPage() {
           onChange={(provider) => provider && changeAsrProvider(provider as ASRProvider)}
         />
         {value.asrProvider === 'yachiyo-offline' && (
-          <Text size="sm" c="dimmed">
+          <Text size="sm" c="chatbox-tertiary">
             {t('模型随应用安装，不依赖 Google 服务，也无需额外下载。')}
           </Text>
         )}
@@ -133,36 +164,62 @@ export function SpeechSettingsPage() {
             <TextInput
               label={t('ASR API 地址')}
               value={value.asrBaseUrl}
-              placeholder="https://example.com/v1"
+              placeholder="https://api.openai.com/v1"
               onChange={(event) => patch({ asrBaseUrl: event.currentTarget.value })}
             />
             <PasswordInput
               label={t('ASR API Key')}
+              placeholder="sk-..."
               value={credentials.asrApiKey}
               disabled={credentialsState !== 'ready' || saving}
               onChange={(event) => patchCredentials({ asrApiKey: event.currentTarget.value })}
             />
-            <TextInput
-              label={t('ASR 模型')}
-              value={value.asrModel}
-              onChange={(event) => patch({ asrModel: event.currentTarget.value })}
-            />
-            <Textarea
-              label={t('ASR 附加请求头（JSON，可选）')}
-              value={credentials.asrHeaders}
-              disabled={credentialsState !== 'ready' || saving}
-              autosize
-              minRows={2}
-              onChange={(event) => patchCredentials({ asrHeaders: event.currentTarget.value })}
-            />
+            <div className="settings-field-grid">
+              <TextInput
+                label={t('ASR 模型')}
+                placeholder="whisper-1"
+                value={value.asrModel}
+                onChange={(event) => patch({ asrModel: event.currentTarget.value })}
+              />
+              <TextInput
+                label={t('识别语言')}
+                placeholder="zh-CN"
+                value={value.language}
+                onChange={(event) => patch({ language: event.currentTarget.value })}
+              />
+            </div>
+            <details className="settings-inline-disclosure" open={Boolean(credentials.asrHeaders.trim()) || undefined}>
+              <summary>
+                <span>{t('ASR 附加请求头（JSON，可选）')}</span>
+                <IconChevronDown size={16} className="settings-inline-disclosure-chevron" aria-hidden="true" />
+              </summary>
+              <div className="settings-inline-disclosure-body">
+                <Textarea
+                  aria-label={String(t('ASR 附加请求头（JSON，可选）'))}
+                  placeholder='{"Authorization": "Bearer ..."}'
+                  value={credentials.asrHeaders}
+                  disabled={credentialsState !== 'ready' || saving}
+                  error={asrHeadersInvalid ? 'Invalid JSON object' : undefined}
+                  autosize
+                  minRows={2}
+                  maxRows={6}
+                  styles={{ input: { fontFamily: 'ui-monospace, Consolas, monospace', fontSize: '0.82rem' } }}
+                  onChange={(event) => patchCredentials({ asrHeaders: event.currentTarget.value })}
+                />
+              </div>
+            </details>
           </>
         )}
-        <TextInput
-          label={t('识别语言')}
-          value={value.language}
-          onChange={(event) => patch({ language: event.currentTarget.value })}
-        />
+        {!remoteAsr && (
+          <TextInput
+            label={t('识别语言')}
+            placeholder="zh-CN"
+            value={value.language}
+            onChange={(event) => patch({ language: event.currentTarget.value })}
+          />
+        )}
       </SettingsSection>
+
       <SettingsSection title={t('语音合成（TTS）')}>
         <Select
           label={t('TTS 提供商')}
@@ -176,46 +233,72 @@ export function SpeechSettingsPage() {
             <TextInput
               label={t('TTS API 地址')}
               value={value.ttsBaseUrl}
-              placeholder="https://example.com/v1"
+              placeholder="https://api.openai.com/v1"
               onChange={(event) => patch({ ttsBaseUrl: event.currentTarget.value })}
             />
             <PasswordInput
               label={t('TTS API Key（可选）')}
+              placeholder="sk-..."
               value={credentials.ttsApiKey}
               disabled={credentialsState !== 'ready' || saving}
               onChange={(event) => patchCredentials({ ttsApiKey: event.currentTarget.value })}
             />
-            <Textarea
-              label={t('TTS 附加请求头（JSON，可选）')}
-              value={credentials.ttsHeaders}
-              disabled={credentialsState !== 'ready' || saving}
-              autosize
-              minRows={2}
-              onChange={(event) => patchCredentials({ ttsHeaders: event.currentTarget.value })}
-            />
           </>
         )}
-        {value.ttsProvider !== 'bing' && value.ttsProvider !== 'android-system' && (
+        <div className={remoteTts ? 'settings-field-grid' : undefined}>
+          {remoteTts && (
+            <TextInput
+              label={t('TTS 模型')}
+              placeholder="tts-1"
+              value={value.ttsModel}
+              onChange={(event) => patch({ ttsModel: event.currentTarget.value })}
+            />
+          )}
           <TextInput
-            label={t('TTS 模型')}
-            value={value.ttsModel}
-            onChange={(event) => patch({ ttsModel: event.currentTarget.value })}
+            label={value.ttsProvider === 'gpt-sovits' ? t('参考音频路径') : t('音色')}
+            placeholder={
+              value.ttsProvider === 'gpt-sovits'
+                ? '/path/to/reference.wav'
+                : value.ttsProvider === 'bing'
+                  ? 'zh-CN-XiaoxiaoNeural'
+                  : 'alloy'
+            }
+            value={value.voice}
+            onChange={(event) => patch({ voice: event.currentTarget.value })}
           />
+        </div>
+        {remoteTts && (
+          <details className="settings-inline-disclosure" open={Boolean(credentials.ttsHeaders.trim()) || undefined}>
+            <summary>
+              <span>{t('TTS 附加请求头（JSON，可选）')}</span>
+              <IconChevronDown size={16} className="settings-inline-disclosure-chevron" aria-hidden="true" />
+            </summary>
+            <div className="settings-inline-disclosure-body">
+              <Textarea
+                aria-label={String(t('TTS 附加请求头（JSON，可选）'))}
+                placeholder='{"X-Custom-Header": "value"}'
+                value={credentials.ttsHeaders}
+                disabled={credentialsState !== 'ready' || saving}
+                error={ttsHeadersInvalid ? 'Invalid JSON object' : undefined}
+                autosize
+                minRows={2}
+                maxRows={6}
+                styles={{ input: { fontFamily: 'ui-monospace, Consolas, monospace', fontSize: '0.82rem' } }}
+                onChange={(event) => patchCredentials({ ttsHeaders: event.currentTarget.value })}
+              />
+            </div>
+          </details>
         )}
-        <TextInput
-          label={value.ttsProvider === 'gpt-sovits' ? t('参考音频路径') : t('音色')}
-          value={value.voice}
-          onChange={(event) => patch({ voice: event.currentTarget.value })}
-        />
       </SettingsSection>
+
       <SettingsActions>
         {credentialsState === 'loading' && (
-          <Text role="status" size="sm">
+          <Text role="status" size="sm" c="chatbox-tertiary">
             {t('正在读取语音配置…')}
           </Text>
         )}
         {credentialsState === 'error' && (
-          <Button variant="light" onClick={() => setLoadAttempt((attempt) => attempt + 1)}>
+          <Button variant="light" onClick={loadCredentials}>
             {t('重试')}
           </Button>
         )}
@@ -223,12 +306,12 @@ export function SpeechSettingsPage() {
           {t('保存语音设置')}
         </Button>
         {saved && (
-          <Text size="sm" c="green" role="status">
+          <Text size="sm" c="chatbox-success" role="status">
             {t('语音设置已保存')}
           </Text>
         )}
         {error && (
-          <Text size="sm" c="red" role="alert">
+          <Text size="sm" c="chatbox-error" role="alert">
             {error}
           </Text>
         )}

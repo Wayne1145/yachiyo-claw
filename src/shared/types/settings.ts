@@ -138,11 +138,16 @@ const OpenRouterParamsSchema = z.object({
     .optional(),
 })
 
+const LocalParamsSchema = z.object({
+  enableThinking: z.boolean().optional(),
+})
+
 export const ProviderOptionsSchema = z.object({
   claude: ClaudeParamsSchema.optional(),
   openai: OpenAIParamsSchema.optional(),
   google: GoogleParamsSchema.optional(),
   openrouter: OpenRouterParamsSchema.optional(),
+  local: LocalParamsSchema.optional(),
 })
 
 // NOTICE: Global settings is for new session default settings, set to session when session created, changes will not affect existing sessions

@@ -258,11 +258,16 @@ public final class DownloadTransfer {
                 try (BufferedInputStream input = new BufferedInputStream(connection.getInputStream(), BUFFER);
                      FileOutputStream output = new FileOutputStream(part, append)) {
                     byte[] buffer = new byte[BUFFER];
+                    long written = append ? existing : 0;
                     int read;
                     while ((read = input.read(buffer)) >= 0) {
                         if (stop.stopped()) throw new InterruptedException("download_paused");
                         if (read == 0) continue;
+                        if (written + read > expected) {
+                            throw new IllegalStateException("download_size_mismatch");
+                        }
                         output.write(buffer, 0, read);
+                        written += read;
                         accountedLengths.addAndGet(segment, read);
                         long current = transferred.addAndGet(read);
                         long now = System.currentTimeMillis();
@@ -328,21 +333,61 @@ public final class DownloadTransfer {
     }
 
     private static void mergeAndVerify(File target, File segmentDirectory, int segmentCount, long expectedSize, String expectedSha256) throws Exception {
+        for (int index = 0; index < segmentCount; index++) {
+            File part = new File(segmentDirectory, String.format("%03d.part", index));
+            long expected = expectedSize * (index + 1) / segmentCount - expectedSize * index / segmentCount;
+            if (!part.isFile() || part.length() != expected) throw new SecurityException("download_integrity_failed");
+        }
         File temporary = new File(target.getPath() + ".part");
-        try (RandomAccessFile output = new RandomAccessFile(temporary, "rw")) {
-            output.setLength(0);
-            byte[] buffer = new byte[BUFFER];
-            for (int index = 0; index < segmentCount; index++) {
-                File part = new File(segmentDirectory, String.format("%03d.part", index));
-                long expected = expectedSize * (index + 1) / segmentCount - expectedSize * index / segmentCount;
-                if (!part.isFile() || part.length() != expected) throw new SecurityException("download_integrity_failed");
-                try (FileInputStream input = new FileInputStream(part)) {
-                    int read; while ((read = input.read(buffer)) >= 0) if (read > 0) output.write(buffer, 0, read);
+        if (temporary.exists()) temporary.delete();
+
+        File firstPart = new File(segmentDirectory, String.format("%03d.part", 0));
+        // Move segment 0 into place with O(1) rename so peak extra disk drops from 2x file size
+        // to 0 bytes (single segment) or at most 1 segment (multi-segment) while deleting each
+        // consumed segment immediately after it is appended and hashed in a single pass.
+        Files.move(firstPart.toPath(), temporary.toPath(), StandardCopyOption.REPLACE_EXISTING);
+
+        boolean checkHash = expectedSha256 != null && !expectedSha256.isBlank();
+        MessageDigest digest = checkHash ? MessageDigest.getInstance("SHA-256") : null;
+        byte[] buffer = new byte[BUFFER];
+        try {
+            if (digest != null) {
+                try (FileInputStream firstIn = new FileInputStream(temporary)) {
+                    int read;
+                    while ((read = firstIn.read(buffer)) >= 0) {
+                        if (read > 0) digest.update(buffer, 0, read);
+                    }
                 }
             }
-            output.getFD().sync();
+            if (segmentCount > 1) {
+                try (RandomAccessFile output = new RandomAccessFile(temporary, "rw")) {
+                    output.seek(temporary.length());
+                    for (int index = 1; index < segmentCount; index++) {
+                        File part = new File(segmentDirectory, String.format("%03d.part", index));
+                        try (FileInputStream input = new FileInputStream(part)) {
+                            int read;
+                            while ((read = input.read(buffer)) >= 0) {
+                                if (read > 0) {
+                                    output.write(buffer, 0, read);
+                                    if (digest != null) digest.update(buffer, 0, read);
+                                }
+                            }
+                        }
+                        part.delete();
+                    }
+                    output.getFD().sync();
+                }
+            }
+        } catch (Exception error) {
+            temporary.delete();
+            throw error;
         }
-        if (temporary.length() != expectedSize || !verify(temporary, expectedSha256)) {
+
+        boolean hashOk = !checkHash || MessageDigest.isEqual(
+            hex(digest.digest()).getBytes(java.nio.charset.StandardCharsets.US_ASCII),
+            expectedSha256.toLowerCase().getBytes(java.nio.charset.StandardCharsets.US_ASCII)
+        );
+        if (temporary.length() != expectedSize || !hashOk) {
             temporary.delete();
             throw new SecurityException("download_integrity_failed");
         }

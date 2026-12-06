@@ -186,10 +186,13 @@ export function normalizeLive2DError(
     httpStatus: status,
   }
 
+  if (/context\s*lost|webglcontextlost/i.test(message)) {
+    return createLive2DError('L2D-CTX-001', detail).diagnostic
+  }
   if (/unknown error/i.test(message)) {
     return createLive2DError(/createModel|fromMoc/i.test(stack) ? 'L2D-MOC-002' : 'L2D-MOC-001', detail).diagnostic
   }
-  if (/network error|failed to load resource|status\s\d+/i.test(message)) {
+  if (/network error|failed to load resource|failed to fetch|dynamically imported module|status\s\d+/i.test(message)) {
     return createLive2DError('L2D-ASSET-001', detail).diagnostic
   }
   if (/texture loading|image decode|texture/i.test(message)) {

@@ -23,7 +23,7 @@ import * as latex from '../packages/latex'
 import { isRenderableCodeLanguage } from './Artifact'
 import 'katex/dist/katex.min.css' // `rehype-katex` does not import the CSS for you
 import NiceModal from '@ebay/nice-modal-react'
-import { ActionIcon, Flex, Loader, Stack, Text, Tooltip, useComputedColorScheme } from '@mantine/core'
+import { Tooltip, useComputedColorScheme } from '@mantine/core'
 import {
   IconBrandCpp,
   IconBrandCSharp,
@@ -42,6 +42,7 @@ import {
   IconBrandTypescript,
   IconBrandVue,
   IconCheck,
+  IconChevronDown,
   IconChevronRight,
   IconCode,
   IconCopy,
@@ -54,6 +55,7 @@ import {
   IconJson,
   IconPlayerPlayFilled,
   type IconProps,
+  IconTextWrap,
 } from '@tabler/icons-react'
 import clsx from 'clsx'
 import { SKIP, visit } from 'unist-util-visit'
@@ -66,6 +68,18 @@ import { MessageMermaid, SVGPreview } from './Mermaid'
 import './shiki-code.css'
 
 const CODE_BLOCK_COLLAPSE_LINE_THRESHOLD = 7
+export const CODE_BLOCK_LONG_COLLAPSE_THRESHOLD = 36
+const MAX_STREAM_REVEAL_SPAN_CHARS = 80
+const graphemeSegmenter =
+  typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function'
+    ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+    : null
+
+function countCodeLines(code: string): number {
+  if (!code) return 0
+  const normalized = code.endsWith('\n') ? code.slice(0, -1) : code
+  return normalized ? normalized.split('\n').length : 1
+}
 
 function remarkAddCodeIndex() {
   // biome-ignore lint/suspicious/noExplicitAny: remark AST nodes lack a friendly type here
@@ -79,12 +93,13 @@ function remarkAddCodeIndex() {
   }
 }
 
+const REMARK_PLUGINS_WITH_LATEX = [remarkGfm, remarkMath, remarkBreaks, remarkAddCodeIndex]
+const REMARK_PLUGINS_PLAIN = [remarkGfm, remarkBreaks, remarkAddCodeIndex]
+const REHYPE_PLUGINS_STATIC = [rehypeKatex]
+
 function splitStreamingGraphemes(value: string): string[] {
-  if (typeof Intl.Segmenter === 'function') {
-    return Array.from(
-      new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(value),
-      ({ segment }) => segment
-    )
+  if (graphemeSegmenter) {
+    return Array.from(graphemeSegmenter.segment(value), ({ segment }) => segment)
   }
   return Array.from(value)
 }
@@ -107,8 +122,9 @@ function createStreamingRevealPlugin(stableOffset: number, enabled: boolean) {
         const revealStart = Math.max(0, Math.min(node.value.length, stableOffset - startOffset))
         const stableText = node.value.slice(0, revealStart)
         const revealText = node.value.slice(revealStart)
-        if (!revealText) return
+        if (!revealText || revealText.length > MAX_STREAM_REVEAL_SPAN_CHARS) return
 
+        // biome-ignore lint/suspicious/noExplicitAny: rehype child nodes are loosely typed
         const replacement: any[] = []
         if (stableText) replacement.push({ type: 'text', value: stableText })
         let revealOrder = 0
@@ -175,8 +191,12 @@ function Markdown(props: {
   )
   const stableSourceOffset = revealsAppendedText ? previousSourceRef.current.length : processedChildren.length
   const streamingRevealPlugin = useMemo(
-    () => createStreamingRevealPlugin(stableSourceOffset, revealsAppendedText),
+    () => (revealsAppendedText ? createStreamingRevealPlugin(stableSourceOffset, true) : null),
     [revealsAppendedText, stableSourceOffset]
+  )
+  const rehypePlugins = useMemo(
+    () => (streamingRevealPlugin ? [rehypeKatex, streamingRevealPlugin] : REHYPE_PLUGINS_STATIC),
+    [streamingRevealPlugin]
   )
 
   useEffect(() => {
@@ -185,24 +205,20 @@ function Markdown(props: {
 
   return (
     <ReactMarkdown
-      remarkPlugins={
-        enableLaTeXRendering
-          ? [remarkGfm, remarkMath, remarkBreaks, remarkAddCodeIndex]
-          : [remarkGfm, remarkBreaks, remarkAddCodeIndex]
-      }
-      rehypePlugins={[rehypeKatex, streamingRevealPlugin]}
+      remarkPlugins={enableLaTeXRendering ? REMARK_PLUGINS_WITH_LATEX : REMARK_PLUGINS_PLAIN}
+      rehypePlugins={rehypePlugins}
       className={`break-words [overflow-wrap:anywhere] ${className || ''}`}
       // react-markdown's default defaultUrlTransform will incorrectly encode query parameters in URLs (e.g. & becomes &amp;)
       // Use sanitizeUrl here to avoid that and to prevent XSS attacks
-      urlTransform={(url) => sanitizeUrl(url)}
+      urlTransform={sanitizeUrl}
       components={useMemo(
         () => ({
           // biome-ignore lint/suspicious/noExplicitAny: react-markdown code component props are loosely typed
-          code: (props: any) => {
-            const codeIndex = typeof props['data-code-index'] === 'number' ? props['data-code-index'] : -1
+          code: (codeProps: any) => {
+            const codeIndex = typeof codeProps['data-code-index'] === 'number' ? codeProps['data-code-index'] : -1
             return (
               <CodeRenderer
-                {...props}
+                {...codeProps}
                 uniqueId={uniqueId ? `${uniqueId}-code-${codeIndex}` : undefined}
                 hiddenCodeCopyButton={hiddenCodeCopyButton}
                 enableMermaidRendering={enableMermaidRendering}
@@ -213,15 +229,23 @@ function Markdown(props: {
               />
             )
           },
-          a: ({ node, ...props }) => (
+          a: ({ node: _node, ...anchorProps }) => (
             <a
-              {...props}
+              {...anchorProps}
               target="_blank"
               rel="noreferrer"
               onClick={(e) => {
                 e.stopPropagation()
               }}
             />
+          ),
+          table: ({ node: _node, ...tableProps }) => (
+            <div className="yachiyo-md-table-scroll">
+              <table {...tableProps} />
+            </div>
+          ),
+          img: ({ node: _node, alt, ...imgProps }) => (
+            <img {...imgProps} alt={alt || ''} decoding="async" loading="lazy" />
           ),
         }),
         [
@@ -300,21 +324,13 @@ export const CodeRenderer = memo(
 
 const InlineCode = memo((props: { children: string; className?: string }) => {
   const { children, className } = props
-  return (
-    <code
-      className={clsx(
-        'bg-chatbox-background-secondary border border-solid border-chatbox-border-secondary rounded-sm px-1 py-0.5 mx-1',
-        className
-      )}
-    >
-      {children}
-    </code>
-  )
+  return <code className={clsx('yachiyo-inline-code', className)}>{children}</code>
 })
 
 // Define the Context type
 interface BlockCodeCollapsedStateContextType {
   collapsedStates: Record<string, boolean>
+  defaultCollapsed: boolean
   toggleCollapse: (id: string) => void
   setCollapse: (id: string, collapsed: boolean) => void
   isCollapsed: (id: string) => boolean
@@ -370,12 +386,13 @@ export const BlockCodeCollapsedStateProvider: React.FC<BlockCodeCollapsedStatePr
   const value: BlockCodeCollapsedStateContextType = useMemo(
     () => ({
       collapsedStates,
+      defaultCollapsed,
       toggleCollapse,
       setCollapse,
       isCollapsed,
       resetAll,
     }),
-    [collapsedStates, toggleCollapse, setCollapse, isCollapsed, resetAll]
+    [collapsedStates, defaultCollapsed, toggleCollapse, setCollapse, isCollapsed, resetAll]
   )
 
   return <BlockCodeCollapsedStateContext.Provider value={value}>{children}</BlockCodeCollapsedStateContext.Provider>
@@ -398,6 +415,30 @@ export const useBlockCodeCollapsedState = (messageId: string) => {
     toggleCollapsed: () => context.toggleCollapse(messageId),
     setCollapsed: (collapsed: boolean) => context.setCollapse(messageId, collapsed),
   }
+}
+
+function useCodeBlockCollapse(uniqueId: string | undefined, autoCollapseByLength: boolean) {
+  const context = useContext(BlockCodeCollapsedStateContext)
+  const [localCollapsed, setLocalCollapsed] = useState<boolean | undefined>(undefined)
+
+  const hasContextExplicit = Boolean(uniqueId && context && uniqueId in context.collapsedStates)
+  const collapsed =
+    uniqueId && context
+      ? hasContextExplicit
+        ? context.collapsedStates[uniqueId]
+        : context.defaultCollapsed || autoCollapseByLength
+      : (localCollapsed ?? autoCollapseByLength)
+
+  const toggleCollapsed = useCallback(() => {
+    const next = !collapsed
+    if (uniqueId && context) {
+      context.setCollapse(uniqueId, next)
+    } else {
+      setLocalCollapsed(next)
+    }
+  }, [collapsed, context, uniqueId])
+
+  return { collapsed, toggleCollapsed }
 }
 
 type BlockCodeProps = {
@@ -449,53 +490,82 @@ const CodeIcons: { [key: string]: ElementType<IconProps> } = {
   DART: IconDart,
 }
 
-function useShikiHtml(code: string, language: string, theme: ShikiTheme): string | null {
-  const syncHtml = useMemo(() => highlightSync(code, language, theme), [code, language, theme])
-  const [asyncHtml, setAsyncHtml] = useState<string | null>(null)
+function useShikiHtml(code: string, language: string, theme: ShikiTheme, disabled?: boolean): string | null {
+  const requestKey = `${theme}\0${language}\0${code}`
+  const syncHtml = useMemo(
+    () => (disabled ? null : highlightSync(code, language, theme)),
+    [disabled, code, language, theme]
+  )
+  const [asyncResult, setAsyncResult] = useState<{ key: string; html: string } | null>(null)
 
   useEffect(() => {
-    if (syncHtml !== null) return
+    if (disabled || syncHtml !== null) return
     let cancelled = false
-    void highlight(code, language, theme).then((result) => {
-      if (!cancelled) setAsyncHtml(result)
-    })
+    void highlight(code, language, theme)
+      .then((result) => {
+        if (!cancelled) setAsyncResult({ key: requestKey, html: result })
+      })
+      .catch(() => undefined)
     return () => {
       cancelled = true
     }
-  }, [syncHtml, code, language, theme])
+  }, [disabled, syncHtml, code, language, theme, requestKey])
 
-  return syncHtml ?? asyncHtml
+  if (disabled) return null
+  if (syncHtml !== null) return syncHtml
+  return asyncResult?.key === requestKey ? asyncResult.html : null
 }
 
-const ShikiCodeBlock = memo(({ code, language, theme }: { code: string; language: string; theme: ShikiTheme }) => {
-  const html = useShikiHtml(code, language, theme)
-  const lineNumberStyle = useMemo(() => {
-    const lines = code.split('\n').length
-    const lineNumberWidth = `${Math.max(1, lines).toString().length}em`
-    return {
-      '--shiki-line-number-width': lineNumberWidth,
-    } as CSSProperties
-  }, [code])
+const ShikiCodeBlock = memo(
+  ({
+    code,
+    language,
+    theme,
+    generating,
+    wrapped,
+  }: {
+    code: string
+    language: string
+    theme: ShikiTheme
+    generating?: boolean
+    wrapped?: boolean
+  }) => {
+    const html = useShikiHtml(code, language, theme, generating)
+    const lineNumberStyle = useMemo(() => {
+      const lines = countCodeLines(code)
+      const lineNumberWidth = `${Math.max(1, lines).toString().length}em`
+      return {
+        '--shiki-line-number-width': lineNumberWidth,
+      } as CSSProperties
+    }, [code])
 
-  if (!html) {
+    const wrapperClass = clsx('shiki-code-wrapper', wrapped && 'shiki-code-wrapped')
+
+    if (!html) {
+      return (
+        <div
+          className={clsx(wrapperClass, 'shiki-code-fallback')}
+          data-wrap={wrapped ? 'true' : 'false'}
+          style={lineNumberStyle}
+        >
+          <pre>
+            <code>{code}</code>
+          </pre>
+        </div>
+      )
+    }
+
     return (
-      <div className="shiki-code-wrapper shiki-code-fallback" style={lineNumberStyle}>
-        <pre>
-          <code>{code}</code>
-        </pre>
-      </div>
+      <div
+        className={wrapperClass}
+        data-wrap={wrapped ? 'true' : 'false'}
+        style={lineNumberStyle}
+        // biome-ignore lint/security/noDangerouslySetInnerHtml: shiki generates safe HTML from code tokenization
+        dangerouslySetInnerHTML={{ __html: html }}
+      />
     )
   }
-
-  return (
-    <div
-      className="shiki-code-wrapper"
-      style={lineNumberStyle}
-      // biome-ignore lint/security/noDangerouslySetInnerHtml: shiki generates safe HTML from code tokenization
-      dangerouslySetInnerHTML={{ __html: html }}
-    />
-  )
-})
+)
 
 const BlockCode = memo(
   ({
@@ -512,12 +582,21 @@ const BlockCode = memo(
     const computedColorScheme = useComputedColorScheme()
     const colorScheme = forceColorScheme || computedColorScheme
     const shikiTheme: ShikiTheme = colorScheme !== 'light' ? 'one-dark-pro' : 'one-light'
+    const codeText = String(children)
+    const lineCount = useMemo(() => countCodeLines(codeText), [codeText])
     const languageName = useMemo(() => language.toUpperCase(), [language])
     const isRenderableCode = useMemo(() => isRenderableCodeLanguage(language), [language])
-
     const icon = useMemo(() => CodeIcons[languageName] || IconCode, [languageName])
 
-    const { copied, copy } = useCopied(String(children))
+    const [wrapped, setWrapped] = useState(false)
+    const { copied, copy } = useCopied(codeText)
+
+    const onClickWrap = useCallback((event: React.MouseEvent) => {
+      event.stopPropagation()
+      event.preventDefault()
+      setWrapped((prev) => !prev)
+    }, [])
+
     const onClickCopy = useCallback(
       (event: React.MouseEvent) => {
         event.stopPropagation()
@@ -527,96 +606,145 @@ const BlockCode = memo(
       },
       [copy, onCodeCopy]
     )
+
     const onClickArtifact = useCallback(
       (event: React.MouseEvent) => {
         event.stopPropagation()
         event.preventDefault()
+        onPreviewWebpage?.()
         NiceModal.show('artifact-preview', {
-          htmlCode: String(children),
+          htmlCode: codeText,
         }).catch(() => null)
       },
-      [children]
+      [codeText, onPreviewWebpage]
     )
 
-    const needCollapse = useMemo(
-      () => !!uniqueId && children.split('\n').length > CODE_BLOCK_COLLAPSE_LINE_THRESHOLD,
-      [uniqueId, children]
+    const isLongCodeBlock = lineCount > CODE_BLOCK_LONG_COLLAPSE_THRESHOLD
+    const canCollapse =
+      !generating && (isLongCodeBlock || (Boolean(uniqueId) && lineCount > CODE_BLOCK_COLLAPSE_LINE_THRESHOLD))
+    const { collapsed, toggleCollapsed } = useCodeBlockCollapse(uniqueId, isLongCodeBlock)
+    // Keep streaming code blocks open at all times so 30–80 tok/s output stays readable.
+    const effectiveCollapsed = !generating && canCollapse && collapsed
+
+    const onClickCollapse = useCallback(
+      (event: React.MouseEvent) => {
+        event.stopPropagation()
+        event.preventDefault()
+        toggleCollapsed()
+      },
+      [toggleCollapsed]
     )
-    const { collapsed, toggleCollapsed } = useBlockCodeCollapsedState(uniqueId || '')
-    const onClickCollapse = (event: React.MouseEvent) => {
-      event.stopPropagation()
-      event.preventDefault()
-      toggleCollapsed()
-    }
+
+    const wrapLabel = t('Wrap')
+    const linesBadge = lineCount > 1 ? t('{{count}} lines', { count: lineCount }) : undefined
+    const expandAllLabel = t('Expand all ({{count}} lines)', { count: lineCount })
 
     return (
-      <Stack gap={0}>
-        <Flex
-          justify="space-between"
-          className={clsx(
-            'p-xs bg-chatbox-background-secondary rounded-t-md border border-solid border-[var(--chatbox-border-primary)] select-none',
-            !needCollapse || !collapsed ? 'sticky top-0 z-10' : ''
-          )}
+      <div className="yachiyo-code-card" data-collapsed={effectiveCollapsed ? 'true' : 'false'}>
+        <div
+          className={clsx('yachiyo-code-header', !effectiveCollapsed && 'yachiyo-code-header-sticky')}
+          data-code-header="true"
         >
-          <Flex align="center" gap="xs">
+          <div className="yachiyo-code-meta">
             {generating ? (
-              <Loader size={10} />
+              <span className="yachiyo-thinking-dot" aria-hidden="true" />
             ) : (
-              <ScalableIcon size={16} icon={icon} color="var(--chatbox-tint-tertiary)" />
+              <ScalableIcon size={15} icon={icon} color="var(--chatbox-tint-tertiary)" />
             )}
-            <Text span c="chatbox-tertiary" fw="600" className="font-mono">
-              {languageName}
-            </Text>
-          </Flex>
+            <span className="yachiyo-code-lang">{languageName}</span>
+            {linesBadge && <span className="yachiyo-code-lines">· {linesBadge}</span>}
+          </div>
 
-          <Flex gap="xs" align="center">
+          <div className="yachiyo-code-actions">
+            <Tooltip label={wrapLabel} withArrow openDelay={800}>
+              <button
+                type="button"
+                className="yachiyo-code-btn"
+                data-code-action="wrap"
+                data-active={wrapped ? 'true' : 'false'}
+                aria-pressed={wrapped}
+                aria-label={wrapLabel}
+                onClick={onClickWrap}
+              >
+                <IconTextWrap size={14} stroke={1.8} />
+                <span>{wrapLabel}</span>
+              </button>
+            </Tooltip>
+
             {!hiddenCodeCopyButton && (
-              <Tooltip label={t('copy')} withArrow openDelay={1000}>
-                <ActionIcon
-                  variant="transparent"
-                  color={copied ? 'chatbox-success' : 'chatbox-tertiary'}
-                  size={20}
+              <Tooltip label={copied ? t('Copied') : t('copy')} withArrow openDelay={800}>
+                <button
+                  type="button"
+                  className="yachiyo-code-btn"
+                  data-code-action="copy"
+                  data-copied={copied ? 'true' : 'false'}
+                  aria-label={copied ? String(t('Copied')) : String(t('Copy'))}
                   onClick={onClickCopy}
                 >
-                  {copied ? <IconCheck /> : <IconCopy />}
-                </ActionIcon>
+                  {copied ? <IconCheck size={14} stroke={2} /> : <IconCopy size={14} stroke={1.8} />}
+                  <span>{copied ? t('Copied') : t('Copy')}</span>
+                </button>
               </Tooltip>
             )}
 
             {isRenderableCode && (
-              <Tooltip label={t('Preview')} withArrow openDelay={1000}>
-                <ActionIcon variant="transparent" color="chatbox-tertiary" size={20} onClick={onClickArtifact}>
-                  <IconPlayerPlayFilled />
-                </ActionIcon>
-              </Tooltip>
-            )}
-
-            {needCollapse && (
-              <Tooltip label={collapsed ? t('Expand') : t('Collapse')} withArrow openDelay={1000}>
-                <ActionIcon
-                  variant="transparent"
-                  color="chatbox-tertiary"
-                  size={20}
-                  onClick={onClickCollapse}
-                  className={clsx('transition-transform ease-linear', !collapsed ? 'rotate-90' : '')}
+              <Tooltip label={t('Preview')} withArrow openDelay={800}>
+                <button
+                  type="button"
+                  className="yachiyo-code-btn"
+                  data-code-action="preview"
+                  aria-label={String(t('Preview'))}
+                  onClick={onClickArtifact}
                 >
-                  <IconChevronRight />
-                </ActionIcon>
+                  <IconPlayerPlayFilled size={13} />
+                </button>
               </Tooltip>
             )}
-          </Flex>
-        </Flex>
 
-        <Stack
-          className={clsx(
-            'border border-t-0 border-solid border-[var(--chatbox-border-primary)] rounded-b-md',
-            needCollapse && collapsed && generating ? 'h-[10rem] overflow-hidden justify-end' : '',
-            needCollapse && collapsed && !generating ? 'h-[10rem] overflow-auto' : ''
+            {canCollapse && (
+              <Tooltip label={effectiveCollapsed ? t('Expand') : t('Collapse')} withArrow openDelay={800}>
+                <button
+                  type="button"
+                  className="yachiyo-code-btn"
+                  data-code-action="collapse"
+                  aria-expanded={!effectiveCollapsed}
+                  aria-label={effectiveCollapsed ? String(t('Expand')) : String(t('Collapse'))}
+                  onClick={onClickCollapse}
+                >
+                  <IconChevronRight
+                    size={14}
+                    stroke={1.9}
+                    className={clsx('transition-transform ease-linear', !effectiveCollapsed ? 'rotate-90' : '')}
+                  />
+                </button>
+              </Tooltip>
+            )}
+          </div>
+        </div>
+
+        <div className={clsx('yachiyo-code-body', effectiveCollapsed && 'yachiyo-code-body-collapsed')}>
+          <ShikiCodeBlock
+            code={codeText}
+            language={language}
+            theme={shikiTheme}
+            generating={generating}
+            wrapped={wrapped}
+          />
+          {effectiveCollapsed && (
+            <div className="yachiyo-code-fade">
+              <button
+                type="button"
+                className="yachiyo-code-expand-pill"
+                data-code-action="expand-all"
+                onClick={onClickCollapse}
+              >
+                <IconChevronDown size={14} stroke={2} />
+                <span>{expandAllLabel}</span>
+              </button>
+            </div>
           )}
-        >
-          <ShikiCodeBlock code={children} language={language} theme={shikiTheme} />
-        </Stack>
-      </Stack>
+        </div>
+      </div>
     )
   }
 )

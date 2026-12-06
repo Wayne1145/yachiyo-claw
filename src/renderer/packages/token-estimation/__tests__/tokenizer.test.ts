@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import {
   estimateDeepSeekTokens,
+  estimateFastCl100kTokens,
   estimateTokens,
+  estimateTokensAsync,
   getTokenizerType,
   isDeepSeekModel,
+  preloadExactTokenizer,
   type TokenModel,
 } from '../tokenizer'
 
@@ -185,6 +188,17 @@ describe('estimateTokens', () => {
       const tokensDeepSeek = estimateTokens(text, deepSeekModel)
       const tokensDefault = estimateTokens(text)
       expect(tokensDeepSeek).not.toBe(tokensDefault)
+    })
+  })
+
+  describe('fast pure-JS estimator and lazy js-tiktoken preload', () => {
+    it('estimates synchronously without eager js-tiktoken and upgrades seamlessly after preloadExactTokenizer()', async () => {
+      expect(estimateFastCl100kTokens('')).toBe(0)
+      expect(estimateFastCl100kTokens('Hello, world!')).toBeGreaterThan(0)
+      expect(estimateFastCl100kTokens('你好世界')).toBeGreaterThan(3)
+      await expect(estimateTokensAsync('Hello, world!', openAIModel)).resolves.toBeGreaterThan(0)
+      await expect(preloadExactTokenizer()).resolves.toBe(true)
+      expect(estimateTokens('Hello, world!', openAIModel)).toBe(4)
     })
   })
 })

@@ -31,7 +31,7 @@ html .yachiyo-mobile-shell:not([data-shell-layout='portrait']) > .yachiyo-mobile
   padding-right: 0;
 }
 html .yachiyo-mobile-shell:not([data-shell-layout='portrait']) > .yachiyo-mobile-content { bottom: 0; }
-html .yachiyo-mobile-shell:not([data-shell-layout='portrait']) .yachiyo-main-tab-page { padding-inline: 0; }
+html .yachiyo-mobile-shell:not([data-shell-layout='portrait']) .yachiyo-main-tab-page { padding-left: 0; padding-right: 0; }
 html .yachiyo-mobile-shell:not([data-shell-layout='portrait']) .yachiyo-mobile-header-primary {
   min-height: var(--flow-header-height);
   padding: calc(4px + var(--mobile-safe-area-inset-top, 0px)) 10px 4px;
@@ -64,7 +64,8 @@ html .yachiyo-mobile-shell:not([data-shell-layout='portrait']) .yachiyo-bottom-n
   height: auto;
   min-height: 0;
   flex-shrink: 0;
-  margin-block: auto;
+  margin-top: auto;
+  margin-bottom: auto;
   padding: 4px;
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: repeat(var(--yachiyo-tab-count), minmax(44px, min(12vh, 58px)));
@@ -87,9 +88,14 @@ html .yachiyo-mobile-shell:not([data-shell-layout='portrait']) .yachiyo-bottom-n
 }
 html .yachiyo-mobile-shell:not([data-shell-layout='portrait']) .yachiyo-mobile-input-box-root {
   width: min(100%, clamp(300px, 58vw, 650px));
-  margin-inline-start: auto;
-  padding-inline: 10px !important;
+  margin-left: auto;
+  padding-left: 10px !important;
+  padding-right: 10px !important;
   padding-bottom: calc(8px + var(--flow-nav-height)) !important;
+}
+[dir='rtl'] .yachiyo-mobile-shell:not([data-shell-layout='portrait']) .yachiyo-mobile-input-box-root {
+  margin-left: 0;
+  margin-right: auto;
 }
 html .yachiyo-mobile-shell:not([data-shell-layout='portrait']) .yachiyo-mobile-chat-composer {
   min-height: 0;
@@ -109,22 +115,25 @@ html .yachiyo-mobile-shell:not([data-shell-layout='portrait']) .yachiyo-agent-he
   height: 100%;
   box-sizing: border-box;
   border: 1px solid var(--flow-divider, var(--yachiyo-border));
-  border-radius: var(--yachiyo-r-surface, 20px);
-  background: var(--flow-content-fill, var(--yachiyo-surface));
+  border-radius: var(--yachiyo-r-surface, 22px);
+  background: var(--flow-group-fill, var(--yachiyo-surface));
   color: var(--yachiyo-text);
-  box-shadow: var(--flow-shadow-control);
+  box-shadow: var(--flow-shadow-card, var(--flow-shadow-control));
+  contain: layout paint style;
   overflow: hidden;
 }
 .yachiyo-history-sidebar .yachiyo-history-dialog { height: 100%; padding: 8px; gap: 8px; box-sizing: border-box; }
-.yachiyo-history-heading { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
-.yachiyo-history-heading h2 { margin: 0; padding-inline-start: 4px; font-size: 16px; font-weight: 650; }
-.yachiyo-history-heading .mantine-ActionIcon-root { width: 40px; height: 40px; }
-.yachiyo-history-sidebar .yachiyo-history-item { min-height: 50px; padding: 5px 6px; padding-inline-end: 36px; gap: 6px; text-align: start; }
+.yachiyo-history-heading { display: flex; align-items: center; justify-content: space-between; }
+.yachiyo-history-heading h2 { margin: 0; padding-left: 4px; font-size: 16px; font-weight: 650; }
+[dir='rtl'] .yachiyo-history-heading h2 { padding-left: 0; padding-right: 4px; }
+.yachiyo-history-heading .mantine-ActionIcon-root { width: 44px; height: 44px; min-width: 44px; min-height: 44px; }
+.yachiyo-history-sidebar .yachiyo-history-item { min-height: 50px; padding: 5px 46px 5px 6px; text-align: left; }
+[dir='rtl'] .yachiyo-history-sidebar .yachiyo-history-item { padding: 5px 6px 5px 46px; text-align: right; }
 .yachiyo-history-sidebar .yachiyo-history-icon { display: none; }
 .yachiyo-history-sidebar .yachiyo-history-copy strong { font-size: 13px; }
 .yachiyo-history-sidebar .yachiyo-history-copy small { font-size: 10px; }
 .yachiyo-history-sidebar .yachiyo-history-item .mantine-Badge-root { display: none; }
-.yachiyo-history-sidebar .yachiyo-history-overflow { position: absolute; right: 0; top: 0; bottom: 0; z-index: 2; width: 36px; height: 100%; }
+.yachiyo-history-sidebar .yachiyo-history-overflow { position: absolute; right: 0; top: 0; bottom: 0; z-index: 2; width: 44px; min-width: 44px; height: 100%; }
 [dir='rtl'] .yachiyo-history-sidebar .yachiyo-history-overflow { right: auto; left: 0; }
 .yachiyo-history-sidebar .yachiyo-history-actions { max-width: 100%; grid-template-columns: repeat(var(--yachiyo-history-action-count),minmax(0,1fr)); gap: 1px; }
 .yachiyo-history-sidebar .yachiyo-history-actions button { width: 100%; min-width: 0; }

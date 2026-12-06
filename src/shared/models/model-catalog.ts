@@ -453,20 +453,49 @@ function artifactIsCompanion(path: string, format: ModelFormat): boolean {
   return format !== 'unknown' || /(?:tokenizer|vocab|merges|config|generation_config|special_tokens)/.test(lower)
 }
 
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+const FLAGSHIP_SOC_ALIASES: Readonly<Record<string, string[]>> = {
+  snapdragon8gen2: ['sm8550', 'snapdragon8gen2'],
+  sd8gen2: ['sm8550', 'sd8gen2'],
+  '8gen2': ['sm8550', '8gen2'],
+  snapdragon8gen3: ['sm8650', 'snapdragon8gen3'],
+  sd8gen3: ['sm8650', 'sd8gen3'],
+  '8gen3': ['sm8650', '8gen3'],
+  snapdragon8elite: ['sm8750', 'snapdragon8elite'],
+  sd8elite: ['sm8750', 'sd8elite'],
+  '8elite': ['sm8750', '8elite'],
+  snapdragon8elitegen5: ['sm8850', 'snapdragon8elitegen5'],
+  sd8elitegen5: ['sm8850', 'sd8elitegen5'],
+  '8elitegen5': ['sm8850', '8elitegen5'],
+  dimensity9300: ['mt6989', 'dimensity9300'],
+  dimensity9400: ['mt6991', 'dimensity9400'],
+  dimensity9500: ['mt6993', 'dimensity9500'],
+}
+
+function expandSocModels(token: string): string[] {
+  const normalized = token.toLowerCase().replace(/[^a-z0-9]/g, '')
+  return FLAGSHIP_SOC_ALIASES[normalized] ?? [normalized]
+}
+
 function inferAccelerationMetadata(
   path: string,
   format: ModelFormat,
 ): Pick<ModelArtifact, 'backendTargets' | 'socModels' | 'vendorRuntime' | 'variantGroupId'> {
   const lower = path.toLowerCase()
-  const qualcomm = lower.match(/(?:^|[^a-z0-9])(sm\d{4}|snapdragon[_-]?[a-z0-9]+)(?:[^a-z0-9]|$)/i)?.[1]
+  const qualcomm = lower.match(
+    /(?:^|[^a-z0-9])(sm\d{4}|qcs\d{4}|(?:snapdragon|sd)?[_-]?8[_-]?(?:elite[_-]?gen[_-]?5|elite|gen[_-]?\d)|snapdragon[_-]?[a-z0-9]+)(?:[^a-z0-9]|$)/i,
+  )?.[1]
   const mediatek = lower.match(/(?:^|[^a-z0-9])((?:dimensity|mt)[_-]?\d{4,5})(?:[^a-z0-9]|$)/i)?.[1]
   const npuSoc = qualcomm ?? mediatek
   if (format === 'litertlm' && npuSoc) {
     return {
       backendTargets: ['npu'],
-      socModels: [npuSoc.replace(/[_-]/g, '')],
+      socModels: expandSocModels(npuSoc),
       vendorRuntime: { vendor: qualcomm ? ('qualcomm' as const) : ('mediatek' as const) },
-      variantGroupId: path.replace(npuSoc, '{soc}'),
+      variantGroupId: path.replace(new RegExp(escapeRegExp(npuSoc), 'i'), '{soc}'),
     }
   }
   if (format === 'litertlm' || format === 'gguf') {
@@ -553,11 +582,11 @@ function inferModelMetadata(params: {
   )
   const inferredQuantization =
     params.quantization ??
-    tags.find((tag) => /(?:q[2-8](?:_[kmf0-9]+)?|int(?:8|4)|awq|gptq|nf4)/i.test(tag)) ??
+    tags.find((tag) => /(?:i?q[2-8](?:_[kmf0-9]+)?|int(?:8|4)|fp16|bf16|awq|gptq|nf4)/i.test(tag)) ??
     artifacts
       .map((artifact) => artifact.path)
-      .find((path) => /q[2-8](?:_[kmf0-9]+)?/i.test(path))
-      ?.match(/q[2-8](?:_[kmf0-9]+)?/i)?.[0]
+      .find((path) => /(?:^|[-_.])(i?q[2-8](?:_[kmf0-9]+)?|int(?:8|4)|fp16|bf16)(?:[-_.]|$)/i.test(path))
+      ?.match(/(?:^|[-_.])(i?q[2-8](?:_[kmf0-9]+)?|int(?:8|4)|fp16|bf16)(?:[-_.]|$)/i)?.[1]
   const name = params.id.split('/').filter(Boolean).at(-1) ?? params.id
   const parameterCount = params.parameterCount ?? parseParameterCount(undefined, params.id)
   return {
@@ -603,17 +632,30 @@ function parseFileLike(
 ): { path: string; sha256?: string; sizeBytes?: number; metadata?: Record<string, unknown> } {
   if (typeof value === 'string') return { path: value }
   const object = asRecord(value, context, url)
-  const path = asOptionalString(firstValue(object, ['path', 'rfilename', 'name', 'FileName', 'file_name', 'Path']))
+  const path = asOptionalString(firstValue(object, ['path', 'Path', 'rfilename', 'FileName', 'file_name', 'name', 'Name']))
   if (!path) throw new ModelCatalogSchemaError(`${context} is missing a file path`, url)
   const lfs = isRecord(object.lfs) ? object.lfs : undefined
-  const sha256 = asOptionalString(
-    firstValue(object, ['sha256', 'SHA256', 'sha', 'oid', 'hash']) ??
-      (lfs ? firstValue(lfs, ['oid', 'sha256', 'sha']) : undefined),
-  )
-  const sizeBytes = asOptionalNumber(
-    firstValue(object, ['size', 'sizeBytes', 'Size', 'file_size']) ??
-      (lfs ? firstValue(lfs, ['size', 'sizeBytes']) : undefined),
-  )
+  // Hugging Face tree responses carry a 40-char git blob SHA-1 in top-level `oid`
+  // alongside the 64-char file SHA-256 in `lfs.oid`. Prefer validated SHA-256 values
+  // (checking `lfs` first) so git blob SHA-1 never shadows the real LFS digest.
+  const sha256Candidates = [
+    ...(lfs ? [firstValue(lfs, ['sha256', 'SHA256', 'Sha256']), lfs.oid, lfs.sha, lfs.hash] : []),
+    firstValue(object, ['sha256', 'SHA256', 'Sha256']),
+    object.hash,
+    object.sha,
+    object.oid,
+  ]
+  let sha256: string | undefined
+  for (const candidate of sha256Candidates) {
+    const normalized = normalizeSha256(asOptionalString(candidate))
+    if (normalized) {
+      sha256 = normalized
+      break
+    }
+  }
+  const lfsSize = lfs ? asOptionalNumber(firstValue(lfs, ['size', 'sizeBytes'])) : undefined
+  const directSize = asOptionalNumber(firstValue(object, ['size', 'sizeBytes', 'Size', 'file_size']))
+  const sizeBytes = lfsSize !== undefined && lfsSize > 0 ? lfsSize : directSize
   return { path, sha256, sizeBytes, metadata: object }
 }
 
@@ -685,7 +727,10 @@ function parseHuggingFaceSiblings(
   url?: string,
 ): ModelArtifact[] {
   if (raw === undefined || raw === null) return []
-  const files = parseFileList(raw, 'Hugging Face siblings', url)
+  const filtered = Array.isArray(raw)
+    ? raw.filter((item) => !(isRecord(item) && asOptionalString(item.type)?.toLowerCase() === 'directory'))
+    : raw
+  const files = parseFileList(filtered, 'Hugging Face siblings', url)
   return files.map((file) =>
     buildArtifact({
       modelId,
@@ -982,7 +1027,71 @@ export class ModelScopeModelCatalogAdapter implements ModelCatalogAdapter {
       throw new ModelCatalogSchemaError('ModelScope model response data must be an object', url)
     }
     const data = isRecord(dataValue) ? dataValue : envelope
-    return this.normalizeDetail(data, modelId, selectedRevision, options, url)
+    const model = this.normalizeDetail(data, modelId, selectedRevision, options, url)
+    if (options.includeArtifacts === false || model.artifacts.length > 0) return model
+    // Non-GGUF repositories (such as LiteRT-LM `.litertlm` or `.tflite` models) often omit `ModelInfos`
+    // in the detail response and expose their files only through the repository tree endpoint.
+    const repoArtifacts = await this.fetchRepoFiles(model.id, model.revision, options.signal)
+    if (!repoArtifacts.length) return model
+    const formats = unique([
+      ...model.formats,
+      ...repoArtifacts.map((artifact) => artifact.format).filter((format) => format !== 'unknown'),
+    ])
+    const runtimeCandidates = unique([
+      ...model.runtimeCandidates,
+      ...repoArtifacts.map((artifact) => artifact.runtime).filter((runtime): runtime is ModelRuntime => Boolean(runtime)),
+    ])
+    return {
+      ...model,
+      artifacts: repoArtifacts,
+      formats,
+      runtimeCandidates,
+      revisionPinned:
+        model.revisionPinned ||
+        (repoArtifacts.length > 0 && repoArtifacts.every((artifact) => Boolean(artifact.sha256))),
+      storageSizeBytes:
+        model.storageSizeBytes ?? (repoArtifacts.reduce((total, artifact) => total + (artifact.sizeBytes ?? 0), 0) || undefined),
+    }
+  }
+
+  private async fetchRepoFiles(modelId: string, revision: string, signal?: AbortSignal): Promise<ModelArtifact[]> {
+    const url = `${this.baseUrl}/api/v1/models/${encodeRepository(modelId)}/repo/files?Revision=${encodeURIComponent(revision)}&Recursive=True`
+    try {
+      const payload = await fetchJson(this.fetchImpl, url, {
+        method: 'GET',
+        headers: makeHeaders(this.token, this.headers),
+        signal,
+      })
+      if (!isRecord(payload)) return []
+      assertModelScopeSuccess(payload, url)
+      const dataValue = firstValue(payload, ['Data', 'data'])
+      const filesValue = Array.isArray(dataValue)
+        ? dataValue
+        : isRecord(dataValue)
+          ? firstValue(dataValue, ['Files', 'files'])
+          : firstValue(payload, ['Files', 'files'])
+      if (!Array.isArray(filesValue)) return []
+      const blobEntries = filesValue.filter((entry) => {
+        if (!isRecord(entry)) return typeof entry === 'string'
+        const kind = asOptionalString(firstValue(entry, ['Type', 'type']))?.toLowerCase()
+        return kind !== 'tree' && kind !== 'directory'
+      })
+      return parseFileList(blobEntries, 'ModelScope repo files', url).map((file) =>
+        buildArtifact({
+          modelId,
+          source: 'modelscope',
+          revision,
+          path: file.path,
+          url: `${this.baseUrl}/api/v1/models/${encodeRepository(modelId)}/repo?Revision=${encodeURIComponent(revision)}&FilePath=${encodeURIComponent(file.path)}`,
+          sha256: file.sha256,
+          sizeBytes: file.sizeBytes,
+          runtime: runtimeForFormat(inferFormat(file.path)),
+          metadata: file.metadata,
+        }),
+      )
+    } catch {
+      return []
+    }
   }
 
   listModels(options?: ModelSearchOptions): Promise<RemoteModel[]> {
@@ -1336,7 +1445,7 @@ export class ModelCompatibilityEngine {
       const supportedFormats = normalizeFormats(profile)
       const runtimeFormatSupported =
         selectedRuntime === 'litert-lm'
-          ? selectedFormat === 'litertlm' || selectedFormat === 'task'
+          ? selectedFormat === 'litertlm'
           : selectedRuntime === 'llama.cpp'
             ? selectedFormat === 'gguf'
             : selectedRuntime === 'mediapipe-text'
@@ -1481,6 +1590,23 @@ function cloneJob(job: DownloadJob): DownloadJob {
   }
 }
 
+/** Boundary-safe SoC token matching mirroring native AccelerationRuntimeSupport.socTokenMatches. */
+export function socTokenMatches(actualRaw: string | undefined, expectedRaw: string | undefined): boolean {
+  const actualToken = (actualRaw || '').toLowerCase().replace(/[^a-z0-9]/g, '')
+  const expectedToken = (expectedRaw || '').toLowerCase().replace(/[^a-z0-9]/g, '')
+  if (expectedToken.length < 3 || !actualToken) return false
+  if (actualToken === expectedToken || actualToken.endsWith(expectedToken)) return true
+  let index = actualToken.indexOf(expectedToken)
+  while (index >= 0) {
+    const end = index + expectedToken.length
+    const beforeDigit = index > 0 && actualToken[index - 1] >= '0' && actualToken[index - 1] <= '9'
+    const afterDigit = end < actualToken.length && actualToken[end] >= '0' && actualToken[end] <= '9'
+    if (!beforeDigit && !afterDigit) return true
+    index = actualToken.indexOf(expectedToken, index + 1)
+  }
+  return false
+}
+
 function selectDefaultArtifacts(
   artifacts: ModelArtifact[],
   runtime?: ModelRuntime,
@@ -1496,31 +1622,34 @@ function selectDefaultArtifacts(
     !/(?:^|[._-])(mmproj|projector|vision|draft|speculative)(?:[._-]|$)/i.test(artifact.filename || artifact.path) &&
     (!ggufShard(artifact) || ggufShard(artifact)?.[2] === '00001')
 
+  const isWebOnlyLiteRt = (artifact: ModelArtifact) =>
+    artifact.format === 'litertlm' && /(?:^|[._-])web(?:[._-]|$)/i.test(artifact.filename || artifact.path)
+  const isNpuOnly = (artifact: ModelArtifact) =>
+    Boolean(artifact.backendTargets?.includes('npu') && !artifact.backendTargets.some((backend) => backend !== 'npu'))
+
   // Quantized GGUF/LiteRT files are alternative weights. Sharded safetensors
   // are not alternatives and therefore remain in the default set.
   const independentWeights = candidates.filter(
     (artifact) =>
       isPrimaryGguf(artifact) ||
-      artifact.format === 'litertlm' ||
-      artifact.format === 'task' ||
+      (artifact.format === 'litertlm' && !isWebOnlyLiteRt(artifact)) ||
       artifact.format === 'tflite',
   )
   if (independentWeights.length <= 1) return artifacts
-  const normalizedSoc = device?.soc?.toLowerCase().replace(/[^a-z0-9]/g, '')
   const preferredNpu = device?.npu
     ? independentWeights.find(
         (artifact) =>
           artifact.backendTargets?.includes('npu') &&
-          artifact.socModels?.some((soc) => {
-            const expected = soc.toLowerCase().replace(/[^a-z0-9]/g, '')
-            return Boolean(expected && (normalizedSoc === expected || normalizedSoc?.endsWith(expected)))
-          }),
+          artifact.socModels?.some((soc) => socTokenMatches(device.soc, soc)),
       )
     : undefined
+  const nonNpuWeights = independentWeights.filter((artifact) => !isNpuOnly(artifact))
+  const fallbackPool = nonNpuWeights.length > 0 ? nonNpuWeights : independentWeights
   const preferred =
     preferredNpu ??
-    independentWeights.find((artifact) => /q4[_-]?k[_-]?m/i.test(artifact.path)) ??
-    [...independentWeights].sort(
+    fallbackPool.find((artifact) => /q4[_-]?k[_-]?m/i.test(artifact.path)) ??
+    fallbackPool.find((artifact) => artifact.format === 'litertlm' && /(?:^|[._-])(int4|q4)(?:[._-]|$)/i.test(artifact.path)) ??
+    [...fallbackPool].sort(
       (left, right) => (left.sizeBytes ?? Number.MAX_SAFE_INTEGER) - (right.sizeBytes ?? Number.MAX_SAFE_INTEGER),
     )[0]
   const preferredShard = preferred ? ggufShard(preferred) : null
@@ -1644,7 +1773,13 @@ export class ModelCatalogController {
       updatedAt: timestamp,
     }
     await this.persist(job)
-    await this.sink?.enqueue?.(cloneJob(job))
+    try {
+      await this.sink?.enqueue?.(cloneJob(job))
+    } catch (error) {
+      this.memory.delete(job.id)
+      await this.store?.delete?.(job.id)
+      throw error
+    }
     return cloneJob(job)
   }
 
@@ -1721,8 +1856,8 @@ export class ModelCatalogController {
     if (!current) throw new ModelCatalogError('download job not found', 'invalid_request')
     if (current.status === 'completed' || current.status === 'cancelled') return current
     const next = { ...current, status, updatedAt: this.now() }
-    await this.persist(next)
     await callback?.(cloneJob(next))
+    await this.persist(next)
     return cloneJob(next)
   }
 }

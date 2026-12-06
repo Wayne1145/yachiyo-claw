@@ -138,8 +138,13 @@ export function installUpdate() {
 
 let initialized = false
 let downloadMonitorTimer: ReturnType<typeof setTimeout> | undefined
+let downloadMonitorGeneration = 0
+let consecutivePollErrors = 0
+const MAX_CONSECUTIVE_POLL_ERRORS = 5
 
-function stopUpdateDownloadMonitor() {
+export function stopUpdateDownloadMonitor() {
+  downloadMonitorGeneration += 1
+  consecutivePollErrors = 0
   if (downloadMonitorTimer) clearTimeout(downloadMonitorTimer)
   downloadMonitorTimer = undefined
 }
@@ -198,20 +203,31 @@ export function applyNativeUpdateDownloadStatus(result: NativeUpdateDownloadStat
   return false
 }
 
-async function pollUpdateDownload() {
+async function pollUpdateDownload(generation: number) {
   downloadMonitorTimer = undefined
-  if (platform.type !== 'mobile' || !platform.getUpdateDownloadStatus) return
+  if (generation !== downloadMonitorGeneration || platform.type !== 'mobile' || !platform.getUpdateDownloadStatus) return
   try {
-    const keepPolling = applyNativeUpdateDownloadStatus(await platform.getUpdateDownloadStatus())
-    if (keepPolling) downloadMonitorTimer = setTimeout(() => void pollUpdateDownload(), 1_000)
+    const status = await platform.getUpdateDownloadStatus()
+    if (generation !== downloadMonitorGeneration) return
+    consecutivePollErrors = 0
+    const keepPolling = applyNativeUpdateDownloadStatus(status)
+    if (keepPolling && generation === downloadMonitorGeneration) {
+      downloadMonitorTimer = setTimeout(() => void pollUpdateDownload(generation), 1_000)
+    }
   } catch {
-    downloadMonitorTimer = setTimeout(() => void pollUpdateDownload(), 2_000)
+    if (generation !== downloadMonitorGeneration) return
+    consecutivePollErrors += 1
+    if (consecutivePollErrors < MAX_CONSECUTIVE_POLL_ERRORS) {
+      downloadMonitorTimer = setTimeout(() => void pollUpdateDownload(generation), 2_000)
+    }
   }
 }
 
 export function startUpdateDownloadMonitor() {
   if (downloadMonitorTimer || platform.type !== 'mobile') return
-  downloadMonitorTimer = setTimeout(() => void pollUpdateDownload(), 250)
+  const generation = ++downloadMonitorGeneration
+  consecutivePollErrors = 0
+  downloadMonitorTimer = setTimeout(() => void pollUpdateDownload(generation), 250)
 }
 
 /**

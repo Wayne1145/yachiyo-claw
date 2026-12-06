@@ -23,6 +23,9 @@ import io.github.yachiyoclaw.artifact.YachiyoArtifactPlugin;
 import io.github.yachiyoclaw.auth.YachiyoChatGptOAuthPlugin;
 import io.github.yachiyoclaw.diagnostics.Diagnostics;
 import io.github.yachiyoclaw.diagnostics.YachiyoDiagnosticsPlugin;
+import io.github.yachiyoclaw.glass.YachiyoLiquidGlassPlugin;
+import io.github.yachiyoclaw.liveisland.YachiyoLiveIslandPlugin;
+import io.github.yachiyoclaw.rustcore.YachiyoRustCorePlugin;
 
 public class MainActivity extends BridgeActivity {
 
@@ -47,6 +50,9 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(YachiyoAppearancePlugin.class);
         registerPlugin(YachiyoArtifactPlugin.class);
         registerPlugin(YachiyoDiagnosticsPlugin.class);
+        registerPlugin(YachiyoRustCorePlugin.class);
+        registerPlugin(YachiyoLiquidGlassPlugin.class);
+        registerPlugin(YachiyoLiveIslandPlugin.class);
         super.onCreate(savedInstanceState);
         handleNavigationIntent(getIntent());
     }
@@ -68,13 +74,36 @@ public class MainActivity extends BridgeActivity {
         handleNavigationIntent(intent);
     }
 
-    // A download notification carries openDownloads; the webview picks it up via consumePendingRoute.
+    // Notification taps carry openDownloads or liveIslandId/liveIslandSessionId;
+    // the webview picks them up via consumePendingRoute / consumePendingTapTarget.
     private void handleNavigationIntent(Intent intent) {
-        if (intent != null && intent.getBooleanExtra("openDownloads", false)) {
+        if (intent == null) return;
+        if (intent.getBooleanExtra("openDownloads", false)) {
+            intent.removeExtra("openDownloads");
             YachiyoDownloadSettingsPlugin.setPendingRoute(this, "downloads");
             if (bridge != null && bridge.getPlugin("YachiyoDownloads") != null
                 && bridge.getPlugin("YachiyoDownloads").getInstance() instanceof YachiyoDownloadSettingsPlugin downloads) {
                 downloads.emitPendingRoute("downloads");
+            }
+        }
+        String liveIslandId = intent.getStringExtra(YachiyoLiveIslandPlugin.EXTRA_LIVE_ISLAND_ID);
+        String liveIslandScene = intent.getStringExtra(YachiyoLiveIslandPlugin.EXTRA_LIVE_ISLAND_SCENE);
+        String liveIslandSessionId = intent.getStringExtra(YachiyoLiveIslandPlugin.EXTRA_LIVE_ISLAND_SESSION_ID);
+        if ((liveIslandId != null && !liveIslandId.isEmpty())
+            || (liveIslandSessionId != null && !liveIslandSessionId.isEmpty())) {
+            intent.removeExtra(YachiyoLiveIslandPlugin.EXTRA_LIVE_ISLAND_ID);
+            intent.removeExtra(YachiyoLiveIslandPlugin.EXTRA_LIVE_ISLAND_SCENE);
+            intent.removeExtra(YachiyoLiveIslandPlugin.EXTRA_LIVE_ISLAND_SESSION_ID);
+            String safeId = liveIslandId == null ? "" : liveIslandId;
+            String safeScene = liveIslandScene == null ? "" : liveIslandScene;
+            String safeSessionId = liveIslandSessionId == null ? "" : liveIslandSessionId;
+            if (safeSessionId.isEmpty() && safeId.startsWith("chat:") && safeId.length() > 5) {
+                safeSessionId = safeId.substring(5);
+            }
+            YachiyoLiveIslandPlugin.setPendingTapTarget(this, safeId, safeScene, safeSessionId);
+            if (bridge != null && bridge.getPlugin("YachiyoLiveIsland") != null
+                && bridge.getPlugin("YachiyoLiveIsland").getInstance() instanceof YachiyoLiveIslandPlugin liveIsland) {
+                liveIsland.emitTapTarget(safeId, safeScene, safeSessionId);
             }
         }
     }

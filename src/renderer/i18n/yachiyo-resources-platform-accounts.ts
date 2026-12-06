@@ -1,10 +1,37 @@
 export const platformAccountsEnglish: Record<string, string> = {
   'ChatGPT 本机登录': 'Sign in with ChatGPT on this device',
   'ChatGPT 本机授权': 'ChatGPT authorization on this device',
+  'ChatGPT / Codex 本机登录': 'ChatGPT / Codex sign-in on this device',
+  '支持两种本机 OAuth 登录方式：Codex 桌面端模拟登录（类似 Sub2API 方案）与官方应用授权，可同时保存并随时切换。':
+    'Supports two on-device OAuth methods: Codex desktop/CLI sign-in (Sub2API-style) and official app authorization. Save both and switch anytime.',
+  登录方式: 'Sign-in method',
+  'Codex 桌面端登录（推荐）': 'Codex desktop/CLI sign-in (Recommended)',
+  'ChatGPT 官方应用授权': 'Official ChatGPT app authorization',
+  官方授权: 'Official OAuth',
+  '模拟 Codex 桌面/CLI 客户端（与 Sub2API 相同的 OAuth 方案），直接调用 ChatGPT 订阅额度；支持本机 localhost:1455 自动回传或手动粘贴回调地址。':
+    'Mimics the Codex desktop/CLI client (same OAuth flow as Sub2API) to use your ChatGPT subscription directly. Captures localhost:1455 automatically or accepts a pasted callback URL.',
+  '通过 OpenAI 官方第三方公共客户端（Yachiyo Claw）授权，需账号或工作区开通第三方应用权限。':
+    'Authorizes Yachiyo Claw via OpenAI’s official third-party public client flow. Requires third-party app access on your account or workspace.',
+  '使用 Codex 方式登录': 'Sign in with Codex flow',
+  '添加 Codex 账号': 'Add Codex account',
   '授权 Yachiyo Claw': 'Authorize Yachiyo Claw',
+  重新授权: 'Reconnect account',
+  移除账号: 'Remove account',
+  'Gemini 的 API 接入使用 Google Gemini API Key。': 'Connect to Gemini with a Google Gemini API key.',
+  '配置 Gemini API': 'Set up Gemini API',
+  '正在监听 localhost:1455，本机浏览器完成授权后会自动回传；若在其他设备登录或未自动跳转，请粘贴完整回调地址。':
+    'Listening on localhost:1455 to capture the redirect automatically. If you sign in on another device or the browser stops on localhost, paste the full callback URL below.',
+  '本机 1455 端口已被占用，完成登录后请复制浏览器地址栏中的完整回调地址并粘贴到下方。':
+    'Port 1455 is busy on this device. After signing in, copy the full callback URL from the browser address bar and paste it below.',
   '当前账号或工作区未授权第三方应用使用 ChatGPT 套餐。':
     'This account or workspace has not enabled ChatGPT plan usage for third-party apps.',
   'ChatGPT 套餐的第三方应用额度已用完。': 'The ChatGPT plan usage limit for third-party apps has been reached.',
+  'ChatGPT 套餐额度已用完，请等待额度重置或切换账号。':
+    'ChatGPT plan usage limit reached. Wait for reset or switch accounts.',
+  '请求过于频繁，请稍后重试。': 'Too many requests. Try again later.',
+  '当前账号或套餐不支持所选模型，请刷新模型列表或更换模型。':
+    'The selected model is not available for this account or plan. Refresh models or choose another.',
+  '该 OpenAI 账号已被停用，请更换其他账号。': 'This OpenAI account is deactivated. Switch to another account.',
   '等待模型响应超时，请重试。': 'The model took too long to respond. Try again.',
   '账号授权已失效，请重新授权。': 'The account authorization expired. Authorize again.',
   '授权页会显示连接 Yachiyo Claw。导入 Codex 账号请使用上方的 Sub2API。':
@@ -16,12 +43,39 @@ export const platformAccountsEnglish: Record<string, string> = {
     'This callback is from a different sign-in attempt. Use the current authorization link.',
   '回调地址与本次授权不匹配，请复制浏览器地址栏中的完整地址。':
     'The callback does not match this sign-in attempt. Copy the full URL from the browser address bar.',
+  '回调所属的客户端与当前登录方式不匹配，请确认是否选对了登录方式。':
+    'This callback belongs to a different client than the selected sign-in method. Check which login method you started.',
+  '本机回调监听不可用，请重试或粘贴完整回调地址。':
+    'Local callback capture is unavailable. Try again or paste the full callback URL.',
   '此回调不属于 Yachiyo Claw 的授权。导入 Codex 请使用上方的 Sub2API。':
     'This callback is not for the Yachiyo Claw authorization. To import Codex, use Sub2API above.',
   '无法解析回调，请复制浏览器地址栏中的完整地址。':
     'Could not read the callback. Copy the full URL from the browser address bar.',
   'OpenAI 拒绝了授权码。请生成新链接并完成一次新的授权。':
     'OpenAI rejected the authorization code. Generate a new link and authorize again.',
+  'OpenAI 拒绝了当前客户端标识，请重试或切换登录方式。':
+    'OpenAI rejected this client identifier. Try again or switch sign-in methods.',
+  'OpenAI 返回的令牌格式无效，请重新授权。': 'OpenAI returned an invalid token payload. Authorize again.',
+  '登录凭据已失效或在其他设备刷新冲突，请重新授权。':
+    'Your sign-in session expired or conflicted with another device. Authorize again.',
+  '登录凭据已过期，请重新授权。': 'Your sign-in credentials expired. Authorize again.',
+  '登录凭据已被撤销或失效，请重新授权。': 'Your sign-in credentials were revoked. Authorize again.',
+  '登录凭据发生刷新冲突，请重新授权。': 'A token refresh conflict occurred. Authorize again.',
+  '账号操作未完成，请重试。': 'Account action did not complete. Try again.',
+  '账号授权已完成': 'Account authorization completed',
+  '请求内容超出当前模型上下文上限。': 'The request exceeds this model’s context limit.',
+  'OpenAI 服务暂时繁忙，请稍后重试。': 'OpenAI is temporarily busy. Try again shortly.',
+  '当前账号没有访问此模型的权限。': 'This account does not have permission to access this model.',
+  '当前通道：Codex 后端（chatgpt.com）': 'Active route: Codex backend (chatgpt.com)',
+  '当前通道：OpenAI 官方应用接口（api.openai.com）': 'Active route: Official OpenAI app endpoint (api.openai.com)',
+  '可用模型 {{count}} 个': '{{count}} models available',
+  '不支持的登录方式，请重新选择。': 'Unsupported sign-in method. Choose another option.',
+  '重新授权必须使用该账号原有的登录方式。': 'Reconnecting an account must use its original sign-in method.',
+  '已保存的账号数量达到上限，请先移除不需要的账号。':
+    'Maximum number of saved accounts reached. Remove an unused account first.',
+  '找不到要重新授权的账号，请刷新状态后重试。': 'Could not find the account to reconnect. Refresh status and try again.',
+  '登录的 OpenAI 账号与待重新授权的账号不一致。':
+    'You signed in to a different OpenAI account than the one being reconnected.',
   'OpenAI 返回地区限制，本次授权无法完成。':
     'OpenAI reported a regional restriction. Authorization could not be completed.',
   'OpenAI 拒绝了 App 的授权请求（HTTP 403）。': 'OpenAI refused the app’s authorization request (HTTP 403).',
@@ -34,6 +88,10 @@ export const platformAccountsEnglish: Record<string, string> = {
     'The app exchanged the code but could not reach OpenAI to verify the account. Check this device’s connection and authorize again.',
   '回调已验证，但 App 无法连接 OpenAI 兑换授权码。请检查设备网络后重新授权。':
     'The app validated the callback but could not reach OpenAI to exchange the code. Check this device’s connection and authorize again.',
+  '重置请求正在处理中，请稍后刷新额度核对。': 'A reset request is already in progress. Refresh the allowance shortly.',
+  '当前 Claude 账号暂不可使用重置卡。': 'Reset credits are currently unavailable for this Claude account.',
+  '上游暂时无法完成重置，请稍后重试。': 'The upstream service could not complete the reset. Try again later.',
+  '重置请求过于频繁，请稍后重试。': 'Reset requests are being throttled. Try again shortly.',
   开始登录: 'Start sign-in',
   '1. 打开登录链接': '1. Open the sign-in link',
   复制登录链接: 'Copy sign-in link',
@@ -122,16 +180,84 @@ export const platformAccountsEnglish: Record<string, string> = {
   '实例返回的登录地址不受支持，请检查其 OAuth 配置。':
     'The instance returned an unsupported sign-in address. Check its OAuth settings.',
   '请求未完成，请检查实例或刷新账号状态。': 'Request failed. Check the instance or refresh the account status.',
+  'API Key 接入': 'API key providers',
+  '直接使用各平台官方或兼容 API Key 配置模型服务。':
+    'Configure providers directly with an official or compatible API key.',
+  '使用 OpenAI API Key 独立接入官方或兼容接口。': 'Connect directly with an OpenAI or compatible API key.',
+  'localhost:1455 自动回传 + 手动粘贴': 'localhost:1455 auto-capture + manual paste',
+  'OpenAI 官方公共客户端': 'Official OpenAI public client',
+  选择已保存的账号: 'Select a saved account',
+  清空: 'Clear',
+  已连接: 'Connected',
+  '已载入 {{count}} 个账号': '{{count}} accounts loaded',
+  '无法连接 OpenAI 服务，请检查设备网络或代理设置后重试。':
+    'Could not reach OpenAI. Check your device network or proxy settings and try again.',
+  '请求被 OpenAI 或 Cloudflare 拒绝（HTTP 403），请检查网络代理节点或账号权限。':
+    'Request blocked by OpenAI or Cloudflare (HTTP 403). Check your proxy node or account permissions.',
+  '实例请求过于频繁，请稍后重试。': 'The instance rate-limited this request. Try again shortly.',
+  'Sub2API 实例或上游服务暂时不可用，请稍后重试。':
+    'The Sub2API instance or upstream service is temporarily unavailable. Try again later.',
 }
 
 export const platformAccountsTraditionalChinese: Record<string, string> = {
   'ChatGPT 本机登录': 'ChatGPT 本機登入',
   'ChatGPT 本机授权': 'ChatGPT 本機授權',
+  'ChatGPT / Codex 本机登录': 'ChatGPT / Codex 本機登入',
+  '支持两种本机 OAuth 登录方式：Codex 桌面端模拟登录（类似 Sub2API 方案）与官方应用授权，可同时保存并随时切换。':
+    '支援兩種本機 OAuth 登入方式：Codex 桌面端模擬登入（類似 Sub2API 方案）與官方應用程式授權，可同時儲存並隨時切換。',
+  登录方式: '登入方式',
+  'Codex 桌面端登录（推荐）': 'Codex 桌面端登入（推薦）',
+  'ChatGPT 官方应用授权': 'ChatGPT 官方應用程式授權',
+  官方授权: '官方授權',
+  '模拟 Codex 桌面/CLI 客户端（与 Sub2API 相同的 OAuth 方案），直接调用 ChatGPT 订阅额度；支持本机 localhost:1455 自动回传或手动粘贴回调地址。':
+    '模擬 Codex 桌面/CLI 用戶端（與 Sub2API 相同的 OAuth 方案），直接呼叫 ChatGPT 訂閱額度；支援本機 localhost:1455 自動回傳或手動貼上回呼網址。',
+  '通过 OpenAI 官方第三方公共客户端（Yachiyo Claw）授权，需账号或工作区开通第三方应用权限。':
+    '透過 OpenAI 官方第三方公開用戶端（Yachiyo Claw）授權，需帳號或工作區開通第三方應用程式權限。',
+  '使用 Codex 方式登录': '使用 Codex 方式登入',
+  '添加 Codex 账号': '新增 Codex 帳號',
   '授权 Yachiyo Claw': '授權 Yachiyo Claw',
+  重新授权: '重新授權',
+  移除账号: '移除帳號',
+  'Gemini 的 API 接入使用 Google Gemini API Key。': 'Gemini 的 API 連線使用 Google Gemini API Key。',
+  '配置 Gemini API': '設定 Gemini API',
+  '正在监听 localhost:1455，本机浏览器完成授权后会自动回传；若在其他设备登录或未自动跳转，请粘贴完整回调地址。':
+    '正在監聽 localhost:1455，本機瀏覽器完成授權後會自動回傳；若在其他裝置登入或未自動跳轉，請貼上完整回呼網址。',
+  '本机 1455 端口已被占用，完成登录后请复制浏览器地址栏中的完整回调地址并粘贴到下方。':
+    '本機 1455 連接埠已被佔用，完成登入後請複製瀏覽器網址列中的完整回呼網址並貼到下方。',
   '当前账号或工作区未授权第三方应用使用 ChatGPT 套餐。': '目前的帳號或工作區尚未授權第三方應用程式使用 ChatGPT 方案。',
   'ChatGPT 套餐的第三方应用额度已用完。': 'ChatGPT 方案的第三方應用程式額度已用完。',
+  'ChatGPT 套餐额度已用完，请等待额度重置或切换账号。': 'ChatGPT 方案額度已用完，請等待額度重設或切換帳號。',
+  '请求过于频繁，请稍后重试。': '請求過於頻繁，請稍後重試。',
+  '当前账号或套餐不支持所选模型，请刷新模型列表或更换模型。': '目前帳號或方案不支援所選模型，請重新整理模型清單或更換模型。',
+  '该 OpenAI 账号已被停用，请更换其他账号。': '該 OpenAI 帳號已被停用，請更換其他帳號。',
   '等待模型响应超时，请重试。': '等待模型回應逾時，請重試。',
   '账号授权已失效，请重新授权。': '帳號授權已失效，請重新授權。',
+  '回调所属的客户端与当前登录方式不匹配，请确认是否选对了登录方式。':
+    '回呼所屬的用戶端與目前登入方式不符，請確認是否選對了登入方式。',
+  '本机回调监听不可用，请重试或粘贴完整回调地址。': '本機回呼監聽不可用，請重試或貼上完整回呼網址。',
+  'OpenAI 拒绝了当前客户端标识，请重试或切换登录方式。': 'OpenAI 拒絕了目前的用戶端識別碼，請重試或切換登入方式。',
+  'OpenAI 返回的令牌格式无效，请重新授权。': 'OpenAI 回傳的權杖格式無效，請重新授權。',
+  '登录凭据已失效或在其他设备刷新冲突，请重新授权。': '登入憑證已失效或與其他裝置重新整理衝突，請重新授權。',
+  '登录凭据已过期，请重新授权。': '登入憑證已過期，請重新授權。',
+  '登录凭据已被撤销或失效，请重新授权。': '登入憑證已被撤銷或失效，請重新授權。',
+  '登录凭据发生刷新冲突，请重新授权。': '登入憑證發生重新整理衝突，請重新授權。',
+  '账号操作未完成，请重试。': '帳號操作未完成，請重試。',
+  '账号授权已完成': '帳號授權已完成',
+  '请求内容超出当前模型上下文上限。': '請求內容超出目前模型上下文上限。',
+  'OpenAI 服务暂时繁忙，请稍后重试。': 'OpenAI 服務暫時繁忙，請稍後重試。',
+  '当前账号没有访问此模型的权限。': '目前帳號沒有存取此模型的權限。',
+  '当前通道：Codex 后端（chatgpt.com）': '目前通道：Codex 後端（chatgpt.com）',
+  '当前通道：OpenAI 官方应用接口（api.openai.com）': '目前通道：OpenAI 官方應用程式介面（api.openai.com）',
+  '可用模型 {{count}} 个': '可用模型 {{count}} 個',
+  '不支持的登录方式，请重新选择。': '不支援的登入方式，請重新選擇。',
+  '重新授权必须使用该账号原有的登录方式。': '重新授權必須使用該帳號原有的登入方式。',
+  '已保存的账号数量达到上限，请先移除不需要的账号。': '已儲存的帳號數量已達上限，請先移除不需要的帳號。',
+  '找不到要重新授权的账号，请刷新状态后重试。': '找不到要重新授權的帳號，請重新整理狀態後重試。',
+  '登录的 OpenAI 账号与待重新授权的账号不一致。': '登入的 OpenAI 帳號與待重新授權的帳號不一致。',
+  '重置请求正在处理中，请稍后刷新额度核对。': '重設請求正在處理中，請稍後重新整理額度核對。',
+  '当前 Claude 账号暂不可使用重置卡。': '目前 Claude 帳號暫不可使用重設卡。',
+  '上游暂时无法完成重置，请稍后重试。': '上游暫時無法完成重設，請稍後重試。',
+  '重置请求过于频繁，请稍后重试。': '重設請求過於頻繁，請稍後重試。',
   '授权页会显示连接 Yachiyo Claw。导入 Codex 账号请使用上方的 Sub2API。':
     '授權頁會顯示連線至 Yachiyo Claw。匯入 Codex 帳號請使用上方的 Sub2API。',
   '回调已验证，但 App 无法连接 OpenAI 兑换授权码。请检查设备网络后重新授权。':
@@ -161,4 +287,18 @@ export const platformAccountsTraditionalChinese: Record<string, string> = {
   使用重置卡: '使用重設卡',
   确认使用一张重置卡: '確認使用一張重設卡',
   确认使用: '確認使用',
+  'API Key 接入': 'API Key 連線',
+  '直接使用各平台官方或兼容 API Key 配置模型服务。': '直接使用各平台官方或相容 API Key 設定模型服務。',
+  '使用 OpenAI API Key 独立接入官方或兼容接口。': '使用 OpenAI API Key 獨立連線官方或相容介面。',
+  'localhost:1455 自动回传 + 手动粘贴': 'localhost:1455 自動回傳 + 手動貼上',
+  'OpenAI 官方公共客户端': 'OpenAI 官方公開用戶端',
+  选择已保存的账号: '選擇已儲存的帳號',
+  清空: '清除',
+  已连接: '已連線',
+  '已载入 {{count}} 个账号': '已載入 {{count}} 個帳號',
+  '无法连接 OpenAI 服务，请检查设备网络或代理设置后重试。': '無法連線至 OpenAI 服務，請檢查裝置網路或代理設定後重試。',
+  '请求被 OpenAI 或 Cloudflare 拒绝（HTTP 403），请检查网络代理节点或账号权限。':
+    '請求遭 OpenAI 或 Cloudflare 拒絕（HTTP 403），請檢查網路代理節點或帳號權限。',
+  '实例请求过于频繁，请稍后重试。': '執行個體請求過於頻繁，請稍後重試。',
+  'Sub2API 实例或上游服务暂时不可用，请稍后重试。': 'Sub2API 執行個體或上游服務暫時無法使用，請稍後重試。',
 }

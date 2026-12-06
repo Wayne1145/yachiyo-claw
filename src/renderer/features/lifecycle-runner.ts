@@ -19,44 +19,85 @@ export function resetFeatureLifecycleRegistry(): void {
   lifecycles.clear()
 }
 
-function orderedLifecycles(enabledFeatureIds: ReadonlySet<string>): FeatureLifecycle[] {
+function orderedLifecycleWaves(enabledFeatureIds: ReadonlySet<string>): FeatureLifecycle[][] {
   const manifests = getAllFeatures().filter((manifest) => enabledFeatureIds.has(manifest.id))
-  const orderedIds = new Set(resolveFeatureOrder(manifests).map((manifest) => manifest.id))
-  const ordered = Array.from(orderedIds)
-    .map((featureId) => lifecycles.get(featureId))
-    .filter((lifecycle): lifecycle is FeatureLifecycle => Boolean(lifecycle))
-  for (const lifecycle of lifecycles.values()) {
-    if (enabledFeatureIds.has(lifecycle.featureId) && !orderedIds.has(lifecycle.featureId)) ordered.push(lifecycle)
+  const orderedManifests = resolveFeatureOrder(manifests)
+  const depthById = new Map<string, number>()
+
+  for (const manifest of orderedManifests) {
+    let depth = 0
+    for (const requirement of manifest.requires ?? []) {
+      const reqDepth = depthById.get(requirement)
+      if (reqDepth !== undefined) {
+        depth = Math.max(depth, reqDepth + 1)
+      }
+    }
+    depthById.set(manifest.id, depth)
   }
-  return ordered
+
+  const waves: FeatureLifecycle[][] = []
+  const placedIds = new Set<string>()
+  for (const manifest of orderedManifests) {
+    const lifecycle = lifecycles.get(manifest.id)
+    if (!lifecycle) continue
+    placedIds.add(manifest.id)
+    const waveIndex = depthById.get(manifest.id) ?? 0
+    if (!waves[waveIndex]) waves[waveIndex] = []
+    waves[waveIndex].push(lifecycle)
+  }
+
+  for (const lifecycle of lifecycles.values()) {
+    if (enabledFeatureIds.has(lifecycle.featureId) && !placedIds.has(lifecycle.featureId)) {
+      if (!waves[0]) waves[0] = []
+      waves[0].push(lifecycle)
+    }
+  }
+
+  return waves.filter((wave): wave is FeatureLifecycle[] => Boolean(wave && wave.length > 0))
+}
+
+function orderedLifecycles(enabledFeatureIds: ReadonlySet<string>): FeatureLifecycle[] {
+  return orderedLifecycleWaves(enabledFeatureIds).flat()
 }
 
 export async function runFeatureInit(enabledFeatureIds: ReadonlySet<string>): Promise<string[]> {
   const failed: string[] = []
-  for (const lifecycle of orderedLifecycles(enabledFeatureIds)) {
-    if (!lifecycle.init) continue
-    try {
-      await lifecycle.init()
-    } catch (error) {
-      failed.push(lifecycle.featureId)
-      setFeatureUnavailable(
-        lifecycle.featureId,
-        error instanceof Error ? `feature_init_failed:${error.message}` : 'feature_init_failed',
-      )
-      console.error(`Feature "${lifecycle.featureId}" failed to initialize:`, error)
+  for (const wave of orderedLifecycleWaves(enabledFeatureIds)) {
+    const waveFailures = await Promise.all(
+      wave.map(async (lifecycle) => {
+        if (!lifecycle.init) return null
+        try {
+          await lifecycle.init()
+          return null
+        } catch (error) {
+          setFeatureUnavailable(
+            lifecycle.featureId,
+            error instanceof Error ? `feature_init_failed:${error.message}` : 'feature_init_failed',
+          )
+          console.error(`Feature "${lifecycle.featureId}" failed to initialize:`, error)
+          return lifecycle.featureId
+        }
+      }),
+    )
+    for (const featureId of waveFailures) {
+      if (featureId) failed.push(featureId)
     }
   }
   return failed
 }
 
 export async function runFeatureAppResume(enabledFeatureIds: ReadonlySet<string>): Promise<void> {
-  for (const lifecycle of orderedLifecycles(enabledFeatureIds)) {
-    if (!lifecycle.onAppResume) continue
-    try {
-      await lifecycle.onAppResume()
-    } catch (error) {
-      console.error(`Feature "${lifecycle.featureId}" failed during app resume:`, error)
-    }
+  for (const wave of orderedLifecycleWaves(enabledFeatureIds)) {
+    await Promise.all(
+      wave.map(async (lifecycle) => {
+        if (!lifecycle.onAppResume) return
+        try {
+          await lifecycle.onAppResume()
+        } catch (error) {
+          console.error(`Feature "${lifecycle.featureId}" failed during app resume:`, error)
+        }
+      }),
+    )
   }
 }
 

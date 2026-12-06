@@ -124,8 +124,13 @@ export class RealtimeCall {
     if (type === 'session.updated' && !this.ready) {
       this.ready = true
       clearTimeout(this.timer)
-      for (const item of history) await this.send(realtimeHistoryEvent(this.settings.protocol, item))
+      for (const item of history) {
+        if (this.closed) return
+        await this.send(realtimeHistoryEvent(this.settings.protocol, item))
+      }
+      if (this.closed) return
       await this.native.startMicrophone({ connectionId: this.id })
+      if (this.closed) return
       this.callbacks.onState('connected')
     } else if (type === 'error') {
       const error = event.error as { message?: string; code?: string } | undefined
@@ -148,7 +153,7 @@ export class RealtimeCall {
     } else if (/^response\.(?:output_)?(?:audio_transcript|text)\.done$/.test(type)) {
       const key = String(event.item_id || event.response_id || 'latest')
       const text = String(event.transcript || event.text || this.transcripts.get(key) || '')
-      this.transcripts.set(key, text)
+      this.transcripts.delete(key)
       this.callbacks.onText(text)
       await this.callbacks.onTranscript(`${this.id}:${key}`, 'assistant', text, this.itemTimes.get(key))
     } else if (type === 'response.function_call_arguments.done') {
@@ -183,7 +188,6 @@ export class RealtimeCall {
       if (calls.length || this.pendingTools.size) {
         const pending = [...this.pendingTools.values()]
         await Promise.all(pending)
-        this.pendingTools.clear()
         if (!this.closed) await this.send({ type: 'response.create' })
       }
     }
@@ -230,16 +234,21 @@ export class RealtimeCall {
       await this.callbacks
         .onTool?.(`${this.id}:tool:${callId}`, String(event.name), input, JSON.parse(boundedOutput), failed)
         .catch(() => this.callbacks.onError('realtime_history_save_failed'))
-      if (!this.closed)
-        await this.send({
-          type: 'conversation.item.create',
-          item: {
-            type: 'function_call_output',
-            call_id: callId,
-            output: boundedOutput,
-          },
-        })
-    })
+        if (!this.closed)
+          await this.send({
+            type: 'conversation.item.create',
+            item: {
+              type: 'function_call_output',
+              call_id: callId,
+              output: boundedOutput,
+            },
+          })
+      })
+      .finally(() => {
+        if (this.pendingTools.get(callId) === operation) {
+          this.pendingTools.delete(callId)
+        }
+      })
     this.toolQueue = operation.catch(() => undefined)
     this.pendingTools.set(callId, operation)
   }

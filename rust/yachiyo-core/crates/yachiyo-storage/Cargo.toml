@@ -1,0 +1,21 @@
+[package]
+name = "yachiyo-storage"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+yachiyo-types.workspace = true
+rusqlite.workspace = true
+serde_json.workspace = true
+base64.workspace = true
+hex.workspace = true
+ring.workspace = true
+flate2.workspace = true
+zip.workspace = true
+quick-xml.workspace = true
+uuid.workspace = true
+regex.workspace = true
+parking_lot.workspace = true
+once_cell.workspace = true

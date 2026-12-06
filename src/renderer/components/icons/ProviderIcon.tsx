@@ -2,8 +2,9 @@ import MinimaxColor from '@lobehub/icons/es/Minimax/components/Color'
 import MoonshotMono from '@lobehub/icons/es/Moonshot/components/Mono'
 import QwenColor from '@lobehub/icons/es/Qwen/components/Color'
 import { type ModelProvider, ModelProviderEnum } from '@shared/types'
-import yachiyoAvatar from '../../../../assets/brand/yachiyo-avatar.png'
 import BrandGithub from './BrandGithub'
+
+const YACHIYO_AVATAR_URL = '/yachiyo-avatar.png'
 
 export default function ProviderIcon(props: { className?: string; size?: number; provider: ModelProvider | string }) {
   const { className, size = 24, provider } = props
@@ -13,7 +14,7 @@ export default function ProviderIcon(props: { className?: string; size?: number;
   }
 
   if (provider === ModelProviderEnum.Yachiyo) {
-    return <img src={yachiyoAvatar} width={size} height={size} className={className} alt="Yachiyo" />
+    return <img src={YACHIYO_AVATAR_URL} width={size} height={size} className={className} alt="Yachiyo" />
   }
 
   if ([ModelProviderEnum.Qwen, ModelProviderEnum.QwenPortal].includes(provider as ModelProviderEnum)) {

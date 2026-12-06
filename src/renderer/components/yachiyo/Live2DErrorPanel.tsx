@@ -1,9 +1,17 @@
-import { IconCopy, IconRefresh } from '@tabler/icons-react'
+import { IconCopy, IconRefresh, IconRestore } from '@tabler/icons-react'
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { Live2DUserError } from '@/mobile/live2d-errors'
 
-export function Live2DErrorPanel({ error, onRetry }: { error: Live2DUserError; onRetry?: () => void }) {
+export function Live2DErrorPanel({
+  error,
+  onRetry,
+  onFallbackToBuiltIn,
+}: {
+  error: Live2DUserError
+  onRetry?: () => void
+  onFallbackToBuiltIn?: () => void
+}) {
   const { t } = useTranslation()
   const [copied, setCopied] = useState(false)
   const technicalDetail = useMemo(
@@ -37,12 +45,20 @@ export function Live2DErrorPanel({ error, onRetry }: { error: Live2DUserError; o
       <p className="yachiyo-live2d-error-resolution">{t(error.resolution)}</p>
       <code>{error.code}</code>
       <div className="yachiyo-live2d-error-actions">
-        {onRetry && error.retryable && (
-          <button type="button" onClick={onRetry}>
-            <IconRefresh size={16} />
-            {t('重试')}
-          </button>
-        )}
+        <div className="yachiyo-live2d-error-button-row">
+          {onRetry && error.retryable && (
+            <button type="button" className="yachiyo-live2d-error-primary" onClick={onRetry}>
+              <IconRefresh size={16} />
+              {t('重试')}
+            </button>
+          )}
+          {onFallbackToBuiltIn && (
+            <button type="button" onClick={onFallbackToBuiltIn}>
+              <IconRestore size={16} />
+              {t('切回内置形象')}
+            </button>
+          )}
+        </div>
         <details>
           <summary>{t('技术详情')}</summary>
           <pre>{technicalDetail}</pre>

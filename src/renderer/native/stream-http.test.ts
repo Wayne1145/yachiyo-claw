@@ -111,4 +111,28 @@ describe('native stream HTTP lifecycle', () => {
     await vi.waitFor(() => expect(testState.cancelStream).toHaveBeenCalledWith({ id: 'stream-1' }))
     expect(testState.removers.every((remove) => remove.mock.calls.length === 1)).toBe(true)
   })
+
+  it('retains response metadata for a new stream even when concurrent chunks exceed the pending buffer cap', async () => {
+    testState.startStream.mockImplementationOnce(() => {
+      for (let i = 0; i < 150; i += 1) {
+        testState.emit('chunk', { id: 'other-stream', chunk: `chunk-${i}` })
+      }
+      testState.emit('response', {
+        id: 'stream-2',
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+      })
+      testState.emit('chunk', { id: 'stream-2', chunk: 'data: ok\n\n' })
+      testState.emit('end', { id: 'stream-2' })
+      return Promise.resolve({ id: 'stream-2' })
+    })
+
+    const nativeResponse = await createNativeReadableStream({
+      url: 'https://provider.example/v1/chat/completions',
+      method: 'POST',
+    })
+
+    expect(nativeResponse.status).toBe(200)
+    await expect(new Response(nativeResponse.stream).text()).resolves.toBe('data: ok\n\n')
+  })
 })

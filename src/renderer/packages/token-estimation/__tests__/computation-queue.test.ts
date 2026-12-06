@@ -196,6 +196,32 @@ describe('ComputationQueue', () => {
       queue.enqueue(task)
       expect(listener).not.toHaveBeenCalled()
     })
+
+    it('clears cancelled status when re-enqueueing a single task for a session', async () => {
+      const resolvers: Array<(value: TaskResult) => void> = []
+      const executor = vi.fn().mockImplementation(
+        () =>
+          new Promise<TaskResult>((resolve) => {
+            resolvers.push(resolve)
+          })
+      )
+      queue.setExecutor(executor)
+
+      queue.enqueue(createMessageTextTask({ sessionId: 'session-1', messageId: 'msg-1' }))
+      await vi.waitFor(() => expect(queue.getStatus().running).toBe(1))
+
+      queue.cancelBySession('session-1')
+      expect(queue.isSessionCancelled('session-1')).toBe(true)
+
+      queue.enqueue(createMessageTextTask({ sessionId: 'session-1', messageId: 'msg-2' }))
+      expect(queue.isSessionCancelled('session-1')).toBe(false)
+
+      resolvers[0]({ success: true })
+      await vi.waitFor(() => expect(executor).toHaveBeenCalledTimes(2))
+      resolvers[1]({ success: true })
+      await vi.waitFor(() => expect(queue.getStatus().running).toBe(0))
+      expect(queue._getState().completed.has('msg:session-1:msg-2:default')).toBe(true)
+    })
   })
 
   describe('enqueueBatch', () => {
@@ -479,15 +505,27 @@ describe('ComputationQueue', () => {
       expect(executor).toHaveBeenCalledTimes(1)
     })
 
-    it('handles executor errors gracefully', async () => {
-      const executor = vi.fn().mockRejectedValue(new Error('Test error'))
+    it('handles executor errors gracefully and does not mark failed task completed', async () => {
+      const executor = vi
+        .fn()
+        .mockRejectedValueOnce(new Error('Transient error'))
+        .mockResolvedValue({ success: true })
       queue.setExecutor(executor)
 
-      queue.enqueue(createMessageTextTask({ messageId: 'msg-1' }))
+      const failingTask = createMessageTextTask({ messageId: 'msg-1' })
+      queue.enqueue(failingTask)
       queue.enqueue(createMessageTextTask({ messageId: 'msg-2' }))
 
       await vi.waitFor(() => expect(executor).toHaveBeenCalledTimes(2))
-      expect(queue.getStatus().running).toBe(0)
+      await vi.waitFor(() => expect(queue.getStatus().running).toBe(0))
+      expect(queue._getState().completed.has('msg:session-1:msg-1:default')).toBe(false)
+      expect(queue._getState().completed.has('msg:session-1:msg-2:default')).toBe(true)
+
+      // Failed task can be re-enqueued and retried cleanly
+      queue.enqueue(failingTask)
+      await vi.waitFor(() => expect(executor).toHaveBeenCalledTimes(3))
+      await vi.waitFor(() => expect(queue.getStatus().running).toBe(0))
+      expect(queue._getState().completed.has('msg:session-1:msg-1:default')).toBe(true)
     })
   })
 

@@ -4,9 +4,11 @@ import { createContext, createRef, useContext, useEffect } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { router } from '@/router'
 import {
-  AndroidSettingsStackSurface,
   AndroidSettingsChromeTransition,
+  AndroidSettingsPanesProvider,
   type AndroidSettingsStackHandle,
+  AndroidSettingsStackSurface,
+  useAndroidSettingsPanesContext,
 } from './AndroidSettingsStackSurface'
 
 vi.mock('@/router', () => ({ router: { navigate: vi.fn() } }))
@@ -83,5 +85,65 @@ describe('AndroidSettingsStackSurface', () => {
     await act(async () => {
       expect(await ref.current?.pop()).toBe(false)
     })
+  })
+
+  it('replaces top entry on in-place search param strip so deep-link cleanup never causes a back loop', async () => {
+    const ref = createRef<AndroidSettingsStackHandle>()
+    const page = (path: string, search: Record<string, unknown> = {}) => (
+      <AndroidSettingsStackSurface ref={ref} pathname={path} search={search}>
+        <div />
+      </AndroidSettingsStackSurface>
+    )
+    const { rerender } = render(page('/settings/provider', { import: 'encoded-config' }))
+    rerender(page('/settings/provider', {}))
+    expect(ref.current?.canPop()).toBe(false)
+    await act(async () => {
+      expect(await ref.current?.pop()).toBe(false)
+    })
+  })
+
+  it('resets sibling history on wide catalog switches and portrait/wide rotation while preserving drilldowns', async () => {
+    const ref = createRef<AndroidSettingsStackHandle>()
+    let markSwitch: (() => void) | undefined
+    function SwitchBridge() {
+      markSwitch = useAndroidSettingsPanesContext()?.markCatalogSwitch
+      return null
+    }
+    const page = (path: string, wide: boolean) => (
+      <AndroidSettingsPanesProvider wide={wide}>
+        <SwitchBridge />
+        <AndroidSettingsStackSurface ref={ref} pathname={path}>
+          <div />
+        </AndroidSettingsStackSurface>
+      </AndroidSettingsPanesProvider>
+    )
+
+    const { rerender } = render(page('/settings', true))
+    // Moving directly to /settings/themes in wide mode replaces /settings (no ThemeCenter -> ThemeCenter back hop).
+    rerender(page('/settings/themes', true))
+    expect(ref.current?.canPop()).toBe(false)
+
+    // Wide catalog switch to /settings/general then /settings/provider does not stack siblings.
+    markSwitch?.()
+    rerender(page('/settings/general', true))
+    markSwitch?.()
+    rerender(page('/settings/provider', true))
+    expect(ref.current?.canPop()).toBe(false)
+
+    // In-page drilldown from /settings/provider -> /settings/provider/openai still pushes and pops cleanly.
+    rerender(page('/settings/provider/openai', true))
+    expect(ref.current?.canPop()).toBe(true)
+    await act(async () => {
+      expect(await ref.current?.pop()).toBe(true)
+    })
+    expect(router.navigate).toHaveBeenLastCalledWith({
+      to: '/settings/provider',
+      search: {},
+      replace: true,
+    })
+
+    // Rotating from wide to portrait clears stale stack entries.
+    rerender(page('/settings/provider/openai', false))
+    expect(ref.current?.canPop()).toBe(false)
   })
 })

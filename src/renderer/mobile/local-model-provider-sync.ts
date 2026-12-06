@@ -1,8 +1,35 @@
+import { Capacitor } from '@capacitor/core'
 import type { DownloadJob } from '@shared/models/model-catalog'
 import { providerCapabilitiesForLocalRuntime, resolveLocalRuntimeCapabilities } from '@shared/models/local-capabilities'
 import { ModelProviderEnum, type ProviderModelInfo } from '@shared/types'
-import { listNativeModelJobs } from '@/platform/native/yachiyo_model_manager'
+import {
+  listNativeModelJobs,
+  prewarmNativeModel,
+  yachiyoModelManagerNative,
+} from '@/platform/native/yachiyo_model_manager'
 import { persistSettingsPatch, settingsStore } from '@/stores/settingsStore'
+
+export function inferLocalModelContextTokens(names: ReadonlyArray<string | undefined>): number | undefined {
+  for (const value of names) {
+    if (!value) continue
+    const match = value.match(/ekv(\d{3,5})/i)
+    if (match) {
+      const parsed = Number.parseInt(match[1], 10)
+      if (Number.isFinite(parsed) && parsed >= 512) return Math.min(parsed, 8192)
+    }
+  }
+  return undefined
+}
+
+export function inferContextWindowForJob(
+  job: Pick<DownloadJob, 'modelId' | 'repository' | 'artifacts'>,
+): number | undefined {
+  return inferLocalModelContextTokens([
+    job.modelId,
+    job.repository,
+    ...job.artifacts.map((artifact) => artifact.filename || artifact.path),
+  ])
+}
 
 function modelForJob(job: DownloadJob): ProviderModelInfo {
   const runtimeCapabilities =
@@ -11,11 +38,13 @@ function modelForJob(job: DownloadJob): ProviderModelInfo {
       { capabilities: [], tags: [job.repository, job.modelId] },
       job.artifacts,
     )
+  const contextWindow = inferContextWindowForJob(job)
   return {
     modelId: job.modelId,
     nickname: job.repository.split('/').at(-1) || job.repository,
     type: job.artifacts.some((artifact) => artifact.format === 'tflite') ? 'embedding' : 'chat',
     capabilities: providerCapabilitiesForLocalRuntime(runtimeCapabilities),
+    ...(contextWindow ? { contextWindow } : {}),
   }
 }
 
@@ -44,9 +73,14 @@ export function reconcileInstalledLocalModels(
       const job = completedByModelId.get(model.modelId)
       if (!job) return model
       const inferred = modelForJob(job)
-      return JSON.stringify(model.capabilities || []) === JSON.stringify(inferred.capabilities)
-        ? model
-        : { ...model, capabilities: inferred.capabilities }
+      const capabilitiesChanged = JSON.stringify(model.capabilities || []) !== JSON.stringify(inferred.capabilities)
+      const contextWindow = model.contextWindow ?? inferred.contextWindow
+      if (!capabilitiesChanged && contextWindow === model.contextWindow) return model
+      return {
+        ...model,
+        capabilities: inferred.capabilities,
+        ...(contextWindow ? { contextWindow } : {}),
+      }
     })
   const additions = completed
     .filter((job) => !current.some((model) => model.modelId === job.modelId))
@@ -54,8 +88,44 @@ export function reconcileInstalledLocalModels(
   return [...reconciled, ...additions]
 }
 
+/**
+ * Triggers a deduplicated, non-blocking background prewarm when the user's active default
+ * chat model is an installed local chat model, cutting cold-start TTFT on the first turn.
+ */
+export function prewarmDefaultLocalModelIfNeeded(jobs: DownloadJob[]): void {
+  if (!Capacitor.isNativePlatform()) return
+  const defaultChat = settingsStore.getState().defaultChatModel
+  if (defaultChat?.provider !== ModelProviderEnum.Local || !defaultChat.model) return
+  const matching = jobs.find(
+    (job) =>
+      job.status === 'completed' &&
+      job.modelId === defaultChat.model &&
+      !job.artifacts.every((artifact) => artifact.format === 'tflite'),
+  )
+  if (!matching) return
+  void prewarmNativeModel(matching.modelId, { maxContextTokens: inferContextWindowForJob(matching) })
+}
+
+let nativeCompletionSyncBound = false
+
+function ensureNativeModelCompletionSyncBound(): void {
+  if (nativeCompletionSyncBound || !Capacitor.isNativePlatform()) return
+  if (typeof yachiyoModelManagerNative?.addListener !== 'function') return
+  nativeCompletionSyncBound = true
+  void yachiyoModelManagerNative
+    .addListener('progress', (event) => {
+      if (event.status === 'completed') {
+        void syncInstalledLocalModelsIntoSettings().catch(() => undefined)
+      }
+    })
+    .catch(() => {
+      nativeCompletionSyncBound = false
+    })
+}
+
 /** Runs at Android shell startup so old downloads are usable before opening the model center. */
 export async function syncInstalledLocalModelsIntoSettings(nativeJobs?: DownloadJob[]): Promise<boolean> {
+  if (!nativeJobs) ensureNativeModelCompletionSyncBound()
   const jobs = nativeJobs || (await listNativeModelJobs()).jobs
   const settings = settingsStore.getState()
   const providers = settings.providers || {}
@@ -75,26 +145,29 @@ export async function syncInstalledLocalModelsIntoSettings(nativeJobs?: Download
   const threadNamingRemoved = referenceWasRemoved(settings.threadNamingModel)
   const searchModelRemoved = referenceWasRemoved(settings.searchTermConstructionModel)
   const ocrModelRemoved = referenceWasRemoved(settings.ocrModel)
-  if (
-    JSON.stringify(next) === JSON.stringify(current) &&
-    !defaultRemoved &&
-    !favoritesChanged &&
-    !threadNamingRemoved &&
-    !searchModelRemoved &&
-    !ocrModelRemoved
-  ) {
-    return false
+  const changed =
+    JSON.stringify(next) !== JSON.stringify(current) ||
+    defaultRemoved ||
+    favoritesChanged ||
+    threadNamingRemoved ||
+    searchModelRemoved ||
+    ocrModelRemoved
+  if (changed) {
+    await persistSettingsPatch({
+      providers: {
+        ...providers,
+        [ModelProviderEnum.Local]: { ...localProvider, models: next },
+      },
+      ...(defaultRemoved ? { defaultChatModel: undefined } : {}),
+      ...(favoritesChanged ? { favoritedModels: nextFavorites } : {}),
+      ...(threadNamingRemoved ? { threadNamingModel: undefined } : {}),
+      ...(searchModelRemoved ? { searchTermConstructionModel: undefined } : {}),
+      ...(ocrModelRemoved ? { ocrModel: undefined } : {}),
+    })
   }
-  await persistSettingsPatch({
-    providers: {
-      ...providers,
-      [ModelProviderEnum.Local]: { ...localProvider, models: next },
-    },
-    ...(defaultRemoved ? { defaultChatModel: undefined } : {}),
-    ...(favoritesChanged ? { favoritedModels: nextFavorites } : {}),
-    ...(threadNamingRemoved ? { threadNamingModel: undefined } : {}),
-    ...(searchModelRemoved ? { searchTermConstructionModel: undefined } : {}),
-    ...(ocrModelRemoved ? { ocrModel: undefined } : {}),
-  })
-  return true
+  if (!nativeJobs && !defaultRemoved) {
+    // Only prewarm during startup sync (when called without explicit jobs from polling UI).
+    prewarmDefaultLocalModelIfNeeded(jobs)
+  }
+  return changed
 }

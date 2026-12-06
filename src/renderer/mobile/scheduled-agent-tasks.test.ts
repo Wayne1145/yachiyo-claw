@@ -57,6 +57,20 @@ describe('scheduled agent tasks', () => {
     expect(buildHeadlessRuntimeSnapshot('task/id')?.systemPrompt).toContain('<agent_soul>')
   })
 
+  it('normalizes default OpenAI host to include /v1/chat/completions for headless runs', () => {
+    settingsStore.setState({
+      defaultChatModel: { provider: 'openai', model: 'gpt-4o-mini' },
+      providers: { openai: { apiKey: 'sk-openai-test' } },
+      defaultPrompt: 'Soul prompt',
+    })
+    expect(buildHeadlessRuntimeSnapshot('task-openai')).toMatchObject({
+      protocol: 'openai-chat-completions',
+      apiHost: 'https://api.openai.com/v1/chat/completions',
+      apiKey: 'sk-openai-test',
+      model: 'gpt-4o-mini',
+    })
+  })
+
   it('falls back to foreground execution when no API key can be encrypted into the task', () => {
     settingsStore.setState({
       defaultChatModel: { provider: 'yachiyo', model: 'gpt-5.6' },

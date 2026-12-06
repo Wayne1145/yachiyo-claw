@@ -38,7 +38,10 @@ const ContentViewer = NiceModal.create(({ title, content: directContent, storage
           <Loader />
         </Flex>
       ) : content ? (
-        <div className="bg-chatbox-background-secondary border border-solid border-chatbox-border-secondary rounded-xs max-h-[60vh] overflow-y-auto p-sm">
+        <div
+          className="bg-chatbox-background-secondary border border-solid border-chatbox-border-primary max-h-[60vh] overflow-y-auto p-sm"
+          style={{ borderRadius: 'var(--yachiyo-r-control, 14px)' }}
+        >
           <Text
             style={{
               whiteSpace: 'pre-wrap',
@@ -50,7 +53,10 @@ const ContentViewer = NiceModal.create(({ title, content: directContent, storage
           </Text>
         </div>
       ) : (
-        <div className="bg-chatbox-background-secondary border border-solid border-chatbox-border-secondary rounded-xs p-sm">
+        <div
+          className="bg-chatbox-background-secondary border border-solid border-chatbox-border-primary p-sm"
+          style={{ borderRadius: 'var(--yachiyo-r-control, 14px)' }}
+        >
           <Text c="dimmed">{t('No content available')}</Text>
         </div>
       )}
@@ -63,7 +69,7 @@ const ContentViewer = NiceModal.create(({ title, content: directContent, storage
           disabled={!content}
           leftSection={<ScalableIcon size={16} icon={copied ? IconCheck : IconCopy} />}
         >
-          {t('Copy')}
+          {copied ? t('Copied') : t('Copy')}
         </Button>
       </AdaptiveModal.Actions>
     </AdaptiveModal>

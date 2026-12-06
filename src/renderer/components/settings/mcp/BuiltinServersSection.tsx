@@ -1,4 +1,4 @@
-import { Flex, Paper, SimpleGrid, Switch, Text } from '@mantine/core'
+import { Flex, SimpleGrid, Switch, Text } from '@mantine/core'
 import type { FC } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useToggleMCPServer } from '@/hooks/mcp'
@@ -11,21 +11,22 @@ const ServerCard: FC<{
   onEnabledChange: (id: string, checked: boolean) => void
 }> = (props) => {
   return (
-    <Paper shadow="xs" radius="md" withBorder p="sm">
-      <Flex justify="space-between" align="center">
-        <Text size="sm" fw={600}>
+    <div className="settings-subcard">
+      <Flex justify="space-between" align="center" gap="xs">
+        <Text size="sm" fw={600} lineClamp={1} style={{ minWidth: 0, flex: 1 }}>
           {props.config.name}
         </Text>
         <Switch
           size="xs"
+          aria-label={props.config.name}
           checked={props.enabled}
           onChange={(e) => props.onEnabledChange(props.config.id, e.currentTarget.checked)}
         />
       </Flex>
-      <Text size="xs" mt="sm" c="chatbox-tertiary">
+      <Text size="xs" mt="xs" c="chatbox-tertiary">
         {props.config.description}
       </Text>
-    </Paper>
+    </div>
   )
 }
 
@@ -41,7 +42,7 @@ export const BuiltinServersSection: FC = () => {
       <Text size="xs" c="chatbox-tertiary" mb={12}>
         {t('One-click MCP servers available to every user')}
       </Text>
-      <SimpleGrid type="container" cols={{ base: 1, '450px': 2, '800px': 3, '1200px': 4 }}>
+      <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }} spacing="sm">
         {BUILTIN_MCP_SERVERS.map((config) => (
           <ServerCard
             key={config.id}

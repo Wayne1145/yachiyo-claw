@@ -114,6 +114,9 @@ export class ComputationQueue {
    * - Sorts pending queue by priority
    */
   enqueue(task: Omit<ComputationTask, 'id' | 'createdAt'>): void {
+    // Clear cancelled status when the session is re-activated so new tasks aren't silently dropped
+    this.cancelledSessions.delete(task.sessionId)
+
     const id = generateTaskId(task)
 
     if (this.state.completed.has(id)) return
@@ -349,15 +352,17 @@ export class ComputationQueue {
 
     log.debug('Task execution started', { taskId: task.id, type: task.type })
 
+    let succeeded = false
     try {
       await this.taskExecutor(task)
+      succeeded = true
       log.debug('Task execution completed', { taskId: task.id })
     } catch (error) {
       log.error('Task execution failed', { taskId: task.id, error })
     } finally {
       this.state.running.delete(task.id)
 
-      if (!this.cancelledSessions.has(task.sessionId)) {
+      if (succeeded && !this.cancelledSessions.has(task.sessionId)) {
         this.state.completed.add(task.id)
       }
 

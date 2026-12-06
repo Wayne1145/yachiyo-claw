@@ -1,4 +1,3 @@
-import { Theme } from '@shared/types'
 import { z } from 'zod'
 import { ErrorBoundary } from '@/components/common/ErrorBoundary'
 import Toasts from '@/components/common/Toasts'
@@ -10,7 +9,6 @@ import { useI18nEffect } from '@/hooks/useI18nEffect'
 import useNeedRoomForWinControls from '@/hooks/useNeedRoomForWinControls'
 import { useSidebarWidth } from '@/hooks/useScreenChange'
 import useShortcut from '@/hooks/useShortcut'
-import useVersion from '@/hooks/useVersion'
 import '@/modals'
 import NiceModal from '@ebay/nice-modal-react'
 import {
@@ -40,7 +38,6 @@ import {
   TextInput,
   Title,
   Tooltip,
-  useMantineColorScheme,
 } from '@mantine/core'
 import { Box, Grid } from '@mui/material'
 import CssBaseline from '@mui/material/CssBaseline'
@@ -57,9 +54,9 @@ import platform from '@/platform'
 import { router } from '@/router'
 import Sidebar from '@/Sidebar'
 import storage from '@/storage'
-import { useSession } from '@/stores/chatStore'
-import { initOnboardingStore } from '@/stores/onboardingStore'
-import { initSettingsStore, settingsStore, useLanguage, useSettingsStore, useTheme } from '@/stores/settingsStore'
+import { getSession, QueryKeys } from '@/stores/chatStore'
+import { initOnboardingStore, onboardingStore } from '@/stores/onboardingStore'
+import { initSettingsStore, settingsStore, useLanguage, useSettingsStore } from '@/stores/settingsStore'
 import { useUIStore } from '@/stores/uiStore'
 import { CHATBOX_BUILD_PLATFORM } from '@/variables'
 import { blobToDataUrl } from './image-creator/-components/constants'
@@ -73,11 +70,18 @@ function BackgroundImageOverlay() {
   const isSessionPage = location.pathname.startsWith('/session/') && location.pathname.length > '/session/'.length
   const sessionId =
     isSessionPage && location.pathname !== '/session/new' ? location.pathname.slice('/session/'.length) : null
-  const { session } = useSession(sessionId)
+  // Select only backgroundImage so streaming message updates never re-render the overlay.
+  const { data: sessionBackgroundImage } = useQuery({
+    queryKey: QueryKeys.ChatSession(sessionId ?? ''),
+    queryFn: () => (sessionId ? getSession(sessionId) : null),
+    enabled: !!sessionId,
+    staleTime: Number.POSITIVE_INFINITY,
+    select: (session) => session?.backgroundImage,
+  })
   const effectiveKey =
-    session?.backgroundImage?.type === 'storage-key'
-      ? session?.backgroundImage?.storageKey
-      : session?.backgroundImage?.type === 'url'
+    sessionBackgroundImage?.type === 'storage-key'
+      ? sessionBackgroundImage.storageKey
+      : sessionBackgroundImage?.type === 'url'
         ? undefined
         : globalBackgroundImageKey
   const { data: blob } = useQuery({
@@ -89,13 +93,17 @@ function BackgroundImageOverlay() {
     },
     enabled: !!effectiveKey,
     staleTime: Number.POSITIVE_INFINITY,
+    gcTime: 60 * 1000,
   })
-  const imageUrl =
-    session?.backgroundImage?.type === 'url'
-      ? session.backgroundImage.url
-      : effectiveKey && blob
-        ? blobToDataUrl(blob)
-        : undefined
+  const imageUrl = useMemo(
+    () =>
+      sessionBackgroundImage?.type === 'url'
+        ? sessionBackgroundImage.url
+        : effectiveKey && blob
+          ? blobToDataUrl(blob)
+          : undefined,
+    [sessionBackgroundImage, effectiveKey, blob]
+  )
 
   if (!isRootPage && !isSessionPage) return null
   if (!imageUrl) return null
@@ -130,7 +138,6 @@ function BackgroundImageOverlay() {
 
 function Root() {
   const useAndroidAppShell = shouldUseAndroidAppShell(platform.type, CHATBOX_BUILD_PLATFORM)
-  useVersion({ checkRemoteUpdates: true })
   const location = useLocation()
   const spellCheck = useSettingsStore((state) => state.spellCheck)
   const language = useLanguage()
@@ -140,47 +147,81 @@ function Root() {
     if (initialized.current) {
       return
     }
-    // biome-ignore lint/nursery/noFloatingPromises: inline call
-    ;(async () => {
-      // Wait for stores to hydrate from persistent storage
-      await Promise.all([initSettingsStore(), initOnboardingStore()])
-      void prefetchModelRegistry()
+    initialized.current = true
+    let cancelled = false
+    let dispatched = false
+    let idleHandle: number | undefined
+    let timeoutHandle: ReturnType<typeof setTimeout> | undefined
 
-      // Yachiyo owns onboarding and update surfaces locally. Startup must not
-      // contact or navigate through the upstream Chatbox experience.
-      initialized.current = true
-    })()
+    const runRegistryPrefetch = () => {
+      if (cancelled || dispatched) return
+      dispatched = true
+      void prefetchModelRegistry()
+    }
+
+    const scheduleRegistryPrefetch = () => {
+      if (cancelled) return
+      if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
+        idleHandle = window.requestIdleCallback(runRegistryPrefetch, { timeout: 2500 })
+      } else {
+        timeoutHandle = setTimeout(runRegistryPrefetch, 1200)
+      }
+    }
+
+    // Wait for stores to hydrate only if not already initialized by App.tsx
+    const pendingHydrations: Promise<unknown>[] = []
+    if (!settingsStore.persist.hasHydrated()) {
+      pendingHydrations.push(initSettingsStore())
+    }
+    if (!onboardingStore.persist.hasHydrated()) {
+      pendingHydrations.push(initOnboardingStore())
+    }
+    if (pendingHydrations.length > 0) {
+      void Promise.allSettled(pendingHydrations).then(scheduleRegistryPrefetch)
+    } else {
+      scheduleRegistryPrefetch()
+    }
+
+    return () => {
+      cancelled = true
+      if (!dispatched) {
+        initialized.current = false
+      }
+      if (idleHandle !== undefined && typeof window !== 'undefined' && typeof window.cancelIdleCallback === 'function') {
+        window.cancelIdleCallback(idleHandle)
+      }
+      if (timeoutHandle !== undefined) {
+        clearTimeout(timeoutHandle)
+      }
+    }
   }, [])
 
   const showSidebar = useUIStore((s) => s.showSidebar)
   const sidebarWidth = useSidebarWidth()
 
-  const _theme = useTheme()
-  const { setColorScheme } = useMantineColorScheme()
-  // biome-ignore lint/correctness/useExhaustiveDependencies: setColorScheme is stable
   useEffect(() => {
-    if (_theme === Theme.Dark) {
-      setColorScheme('dark')
-    } else if (_theme === Theme.Light) {
-      setColorScheme('light')
-    } else {
-      setColorScheme('auto')
+    // Only redirect to the last session when landing on the root route; never hijack deep links.
+    if (router.state.location.pathname !== '/') {
+      return
     }
-  }, [_theme])
-
-  useEffect(() => {
-    ;(() => {
-      const { startupPage } = settingsStore.getState()
-      const sid = JSON.parse(localStorage.getItem('_currentSessionIdCachedAtom') || '""') as string
-      if (sid && startupPage === 'session') {
-        router.navigate({
-          to: '/session/$sessionId',
-          params: { sessionId: sid },
-          search: (prev) => prev,
-          replace: true,
-        })
+    let sid = ''
+    try {
+      const parsed = JSON.parse(localStorage.getItem('_currentSessionIdCachedAtom') || '""')
+      if (typeof parsed === 'string') {
+        sid = parsed
       }
-    })()
+    } catch {
+      sid = ''
+    }
+    const { startupPage } = settingsStore.getState()
+    if (sid && startupPage === 'session') {
+      router.navigate({
+        to: '/session/$sessionId',
+        params: { sessionId: sid },
+        search: (prev) => prev,
+        replace: true,
+      })
+    }
   }, [])
 
   useEffect(() => {
@@ -594,7 +635,7 @@ export const Route = createRootRoute({
     useSystemLanguageWhenInit()
     useShortcut()
     const theme = useAppTheme()
-    const _theme = useTheme()
+    const realTheme = useUIStore((state) => state.realTheme)
     const fontSize = useSettingsStore((state) => state.fontSize)
     useEffect(() => {
       document.documentElement.style.setProperty('--chatbox-msg-font-size', `${fontSize}px`)
@@ -602,10 +643,7 @@ export const Route = createRootRoute({
     const mantineTheme = useMemo(() => creteMantineTheme(), [])
 
     return (
-      <MantineProvider
-        theme={mantineTheme}
-        defaultColorScheme={_theme === Theme.Dark ? 'dark' : _theme === Theme.Light ? 'light' : 'auto'}
-      >
+      <MantineProvider theme={mantineTheme} forceColorScheme={realTheme}>
         <ThemeProvider theme={theme}>
           <CssBaseline />
           <NiceModal.Provider>

@@ -147,7 +147,7 @@ export function updateStreamingCache(sessionId: string, message: Message): void 
 export async function persistStreamingMessage(
   sessionId: string,
   message: Message,
-  options?: { refreshCounting?: boolean }
+  options?: { refreshCounting?: boolean; skipCacheUpdate?: boolean }
 ): Promise<void> {
   if (options?.refreshCounting) {
     message.wordCount = countMessageWords(message)
@@ -155,7 +155,11 @@ export async function persistStreamingMessage(
     message.tokenCountMap = undefined
   }
   message.timestamp = Date.now()
-  await chatStore.updateMessage(sessionId, message.id, message)
+  if (options?.skipCacheUpdate) {
+    await chatStore.updateMessage(sessionId, message.id, message, false, { skipCacheUpdate: true })
+  } else {
+    await chatStore.updateMessage(sessionId, message.id, message)
+  }
 }
 
 /**

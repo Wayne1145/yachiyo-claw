@@ -37,17 +37,30 @@ import { getSessionMeta } from './sessionHelpers'
 
 const log = getLogger('migration')
 
-export async function migrate() {
-  await migrateStorage()
-  await migrateOnData(
+export type MigrateResult = {
+  migrated: boolean
+  configVersion: number
+}
+
+export async function migrate(): Promise<MigrateResult> {
+  const storageMigration = await migrateStorage()
+  if (storageMigration.configVersion >= CurrentVersion) {
+    return storageMigration
+  }
+  const dataMigrated = await migrateOnData(
     {
       getData: storage.getItem.bind(storage),
       setData: storage.setItemNow.bind(storage),
       setAll: storage.setAll.bind(storage),
       setBlob: storage.setBlob.bind(storage),
     },
-    true
+    true,
+    storageMigration.migrated ? undefined : storageMigration.configVersion
   )
+  return {
+    migrated: storageMigration.migrated || dataMigrated,
+    configVersion: CurrentVersion,
+  }
 }
 
 type MigrateStore = {
@@ -102,13 +115,13 @@ async function findNewestStorage(oldStorages: Storage[]): Promise<[number, Stora
 }
 export const _migrateStorageForTest = migrateStorage
 
-async function migrateStorage() {
+async function migrateStorage(): Promise<MigrateResult> {
   const configVersion = await storage.getItem<number>(StorageKey.ConfigVersion, 0)
 
   log.info(`migrateStorage: current storage config version: ${configVersion}`)
 
   if (configVersion >= CurrentVersion) {
-    return
+    return { migrated: false, configVersion }
   }
 
   /**
@@ -140,6 +153,7 @@ async function migrateStorage() {
 
   if (needMigration && oldStorage) {
     await doMigrateStorage(oldStorage)
+    return { migrated: true, configVersion: Math.min(oldConfigVersion, CurrentVersion - 1) }
   }
 
   if (configVersion === 0 && needMigration === false) {
@@ -148,15 +162,23 @@ async function migrateStorage() {
     await storage.setItemNow(StorageKey.ConfigVersion, CurrentVersion)
     // 初始化默认会话
     await initData()
+    return { migrated: true, configVersion: CurrentVersion }
   }
+
+  return { migrated: false, configVersion }
 }
 
-export async function migrateOnData(dataStore: MigrateStore, canRelaunch = true) {
+export async function migrateOnData(
+  dataStore: MigrateStore,
+  canRelaunch = true,
+  knownConfigVersion?: number
+): Promise<boolean> {
   let needRelaunch = false
-  let configVersion = await dataStore.getData(StorageKey.ConfigVersion, 0)
+  let configVersion =
+    knownConfigVersion !== undefined ? knownConfigVersion : await dataStore.getData(StorageKey.ConfigVersion, 0)
 
   if (configVersion >= CurrentVersion) {
-    return
+    return false
   }
 
   const scope = Sentry.getCurrentScope()
@@ -193,6 +215,8 @@ export async function migrateOnData(dataStore: MigrateStore, canRelaunch = true)
     log.info(`migrate: relaunch`)
     await platform.relaunch()
   }
+
+  return true
 }
 
 async function migrate_0_to_1(dataStore: MigrateStore) {

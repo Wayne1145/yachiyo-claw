@@ -96,4 +96,63 @@ describe('local model artifact selection', () => {
     expect(selected.estimatedRamBytes).toBe(Math.ceil(5_000 * 1.35))
     expect(selected.requiredStorageBytes).toBe(Math.ceil(5_000 * 1.1))
   })
+
+  it('excludes web-only LiteRT-LM bundles and mismatched-SoC NPU variants while pairing matched NPU with generic fallback', () => {
+    const generic = {
+      ...artifact('gemma-4-E4B-it.litertlm', 3_900),
+      backendTargets: ['cpu', 'gpu'] as Array<'cpu' | 'gpu'>,
+    }
+    const webOnly = artifact('gemma-4-E4B-it-web.litertlm', 3_200)
+    const sd8Gen3Npu = {
+      ...artifact('gemma-4-E4B-it-sm8650.litertlm', 3_800),
+      backendTargets: ['npu'] as Array<'npu'>,
+      socModels: ['sm8650'],
+    }
+    const mediatekNpu = {
+      ...artifact('gemma-4-E4B-it-mt6991.litertlm', 3_500),
+      backendTargets: ['npu'] as Array<'npu'>,
+      socModels: ['mt6991'],
+    }
+    const all = [webOnly, mediatekNpu, generic, sd8Gen3Npu]
+
+    // On Snapdragon 8 Gen 3 with NPU dispatch (including Qualcomm bin suffix SM8650-AB),
+    // prefer sm8650 NPU, exclude mt6991 & web-only, and pair generic fallback.
+    const sd8Gen3 = { soc: 'Qualcomm SM8650-AB', npu: 'Qualcomm SM8650-AB' }
+    const forSd8Gen3 = listRunnableLocalModelArtifacts(all, 20_000, sd8Gen3)
+    expect(forSd8Gen3.map((item) => item.filename)).toEqual([
+      'gemma-4-E4B-it-sm8650.litertlm',
+      'gemma-4-E4B-it.litertlm',
+    ])
+    const npuGroup = resolveLocalModelArtifactGroup(forSd8Gen3[0], all, 20_000, sd8Gen3)
+    expect(npuGroup.map((item) => item.filename)).toEqual([
+      'gemma-4-E4B-it-sm8650.litertlm',
+      'gemma-4-E4B-it.litertlm',
+    ])
+    expect(npuGroup[0].fallbackArtifactId).toBe(generic.id)
+
+    // On Snapdragon 8 Elite (SM8750P), reject SM8650 and SM86500-style partial digit mismatches.
+    const sd8EliteNpu = {
+      ...artifact('gemma-4-E4B-it-sm8750.litertlm', 3_750),
+      backendTargets: ['npu'] as Array<'npu'>,
+      socModels: ['sm8750'],
+    }
+    const forSd8Elite = listRunnableLocalModelArtifacts([...all, sd8EliteNpu], 20_000, {
+      soc: 'Qualcomm SM8750P',
+      npu: 'Qualcomm SM8750P',
+    })
+    expect(forSd8Elite.map((item) => item.filename)).toEqual([
+      'gemma-4-E4B-it-sm8750.litertlm',
+      'gemma-4-E4B-it.litertlm',
+    ])
+    const partialDigitDevice = { soc: 'Qualcomm SM86500', npu: 'present' }
+    expect(listRunnableLocalModelArtifacts(all, 20_000, partialDigitDevice).map((item) => item.filename)).toEqual([
+      'gemma-4-E4B-it.litertlm',
+    ])
+
+    // Without NPU dispatch, only the generic Android CPU/GPU bundle is selected (never web-only or wrong-SoC NPU).
+    const genericPhone = { soc: 'Qualcomm SM8650', npu: '' }
+    expect(listRunnableLocalModelArtifacts(all, 20_000, genericPhone).map((item) => item.filename)).toEqual([
+      'gemma-4-E4B-it.litertlm',
+    ])
+  })
 })

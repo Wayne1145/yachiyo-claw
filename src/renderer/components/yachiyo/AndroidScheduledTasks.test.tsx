@@ -171,12 +171,66 @@ describe('scheduled task agenda', () => {
     fireEvent.click(screen.getByRole('button', { name: 'New scheduled task' }))
     const sheet = screen.getByRole('dialog')
     fireEvent.change(within(sheet).getByLabelText('Name'), { target: { value: 'Backup' } })
-    fireEvent.change(within(sheet).getByLabelText('Agent instruction'), { target: { value: 'Write a summary' } })
+    fireEvent.change(within(sheet).getByLabelText(/^Agent instruction/), { target: { value: 'Write a summary' } })
     fireEvent.click(within(sheet).getByRole('button', { name: 'Save task' }))
     expect(api.create).toHaveBeenCalledWith(
       expect.objectContaining({ title: 'Backup', prompt: 'Write a summary', repeat: 'once' })
     )
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(within(screen.getByRole('region', { name: 'Task details' })).getByText('Write a summary')).toBeTruthy()
+  })
+
+  it('refreshes default runAt into the future and resets draft fields when reopened later', () => {
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(new Date(2030, 5, 15, 10, 0).getTime())
+    try {
+      api.create.mockImplementation((fields: Partial<ScheduledAgentTask>) => {
+        const task = record(`Created-${api.create.mock.calls.length}`, fields)
+        api.records = [...api.records, task]
+        return task
+      })
+      render(view())
+
+      fireEvent.click(screen.getByRole('button', { name: 'New scheduled task' }))
+      let sheet = screen.getByRole('dialog')
+      const firstRunAt = (within(sheet).getByLabelText('Run time') as HTMLInputElement).value
+      fireEvent.change(within(sheet).getByLabelText('Name'), { target: { value: 'Draft 1' } })
+      fireEvent.change(within(sheet).getByLabelText(/^Agent instruction/), { target: { value: 'Run draft 1' } })
+      fireEvent.click(within(sheet).getByRole('button', { name: 'Save task' }))
+      expect(screen.queryByRole('dialog')).toBeNull()
+
+      // Advance clock by 20 minutes and reopen modal
+      nowSpy.mockReturnValue(new Date(2030, 5, 15, 10, 20).getTime())
+      fireEvent.click(screen.getByRole('button', { name: 'New scheduled task' }))
+      sheet = screen.getByRole('dialog')
+      expect((within(sheet).getByLabelText('Name') as HTMLInputElement).value).toBe('')
+      expect((within(sheet).getByLabelText(/^Agent instruction/) as HTMLTextAreaElement).value).toBe('')
+      const secondRunAt = (within(sheet).getByLabelText('Run time') as HTMLInputElement).value
+      expect(secondRunAt).not.toBe(firstRunAt)
+      expect(new Date(secondRunAt).getTime()).toBeGreaterThan(Date.now())
+    } finally {
+      nowSpy.mockRestore()
+    }
+  })
+
+  it('edits an existing scheduled task in place without deleting and recreating it', () => {
+    api.records = [record('DailyCheck', { title: 'Daily check', prompt: 'Old prompt' })]
+    render(view())
+    const details = screen.getByRole('region', { name: 'Task details' })
+    fireEvent.click(within(details).getByRole('button', { name: 'Edit' }))
+    const sheet = screen.getByRole('dialog', { name: 'Edit scheduled task' })
+    expect((within(sheet).getByLabelText('Name') as HTMLInputElement).value).toBe('Daily check')
+    expect((within(sheet).getByLabelText(/^Agent instruction/) as HTMLTextAreaElement).value).toBe('Old prompt')
+    fireEvent.change(within(sheet).getByLabelText(/^Agent instruction/), { target: { value: 'Updated prompt' } })
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Save task' }))
+    expect(api.update).toHaveBeenCalledWith(
+      'DailyCheck',
+      expect.objectContaining({
+        title: 'Daily check',
+        prompt: 'Updated prompt',
+        enabled: true,
+        status: 'scheduled',
+      })
+    )
+    expect(screen.queryByRole('dialog')).toBeNull()
   })
 })

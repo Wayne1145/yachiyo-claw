@@ -55,7 +55,7 @@ describe('Android adaptive action group contracts', () => {
     expect(workspaceSource).toContain('useAdaptiveControlDensity<HTMLDivElement>')
     expect(workspaceSource).toContain('data-has-action={action')
     expect(shellStyles).toMatch(
-      /\.yachiyo-status-row\[data-has-action=['"]true['"]\]:is\(\[data-density=['"]compact['"]\], \[data-density=['"]overflow['"]\]\)[^{]*\{[^}]*flex-wrap:\s*wrap;/s
+      /\.yachiyo-status-row\[data-has-action=['"]true['"]\]\[data-density=['"]compact['"]\],\s*\.yachiyo-status-row\[data-has-action=['"]true['"]\]\[data-density=['"]overflow['"]\][^{]*\{[^}]*flex-wrap:\s*wrap;/s
     )
     expect(permissionSource).toContain('wrap="wrap"')
     expect(permissionSource).toContain('className="yachiyo-permission-action"')

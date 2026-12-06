@@ -105,6 +105,19 @@ public final class YachiyoUpdateWorker extends Worker {
         throw new IllegalStateException("update_redirect_limit");
     }
 
-    private Proxy proxy() { try { String value = YachiyoDownloadSettingsPlugin.proxy(getApplicationContext()); if (value == null || value.isBlank()) return Proxy.NO_PROXY; URL url = new URL(value); return new Proxy(Proxy.Type.HTTP, new InetSocketAddress(url.getHost(), url.getPort() > 0 ? url.getPort() : 80)); } catch (Exception ignored) { return Proxy.NO_PROXY; } }
+    private Proxy proxy() {
+        return resolveProxy(YachiyoDownloadSettingsPlugin.proxy(getApplicationContext()));
+    }
+
+    static Proxy resolveProxy(String value) {
+        try {
+            if (value == null || value.isBlank()) return Proxy.NO_PROXY;
+            URL url = new URL(value);
+            int port = url.getPort() > 0 ? url.getPort() : ("https".equalsIgnoreCase(url.getProtocol()) ? 443 : 80);
+            return new Proxy(Proxy.Type.HTTP, new InetSocketAddress(url.getHost(), port));
+        } catch (Exception ignored) {
+            return Proxy.NO_PROXY;
+        }
+    }
     private static String safe(Exception error) { String value = error.getMessage(); return value != null && value.matches("[A-Za-z0-9._-]{1,120}") ? value : "update_download_failed"; }
 }

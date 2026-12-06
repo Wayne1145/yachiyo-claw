@@ -49,7 +49,7 @@ final class MediaPipeTextEmbeddingRunner {
 
     private static TextEmbedder ensureLoaded(Context context, String path) throws Exception {
         File model = new File(path).getCanonicalFile();
-        if (!model.isFile() || !model.getName().toLowerCase().endsWith(".tflite")) {
+        if (!model.isFile() || model.length() <= 0L || !model.getName().toLowerCase().endsWith(".tflite")) {
             throw new IllegalArgumentException("local_embedding_model_file_missing");
         }
         if (loadedEmbedder != null && model.getPath().equals(loadedPath)) return loadedEmbedder;

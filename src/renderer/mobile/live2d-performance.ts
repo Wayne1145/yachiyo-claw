@@ -10,6 +10,21 @@ export interface Live2DResolutionConstraints {
   isAndroid?: boolean
 }
 
+export interface Live2DFpsConstraints {
+  isAndroid?: boolean
+  reducedMotion?: boolean
+}
+
+export function getLive2DMaxFps(
+  quality: Live2DRenderQuality,
+  constraints: Live2DFpsConstraints = {}
+): number {
+  if (constraints.reducedMotion) return 30
+  if (quality === 'performance') return 30
+  if (quality === 'balanced') return constraints.isAndroid ? 45 : 60
+  return 60
+}
+
 export function getLive2DRenderQuality(): Live2DRenderQuality {
   if (typeof localStorage === 'undefined') return DEFAULT_LIVE2D_RENDER_QUALITY
   try {
@@ -56,13 +71,21 @@ export function getLive2DResolution(
 
 const LIVE2D_URL_PROTOCOL_PATTERN = /^[a-z][a-z\d+.-]*:/i
 
-/** Resolve bundled assets without breaking Electron's file renderer or Capacitor. */
+/** Resolve bundled assets without breaking Electron's file renderer, Capacitor, or nested SPA routes. */
 export function resolveLive2DAssetUrl(source: string, baseUrl?: string): string {
   if (LIVE2D_URL_PROTOCOL_PATTERN.test(source)) return source
   const base = baseUrl ?? (typeof document !== 'undefined' ? document.baseURI : '')
   if (!base) return source
   try {
-    return new URL(source.replace(/^\/+/, ''), base).toString()
+    const parsedBase = new URL(base)
+    const stripped = source.replace(/^\/+/, '')
+    if (parsedBase.protocol === 'file:') {
+      return new URL(stripped, parsedBase).toString()
+    }
+    if (source.startsWith('/')) {
+      return new URL(`/${stripped}`, parsedBase).toString()
+    }
+    return new URL(stripped, parsedBase).toString()
   } catch {
     return source
   }

@@ -1,5 +1,5 @@
 import NiceModal, { useModal } from '@ebay/nice-modal-react'
-import { Button, Combobox, Input, InputBase, Stack, Text, Textarea, useCombobox } from '@mantine/core'
+import { Button, Combobox, Flex, Input, InputBase, Stack, Text, Textarea, useCombobox } from '@mantine/core'
 import { type Message, type MessageContentParts, type MessageRole, MessageRoleEnum } from '@shared/types'
 import { useCallback, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -222,10 +222,17 @@ const MessageEditModal = ({
   })
 
   const avatars = {
-    [MessageRoleEnum.System]: <SystemAvatar size={36} />,
-    [MessageRoleEnum.Assistant]: <AssistantAvatar size={36} />,
-    [MessageRoleEnum.User]: <UserAvatar size={36} />,
+    [MessageRoleEnum.System]: <SystemAvatar size={30} />,
+    [MessageRoleEnum.Assistant]: <AssistantAvatar size={30} />,
+    [MessageRoleEnum.User]: <UserAvatar size={30} />,
     [MessageRoleEnum.Tool]: null,
+  }
+
+  const roleLabels: Record<MessageRole, string> = {
+    [MessageRoleEnum.System]: t('System'),
+    [MessageRoleEnum.Assistant]: t('Assistant'),
+    [MessageRoleEnum.User]: t('User'),
+    [MessageRoleEnum.Tool]: t('Tool'),
   }
 
   if (!msg) {
@@ -238,12 +245,13 @@ const MessageEditModal = ({
         opened={opened}
         centered
         size="lg"
+        title={t('Edit')}
         onClose={handleClose}
         keepMounted={false}
         lockScroll={false}
         trapFocus={false}
       >
-        <Stack gap="md" className="max-h-[70vh] overflow-y-auto -m-3 p-3">
+        <Stack gap="md" className={isSmallScreen ? undefined : 'max-h-[70vh] overflow-y-auto'}>
           <Combobox
             store={combobox}
             classNames={{ dropdown: 'pointer-events-auto' }}
@@ -258,13 +266,23 @@ const MessageEditModal = ({
               <InputBase
                 component="button"
                 type="button"
-                classNames={{ root: 'self-start', input: 'p-xs pr-8 h-auto ' }}
+                aria-label={String(t('Role'))}
+                classNames={{ root: 'self-start', input: 'px-sm py-xs pr-8 h-auto min-h-[44px]' }}
                 pointer
                 rightSection={<Combobox.Chevron />}
                 rightSectionPointerEvents="none"
                 onClick={() => combobox.toggleDropdown()}
               >
-                {msg.role ? avatars[msg.role] : <Input.Placeholder>Pick value</Input.Placeholder>}
+                {msg.role ? (
+                  <Flex align="center" gap="xs">
+                    {avatars[msg.role]}
+                    <Text size="sm" fw={500}>
+                      {roleLabels[msg.role]}
+                    </Text>
+                  </Flex>
+                ) : (
+                  <Input.Placeholder>{t('Select')}</Input.Placeholder>
+                )}
               </InputBase>
             </Combobox.Target>
 
@@ -272,7 +290,10 @@ const MessageEditModal = ({
               <Combobox.Options>
                 {[MessageRoleEnum.System, MessageRoleEnum.Assistant, MessageRoleEnum.User].map((r) => (
                   <Combobox.Option value={r} key={r}>
-                    {avatars[r]}
+                    <Flex align="center" gap="xs" py={2}>
+                      {avatars[r]}
+                      <Text size="sm">{roleLabels[r]}</Text>
+                    </Flex>
                   </Combobox.Option>
                 ))}
               </Combobox.Options>
@@ -285,7 +306,7 @@ const MessageEditModal = ({
               autosize
               minRows={5}
               maxRows={15}
-              placeholder="prompt"
+              placeholder={String(t('Type your question here...'))}
               value=""
               onChange={(e) => {
                 if (e.target.value) {
@@ -296,7 +317,7 @@ const MessageEditModal = ({
               }}
               onKeyDown={onKeyDown}
               styles={{
-                input: { touchAction: 'manipulation' },
+                input: { touchAction: 'manipulation', fontSize: isSmallScreen ? 16 : undefined },
               }}
             />
           ) : (
@@ -310,12 +331,12 @@ const MessageEditModal = ({
                     autosize
                     minRows={arr.length > 1 ? 1 : 5}
                     maxRows={15}
-                    placeholder="prompt"
+                    placeholder={String(t('Type your question here...'))}
                     value={part.text}
                     onChange={(e) => onContentPartInput(index, e.target.value)}
                     onKeyDown={(e) => handleTextPartKeyDown(e, index)}
                     styles={{
-                      input: { touchAction: 'manipulation' },
+                      input: { touchAction: 'manipulation', fontSize: isSmallScreen ? 16 : undefined },
                     }}
                   />
                 )

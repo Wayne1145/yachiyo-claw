@@ -1,7 +1,13 @@
 /** @vitest-environment jsdom */
 
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { type ButtonHTMLAttributes, forwardRef, type ReactNode, type TextareaHTMLAttributes } from 'react'
+import {
+  type ButtonHTMLAttributes,
+  forwardRef,
+  type ReactNode,
+  type TextareaHTMLAttributes,
+  useImperativeHandle,
+} from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { AndroidInteractive } from './AndroidInteractive'
 
@@ -11,11 +17,21 @@ const mocks = vi.hoisted(() => ({
   getUserMedia: vi.fn(),
   recognizeAndroidSpeech: vi.fn(),
   stopAndroidSpeechRecognition: vi.fn(),
+  speakText: vi.fn(),
   stopSpeaking: vi.fn(),
   createEmpty: vi.fn(),
   listLive2DModels: vi.fn(),
+  deleteLive2DModel: vi.fn(),
+  setSelectedLive2DModelId: vi.fn(),
+  loadInteractiveBackground: vi.fn(),
+  saveInteractiveBackground: vi.fn(),
+  clearInteractiveBackground: vi.fn(),
+  perform: vi.fn(),
+  resetExpression: vi.fn(),
+  setTransform: vi.fn(),
   registerCameraCaptureProvider: vi.fn(),
   unregisterCameraCaptureProvider: vi.fn(),
+  sessionMessages: [] as Array<{ id: string; role: string; text?: string; generating?: boolean }>,
   translate: (key: string) => key,
 }))
 
@@ -40,7 +56,20 @@ vi.mock('@mantine/core', () => ({
       {children}
     </button>
   ),
-  FileButton: ({ children }: { children: (props: object) => ReactNode }) => children({}),
+  FileButton: ({
+    children,
+    accept,
+    onChange,
+  }: {
+    children: (props: object) => ReactNode
+    accept?: string
+    onChange?: (file: File | null) => void
+  }) =>
+    children(
+      accept?.includes('image/') && onChange
+        ? { onClick: () => onChange(new File(['img'], 'bg.png', { type: 'image/png' })) }
+        : {}
+    ),
   Loader: () => <span>loading</span>,
   SegmentedControl: ({
     data,
@@ -70,7 +99,9 @@ vi.mock('@shared/types', () => ({
   createMessage: (_role: string, text: string) => ({ text }),
   ModelProviderEnum: { Yachiyo: 'yachiyo', Local: 'local' },
 }))
-vi.mock('@shared/utils/message', () => ({ getMessageText: () => '' }))
+vi.mock('@shared/utils/message', () => ({
+  getMessageText: (msg?: { text?: string }) => msg?.text || '',
+}))
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: mocks.translate }) }))
 vi.mock('@/components/common/AdaptiveModal', () => ({
   AdaptiveModal: ({ opened, children, title }: { opened: boolean; children: ReactNode; title: ReactNode }) =>
@@ -105,15 +136,19 @@ vi.mock('@/mobile/interactive-model-selection', () => ({
 }))
 vi.mock('@/mobile/live2d-models', () => ({
   BUILT_IN_YACHIYO_MODEL: { id: 'built-in', name: 'Built in', source: 'model.json', actions: [], builtIn: true },
+  clearInteractiveBackground: mocks.clearInteractiveBackground,
   completeLive2DOnboarding: vi.fn(),
-  deleteLive2DModel: vi.fn(),
+  deleteLive2DModel: mocks.deleteLive2DModel,
+  getLive2DActionLabelKey: (action: { token: string }) => action.token,
   getSelectedLive2DModelId: () => 'model-1',
   hasCompletedLive2DOnboarding: () => true,
   hideValidLive2DMarkers: (text: string) => text,
   importLive2DModel: vi.fn(),
   listLive2DModels: mocks.listLive2DModels,
+  loadInteractiveBackground: mocks.loadInteractiveBackground,
   parseLive2DActionMarkers: () => [],
-  setSelectedLive2DModelId: vi.fn(),
+  saveInteractiveBackground: mocks.saveInteractiveBackground,
+  setSelectedLive2DModelId: mocks.setSelectedLive2DModelId,
 }))
 vi.mock('@/mobile/live2d-performance', () => ({
   getLive2DRenderQuality: () => 'balanced',
@@ -122,12 +157,12 @@ vi.mock('@/mobile/live2d-performance', () => ({
 vi.mock('@/mobile/speech-runtime', () => ({
   getSpeechRecognitionErrorMessage: () => 'speech_error',
   recognizeAndroidSpeech: mocks.recognizeAndroidSpeech,
-  speakText: vi.fn(),
+  speakText: mocks.speakText,
   stopAndroidSpeechRecognition: mocks.stopAndroidSpeechRecognition,
   stopSpeaking: mocks.stopSpeaking,
 }))
 vi.mock('@/stores/chatStore', () => ({
-  useSession: () => ({ session: { id: 'session-1', name: 'Session', messages: [], settings: {} } }),
+  useSession: () => ({ session: { id: 'session-1', name: 'Session', messages: mocks.sessionMessages, settings: {} } }),
   updateSession: vi.fn(),
 }))
 vi.mock('@/stores/lastUsedModelStore', () => ({ lastUsedModelStore: { getState: () => ({}) } }))
@@ -143,9 +178,39 @@ vi.mock('./AndroidConversationHistory', () => ({ AndroidConversationHistory: () 
 vi.mock('./AgentConfigurationPanel', () => ({ AgentWorkspaceSelector: () => null }))
 vi.mock('./CharacterSelector', () => ({ CharacterSelector: () => null }))
 vi.mock('./Live2DStage', () => ({
-  Live2DStage: forwardRef<HTMLDivElement, { activity?: string }>(({ activity = 'active' }, ref) => (
-    <div ref={ref} data-testid="live2d-stage" data-activity={activity} data-yachiyo-tab-swipe="block" />
-  )),
+  Live2DStage: forwardRef<
+    {
+      perform: (action: unknown) => Promise<void>
+      resetExpression: () => Promise<void>
+      getTransform: () => { offsetX: number; offsetY: number; scale: number }
+      setTransform: (next: { offsetX: number; offsetY: number; scale: number }, options?: { animate?: boolean }) => void
+      resetTransform: () => void
+    },
+    { activity?: string; mood?: string; lowPower?: boolean; audioLevel?: number }
+  >(({ activity = 'active', mood = 'idle', lowPower = false, audioLevel = 0 }, ref) => {
+    useImperativeHandle(ref, () => ({
+      perform: (action) => {
+        mocks.perform(action)
+        return Promise.resolve()
+      },
+      resetExpression: () => {
+        mocks.resetExpression()
+        return Promise.resolve()
+      },
+      getTransform: () => ({ offsetX: 0, offsetY: 0, scale: 1 }),
+      setTransform: mocks.setTransform,
+      resetTransform: () => undefined,
+    }))
+    return (
+      <div
+        data-testid="live2d-stage"
+        data-activity={activity}
+        data-mood={mood}
+        data-low-power={lowPower ? 'true' : 'false'}
+        data-audio-level={String(audioLevel)}
+      />
+    )
+  }),
 }))
 
 function dispatchPointerEvent(
@@ -202,10 +267,16 @@ describe('AndroidInteractive transient resources', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
+    mocks.sessionMessages = []
     mocks.listLive2DModels.mockResolvedValue([
       { id: 'model-1', name: 'Model', source: 'model.json', actions: [], builtIn: true },
     ])
+    mocks.deleteLive2DModel.mockResolvedValue(undefined)
+    mocks.loadInteractiveBackground.mockResolvedValue('')
+    mocks.saveInteractiveBackground.mockResolvedValue({ url: 'blob:bg-1', persisted: true })
+    mocks.clearInteractiveBackground.mockResolvedValue(undefined)
     mocks.stopAndroidSpeechRecognition.mockResolvedValue(undefined)
+    mocks.speakText.mockResolvedValue(undefined)
     mocks.stopSpeaking.mockResolvedValue(undefined)
     mocks.createEmpty.mockResolvedValue({ id: 'created-session' })
     mocks.recognizeAndroidSpeech.mockImplementation(() => new Promise<string>(() => undefined))
@@ -343,5 +414,158 @@ describe('AndroidInteractive transient resources', () => {
     await Promise.resolve()
     expect(mocks.getUserMedia).toHaveBeenCalledTimes(1)
     expect(mocks.recognizeAndroidSpeech).toHaveBeenCalledTimes(1)
+  })
+
+  it('exits Live2D move mode on Escape (Android hardware Back) without trapping navigation', async () => {
+    const { rerender } = render(<AndroidInteractive sessionId="session-1" onSessionChange={vi.fn()} activity="active" />)
+
+    fireEvent.click(screen.getByRole('button', { name: '交互设置' }))
+    fireEvent.click(await screen.findByRole('button', { name: '调整角色位置' }))
+    expect(screen.getByRole('dialog', { name: 'Live2D 移动模式' })).toBeTruthy()
+
+    // While inactive (another tab active), Escape must not cancel the hidden tab's move mode.
+    rerender(<AndroidInteractive sessionId="session-1" onSessionChange={vi.fn()} activity="inactive" />)
+    document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    expect(screen.getByRole('dialog', { name: 'Live2D 移动模式' })).toBeTruthy()
+
+    // While active, Escape exits move mode and restores the snapshot transform.
+    rerender(<AndroidInteractive sessionId="session-1" onSessionChange={vi.fn()} activity="active" />)
+    document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Live2D 移动模式' })).toBeNull())
+    expect(mocks.setTransform).toHaveBeenCalledWith({ offsetX: 0, offsetY: 0, scale: 1 })
+  })
+
+  it('renders custom Live2D model rows without nested buttons and guards background storage quota errors', async () => {
+    mocks.listLive2DModels.mockResolvedValue([
+      { id: 'model-1', name: 'Built in', source: 'model.json', actions: [], builtIn: true },
+      { id: 'custom-1', name: 'Custom Model', source: 'custom.json', actions: [], builtIn: false },
+    ])
+    mocks.saveInteractiveBackground.mockResolvedValueOnce({ url: 'blob:session-bg', persisted: false })
+
+    const { container } = render(<AndroidInteractive sessionId="session-1" onSessionChange={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: '切换形象' }))
+    await screen.findByText('Custom Model')
+
+    const rows = Array.from(container.querySelectorAll('.yachiyo-live2d-model-row'))
+    expect(rows.length).toBeGreaterThanOrEqual(2)
+    for (const row of rows) {
+      expect(row.tagName).toBe('DIV')
+      expect(row.querySelectorAll('button button')).toHaveLength(0)
+    }
+
+    // Clicking the sibling delete button opens confirmation without triggering row selection.
+    const deleteButton = screen.getByRole('button', { name: '删除 {{name}}' })
+    fireEvent.click(deleteButton)
+    expect(mocks.deleteLive2DModel).not.toHaveBeenCalled()
+    expect(mocks.setSelectedLive2DModelId).not.toHaveBeenCalled()
+
+    const confirmDialog = await screen.findByRole('dialog', { name: '确认删除' })
+    fireEvent.click(confirmDialog.querySelectorAll('button')[1])
+    await waitFor(() => expect(mocks.deleteLive2DModel).toHaveBeenCalledWith('custom-1'))
+    expect(mocks.setSelectedLive2DModelId).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: '更换交互背景' }))
+    await screen.findByText('背景图片过大，无法持久保存，仅本次生效')
+    expect(screen.getByRole('button', { name: '恢复默认背景' })).toBeTruthy()
+  })
+
+  it('shows collapsible Quick Expression & Motion pill only when model exposes actions and triggers them in 1 tap', async () => {
+    mocks.listLive2DModels.mockResolvedValueOnce([
+      { id: 'model-1', name: 'Plain', source: 'plain.json', actions: [], builtIn: true },
+    ])
+    const { unmount } = render(<AndroidInteractive sessionId="session-1" onSessionChange={vi.fn()} />)
+    await waitFor(() => expect(mocks.listLive2DModels).toHaveBeenCalled())
+    expect(screen.queryByRole('button', { name: '表情与动作' })).toBeNull()
+    unmount()
+
+    const smileAction = { token: 'xiaomimi', kind: 'expression' as const, expressionName: 'xiaomimi' }
+    const waveAction = { token: 'wave', kind: 'motion' as const, motionGroup: 'Tap', motionIndex: 0 }
+    mocks.listLive2DModels.mockResolvedValueOnce([
+      {
+        id: 'model-1',
+        name: 'Yachiyo',
+        source: 'yachiyo.json',
+        actions: [smileAction, waveAction],
+        builtIn: true,
+      },
+    ])
+    render(<AndroidInteractive sessionId="session-1" onSessionChange={vi.fn()} />)
+    const toggle = await screen.findByRole('button', { name: '表情与动作' })
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+
+    fireEvent.click(toggle)
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    fireEvent.click(screen.getByRole('button', { name: 'xiaomimi' }))
+    expect(mocks.perform).toHaveBeenCalledWith(smileAction)
+    // Clicking the active expression chip a second time resets expression cleanly.
+    fireEvent.click(screen.getByRole('button', { name: 'xiaomimi' }))
+    expect(mocks.resetExpression).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole('button', { name: 'wave' }))
+    expect(mocks.perform).toHaveBeenCalledWith(waveAction)
+  })
+
+  it('keeps Live2D active in lowPower mode while typing so keyboard resize never blanks the character', () => {
+    render(<AndroidInteractive sessionId="session-1" onSessionChange={vi.fn()} activity="active" />)
+    const stage = screen.getByTestId('live2d-stage')
+    const textbox = screen.getByRole('textbox')
+    expect(stage.getAttribute('data-activity')).toBe('active')
+    expect(stage.getAttribute('data-low-power')).toBe('false')
+    expect(stage.getAttribute('data-audio-level')).toBe('0')
+
+    fireEvent.focus(textbox)
+    expect(stage.getAttribute('data-activity')).toBe('active')
+    expect(stage.getAttribute('data-low-power')).toBe('true')
+
+    fireEvent.blur(textbox)
+    expect(stage.getAttribute('data-activity')).toBe('active')
+    expect(stage.getAttribute('data-low-power')).toBe('false')
+  })
+
+  it('offers 3 framing presets, live scale percentage, and center reset in Live2D move mode', async () => {
+    const prevWidth = window.innerWidth
+    const prevHeight = window.innerHeight
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 })
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 844 })
+    try {
+      render(<AndroidInteractive sessionId="session-1" onSessionChange={vi.fn()} />)
+      fireEvent.click(screen.getByRole('button', { name: '交互设置' }))
+      fireEvent.click(await screen.findByRole('button', { name: '调整角色位置' }))
+
+      expect(screen.getByLabelText('当前缩放比例').textContent).toBe('100%')
+      expect(screen.getByRole('group', { name: '取景预设' })).toBeTruthy()
+
+      fireEvent.click(screen.getByRole('button', { name: '半身' }))
+      expect(screen.getByLabelText('当前缩放比例').textContent).toBe('160%')
+      expect(mocks.setTransform).toHaveBeenCalledWith({ offsetX: 0, offsetY: 0.26, scale: 1.6 }, { animate: true })
+
+      fireEvent.click(screen.getByRole('button', { name: '特写' }))
+      expect(screen.getByLabelText('当前缩放比例').textContent).toBe('235%')
+
+      fireEvent.click(screen.getByRole('button', { name: '居中重置' }))
+      expect(screen.getByLabelText('当前缩放比例').textContent).toBe('100%')
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: prevWidth })
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: prevHeight })
+    }
+  })
+
+  it('supports copy, pin, and voice replay in the subtitle response bubble', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+    mocks.sessionMessages = [{ id: 'msg-1', role: 'assistant', text: '晚上好，今晚想聊点什么？', generating: false }]
+
+    render(<AndroidInteractive sessionId="session-1" onSessionChange={vi.fn()} />)
+    await screen.findByText('晚上好，今晚想聊点什么？')
+
+    fireEvent.click(screen.getByRole('button', { name: '复制回复' }))
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith('晚上好，今晚想聊点什么？'))
+
+    const pinButton = screen.getByRole('button', { name: '固定字幕' })
+    fireEvent.click(pinButton)
+    expect(screen.getByRole('button', { name: '取消固定字幕' }).getAttribute('aria-pressed')).toBe('true')
+
+    mocks.speakText.mockClear()
+    fireEvent.click(screen.getByRole('button', { name: '重播语音' }))
+    await waitFor(() => expect(mocks.speakText).toHaveBeenCalled())
   })
 })

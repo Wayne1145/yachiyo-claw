@@ -57,4 +57,30 @@ public final class LocalToolProtocolTest {
         assertTrue(!compacted.contains("<local_linux_sandbox>"));
     }
 
+    @Test
+    public void compactsXmlTaggedBlocksEvenWhenOpeningTagsCarryAttributes() {
+        String value = "intro\n"
+            + "<agent_soul version=\"2\" mode=\"local\">You are Yachiyo.\n" + "s".repeat(1_500) + "</agent_soul>"
+            + "<sandbox_status enabled=\"false\">Sandbox is disabled on this device.</sandbox_status>"
+            + "<local_linux_sandbox>AVAILABLE " + "x".repeat(1_500) + "</local_linux_sandbox>";
+        String compacted = LocalToolProtocol.compactLiteRtSystemInstruction(value);
+
+        assertTrue(compacted.length() <= 2_400);
+        assertTrue(compacted.contains("<agent_soul>\nYou are Yachiyo.\n</agent_soul>"));
+        assertTrue(compacted.contains("<sandbox_status>\nSandbox is disabled on this device.\n</sandbox_status>"));
+        assertTrue(!compacted.contains("<local_linux_sandbox>"));
+    }
+
+    @Test
+    public void recognizesFencedToolCallsAndSanitizesTrailingCommasOutsideStrings() {
+        String fenced = "Done.<tool_call>\n```json\n{\"name\":\"device_info\",\"arguments\":{\"note\":\"a, }\", \"list\":[1,2,],}}\n```\n</tool_call>";
+        List<LocalToolProtocol.ProtocolMatch> matches =
+            LocalToolProtocol.findKnownCalls(fenced, Set.of("device_info"));
+        assertEquals(1, matches.size());
+        assertEquals("device_info", matches.get(0).name);
+        assertEquals(
+            "{\"name\":\"device_info\",\"arguments\":{\"note\":\"a, }\", \"list\":[1,2]}}",
+            LocalToolProtocol.sanitizeToolCallJson(matches.get(0).payload)
+        );
+    }
 }

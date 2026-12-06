@@ -1,6 +1,8 @@
 import { SettingsPage, SettingsSection } from '@/components/settings/SettingsPage'
 import NiceModal from '@ebay/nice-modal-react'
 import {
+  ActionIcon,
+  Alert,
   Badge,
   Button,
   Flex,
@@ -31,38 +33,38 @@ import {
   normalizeOpenAIResponsesHostAndPath,
 } from '@shared/utils'
 import {
+  IconCheck,
   IconCircleCheck,
+  IconCopy,
   IconDiscount2,
   IconExternalLink,
-  IconHelpCircle,
   IconLogin,
   IconLogout,
   IconPlus,
   IconRefresh,
   IconRestore,
+  IconSearch,
   IconTrash,
   IconX,
 } from '@tabler/icons-react'
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
-import { uniq } from 'lodash'
-import { type ChangeEvent, useState } from 'react'
+import { type ChangeEvent, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { createModelDependencies } from '@/adapters'
 import { trackJkClickEvent } from '@/analytics/jk'
 import { JK_EVENTS, JK_PAGE_NAMES } from '@/analytics/jk-events'
 import { AdaptiveSelect } from '@/components/AdaptiveSelect'
 import { AdaptiveModal } from '@/components/common/AdaptiveModal'
 import PopoverConfirm from '@/components/common/PopoverConfirm'
 import { ScalableIcon } from '@/components/common/ScalableIcon'
-import { ModelList } from '@/components/ModelList'
+import { ProviderModelList } from '@/components/settings/provider/ProviderModelList'
 import { useOAuth } from '@/hooks/useOAuth'
 import { useOAuthProviders } from '@/hooks/useOAuthProviders'
 import { enrichModelsFromRegistry, forceRefreshRegistry, useModelRegistryVersion } from '@/packages/model-registry'
-import { getModelSettingUtil } from '@/packages/model-setting-utils'
+import { copyToClipboard } from '@/packages/navigator'
 import platform from '@/platform'
-import { settingsStore, useLanguage, useProviderSettings, useSettingsStore } from '@/stores/settingsStore'
+import { settingsStore, useProviderSettings, useSettingsStore } from '@/stores/settingsStore'
 import { add as addToast } from '@/stores/toastActions'
-import { type ModelTestState, testModelCapabilities } from '@/utils/model-tester'
+import type { ModelTestState } from '@/utils/model-tester'
 import { Sub2ApiBillingCard } from '@/components/settings/Sub2ApiBillingCard'
 
 export const Route = createFileRoute('/settings/provider/$providerId')({
@@ -151,7 +153,7 @@ function normalizeAPIHost(
   }
 }
 
-export function RouteComponent() {
+function RouteComponent() {
   const { providerId } = Route.useParams()
   return <ProviderSettings key={providerId} providerId={providerId} />
 }
@@ -163,8 +165,22 @@ function ProviderSettings({ providerId }: { providerId: string }) {
   const { t } = useTranslation()
   const setSettings = useSettingsStore((state) => state.setSettings)
   const customProviders = useSettingsStore((state) => state.customProviders)
+  const defaultChatModel = useSettingsStore((state) => state.defaultChatModel)
+  const [copiedApiKey, setCopiedApiKey] = useState(false)
+  const copyTimerRef = useRef<number | null>(null)
+  const mountedRef = useRef(true)
+  const activeTestRunRef = useRef(0)
 
-  const language = useLanguage()
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      activeTestRunRef.current += 1
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current)
+      }
+    }
+  }, [])
 
   const baseInfo = [...SystemProviders(), ...(customProviders || [])].find((p) => p.id === providerId)
 
@@ -302,6 +318,36 @@ function ProviderSettings({ providerId }: { providerId: string }) {
     })
   }
 
+  const handleCopyApiKey = () => {
+    const key = providerSettings?.apiKey?.trim()
+    if (!key) return
+    copyToClipboard(key)
+    setCopiedApiKey(true)
+    addToast(String(t('Copied')))
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current)
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      if (mountedRef.current) setCopiedApiKey(false)
+    }, 1_800)
+  }
+
+  const handleClearApiKey = () => {
+    setProviderSettings({
+      apiKey: '',
+    })
+  }
+
+  const handleSetDefaultModel = (model: ProviderModelInfo) => {
+    setSettings({
+      defaultChatModel: {
+        provider: providerId,
+        model: model.modelId,
+      },
+    })
+    addToast(`${t('Default Chat Model')}: ${model.nickname || model.modelId}`)
+  }
+
   const handleApiHostChange = (e: ChangeEvent<HTMLInputElement>) => {
     setProviderSettings({
       apiHost: e.currentTarget.value,
@@ -380,12 +426,14 @@ function ProviderSettings({ providerId }: { providerId: string }) {
       if (providerDefinition?.modelsDevProviderId) {
         await forceRefreshRegistry()
       }
+      const { getModelSettingUtil } = await import('@/packages/model-setting-utils')
       const modelConfig = getModelSettingUtil(baseInfo.id, baseInfo.isCustom ? baseInfo.type : undefined)
       const modelList = await modelConfig.getMergeOptionGroups({
         ...baseInfo?.defaultSettings,
         ...providerSettings,
       })
 
+      if (!mountedRef.current) return
       if (modelList.length) {
         setFetchedModels(modelList)
       } else {
@@ -394,15 +442,23 @@ function ProviderSettings({ providerId }: { providerId: string }) {
       setFetchingModels(false)
     } catch (error) {
       console.error('Failed to fetch models', error)
+      if (!mountedRef.current) return
       setFetchedModels(undefined)
       setFetchingModels(false)
+      addToast(t('Failed to fetch models'))
     }
   }
   const [selectedTestModel, setSelectedTestModel] = useState<string>()
   const [showTestModelSelector, setShowTestModelSelector] = useState(false)
+  const [testModelQuery, setTestModelQuery] = useState('')
   const [modelTestResult, setModelTestResult] = useState<ModelTestResult | null>(null)
   const checkModel =
     selectedTestModel || baseInfo?.defaultSettings?.models?.[0]?.modelId || providerSettings?.models?.[0]?.modelId
+
+  const closeModelTestResult = () => {
+    activeTestRunRef.current += 1
+    setModelTestResult(null)
+  }
 
   const handleCheckApiKey = async (modelId?: string) => {
     const testModel = modelId || checkModel
@@ -417,6 +473,7 @@ function ProviderSettings({ providerId }: { providerId: string }) {
   }
 
   const handleCheckModel = async (model: ProviderModelInfo) => {
+    const runId = ++activeTestRunRef.current
     // Initialize result with model info
     const result: ModelTestResult = {
       modelId: model.modelId,
@@ -428,22 +485,44 @@ function ProviderSettings({ providerId }: { providerId: string }) {
     }
     setModelTestResult(result)
 
-    const configs = await platform.getConfig()
-    const dependencies = await createModelDependencies()
+    let finalState: ModelTestState
+    try {
+      const configs = await platform.getConfig()
+      const [{ createModelDependencies }, { testModelCapabilities }] = await Promise.all([
+        import('@/adapters'),
+        import('@/utils/model-tester'),
+      ])
+      const dependencies = await createModelDependencies()
+      if (!mountedRef.current || activeTestRunRef.current !== runId) return
 
-    const finalState = await testModelCapabilities({
-      providerId,
-      modelId: model.modelId,
-      settings: settingsStore.getState(),
-      configs,
-      dependencies,
-      onStateChange: (state) => {
-        setModelTestResult({
-          ...result,
-          ...state,
-        })
-      },
-    })
+      finalState = await testModelCapabilities({
+        providerId,
+        modelId: model.modelId,
+        settings: settingsStore.getState(),
+        configs,
+        dependencies,
+        onStateChange: (state) => {
+          if (!mountedRef.current || activeTestRunRef.current !== runId) return
+          setModelTestResult({
+            ...result,
+            ...state,
+          })
+        },
+      })
+    } catch (error) {
+      if (!mountedRef.current || activeTestRunRef.current !== runId) return
+      setModelTestResult({
+        ...result,
+        testing: false,
+        basicTest: {
+          status: 'error',
+          error: error instanceof Error ? error.message : String(error),
+        },
+      })
+      return
+    }
+    if (!mountedRef.current || activeTestRunRef.current !== runId) return
+
     const modelName = model.nickname || model.modelId
     const providerName = baseInfo?.name ? t(baseInfo.name) : providerId
     if (finalState.basicTest?.status === 'success') {
@@ -467,10 +546,13 @@ function ProviderSettings({ providerId }: { providerId: string }) {
       const capabilitiesToAdd: ('vision' | 'tool_use')[] = []
       if (visionSupported) capabilitiesToAdd.push('vision')
       if (toolUseSupported) capabilitiesToAdd.push('tool_use')
+      const latestRawModels =
+        settingsStore.getState().providers?.[providerId]?.models || baseInfo?.defaultSettings?.models || []
+      const latestModels = enrichModelsFromRegistry(latestRawModels, providerId)
       setProviderSettings({
-        models: displayModels.map((m) =>
+        models: latestModels.map((m) =>
           m.modelId === model.modelId
-            ? { ...m, capabilities: uniq([...(m.capabilities || []), ...capabilitiesToAdd]) }
+            ? { ...m, capabilities: Array.from(new Set([...(m.capabilities || []), ...capabilitiesToAdd])) }
             : m
         ),
       })
@@ -478,21 +560,35 @@ function ProviderSettings({ providerId }: { providerId: string }) {
   }
 
   if (!baseInfo) {
-    return <Text>{t('Provider not found')}</Text>
+    return (
+      <SettingsPage title={t('Model Provider')}>
+        <SettingsSection>
+          <Text c="chatbox-secondary">{t('Provider not found')}</Text>
+          <Button
+            className="self-start"
+            variant="light"
+            onClick={() => void navigate({ to: '/settings/provider', replace: true })}
+          >
+            {t('Back')}
+          </Button>
+        </SettingsSection>
+      </SettingsPage>
+    )
   }
 
-  return (
-    <SettingsPage key={baseInfo.id} title={t(baseInfo.name)} description={t('连接、凭据与可用模型')}>
-      <Flex gap="xs" align="center">
+  const headerActions =
+    providerWebsite || baseInfo.isCustom ? (
+      <>
         {providerWebsite && (
           <Button
-            variant="transparent"
-            c="chatbox-tertiary"
-            px={0}
-            h={24}
+            variant="subtle"
+            color="gray"
+            size="xs"
+            leftSection={<ScalableIcon icon={IconExternalLink} size={15} />}
+            aria-label={providerWebsite}
             onClick={() => platform.openLink(providerWebsite)}
           >
-            <ScalableIcon icon={IconExternalLink} size={24} />
+            {t('Open')}
           </Button>
         )}
         {baseInfo.isCustom && (
@@ -507,25 +603,49 @@ function ProviderSettings({ providerId }: { providerId: string }) {
             }}
           >
             <Button
-              variant="transparent"
-              size="compact-xs"
-              leftSection={<ScalableIcon icon={IconTrash} size={24} />}
+              variant="subtle"
+              size="xs"
+              leftSection={<ScalableIcon icon={IconTrash} size={15} />}
               color="chatbox-error"
-            ></Button>
+              aria-label={String(t('Delete'))}
+            >
+              {t('Delete')}
+            </Button>
           </PopoverConfirm>
         )}
-      </Flex>
-      {baseInfo.isCustom && language === 'zh-Hans' && (
-        <Flex>
-          <ScalableIcon icon={IconHelpCircle} />
-          <Text span size="xs" c="chatbox-tertiary">
-            <a href="https://docs.chatboxai.app/guides/providers" target="_blank" rel="noopener">
-              {t('Setup guide')}
-            </a>
-          </Text>
-        </Flex>
-      )}
+      </>
+    ) : undefined
 
+  const filteredTestModels = testModelQuery.trim()
+    ? displayModels.filter((model) =>
+        `${model.nickname || ''} ${model.modelId}`
+          .toLocaleLowerCase()
+          .includes(testModelQuery.trim().toLocaleLowerCase())
+      )
+    : displayModels
+
+  const apiKeyCheckHint = !isOAuthActive
+    ? !providerSettings?.apiKey
+      ? t('API Key is required to check connection')
+      : displayModels.length === 0
+        ? t('Add at least one model to check connection')
+        : null
+    : null
+
+  const bedrockCheckHint =
+    !providerSettings?.accessKey || !providerSettings?.secretKey
+      ? t('AWS Access Key ID and Secret Access Key are required to check connection')
+      : displayModels.length === 0
+        ? t('Add at least one model to check connection')
+        : null
+
+  return (
+    <SettingsPage
+      key={baseInfo.id}
+      title={t(baseInfo.name)}
+      description={t('连接、凭据与可用模型')}
+      actions={headerActions}
+    >
       <SettingsSection>
         {/* custom provider base info */}
         {baseInfo.isCustom && (
@@ -630,7 +750,7 @@ function ProviderSettings({ providerId }: { providerId: string }) {
                 </>
               ) : oauthLoading ? (
                 <Flex gap="xs" align="center">
-                  <Loader size="xs" />
+                  {!showDeviceCode && !showCodeInput && <Loader size="xs" />}
                   <Text size="sm" c="chatbox-tertiary">
                     {t('Waiting for authorization...')}
                   </Text>
@@ -665,43 +785,74 @@ function ProviderSettings({ providerId }: { providerId: string }) {
             baseInfo.id
           ) && (
             <Stack gap="xxs" style={isOAuthActive ? { opacity: 0.5 } : undefined}>
-              <Flex gap="xs" align="center">
-                <Text span fw="600">
-                  {t('API Key')}
-                </Text>
-                {isOAuthActive && (
-                  <Text span size="xs" c="chatbox-tertiary">
-                    ({t('Using OAuth')})
+              <Flex justify="space-between" align="center" gap="xs" wrap="wrap">
+                <Flex gap="xs" align="center">
+                  <Text span fw="600">
+                    {t('API Key')}
                   </Text>
+                  {isOAuthActive ? (
+                    <Text span size="xs" c="chatbox-tertiary">
+                      ({t('Using OAuth')})
+                    </Text>
+                  ) : (
+                    providerSettings?.apiKey?.trim() && (
+                      <Badge size="xs" radius="xl" variant="light" color="green">
+                        {t('已配置')}
+                      </Badge>
+                    )
+                  )}
+                </Flex>
+                {!isOAuthActive && Boolean(providerSettings?.apiKey) && (
+                  <Flex gap={4} align="center">
+                    <ActionIcon
+                      size="sm"
+                      variant="subtle"
+                      color={copiedApiKey ? 'green' : 'gray'}
+                      aria-label={String(t('Copy'))}
+                      onClick={handleCopyApiKey}
+                    >
+                      {copiedApiKey ? <IconCheck size={15} /> : <IconCopy size={15} />}
+                    </ActionIcon>
+                    <ActionIcon
+                      size="sm"
+                      variant="subtle"
+                      color="gray"
+                      aria-label={String(t('清空'))}
+                      onClick={handleClearApiKey}
+                    >
+                      <IconX size={15} />
+                    </ActionIcon>
+                  </Flex>
                 )}
               </Flex>
-              <Flex gap="xs" align="center">
+              <div className="settings-inline-row">
                 <PasswordInput
-                  flex={1}
                   value={providerSettings?.apiKey || ''}
+                  placeholder="sk-..."
                   onChange={handleApiKeyChange}
                   disabled={isOAuthActive}
                 />
-                <Tooltip
-                  disabled={!!providerSettings?.apiKey && displayModels.length > 0}
-                  label={
-                    !providerSettings?.apiKey
-                      ? t('API Key is required to check connection')
-                      : displayModels.length === 0
-                        ? t('Add at least one model to check connection')
-                        : null
+                <Button
+                  size="sm"
+                  disabled={
+                    isOAuthActive ||
+                    !providerSettings?.apiKey ||
+                    displayModels.length === 0 ||
+                    Boolean(modelTestResult?.testing)
                   }
+                  onClick={() => {
+                    setTestModelQuery('')
+                    setShowTestModelSelector(true)
+                  }}
                 >
-                  <Button
-                    size="sm"
-                    disabled={isOAuthActive || !providerSettings?.apiKey || displayModels.length === 0}
-                    loading={modelTestResult?.testing || false}
-                    onClick={() => setShowTestModelSelector(true)}
-                  >
-                    {t('Check')}
-                  </Button>
-                </Tooltip>
-              </Flex>
+                  {t('Check')}
+                </Button>
+              </div>
+              {apiKeyCheckHint && (
+                <Text size="xs" c="chatbox-tertiary">
+                  {apiKeyCheckHint}
+                </Text>
+              )}
             </Stack>
           )}
 
@@ -712,22 +863,16 @@ function ProviderSettings({ providerId }: { providerId: string }) {
               <Text span fw="600" className=" whitespace-nowrap">
                 {t('API Host')}
               </Text>
-              {/* <Text span size="xs" flex="0 1 auto" c="chatbox-secondary" lineClamp={1}>
-                {t('Ending with / ignores v1, ending with # forces use of input address')}
-              </Text> */}
             </Flex>
-            <Flex gap="xs" align="center">
-              <TextInput
-                flex={1}
-                value={isFixedYachiyoHost ? YACHIYO_API_HOST : providerSettings?.apiHost}
-                placeholder={baseInfo.defaultSettings?.apiHost}
-                onChange={isFixedYachiyoHost ? undefined : handleApiHostChange}
-                readOnly={isFixedYachiyoHost}
-              />
-            </Flex>
-            <Text span size="xs" flex="0 1 auto" c="chatbox-secondary">
+            <TextInput
+              value={isFixedYachiyoHost ? YACHIYO_API_HOST : providerSettings?.apiHost}
+              placeholder={baseInfo.defaultSettings?.apiHost}
+              onChange={isFixedYachiyoHost ? undefined : handleApiHostChange}
+              readOnly={isFixedYachiyoHost}
+            />
+            <code className="settings-url-preview">
               {normalizedBuiltinApiHost.apiHost + normalizedBuiltinApiHost.apiPath}
-            </Text>
+            </code>
           </Stack>
         )}
 
@@ -735,43 +880,33 @@ function ProviderSettings({ providerId }: { providerId: string }) {
           <>
             {/* custom provider api host & path */}
             <Stack gap="xs">
-              <Flex gap="sm">
-                <Stack gap="xxs" flex={3}>
-                  <Flex justify="space-between" align="flex-end" gap="md">
-                    <Text span fw="600" className=" whitespace-nowrap">
-                      {t('API Host')}
-                    </Text>
-                  </Flex>
-                  <Flex gap="xs" align="center">
-                    <TextInput
-                      flex={1}
-                      value={providerSettings?.apiHost}
-                      placeholder={baseInfo.defaultSettings?.apiHost}
-                      onChange={handleApiHostChange}
-                    />
-                  </Flex>
+              <div className="settings-field-pair">
+                <Stack gap="xxs">
+                  <Text span fw="600" className=" whitespace-nowrap">
+                    {t('API Host')}
+                  </Text>
+                  <TextInput
+                    value={providerSettings?.apiHost}
+                    placeholder={baseInfo.defaultSettings?.apiHost}
+                    onChange={handleApiHostChange}
+                  />
                 </Stack>
 
-                <Stack gap="xxs" flex={2}>
-                  <Flex justify="space-between" align="flex-end" gap="md">
-                    <Text span fw="600" className=" whitespace-nowrap">
-                      {t('API Path')}
-                    </Text>
-                  </Flex>
-                  <Flex gap="xs" align="center">
-                    <TextInput
-                      flex={1}
-                      value={providerSettings?.apiPath}
-                      onChange={handleApiPathChange}
-                      placeholder={normalizeAPIHost(providerSettings, baseInfo.type).apiPath}
-                    />
-                  </Flex>
+                <Stack gap="xxs">
+                  <Text span fw="600" className=" whitespace-nowrap">
+                    {t('API Path')}
+                  </Text>
+                  <TextInput
+                    value={providerSettings?.apiPath}
+                    onChange={handleApiPathChange}
+                    placeholder={normalizeAPIHost(providerSettings, baseInfo.type).apiPath}
+                  />
                 </Stack>
-              </Flex>
-              <Text span size="xs" flex="0 1 auto" c="chatbox-secondary">
+              </div>
+              <code className="settings-url-preview">
                 {normalizeAPIHost(providerSettings, baseInfo.type).apiHost +
                   normalizeAPIHost(providerSettings, baseInfo.type).apiPath}
-              </Text>
+              </code>
               {providerSettings?.apiHost?.includes('aihubmix.com') && (
                 <Flex align="center" gap={4}>
                   <ScalableIcon icon={IconDiscount2} size={14} color="var(--chatbox-tint-tertiary)" />
@@ -826,14 +961,14 @@ function ProviderSettings({ providerId }: { providerId: string }) {
                   }
                 />
               </Flex>
-              <Text span size="xs" flex="0 1 auto" c="chatbox-secondary">
+              <code className="settings-url-preview">
                 {baseInfo.id === ModelProviderEnum.Azure
                   ? normalizeAzureEndpoint(providerSettings?.endpoint || baseInfo.defaultSettings?.endpoint || '')
                       .endpoint +
                     normalizeAzureEndpoint(providerSettings?.endpoint || baseInfo.defaultSettings?.endpoint || '')
                       .apiPath
                   : ''}
-              </Text>
+              </code>
             </Stack>
             {/* Azure API Version */}
             <Stack gap="xxs">
@@ -907,77 +1042,89 @@ function ProviderSettings({ providerId }: { providerId: string }) {
               />
             </Stack>
 
-            <Flex gap="xs" align="center">
-              <Tooltip
-                disabled={!!providerSettings?.accessKey && !!providerSettings?.secretKey && displayModels.length > 0}
-                label={
-                  !providerSettings?.accessKey || !providerSettings?.secretKey
-                    ? t('AWS Access Key ID and Secret Access Key are required to check connection')
-                    : displayModels.length === 0
-                      ? t('Add at least one model to check connection')
-                      : null
-                }
-              >
+            <Stack gap="xxs">
+              <div className="settings-actions">
                 <Button
                   size="sm"
-                  disabled={!providerSettings?.accessKey || !providerSettings?.secretKey || displayModels.length === 0}
-                  loading={modelTestResult?.testing || false}
-                  onClick={() => setShowTestModelSelector(true)}
+                  disabled={
+                    !providerSettings?.accessKey ||
+                    !providerSettings?.secretKey ||
+                    displayModels.length === 0 ||
+                    Boolean(modelTestResult?.testing)
+                  }
+                  onClick={() => {
+                    setTestModelQuery('')
+                    setShowTestModelSelector(true)
+                  }}
                 >
                   {t('Check')}
                 </Button>
-              </Tooltip>
-            </Flex>
+              </div>
+              {bedrockCheckHint && (
+                <Text size="xs" c="chatbox-tertiary">
+                  {bedrockCheckHint}
+                </Text>
+              )}
+            </Stack>
           </>
         )}
       </SettingsSection>
       {providerSettings?.apiKey && <SettingsSection title={t('上游账单')}><Sub2ApiBillingCard host={providerId === ModelProviderEnum.Yachiyo ? YACHIYO_API_HOST : providerSettings.apiHost || baseInfo.defaultSettings?.apiHost} apiKey={providerSettings.apiKey} automatic={providerId === ModelProviderEnum.Yachiyo} /></SettingsSection>}
-      <SettingsSection title={t('Models')}>
+      <SettingsSection
+        title={t('Models')}
+        action={
+          <Badge variant="light" color="gray" radius="xl" style={{ fontVariantNumeric: 'tabular-nums' }}>
+            {displayModels.length}
+          </Badge>
+        }
+      >
         {/* Models */}
-        <Stack gap="xxs">
-          <Flex justify="space-between" align="center">
-            <Flex gap="sm" align="center" justify="flex-end">
-              <Button
-                variant="light"
-                size="compact-xs"
-                px="sm"
-                onClick={handleAddModel}
-                leftSection={<ScalableIcon icon={IconPlus} size={12} />}
-              >
-                {t('New')}
-              </Button>
+        <Stack gap="sm">
+          <div className="settings-actions">
+            <Button
+              variant="light"
+              size="xs"
+              onClick={handleAddModel}
+              leftSection={<ScalableIcon icon={IconPlus} size={14} />}
+            >
+              {t('New')}
+            </Button>
 
+            <Button
+              loading={fetchingModels}
+              variant="light"
+              color="chatbox-gray"
+              c="chatbox-secondary"
+              size="xs"
+              onClick={handleFetchModels}
+              leftSection={<ScalableIcon icon={IconRefresh} size={14} />}
+            >
+              {t('Fetch')}
+            </Button>
+
+            <PopoverConfirm
+              title={t('Reset to Default')}
+              confirmButtonColor="chatbox-error"
+              onConfirm={resetModels}
+            >
               <Button
-                variant="light"
+                variant="subtle"
                 color="chatbox-gray"
                 c="chatbox-secondary"
-                size="compact-xs"
-                px="sm"
-                onClick={resetModels}
-                leftSection={<ScalableIcon icon={IconRestore} size={12} />}
+                size="xs"
+                leftSection={<ScalableIcon icon={IconRestore} size={14} />}
               >
                 {t('Reset')}
               </Button>
+            </PopoverConfirm>
+          </div>
 
-              <Button
-                loading={fetchingModels}
-                variant="light"
-                color="chatbox-gray"
-                c="chatbox-secondary"
-                size="compact-xs"
-                px="sm"
-                onClick={handleFetchModels}
-                leftSection={<ScalableIcon icon={IconRefresh} size={12} />}
-              >
-                {t('Fetch')}
-              </Button>
-            </Flex>
-          </Flex>
-
-          <ModelList
+          <ProviderModelList
             models={displayModels}
             showActions={true}
-            showSearch={false}
+            showSearch={true}
+            defaultChatModelId={defaultChatModel?.provider === providerId ? defaultChatModel.model : undefined}
+            onSetDefaultModel={handleSetDefaultModel}
             onEditModel={editModel}
             onDeleteModel={deleteModel}
           />
@@ -991,8 +1138,9 @@ function ProviderSettings({ providerId }: { providerId: string }) {
           }}
           title={t('Models')}
           centered={true}
+          className="settings-surface"
         >
-          <ModelList
+          <ProviderModelList
             models={fetchedModels || []}
             showActions={true}
             showSearch={true}
@@ -1011,34 +1159,45 @@ function ProviderSettings({ providerId }: { providerId: string }) {
           title={t('Select Test Model')}
           centered={true}
           size="md"
+          className="settings-surface"
         >
           <Stack gap="xs">
-            {displayModels.length > 0 ? (
-              displayModels.map((model) => (
-                <Button
-                  key={model.modelId}
-                  variant="light"
-                  fullWidth
-                  onClick={async () => {
-                    setSelectedTestModel(model.modelId)
-                    setShowTestModelSelector(false)
-                    // 执行检查
-                    await handleCheckApiKey(model.modelId)
-                  }}
-                  styles={{
-                    root: {
-                      justifyContent: 'flex-start',
-                    },
-                  }}
-                >
-                  {model.nickname || model.modelId}
-                </Button>
-              ))
-            ) : (
-              <Text c="chatbox-secondary" ta="center" py="md">
-                {t('No models available')}
-              </Text>
+            {displayModels.length > 8 && (
+              <TextInput
+                value={testModelQuery}
+                onChange={(e) => setTestModelQuery(e.currentTarget.value)}
+                placeholder={String(t('Search'))}
+                leftSection={<ScalableIcon icon={IconSearch} size={16} />}
+              />
             )}
+            <Stack gap="xs" style={{ maxHeight: '55vh', overflowY: 'auto' }}>
+              {filteredTestModels.length > 0 ? (
+                filteredTestModels.map((model) => (
+                  <Button
+                    key={model.modelId}
+                    variant="light"
+                    fullWidth
+                    onClick={async () => {
+                      setSelectedTestModel(model.modelId)
+                      setShowTestModelSelector(false)
+                      // 执行检查
+                      await handleCheckApiKey(model.modelId)
+                    }}
+                    styles={{
+                      root: {
+                        justifyContent: 'flex-start',
+                      },
+                    }}
+                  >
+                    {model.nickname || model.modelId}
+                  </Button>
+                ))
+              ) : (
+                <Text c="chatbox-secondary" ta="center" py="md">
+                  {t('No models available')}
+                </Text>
+              )}
+            </Stack>
           </Stack>
         </AdaptiveModal>
 
@@ -1049,6 +1208,7 @@ function ProviderSettings({ providerId }: { providerId: string }) {
           title={t('Authorization Code')}
           centered={true}
           size="md"
+          className="settings-surface"
         >
           <Stack gap="md">
             {codeInputInstructions && (
@@ -1085,6 +1245,7 @@ function ProviderSettings({ providerId }: { providerId: string }) {
           centered={true}
           size="md"
           closeOnClickOutside={false}
+          className="settings-surface"
         >
           <Stack gap="md" align="center">
             <Text size="sm" c="chatbox-secondary" ta="center">
@@ -1097,7 +1258,7 @@ function ProviderSettings({ providerId }: { providerId: string }) {
               p="md"
               bg="var(--chatbox-background-secondary)"
               bd="1px solid var(--chatbox-border-primary)"
-              style={{ borderRadius: 'var(--mantine-radius-md)', letterSpacing: '0.2em', userSelect: 'all' }}
+              style={{ borderRadius: 'var(--yachiyo-r-control)', letterSpacing: '0.2em', userSelect: 'all' }}
             >
               {deviceUserCode}
             </Text>
@@ -1107,7 +1268,7 @@ function ProviderSettings({ providerId }: { providerId: string }) {
                 {t('Waiting for authorization...')}
               </Text>
             </Flex>
-            <Flex gap="sm">
+            <Flex gap="sm" wrap="wrap" justify="center">
               {deviceVerificationUri && (
                 <Button
                   variant="light"
@@ -1128,14 +1289,15 @@ function ProviderSettings({ providerId }: { providerId: string }) {
         {/* Model Test Result Modal */}
         <AdaptiveModal
           opened={!!modelTestResult}
-          onClose={() => setModelTestResult(null)}
+          onClose={closeModelTestResult}
           title={t('Model Test Results')}
           centered={true}
           size="md"
+          className="settings-surface"
         >
           {modelTestResult && (
             <Stack gap="md">
-              <Text size="lg" fw={500}>
+              <Text size="md" fw={600} style={{ overflowWrap: 'anywhere' }}>
                 {modelTestResult.modelName}
               </Text>
 
@@ -1143,31 +1305,35 @@ function ProviderSettings({ providerId }: { providerId: string }) {
                 {/* Basic Test */}
                 {modelTestResult.basicTest?.status === 'success' ? (
                   <>
-                    <Text span c="chatbox-success">
+                    <Text span size="sm" fw={580} c="chatbox-success">
                       {t('Connection successful!')}
                     </Text>
-                    <Flex
-                      direction="column"
-                      gap="md"
-                      bg="var(--chatbox-background-secondary)"
-                      bd="1px solid var(--chatbox-border-primary)"
-                      p="xs"
-                    >
-                      <Flex align="center" gap="xs">
-                        <Text style={{ minWidth: '120px' }}>{t('Text Request')}:</Text>
+                    <div className="settings-test-results-box">
+                      <div className="settings-test-result-row">
+                        <Text size="sm" fw={500}>
+                          {t('Text Request')}
+                        </Text>
                         <ScalableIcon icon={IconCircleCheck} color="var(--chatbox-tint-success)" />
-                      </Flex>
+                      </div>
                       {/* Vision Test */}
-                      <Flex align="center" gap="xs">
-                        <Text style={{ minWidth: '120px' }}>{t('Vision Request')}:</Text>
+                      <div className="settings-test-result-row">
+                        <Text size="sm" fw={500}>
+                          {t('Vision Request')}
+                        </Text>
                         {modelTestResult.visionTest?.status === 'success' ? (
                           <ScalableIcon icon={IconCircleCheck} color="var(--chatbox-tint-success)" />
                         ) : modelTestResult.visionTest?.status === 'error' ? (
-                          <Flex align="center" gap="xs" maw={400}>
-                            <Tooltip label={modelTestResult.visionTest.error} multiline>
+                          <Flex align="center" gap="xs" wrap="wrap">
+                            <Tooltip
+                              label={modelTestResult.visionTest.error}
+                              multiline
+                              events={{ hover: true, focus: true, touch: true }}
+                            >
                               <ScalableIcon icon={IconX} className="cursor-help" color="var(--chatbox-tint-error)" />
                             </Tooltip>
-                            <Text>{t('This model does not support vision')}</Text>
+                            <Text size="sm" c="chatbox-secondary">
+                              {t('This model does not support vision')}
+                            </Text>
                           </Flex>
                         ) : (
                           <Flex align="center" gap="xs">
@@ -1177,20 +1343,32 @@ function ProviderSettings({ providerId }: { providerId: string }) {
                             </Text>
                           </Flex>
                         )}
-                      </Flex>
+                      </div>
 
-                      {/* Tool Use Test */}
-                      <Flex align="center" gap="xs">
-                        <Text style={{ minWidth: '120px' }}>{t('Tool Use Request')}:</Text>
+                      {/* Tool Use Test — runs sequentially after Vision Test so only one spinner animates at a time */}
+                      <div className="settings-test-result-row">
+                        <Text size="sm" fw={500}>
+                          {t('Tool Use Request')}
+                        </Text>
                         {modelTestResult.toolTest?.status === 'success' ? (
                           <ScalableIcon icon={IconCircleCheck} color="var(--chatbox-tint-success)" />
                         ) : modelTestResult.toolTest?.status === 'error' ? (
-                          <Flex align="center" gap="xs" maw={400}>
-                            <Tooltip label={modelTestResult.toolTest.error} multiline>
+                          <Flex align="center" gap="xs" wrap="wrap">
+                            <Tooltip
+                              label={modelTestResult.toolTest.error}
+                              multiline
+                              events={{ hover: true, focus: true, touch: true }}
+                            >
                               <ScalableIcon icon={IconX} className="cursor-help" color="var(--chatbox-tint-error)" />
                             </Tooltip>
-                            <Text>{t('This model does not support tool use')}</Text>
+                            <Text size="sm" c="chatbox-secondary">
+                              {t('This model does not support tool use')}
+                            </Text>
                           </Flex>
+                        ) : modelTestResult.visionTest?.status === 'pending' ? (
+                          <Text c="chatbox-tertiary" size="sm">
+                            {t('等待中')}
+                          </Text>
                         ) : (
                           <Flex align="center" gap="xs">
                             <Loader size="xs" />
@@ -1199,20 +1377,24 @@ function ProviderSettings({ providerId }: { providerId: string }) {
                             </Text>
                           </Flex>
                         )}
-                      </Flex>
-                    </Flex>
+                      </div>
+                    </div>
                   </>
                 ) : modelTestResult.basicTest?.status === 'error' ? (
-                  <Flex align="center" gap="xs" className="w-full">
-                    <Text span c="chatbox-error" maw="100%">
-                      {t('Connection failed!')}
-                      <div className="bg-red-50 dark:bg-red-900/20 px-2 py-2">
-                        <Text size="xs" c="chatbox-error">
-                          {modelTestResult.basicTest.error}
-                        </Text>
-                      </div>
+                  <Alert
+                    variant="light"
+                    color="red"
+                    title={t('Connection failed!')}
+                    styles={{
+                      root: {
+                        backgroundColor: 'var(--chatbox-background-error-secondary)',
+                      },
+                    }}
+                  >
+                    <Text size="xs" c="chatbox-error" style={{ overflowWrap: 'anywhere' }}>
+                      {modelTestResult.basicTest.error}
                     </Text>
-                  </Flex>
+                  </Alert>
                 ) : (
                   <Flex align="center" gap="xs">
                     <Loader size="xs" />
@@ -1225,9 +1407,7 @@ function ProviderSettings({ providerId }: { providerId: string }) {
             </Stack>
           )}
           <AdaptiveModal.Actions>
-            <Button mt="md" onClick={() => setModelTestResult(null)}>
-              {t('Confirm')}
-            </Button>
+            <Button onClick={closeModelTestResult}>{t('Confirm')}</Button>
           </AdaptiveModal.Actions>
         </AdaptiveModal>
       </SettingsSection>

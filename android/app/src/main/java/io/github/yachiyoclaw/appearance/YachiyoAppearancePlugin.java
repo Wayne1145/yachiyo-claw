@@ -1,8 +1,10 @@
 package io.github.yachiyoclaw.appearance;
 
+import android.app.Activity;
 import android.content.Context;
 import android.content.res.Configuration;
 import android.graphics.Color;
+import android.os.Build;
 import android.view.View;
 import android.view.Window;
 import android.view.accessibility.AccessibilityManager;
@@ -33,9 +35,13 @@ public final class YachiyoAppearancePlugin extends Plugin {
 
     @Override
     public void load() {
-        getActivity().runOnUiThread(() -> {
+        Activity activity = getActivity();
+        if (activity == null) return;
+        activity.runOnUiThread(() -> {
+            if (activity.isDestroyed() || activity.isFinishing()) return;
             destroyed = false;
-            Window window = getActivity().getWindow();
+            Window window = activity.getWindow();
+            if (window == null) return;
             observedDecorView = window.getDecorView();
             accessibilityManager = (AccessibilityManager) getContext().getSystemService(Context.ACCESSIBILITY_SERVICE);
             touchExplorationListener = enabled -> runOnUiThreadIfActive(this::refreshAndNotifyInteractionState);
@@ -43,10 +49,10 @@ public final class YachiyoAppearancePlugin extends Plugin {
                 accessibilityManager.addTouchExplorationStateChangeListener(touchExplorationListener);
             }
             ViewCompat.setOnApplyWindowInsetsListener(observedDecorView, (view, insets) -> {
-                if (destroyed) return insets;
+                if (destroyed) return ViewCompat.onApplyWindowInsets(view, insets);
                 applyCurrentAppearance(insets);
                 notifyInteractionStateIfChanged(interactionState(insets));
-                return insets;
+                return ViewCompat.onApplyWindowInsets(view, insets);
             });
             applyCurrentAppearance();
             ViewCompat.requestApplyInsets(observedDecorView);
@@ -71,7 +77,16 @@ public final class YachiyoAppearancePlugin extends Plugin {
             return;
         }
 
-        getActivity().runOnUiThread(() -> {
+        Activity activity = getActivity();
+        if (activity == null || destroyed) {
+            call.reject("appearance_activity_unavailable");
+            return;
+        }
+        activity.runOnUiThread(() -> {
+            if (destroyed || activity.isDestroyed() || activity.isFinishing()) {
+                call.reject("appearance_activity_unavailable");
+                return;
+            }
             scheme = requestedScheme;
             navigationContrastColor = requestedNavigationColor;
             InteractionState interactionState = applyCurrentAppearance();
@@ -92,10 +107,19 @@ public final class YachiyoAppearancePlugin extends Plugin {
         }
         final String requestedTheme = theme;
         YachiyoThemePreference.write(getContext(), requestedTheme);
-        getActivity().runOnUiThread(() -> {
-            androidx.appcompat.app.AppCompatDelegate.setDefaultNightMode(
-                YachiyoThemePreference.nightModeFor(requestedTheme)
-            );
+        Activity activity = getActivity();
+        if (activity == null || destroyed) {
+            JSObject result = new JSObject();
+            result.put("applied", true);
+            call.resolve(result);
+            return;
+        }
+        activity.runOnUiThread(() -> {
+            if (!destroyed && !activity.isDestroyed() && !activity.isFinishing()) {
+                androidx.appcompat.app.AppCompatDelegate.setDefaultNightMode(
+                    YachiyoThemePreference.nightModeFor(requestedTheme)
+                );
+            }
             JSObject result = new JSObject();
             result.put("applied", true);
             call.resolve(result);
@@ -104,7 +128,18 @@ public final class YachiyoAppearancePlugin extends Plugin {
 
     @PluginMethod
     public void getInteractionState(PluginCall call) {
-        getActivity().runOnUiThread(() -> call.resolve(interactionStateJson(currentInteractionState())));
+        Activity activity = getActivity();
+        if (activity == null || destroyed) {
+            call.resolve(interactionStateJson(interactionState(null)));
+            return;
+        }
+        activity.runOnUiThread(() -> {
+            if (destroyed || activity.isDestroyed() || activity.isFinishing()) {
+                call.resolve(interactionStateJson(interactionState(null)));
+                return;
+            }
+            call.resolve(interactionStateJson(currentInteractionState()));
+        });
     }
 
     @Override
@@ -114,8 +149,10 @@ public final class YachiyoAppearancePlugin extends Plugin {
 
     @Override
     protected void handleOnConfigurationChanged(Configuration newConfig) {
-        getActivity().runOnUiThread(() -> {
-            View decorView = getActivity().getWindow().getDecorView();
+        runOnUiThreadIfActive(() -> {
+            Activity activity = getActivity();
+            if (activity == null || activity.getWindow() == null) return;
+            View decorView = activity.getWindow().getDecorView();
             ViewCompat.requestApplyInsets(decorView);
             decorView.post(this::refreshAndNotifyInteractionState);
         });
@@ -140,12 +177,16 @@ public final class YachiyoAppearancePlugin extends Plugin {
     // These setters are deprecated only on API 35+, but remain necessary for Android 11 three-button contrast.
     @SuppressWarnings("deprecation")
     private InteractionState applyCurrentAppearance() {
-        return applyCurrentAppearance(ViewCompat.getRootWindowInsets(getActivity().getWindow().getDecorView()));
+        Activity activity = getActivity();
+        if (activity == null || activity.getWindow() == null) return interactionState(null);
+        return applyCurrentAppearance(ViewCompat.getRootWindowInsets(activity.getWindow().getDecorView()));
     }
 
     @SuppressWarnings("deprecation")
     private InteractionState applyCurrentAppearance(WindowInsetsCompat windowInsets) {
-        Window window = getActivity().getWindow();
+        Activity activity = getActivity();
+        if (activity == null || activity.getWindow() == null) return interactionState(windowInsets);
+        Window window = activity.getWindow();
         View decorView = window.getDecorView();
         WindowCompat.setDecorFitsSystemWindows(window, false);
 
@@ -153,21 +194,28 @@ public final class YachiyoAppearancePlugin extends Plugin {
         AppearanceSystemBarPolicy.NavigationMode navigationMode = interactionState.navigationMode;
         boolean useDarkIcons = scheme == AppearanceSystemBarPolicy.Scheme.LIGHT;
         WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(window, decorView);
-        controller.setAppearanceLightStatusBars(useDarkIcons);
-        controller.setAppearanceLightNavigationBars(useDarkIcons);
+        if (controller != null) {
+            controller.setAppearanceLightStatusBars(useDarkIcons);
+            controller.setAppearanceLightNavigationBars(useDarkIcons);
+        }
 
         window.setStatusBarColor(Color.TRANSPARENT);
         window.setNavigationBarColor(
             AppearanceSystemBarPolicy.navigationBarColor(navigationMode, navigationContrastColor)
         );
-        window.setNavigationBarContrastEnforced(
-            AppearanceSystemBarPolicy.requiresNavigationContrast(navigationMode)
-        );
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.setStatusBarContrastEnforced(AppearanceSystemBarPolicy.requiresStatusBarContrast());
+            window.setNavigationBarContrastEnforced(
+                AppearanceSystemBarPolicy.requiresNavigationContrast(navigationMode)
+            );
+        }
         return interactionState;
     }
 
     private InteractionState currentInteractionState() {
-        View decorView = getActivity().getWindow().getDecorView();
+        Activity activity = getActivity();
+        if (activity == null || activity.getWindow() == null) return interactionState(null);
+        View decorView = activity.getWindow().getDecorView();
         return interactionState(ViewCompat.getRootWindowInsets(decorView));
     }
 
@@ -212,9 +260,10 @@ public final class YachiyoAppearancePlugin extends Plugin {
     }
 
     private void runOnUiThreadIfActive(Runnable action) {
-        if (destroyed || getActivity() == null) return;
-        getActivity().runOnUiThread(() -> {
-            if (!destroyed) action.run();
+        Activity activity = getActivity();
+        if (destroyed || activity == null) return;
+        activity.runOnUiThread(() -> {
+            if (!destroyed && !activity.isDestroyed() && !activity.isFinishing()) action.run();
         });
     }
 

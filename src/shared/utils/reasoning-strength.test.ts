@@ -38,4 +38,26 @@ describe('reasoning strength', () => {
       })?.openai?.reasoningEffort,
     ).toBe('minimal')
   })
+
+  it('maps local provider reasoning strength to local.enableThinking', () => {
+    expect(mapReasoningStrength('off', ModelProviderEnum.Local, 'gemma-4-e4b')).toEqual({
+      providerOptions: { local: { enableThinking: false } },
+      effectiveLabel: 'off',
+      exact: true,
+    })
+    expect(mapReasoningStrength('medium', ModelProviderEnum.Local, 'gemma-4-e4b')).toEqual({
+      providerOptions: { local: { enableThinking: true } },
+      effectiveLabel: 'on',
+      exact: false,
+    })
+    expect(getSessionReasoningStrength({ providerOptions: { local: { enableThinking: true } } })).toBe('medium')
+    expect(getSessionReasoningStrength({ providerOptions: { local: { enableThinking: false } } })).toBe('off')
+    expect(
+      resolveReasoningProviderOptions({
+        provider: ModelProviderEnum.Local,
+        modelId: 'gemma-4-e4b',
+        reasoningStrength: 'high',
+      })?.local?.enableThinking,
+    ).toBe(true)
+  })
 })

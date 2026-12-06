@@ -57,4 +57,38 @@ describe('mobile API routing', () => {
     ).rejects.toThrow('Network Error: connection reset')
     expect(testState.handleMobileRequest).toHaveBeenCalledOnce()
   })
+
+  it('preserves explicit Content-Type header instead of overwriting it with application/json', async () => {
+    await apiRequest.post(
+      'https://one.example/v1/upload',
+      { 'content-type': 'text/plain; charset=utf-8' },
+      'plain body'
+    )
+
+    expect(testState.handleMobileRequest).toHaveBeenCalledOnce()
+    const headers = testState.handleMobileRequest.mock.calls[0]?.[2] as Headers
+    expect(headers.get('content-type')).toBe('text/plain; charset=utf-8')
+  })
+
+  it('aborts retry backoff sleep immediately when signal aborts', async () => {
+    vi.useFakeTimers()
+    try {
+      const controller = new AbortController()
+      testState.handleMobileRequest.mockRejectedValue(new Error('transient error'))
+
+      const promise = apiRequest.get(
+        'https://one.example/v1/models',
+        {},
+        { retry: 3, signal: controller.signal }
+      )
+      await Promise.resolve()
+      await Promise.resolve()
+      controller.abort()
+
+      await expect(promise).rejects.toMatchObject({ name: 'AbortError' })
+      expect(testState.handleMobileRequest).toHaveBeenCalledOnce()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

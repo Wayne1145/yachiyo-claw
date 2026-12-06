@@ -1,56 +1,224 @@
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-dialog .MuiBackdrop-root {
-  background: rgba(22, 25, 29, 0.28);
-  backdrop-filter: blur(5px) saturate(0.92);
-  -webkit-backdrop-filter: blur(5px) saturate(0.92);
+/* Base styles across all appearances (Moonlit Paper, Default, Flow Glass). */
+.yachiyo-search-dialog .MuiBackdrop-root {
+  background: rgba(15, 22, 32, 0.32);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-dialog .MuiDialog-paper {
-  isolation: isolate;
+.yachiyo-search-dialog .MuiDialog-paper {
   overflow: hidden;
-  width: min(560px, calc(100% - 32px));
-  max-height: min(72dvh, 680px);
-  margin: 16px;
-  border: 1px solid var(--flow-edge-mid);
-  border-radius: var(--flow-r-popover);
-  color: var(--flow-text);
-  background:
-    linear-gradient(154deg, color-mix(in srgb, var(--flow-edge-light) 78%, transparent), transparent 32%),
-    linear-gradient(180deg, color-mix(in srgb, var(--flow-edge-mid) 44%, transparent), transparent 50%),
-    var(--flow-popover-fill);
-  background-image:
-    linear-gradient(154deg, color-mix(in srgb, var(--flow-edge-light) 78%, transparent), transparent 32%),
-    linear-gradient(180deg, color-mix(in srgb, var(--flow-edge-mid) 44%, transparent), transparent 50%);
-  box-shadow:
-    inset 0 1px 0 var(--flow-edge-light),
-    inset 0 -1px 0 var(--flow-edge-dark),
-    0 24px 64px rgba(20, 28, 37, 0.24),
-    0 6px 18px rgba(20, 28, 37, 0.14);
-  backdrop-filter: blur(26px) saturate(1.42);
-  -webkit-backdrop-filter: blur(26px) saturate(1.42);
+  width: min(560px, calc(100% - 24px));
+  max-height: min(76vh, 680px);
+  max-height: min(76dvh, 680px);
+  margin: calc(16px + var(--mobile-safe-area-inset-top, 0px)) 12px calc(16px + var(--mobile-safe-area-inset-bottom, 0px));
+  border: 1px solid var(--chatbox-border-primary);
+  border-radius: var(--yachiyo-r-surface, 22px);
+  color: var(--chatbox-tint-primary);
+  background: var(--chatbox-background-primary);
+  background-image: none;
+  box-shadow: 0 20px 54px -10px rgba(15, 22, 32, 0.24);
 }
 
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-dialog-content.MuiDialogContent-root {
+.yachiyo-search-dialog-content.MuiDialogContent-root {
   overflow: hidden;
   padding: 10px;
 }
 
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-command {
+.yachiyo-search-command {
   overflow: hidden;
-  border-radius: calc(var(--flow-r-popover) - var(--yachiyo-r-sm));
-  color: var(--flow-text);
+  border-radius: calc(var(--yachiyo-r-surface, 22px) - 10px);
+  color: var(--chatbox-tint-primary);
   background: transparent;
 }
 
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-command [cmdk-input-wrapper] {
-  min-height: 54px;
+.yachiyo-search-input-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
   margin: 0 0 6px;
+}
+
+.yachiyo-search-input-wrap {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  min-width: 0;
+}
+
+.yachiyo-search-input-wrap > [cmdk-input-wrapper] {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 48px;
+  margin: 0;
+  padding-inline: 12px;
+  border: 1px solid var(--chatbox-border-primary);
+  border-radius: calc(var(--yachiyo-r-surface, 22px) - 10px);
+  color: var(--chatbox-tint-secondary);
+  background: var(--chatbox-background-secondary);
+}
+
+.yachiyo-search-input-wrap[data-has-value="true"] > [cmdk-input-wrapper] {
+  padding-right: 40px;
+}
+
+.yachiyo-search-clear-button {
+  position: absolute;
+  right: 2px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border: 0;
+  border-radius: var(--yachiyo-r-pill, 999px);
+  color: var(--chatbox-tint-tertiary);
+  background: transparent;
+  cursor: pointer;
+}
+
+.yachiyo-search-command-input {
+  height: 46px;
+  padding: 0;
+  color: var(--chatbox-tint-primary) !important;
+  caret-color: var(--chatbox-tint-brand);
+  outline: none !important;
+}
+
+.yachiyo-search-command-input::placeholder {
+  color: var(--chatbox-tint-tertiary);
+}
+
+.yachiyo-search-submit-button {
+  flex: 0 0 auto;
+  min-height: 44px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: var(--yachiyo-r-pill, 999px);
+  color: var(--chatbox-tint-white, #fff);
+  background: var(--chatbox-background-brand-primary);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.yachiyo-search-submit-button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.yachiyo-search-close-button {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  border: 1px solid var(--chatbox-border-primary);
+  border-radius: var(--yachiyo-r-pill, 999px);
+  color: var(--chatbox-tint-secondary);
+  background: var(--chatbox-background-secondary);
+  cursor: pointer;
+}
+
+.yachiyo-search-command [cmdk-list] {
+  max-height: min(56vh, 520px);
+  max-height: min(56dvh, 520px);
+  padding: 2px;
+  scrollbar-width: thin;
+}
+
+.yachiyo-search-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 24px 12px;
+  text-align: center;
+}
+
+.yachiyo-search-empty-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 999px;
+  background: var(--chatbox-background-brand-secondary);
+  color: var(--chatbox-tint-brand);
+}
+
+.yachiyo-search-empty-title {
+  font-size: 13.5px;
+  font-weight: 550;
+  color: var(--chatbox-tint-secondary);
+}
+
+.yachiyo-search-command-item {
+  min-height: 48px;
+  margin: 2px 0;
+  padding: 10px 12px;
+  border: 1px solid transparent;
+  border-radius: calc(var(--yachiyo-r-surface, 22px) - 10px);
+  color: var(--chatbox-tint-primary);
+  background: transparent;
+  gap: 10px;
+}
+
+.yachiyo-search-command-item[aria-selected="true"] {
+  border-color: var(--chatbox-border-primary);
+  background: var(--chatbox-background-brand-secondary);
+}
+
+.yachiyo-search-result-item {
+  min-height: 0;
+  padding: 10px;
+  border-color: var(--chatbox-border-primary);
+  background: var(--chatbox-background-secondary);
+}
+
+.yachiyo-search-result-item[aria-selected="true"] {
+  border-color: var(--chatbox-border-brand);
+  background: var(--chatbox-background-brand-secondary);
+}
+
+/* Flow Glass popover material — unified with --flow-panel-backdrop & --flow-glass-ring-chrome. */
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-dialog .MuiBackdrop-root {
+  background: rgba(12, 20, 30, 0.28);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-dialog .MuiDialog-paper {
+  isolation: isolate;
+  border: 0;
+  border-radius: var(--flow-r-popover);
+  color: var(--flow-text);
+  background-color: var(--flow-popover-fill);
+  background-image: var(--flow-glass-sheen);
+  box-shadow:
+    var(--flow-glass-ring-chrome),
+    var(--flow-shadow-sheet);
+  backdrop-filter: var(--flow-panel-backdrop);
+  -webkit-backdrop-filter: var(--flow-panel-backdrop);
+}
+
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-command {
+  border-radius: calc(var(--flow-r-popover) - 10px);
+  color: var(--flow-text);
+}
+
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-command [cmdk-input-wrapper] {
+  min-height: 50px;
   padding-inline: 14px;
   border: 1px solid var(--flow-edge-mid);
-  border-radius: var(--flow-r-content);
+  border-radius: calc(var(--flow-r-popover) - 10px);
   color: var(--flow-text-secondary);
-  background:
-    linear-gradient(155deg, color-mix(in srgb, var(--flow-edge-light) 68%, transparent), transparent 42%),
-    var(--flow-control-fill);
+  background: var(--flow-control-fill);
   box-shadow:
     inset 0 1px 0 var(--flow-edge-light),
     inset 0 -1px 0 var(--flow-edge-dark),
@@ -59,8 +227,15 @@ html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-command [cmdk-input-w
 }
 
 html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-command [cmdk-input-wrapper]:focus-within {
+  border-color: var(--flow-blue);
   border-color: color-mix(in srgb, var(--flow-blue) 58%, var(--flow-edge-mid));
+  background: var(--flow-control-fill);
   background: color-mix(in srgb, var(--flow-blue) 7%, var(--flow-control-fill));
+  box-shadow:
+    inset 0 1px 0 var(--flow-edge-light),
+    inset 0 -1px 0 var(--flow-edge-dark),
+    0 0 0 2px rgba(0, 122, 255, 0.16),
+    var(--flow-shadow-control);
   box-shadow:
     inset 0 1px 0 var(--flow-edge-light),
     inset 0 -1px 0 var(--flow-edge-dark),
@@ -77,11 +252,9 @@ html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-command [cmdk-input-w
 }
 
 html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-command-input {
-  height: 52px;
-  padding: 0;
+  height: 48px;
   color: var(--flow-text) !important;
   caret-color: var(--flow-blue);
-  outline: none !important;
 }
 
 html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-command-input::placeholder {
@@ -89,10 +262,19 @@ html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-command-input::placeh
   opacity: 0.76;
 }
 
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-close-button {
+  border-color: var(--flow-edge-mid);
+  color: var(--flow-text);
+  background: var(--flow-control-fill);
+  box-shadow: inset 0 1px 0 var(--flow-edge-light), inset 0 -1px 0 var(--flow-edge-dark);
+}
+
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-submit-button {
+  background: var(--flow-blue);
+}
+
 html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-command [cmdk-list] {
-  max-height: min(56dvh, 520px);
-  padding: 2px;
-  scrollbar-width: thin;
+  scrollbar-color: var(--flow-divider) transparent;
   scrollbar-color: color-mix(in srgb, var(--flow-text-secondary) 34%, transparent) transparent;
 }
 
@@ -111,14 +293,9 @@ html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-command [cmdk-group-h
 }
 
 html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-command-item {
-  min-height: 48px;
-  margin: 2px 0;
-  padding: 10px 12px;
-  border: 1px solid transparent;
-  border-radius: var(--yachiyo-r-control);
+  border-radius: calc(var(--flow-r-popover) - 10px);
   color: var(--flow-text);
-  background: transparent !important;
-  gap: 10px;
+  background: transparent;
   transition: border-color 120ms ease-out, background-color 120ms ease-out, box-shadow 120ms ease-out;
 }
 
@@ -131,26 +308,33 @@ html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-command-item > svg {
 }
 
 html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-command-item[aria-selected="true"] {
+  border-color: var(--flow-edge-mid);
   border-color: color-mix(in srgb, var(--flow-blue) 24%, var(--flow-edge-mid));
-  background: color-mix(in srgb, var(--flow-blue) 11%, var(--flow-control-fill)) !important;
+  background: var(--flow-control-fill);
+  background: color-mix(in srgb, var(--flow-blue) 11%, var(--flow-control-fill));
+  box-shadow: inset 0 1px 0 var(--flow-edge-light);
   box-shadow: inset 0 1px 0 color-mix(in srgb, var(--flow-edge-light) 72%, transparent);
 }
 
 html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-command-item:active {
+  border-color: var(--flow-edge-mid);
   border-color: color-mix(in srgb, var(--flow-blue) 34%, var(--flow-edge-mid));
-  background: color-mix(in srgb, var(--flow-blue) 16%, var(--flow-control-fill)) !important;
+  background: var(--flow-control-fill);
+  background: color-mix(in srgb, var(--flow-blue) 16%, var(--flow-control-fill));
 }
 
 html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-result-item {
   min-height: 0;
   padding: 10px;
   border-color: var(--flow-divider);
-  background: var(--flow-content-fill) !important;
+  background: var(--flow-content-fill);
 }
 
 html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-result-item[aria-selected="true"] {
+  border-color: var(--flow-blue);
   border-color: color-mix(in srgb, var(--flow-blue) 36%, var(--flow-divider));
-  background: color-mix(in srgb, var(--flow-blue) 8%, var(--flow-content-fill)) !important;
+  background: var(--flow-content-fill);
+  background: color-mix(in srgb, var(--flow-blue) 8%, var(--flow-content-fill));
 }
 
 html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-command [cmdk-empty] {
@@ -158,40 +342,36 @@ html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-command [cmdk-empty] 
   color: var(--flow-text-secondary);
 }
 
-html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-quality="reduced"] .yachiyo-search-dialog :is(
-  .MuiBackdrop-root,
-  .MuiDialog-paper,
-  [cmdk-input-wrapper]
-) {
+html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-quality="reduced"] .yachiyo-search-dialog .MuiBackdrop-root,
+html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-quality="reduced"] .yachiyo-search-dialog .MuiDialog-paper,
+html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-quality="reduced"] .yachiyo-search-dialog [cmdk-input-wrapper] {
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
 }
 
 html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-quality="reduced"] .yachiyo-search-dialog .MuiDialog-paper {
-  background: var(--flow-popover-fill);
+  background-color: var(--flow-popover-fill);
+  background-image: none;
 }
 
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
-  html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-dialog :is(
-    .MuiBackdrop-root,
-    .MuiDialog-paper,
-    [cmdk-input-wrapper]
-  ) {
+  html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-dialog .MuiBackdrop-root,
+  html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-dialog .MuiDialog-paper,
+  html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-dialog [cmdk-input-wrapper] {
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
   }
 
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-dialog .MuiDialog-paper {
-    background: var(--flow-popover-fill);
+    background-color: var(--flow-popover-fill);
+    background-image: none;
   }
 }
 
 @media (prefers-contrast: more) {
-  html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-dialog :is(
-    .MuiDialog-paper,
-    [cmdk-input-wrapper],
-    .yachiyo-search-command-item
-  ) {
+  html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-dialog .MuiDialog-paper,
+  html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-dialog [cmdk-input-wrapper],
+  html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-dialog .yachiyo-search-command-item {
     border-width: 2px;
     border-color: var(--flow-text-secondary);
     box-shadow: none;
@@ -199,21 +379,17 @@ html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-quality="re
 }
 
 @media (prefers-reduced-motion: reduce) {
-  html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-dialog :is(
-    [cmdk-input-wrapper],
-    .yachiyo-search-command-item
-  ) {
+  html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-dialog [cmdk-input-wrapper],
+  html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-dialog .yachiyo-search-command-item {
     transition-duration: 0ms;
   }
 }
 
 @media (forced-colors: active) {
-  html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-dialog :is(
-    .MuiDialog-paper,
-    [cmdk-input-wrapper],
-    .yachiyo-search-command-item,
-    .yachiyo-search-result-item
-  ) {
+  html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-dialog .MuiDialog-paper,
+  html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-dialog [cmdk-input-wrapper],
+  html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-dialog .yachiyo-search-command-item,
+  html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-dialog .yachiyo-search-result-item {
     border: 1px solid CanvasText;
     color: CanvasText !important;
     background: Canvas !important;

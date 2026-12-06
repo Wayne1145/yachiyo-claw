@@ -61,7 +61,7 @@ const ServerRegistrySpotlight: FC<{
       actions={actions}
       nothingFound={t('Nothing found...')!}
       scrollable
-      maxHeight={600}
+      maxHeight="min(540px, calc(100vh - 180px))"
       shortcut={null}
       searchProps={{
         leftSection: <ScalableIcon icon={IconSearch} size={20} stroke={1.5} />,

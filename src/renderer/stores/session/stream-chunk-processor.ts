@@ -58,7 +58,10 @@ export async function processStreamChunk(
       break
     }
     case 'reasoning-delta': {
-      if (chunk.text.trim()) {
+      // Ignore whitespace-only reasoning before a reasoning block starts so empty
+      // provider reasoning chunks do not split text parts, while preserving spaces
+      // and newlines inside an active reasoning block.
+      if (currentReasoningPart || chunk.text.trim()) {
         currentTextPart = undefined
         if (currentReasoningPart) {
           currentReasoningPart.text += chunk.text

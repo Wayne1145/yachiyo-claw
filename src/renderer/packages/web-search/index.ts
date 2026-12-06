@@ -76,6 +76,9 @@ async function _searchRelatedResults(query: string, signal?: AbortSignal) {
         console.debug(`web search result for "${query}":`, result.items)
         return result
       } catch (err) {
+        if (signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
+          throw err
+        }
         console.error(err)
         return { items: [] }
       }
@@ -115,12 +118,18 @@ export const webSearchExecutor = async (
   { query }: { query: string },
   { abortSignal }: { abortSignal?: AbortSignal }
 ) => {
+  const providerKey = getExtensionSettings().webSearch.provider || 'default'
+  const cacheKey = `search-context:${providerKey}:${query}`
   const searchResults = await cachified({
     cache,
-    key: `search-context:${query}`,
+    key: cacheKey,
     ttl: 1000 * 60 * 5,
     getFreshValue: () => _searchRelatedResults(query, abortSignal),
   })
+  // Never pin transient empty/failed search results in cache for 5 minutes.
+  if (searchResults.length === 0) {
+    cache.delete(cacheKey)
+  }
   return { query, searchResults }
 }
 

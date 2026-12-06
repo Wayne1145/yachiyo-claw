@@ -3,13 +3,17 @@ package io.github.yachiyoclaw.model;
 import android.content.Context;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
+import io.github.yachiyoclaw.download.DownloadTransfer;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -32,10 +36,15 @@ final class ModelRegistryStore {
     void save(JSONObject job) throws Exception {
         String id = requireId(job.optString("id"));
         synchronized (LOCK) {
+            if (!registryDir.isDirectory()) registryDir.mkdirs();
             File target = jobFile(id);
             File temporary = new File(registryDir, id + ".json.tmp");
             Files.write(temporary.toPath(), job.toString().getBytes(StandardCharsets.UTF_8));
-            Files.move(temporary.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            try {
+                Files.move(temporary.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } catch (AtomicMoveNotSupportedException ignored) {
+                Files.move(temporary.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            }
         }
     }
 
@@ -175,30 +184,99 @@ final class ModelRegistryStore {
         String requested = normalizeIdentity(modelId);
         if (requested.isEmpty()) return;
         JSONArray jobs = list();
+        List<JSONObject> toDelete = new ArrayList<>();
+        Set<String> deleteIds = new HashSet<>();
         for (int index = 0; index < jobs.length(); index++) {
             JSONObject job = jobs.optJSONObject(index);
             if (job == null || isWorkerActive(job.optString("status"))) continue;
             if (!matchesModelIdentity(requested, job.optString("modelId"), job.optString("repository"), job.optString("id"))) {
                 continue;
             }
-            deleteModelFiles(job);
+            toDelete.add(job);
+            deleteIds.add(job.optString("id"));
+        }
+        if (toDelete.isEmpty()) return;
+
+        // Collect every artifact path still owned by surviving jobs so deleting one quantization
+        // never wipes sibling files that share the same repository + revision directory.
+        Set<String> preservedPaths = new HashSet<>();
+        for (int index = 0; index < jobs.length(); index++) {
+            JSONObject job = jobs.optJSONObject(index);
+            if (job == null || deleteIds.contains(job.optString("id"))) continue;
+            collectJobArtifactPaths(job, preservedPaths);
+        }
+
+        for (JSONObject job : toDelete) {
+            deleteModelFiles(job, preservedPaths);
             Files.deleteIfExists(jobFile(requireId(job.optString("id"))).toPath());
         }
     }
 
-    private void deleteModelFiles(JSONObject job) throws Exception {
+    private void collectJobArtifactPaths(JSONObject job, Set<String> paths) {
+        try {
+            File directory = modelDirectory(job).getCanonicalFile();
+            JSONArray artifacts = job.optJSONArray("artifacts");
+            if (artifacts != null) {
+                for (int index = 0; index < artifacts.length(); index++) {
+                    JSONObject artifact = artifacts.optJSONObject(index);
+                    if (artifact == null) continue;
+                    String relative = artifact.optString("path");
+                    if (relative.trim().isEmpty()) continue;
+                    paths.add(ModelDownloadPolicy.resolveArtifact(directory, relative).getCanonicalPath());
+                }
+            }
+            String recordedPath = job.optString("modelPath");
+            if (!recordedPath.trim().isEmpty()) {
+                paths.add(new File(recordedPath).getCanonicalPath());
+            }
+        } catch (Exception ignored) {
+            // Unreadable sibling entries must not block cleanup of the requested model.
+        }
+    }
+
+    private void deleteModelFiles(JSONObject job, Set<String> preservedPaths) throws Exception {
         File contentRoot = contentDir.getCanonicalFile();
         File directory = modelDirectory(job).getCanonicalFile();
         if (!isWithin(contentRoot, directory)) throw new SecurityException("model_delete_path_rejected");
-        deleteTree(directory);
-        pruneEmptyParents(directory.getParentFile(), contentRoot);
+
+        String dirPrefix = directory.getPath() + File.separator;
+        boolean hasPreservedSiblingInDir = false;
+        for (String preserved : preservedPaths) {
+            if (preserved.startsWith(dirPrefix)) {
+                hasPreservedSiblingInDir = true;
+                break;
+            }
+        }
+
+        if (!hasPreservedSiblingInDir) {
+            deleteTree(directory);
+            pruneEmptyParents(directory.getParentFile(), contentRoot);
+        } else {
+            JSONArray artifacts = job.optJSONArray("artifacts");
+            if (artifacts != null) {
+                for (int index = 0; index < artifacts.length(); index++) {
+                    JSONObject artifact = artifacts.optJSONObject(index);
+                    if (artifact == null) continue;
+                    String relative = artifact.optString("path");
+                    if (relative.trim().isEmpty()) continue;
+                    File artifactFile = ModelDownloadPolicy.resolveArtifact(directory, relative).getCanonicalFile();
+                    if (!isWithin(contentRoot, artifactFile)) throw new SecurityException("model_delete_path_rejected");
+                    if (!preservedPaths.contains(artifactFile.getPath())) {
+                        DownloadTransfer.discard(artifactFile);
+                    }
+                }
+            }
+            pruneEmptyParents(directory, contentRoot);
+        }
 
         String recordedPath = job.optString("modelPath");
         if (recordedPath.trim().isEmpty()) return;
         File recorded = new File(recordedPath).getCanonicalFile();
         if (!isWithin(contentRoot, recorded)) throw new SecurityException("model_delete_path_rejected");
-        Files.deleteIfExists(recorded.toPath());
-        pruneEmptyParents(recorded.getParentFile(), contentRoot);
+        if (!preservedPaths.contains(recorded.getPath())) {
+            Files.deleteIfExists(recorded.toPath());
+            pruneEmptyParents(recorded.getParentFile(), contentRoot);
+        }
     }
 
     private static void deleteTree(File directory) throws Exception {

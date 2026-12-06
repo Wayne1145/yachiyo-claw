@@ -356,5 +356,3 @@ function renderModalTitle(detail: DetailState): string {
   }
   return detail.key
 }
-
-export default StorageViewerPage

@@ -71,6 +71,9 @@ export class WorkspaceAgentController {
   async apply(plan: WorkspaceAgentPlan): Promise<WorkspaceAgentPlan> {
     const parsed = WorkspaceAgentPlanSchema.parse(plan)
     if (parsed.root.id !== this.options.root.id) throw new Error('workspace_root_mismatch')
+    if (parsed.checkpoint < 0 || parsed.checkpoint > parsed.operations.length) {
+      throw new Error('workspace_invalid_checkpoint')
+    }
     const approve = this.options.approve || defaultApproval()
     let next: WorkspaceAgentPlan = { ...parsed, state: 'applying', updatedAt: this.now() }
     for (let index = parsed.checkpoint; index < parsed.operations.length; index += 1) {
@@ -84,9 +87,10 @@ export class WorkspaceAgentController {
       } else if (operation.kind === 'update') {
         const current = await this.options.adapter.read(safePath)
         if (current === null) throw new Error(`workspace_file_not_found:${safePath}`)
+        if (!operation.search) throw new Error(`workspace_search_not_unique:${safePath}`)
         const occurrences = current.split(operation.search).length - 1
         if (occurrences !== 1) throw new Error(`workspace_search_not_unique:${safePath}`)
-        await this.options.adapter.write(safePath, current.replace(operation.search, operation.replace))
+        await this.options.adapter.write(safePath, current.replace(operation.search, () => operation.replace))
       } else {
         if (!this.options.adapter.remove) throw new Error('workspace_delete_unavailable')
         await this.options.adapter.remove(safePath)
@@ -98,6 +102,7 @@ export class WorkspaceAgentController {
 
   async runTests(plan: WorkspaceAgentPlan): Promise<{ plan: WorkspaceAgentPlan; results: WorkspaceCommandResult[] }> {
     const parsed = WorkspaceAgentPlanSchema.parse(plan)
+    if (parsed.root.id !== this.options.root.id) throw new Error('workspace_root_mismatch')
     if (!this.options.adapter.run) return { plan: { ...parsed, state: 'paused', updatedAt: this.now() }, results: [] }
     const approve = this.options.approve || defaultApproval()
     const results: WorkspaceCommandResult[] = []

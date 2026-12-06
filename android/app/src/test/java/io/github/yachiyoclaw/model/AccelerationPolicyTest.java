@@ -87,6 +87,41 @@ public final class AccelerationPolicyTest {
         assertEquals("thermal_severe", choice.fallbackReason);
     }
 
+    @Test public void choosesGpuByDefaultForLiteRtAndGgufWhenHardwareAvailable() {
+        assertEquals("npu", AccelerationPolicy.chooseDefaultBaselineBackend(true, true, true));
+        assertEquals("gpu", AccelerationPolicy.chooseDefaultBaselineBackend(true, false, true));
+        assertEquals("cpu", AccelerationPolicy.chooseDefaultBaselineBackend(true, false, false));
+        assertEquals("gpu", AccelerationPolicy.chooseDefaultBaselineBackend(false, false, true));
+        assertEquals("cpu", AccelerationPolicy.chooseDefaultBaselineBackend(false, false, false));
+    }
+
+    @Test public void buildsOrderedLiteRtFallbackChains() {
+        assertEquals(List.of("npu", "gpu", "cpu"), AccelerationPolicy.liteRtFallbackChain("auto", true, true));
+        assertEquals(List.of("gpu", "cpu"), AccelerationPolicy.liteRtFallbackChain("auto", false, true));
+        assertEquals(List.of("cpu"), AccelerationPolicy.liteRtFallbackChain("auto", false, false));
+        assertEquals(List.of("npu", "gpu", "cpu"), AccelerationPolicy.liteRtFallbackChain("npu", true, true));
+        assertEquals(List.of("gpu", "cpu"), AccelerationPolicy.liteRtFallbackChain("gpu", false, false));
+        assertEquals(List.of("cpu"), AccelerationPolicy.liteRtFallbackChain("cpu", true, true));
+    }
+
+    @Test public void doesNotLetLowerMemoryCpuStealWinFromFasterGpuOrRatchetTransitively() {
+        // Real Snapdragon 8 Gen 3 Gemma 4 E4B scenario: GPU decode is ~2x CPU despite slightly higher TTFT & PSS RAM.
+        AccelerationPolicy.Benchmark gpu = benchmark("gpu", 1200, 280, 180, 35, 4_200L << 20);
+        AccelerationPolicy.Benchmark cpu = benchmark("cpu", 900, 180, 85, 18, 3_800L << 20);
+        assertEquals("gpu", AccelerationPolicy.selectFastest(List.of(cpu, gpu)).backend);
+
+        // Even when composite scores are close, a lower-RAM candidate with >10% slower decode cannot steal the win.
+        AccelerationPolicy.Benchmark fastDecodeGpu = benchmark("gpu", 100, 140, 100, 40, 1_500);
+        AccelerationPolicy.Benchmark slowDecodeCpu = benchmark("cpu", 100, 100, 100, 34, 600);
+        assertEquals("gpu", AccelerationPolicy.selectFastest(List.of(fastDecodeGpu, slowDecodeCpu)).backend);
+
+        // Transitive ratchet guard: third candidate >5% below top must never win by chaining off second candidate.
+        AccelerationPolicy.Benchmark top = benchmark("gpu", 100, 100, 100, 100, 1_500);
+        AccelerationPolicy.Benchmark mid = benchmark("npu", 100, 104, 96, 96, 1_200);
+        AccelerationPolicy.Benchmark low = benchmark("cpu", 100, 110, 92, 92, 500);
+        assertEquals("npu", AccelerationPolicy.selectFastest(List.of(top, mid, low)).backend);
+    }
+
     private static AccelerationPolicy.Benchmark benchmark(
         String backend, double init, double first, double prefill, double decode, long resident
     ) {

@@ -62,15 +62,19 @@ export function YachiyoApiOnboarding({
           </div>
 
           <div className="yachiyo-endpoint-summary" aria-label={String(t('默认连接信息'))}>
-            <div>
+            <div style={{ gridTemplateColumns: '20px auto minmax(0, 1fr)' }}>
               <IconServer size={18} aria-hidden="true" />
-              <span>{t('服务')}</span>
-              <strong>{YACHIYO_API_BASE_URL.replace('https://', '')}</strong>
+              <span style={{ whiteSpace: 'nowrap' }}>{t('服务')}</span>
+              <strong style={{ minWidth: 0, overflowWrap: 'anywhere', textAlign: 'end' }}>
+                {YACHIYO_API_BASE_URL.replace('https://', '')}
+              </strong>
             </div>
-            <div>
+            <div style={{ gridTemplateColumns: '20px auto minmax(0, 1fr)' }}>
               <IconKey size={18} aria-hidden="true" />
-              <span>{t('模型')}</span>
-              <strong>{t('保存后自动获取模型列表')}</strong>
+              <span style={{ whiteSpace: 'nowrap' }}>{t('模型')}</span>
+              <strong style={{ minWidth: 0, overflowWrap: 'anywhere', textAlign: 'end' }}>
+                {t('保存后自动获取模型列表')}
+              </strong>
             </div>
           </div>
 
@@ -90,21 +94,23 @@ export function YachiyoApiOnboarding({
                 size="md"
               />
               <Button
-                type="button"
-                variant="light"
-                rightSection={<IconExternalLink size={16} aria-hidden="true" />}
-                onClick={() => void platform.openLink(YACHIYO_REGISTRATION_URL)}
-              >
-                {t('注册账号领取免费额度')}
-              </Button>
-              <Button
                 type="submit"
                 size="md"
+                radius="xl"
                 loading={submitting}
                 rightSection={<IconArrowRight size={18} aria-hidden="true" />}
                 className="yachiyo-primary-button"
               >
                 {t('保存并开始')}
+              </Button>
+              <Button
+                type="button"
+                variant="subtle"
+                radius="xl"
+                rightSection={<IconExternalLink size={16} aria-hidden="true" />}
+                onClick={() => void platform.openLink(YACHIYO_REGISTRATION_URL)}
+              >
+                {t('注册账号领取免费额度')}
               </Button>
             </Stack>
           </form>

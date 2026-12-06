@@ -151,4 +151,40 @@ describe('AdaptiveModal.Actions', () => {
     })
     await waitFor(() => expect(actions?.dataset.density).toBe('comfortable'))
   })
+
+  it('keeps AdaptiveModal.CloseButton visible on small mobile screens', () => {
+    adaptiveModalTestState.isSmallScreen = true
+    const onClose = vi.fn()
+    render(
+      <MantineProvider>
+        <AndroidAppShellContext.Provider value={true}>
+          <AdaptiveModal.CloseButton onClick={onClose}>Cancel</AdaptiveModal.CloseButton>
+        </AndroidAppShellContext.Provider>
+      </MantineProvider>
+    )
+
+    const cancelButton = screen.getByRole('button', { name: 'Cancel' })
+    expect(cancelButton).toBeTruthy()
+    cancelButton.click()
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not attach yachiyo-adaptive-surface to Mantine Modal root in Android landscape', () => {
+    adaptiveModalTestState.isSmallScreen = false
+    render(
+      <MantineProvider>
+        <AndroidAppShellContext.Provider value={true}>
+          <AdaptiveModal opened={true} onClose={vi.fn()} title="Landscape Modal">
+            <div>Modal body</div>
+          </AdaptiveModal>
+        </AndroidAppShellContext.Provider>
+      </MantineProvider>
+    )
+
+    const modalRoot = document.querySelector('.mantine-Modal-root')
+    const modalBody = document.querySelector('.mantine-Modal-body')
+    expect(modalRoot).toBeTruthy()
+    expect(modalRoot?.classList.contains('yachiyo-adaptive-surface')).toBe(false)
+    expect(modalBody?.classList.contains('yachiyo-adaptive-scroll')).toBe(true)
+  })
 })

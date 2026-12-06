@@ -1,6 +1,6 @@
 import { Badge, Button, Flex, Loader, Stack, Text, Title } from '@mantine/core'
 import { IconCheck, IconExternalLink, IconShieldCheck, IconX } from '@tabler/icons-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AdaptiveModal } from '@/components/common/AdaptiveModal'
 import { getNativeFeatureHealth, type NativeFeatureHealth } from '@/features/native-health'
@@ -80,18 +80,27 @@ export function AndroidPermissionWizard() {
   const [deferred, setDeferred] = useState(
     () => sessionStorage.getItem('yachiyo-permission-wizard-deferred') === 'true'
   )
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   const refresh = useCallback(async () => {
     try {
       const permissions = await yachiyoDeviceAccessNative.getPermissionStatus()
       const health = getNativeFeatureHealth()
+      if (!mountedRef.current) return
       setStatus(permissions)
       setNativeHealth(health)
-      if (health.some((item) => !item.available) || shouldOpenPermissionWizard(permissions, deferred)) {
+      if (!deferred && (health.some((item) => !item.available) || shouldOpenPermissionWizard(permissions, deferred))) {
         setOpened(true)
       }
     } finally {
-      setLoading(false)
+      if (mountedRef.current) setLoading(false)
     }
   }, [deferred])
 
@@ -102,11 +111,17 @@ export function AndroidPermissionWizard() {
       if (document.visibilityState === 'visible') void refresh()
     }
     document.addEventListener('visibilitychange', onVisibility)
-    const timer = window.setInterval(() => {
-      if (opened) void refresh()
-    }, 1_500)
     return () => {
       document.removeEventListener('visibilitychange', onVisibility)
+    }
+  }, [refresh])
+
+  useEffect(() => {
+    if (platform.type !== 'mobile' || !opened) return
+    const timer = window.setInterval(() => {
+      void refresh()
+    }, 1_500)
+    return () => {
       window.clearInterval(timer)
     }
   }, [opened, refresh])

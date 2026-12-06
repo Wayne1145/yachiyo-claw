@@ -22,6 +22,7 @@ const log = getLogger('image-generation-actions')
 
 // AbortController for cancelling in-flight generation
 let currentAbortController: AbortController | null = null
+let startingGeneration = false
 
 function getErrorRecordUpdate(
   error: unknown
@@ -57,27 +58,35 @@ export async function createAndGenerate(params: GenerateImageParams): Promise<st
     params = { ...params, aspectRatio: undefined }
   }
 
-  if (store.currentGeneratingId !== null) {
+  if (startingGeneration || store.currentGeneratingId !== null) {
     throw new Error('Another image is being generated. Please wait.')
   }
 
-  const record = await createRecord({
-    prompt: params.prompt,
-    referenceImages: params.referenceImages,
-    model: params.model,
-    dalleStyle: params.dalleStyle,
-    imageGenerateNum: params.imageGenerateNum,
-    parentIds: params.parentIds,
-    aspectRatio: params.aspectRatio,
-  })
+  startingGeneration = true
+  let record: ImageGeneration
+  try {
+    record = await createRecord({
+      prompt: params.prompt,
+      referenceImages: params.referenceImages,
+      model: params.model,
+      dalleStyle: params.dalleStyle,
+      imageGenerateNum: params.imageGenerateNum,
+      parentIds: params.parentIds,
+      aspectRatio: params.aspectRatio,
+    })
 
-  store.setCurrentGeneratingId(record.id)
-  store.setCurrentRecordId(record.id)
-  queryClient.setQueryData([IMAGE_GEN_QUERY_KEY, record.id], record)
+    store.setCurrentGeneratingId(record.id)
+    store.setCurrentRecordId(record.id)
+    queryClient.setQueryData([IMAGE_GEN_QUERY_KEY, record.id], record)
+  } finally {
+    startingGeneration = false
+  }
 
   const generateFn = generateImagesDirect
   void generateFn(record.id, params).finally(() => {
-    imageGenerationStore.getState().setCurrentGeneratingId(null)
+    if (imageGenerationStore.getState().currentGeneratingId === record.id) {
+      imageGenerationStore.getState().setCurrentGeneratingId(null)
+    }
     queryClient.invalidateQueries({ queryKey: [IMAGE_GEN_LIST_QUERY_KEY] })
   })
 
@@ -87,8 +96,9 @@ export async function createAndGenerate(params: GenerateImageParams): Promise<st
 async function generateImagesDirect(recordId: string, params: GenerateImageParams): Promise<void> {
   const num = params.imageGenerateNum || 1
 
-  currentAbortController = new AbortController()
-  const signal = currentAbortController.signal
+  const controller = new AbortController()
+  currentAbortController = controller
+  const signal = controller.signal
 
   try {
     let currentRecord = await updateRecord(recordId, { status: 'generating' })
@@ -178,6 +188,13 @@ async function generateImagesDirect(recordId: string, params: GenerateImageParam
   } catch (err: unknown) {
     if (err instanceof Error && err.name === 'AbortError') {
       log.debug('Direct image generation aborted:', recordId)
+      const cancelledRecord = await updateRecord(recordId, {
+        status: 'error',
+        error: 'Generation cancelled',
+      })
+      if (cancelledRecord) {
+        queryClient.setQueryData([IMAGE_GEN_QUERY_KEY, cancelledRecord.id], cancelledRecord)
+      }
       return
     }
 
@@ -188,7 +205,9 @@ async function generateImagesDirect(recordId: string, params: GenerateImageParam
       queryClient.setQueryData([IMAGE_GEN_QUERY_KEY, updatedRecord.id], updatedRecord)
     }
   } finally {
-    currentAbortController = null
+    if (currentAbortController === controller) {
+      currentAbortController = null
+    }
   }
 }
 
@@ -228,32 +247,38 @@ export async function resumeGeneration(recordId: string): Promise<void> {
 export async function retryGeneration(recordId: string): Promise<void> {
   const store = imageGenerationStore.getState()
 
-  if (store.currentGeneratingId !== null) {
+  if (startingGeneration || store.currentGeneratingId !== null) {
     throw new Error('Another image is being generated. Please wait.')
   }
 
-  const record = await platform.getImageGenerationStorage().getById(recordId)
-  if (!record) {
-    throw new Error('Record not found')
+  startingGeneration = true
+  let record: ImageGeneration | null
+  try {
+    record = await platform.getImageGenerationStorage().getById(recordId)
+    if (!record) {
+      throw new Error('Record not found')
+    }
+
+    // Clear previous task data before retry to avoid confusion
+    // This is intentional: retry means start fresh, not resume
+    log.debug('Retrying generation, clearing previous task data:', {
+      recordId,
+      previousTaskId: record.taskId,
+    })
+
+    await updateRecord(recordId, {
+      taskId: undefined,
+      generatedImages: [],
+      status: 'pending',
+      error: undefined,
+      errorCode: undefined,
+      errorItemUuid: undefined,
+    })
+
+    store.setCurrentGeneratingId(recordId)
+  } finally {
+    startingGeneration = false
   }
-
-  // Clear previous task data before retry to avoid confusion
-  // This is intentional: retry means start fresh, not resume
-  log.debug('Retrying generation, clearing previous task data:', {
-    recordId,
-    previousTaskId: record.taskId,
-  })
-
-  await updateRecord(recordId, {
-    taskId: undefined,
-    generatedImages: [],
-    status: 'pending',
-    error: undefined,
-    errorCode: undefined,
-    errorItemUuid: undefined,
-  })
-
-  store.setCurrentGeneratingId(recordId)
 
   const params: GenerateImageParams = {
     prompt: record.prompt,
@@ -266,7 +291,9 @@ export async function retryGeneration(recordId: string): Promise<void> {
 
   const generateFn = generateImagesDirect
   void generateFn(recordId, params).finally(() => {
-    imageGenerationStore.getState().setCurrentGeneratingId(null)
+    if (imageGenerationStore.getState().currentGeneratingId === recordId) {
+      imageGenerationStore.getState().setCurrentGeneratingId(null)
+    }
     queryClient.invalidateQueries({ queryKey: [IMAGE_GEN_LIST_QUERY_KEY] })
   })
 }

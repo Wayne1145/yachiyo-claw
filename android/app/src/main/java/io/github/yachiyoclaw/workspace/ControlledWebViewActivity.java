@@ -16,6 +16,7 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Button;
 import android.widget.ProgressBar;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebChromeClient;
 import android.webkit.SafeBrowsingResponse;
 import android.webkit.WebResourceRequest;
@@ -28,7 +29,7 @@ import java.lang.ref.WeakReference;
 public final class ControlledWebViewActivity extends Activity {
     public static final String EXTRA_URL = "url";
     public static final String EXTRA_PREVIEW_ONLY = "previewOnly";
-    private static WeakReference<ControlledWebViewActivity> current = new WeakReference<>(null);
+    private static volatile WeakReference<ControlledWebViewActivity> current = new WeakReference<>(null);
 
     private WebView webView;
     private boolean previewOnly;
@@ -62,6 +63,12 @@ public final class ControlledWebViewActivity extends Activity {
             @Override public void onSafeBrowsingHit(WebView view, WebResourceRequest request, int threatType, SafeBrowsingResponse response) {
                 response.backToSafety(true);
             }
+
+            @Override public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                teardownWebView();
+                finish();
+                return true;
+            }
         });
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -71,8 +78,8 @@ public final class ControlledWebViewActivity extends Activity {
         toolbar.setGravity(android.view.Gravity.CENTER_VERTICAL);
         toolbar.setPadding(dp(8), dp(6), dp(8), dp(6));
         toolbar.setBackgroundColor(Color.rgb(255, 247, 250));
-        addToolbarButton(toolbar, "‹", "Back", () -> { if (webView.canGoBack()) webView.goBack(); });
-        addToolbarButton(toolbar, "›", "Forward", () -> { if (webView.canGoForward()) webView.goForward(); });
+        addToolbarButton(toolbar, "‹", "Back", () -> { if (webView != null && webView.canGoBack()) webView.goBack(); });
+        addToolbarButton(toolbar, "›", "Forward", () -> { if (webView != null && webView.canGoForward()) webView.goForward(); });
         address = new TextView(this);
         address.setTextSize(12);
         address.setTextColor(Color.rgb(72, 56, 65));
@@ -84,7 +91,7 @@ public final class ControlledWebViewActivity extends Activity {
         pill.setCornerRadius(dp(22));
         address.setBackground(pill);
         toolbar.addView(address, new LinearLayout.LayoutParams(0, dp(40), 1));
-        addToolbarButton(toolbar, "↻", "Reload", () -> webView.reload());
+        addToolbarButton(toolbar, "↻", "Reload", () -> { if (webView != null) webView.reload(); });
         addToolbarButton(toolbar, "×", getString(android.R.string.cancel), this::finish);
         root.addView(toolbar, new LinearLayout.LayoutParams(-1, dp(56)));
         progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
@@ -126,45 +133,84 @@ public final class ControlledWebViewActivity extends Activity {
         if (webView != null && webView.canGoBack()) webView.goBack(); else super.onBackPressed();
     }
 
+    private boolean isWebViewActive() {
+        return !isDestroyed() && !isFinishing() && webView != null;
+    }
+
+    private void teardownWebView() {
+        WebView view = webView;
+        webView = null;
+        if (view != null) {
+            if (view.getParent() instanceof ViewGroup) {
+                ((ViewGroup) view.getParent()).removeView(view);
+            }
+            view.setWebChromeClient(null);
+            view.setWebViewClient(new WebViewClient());
+            view.stopLoading();
+            view.loadUrl("about:blank");
+            view.removeAllViews();
+            view.destroy();
+        }
+    }
+
     @Override protected void onDestroy() {
         if (current.get() == this) current.clear();
-        if (webView != null) {
-            webView.stopLoading();
-            webView.loadUrl("about:blank");
-            webView.destroy();
-        }
+        teardownWebView();
         super.onDestroy();
     }
 
     static boolean evaluate(String script, ResultCallback callback) {
         ControlledWebViewActivity activity = current.get();
-        if (activity == null || activity.webView == null) return false;
-        activity.runOnUiThread(() -> activity.webView.evaluateJavascript(script, value -> callback.complete(value, null)));
+        if (activity == null || !activity.isWebViewActive()) return false;
+        activity.runOnUiThread(() -> {
+            if (!activity.isWebViewActive()) {
+                callback.complete(null, "browser_unavailable");
+                return;
+            }
+            try {
+                activity.webView.evaluateJavascript(script, value -> callback.complete(value, null));
+            } catch (RuntimeException error) {
+                callback.complete(null, "browser_operation_failed");
+            }
+        });
         return true;
     }
 
     static boolean load(String url, ResultCallback callback) {
         ControlledWebViewActivity activity = current.get();
-        if (activity == null || activity.webView == null) return false;
+        if (activity == null || !activity.isWebViewActive()) return false;
         if (!BrowserNavigationPolicy.isAllowed(url, activity.previewOnly)) {
             callback.complete(null, "browser_url_not_allowed");
             return true;
         }
         activity.runOnUiThread(() -> {
-            activity.webView.loadUrl(url);
-            callback.complete("true", null);
+            if (!activity.isWebViewActive()) {
+                callback.complete(null, "browser_unavailable");
+                return;
+            }
+            try {
+                activity.webView.loadUrl(url);
+                callback.complete("true", null);
+            } catch (RuntimeException error) {
+                callback.complete(null, "browser_operation_failed");
+            }
         });
         return true;
     }
 
     static boolean screenshot(ResultCallback callback) {
         ControlledWebViewActivity activity = current.get();
-        if (activity == null || activity.webView == null) return false;
+        if (activity == null || !activity.isWebViewActive()) return false;
         activity.runOnUiThread(() -> {
+            if (!activity.isWebViewActive()) {
+                callback.complete(null, "browser_unavailable");
+                return;
+            }
+            Bitmap bitmap = null;
             try {
                 int width = Math.max(1, Math.min(activity.webView.getWidth(), 1440));
                 int height = Math.max(1, Math.min(activity.webView.getHeight(), 2400));
-                Bitmap bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+                bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
                 Canvas canvas = new Canvas(bitmap);
                 float scaleX = width / (float) Math.max(1, activity.webView.getWidth());
                 float scaleY = height / (float) Math.max(1, activity.webView.getHeight());
@@ -172,10 +218,11 @@ public final class ControlledWebViewActivity extends Activity {
                 activity.webView.draw(canvas);
                 ByteArrayOutputStream output = new ByteArrayOutputStream();
                 bitmap.compress(Bitmap.CompressFormat.JPEG, 82, output);
-                bitmap.recycle();
                 callback.complete(Base64.encodeToString(output.toByteArray(), Base64.NO_WRAP), null);
             } catch (RuntimeException error) {
                 callback.complete(null, "browser_screenshot_failed");
+            } finally {
+                if (bitmap != null) bitmap.recycle();
             }
         });
         return true;
@@ -183,31 +230,44 @@ public final class ControlledWebViewActivity extends Activity {
 
     static boolean history(String action, ResultCallback callback) {
         ControlledWebViewActivity activity = current.get();
-        if (activity == null || activity.webView == null) return false;
+        if (activity == null || !activity.isWebViewActive()) return false;
         activity.runOnUiThread(() -> {
-            if ("back".equals(action) && activity.webView.canGoBack()) activity.webView.goBack();
-            else if ("forward".equals(action) && activity.webView.canGoForward()) activity.webView.goForward();
-            else if ("reload".equals(action)) activity.webView.reload();
-            else { callback.complete(null, "browser_history_unavailable"); return; }
-            callback.complete("true", null);
+            if (!activity.isWebViewActive()) {
+                callback.complete(null, "browser_unavailable");
+                return;
+            }
+            try {
+                if ("back".equals(action) && activity.webView.canGoBack()) activity.webView.goBack();
+                else if ("forward".equals(action) && activity.webView.canGoForward()) activity.webView.goForward();
+                else if ("reload".equals(action)) activity.webView.reload();
+                else { callback.complete(null, "browser_history_unavailable"); return; }
+                callback.complete("true", null);
+            } catch (RuntimeException error) {
+                callback.complete(null, "browser_operation_failed");
+            }
         });
         return true;
     }
 
     static boolean waitFor(String script, long timeoutMs, ResultCallback callback) {
         ControlledWebViewActivity activity = current.get();
-        if (activity == null || activity.webView == null) return false;
+        if (activity == null || !activity.isWebViewActive()) return false;
         long deadline = SystemClock.uptimeMillis() + Math.max(100, Math.min(timeoutMs, 30_000));
         Handler handler = new Handler(Looper.getMainLooper());
         Runnable[] poll = new Runnable[1];
         poll[0] = () -> {
             ControlledWebViewActivity live = current.get();
-            if (live != activity || live.webView == null) { callback.complete(null, "browser_unavailable"); return; }
-            live.webView.evaluateJavascript(script, value -> {
-                if (ControlledBrowserScripts.isReadyResult(value)) callback.complete(value, null);
-                else if (SystemClock.uptimeMillis() >= deadline) callback.complete(value, "browser_wait_timeout");
-                else handler.postDelayed(poll[0], 200);
-            });
+            if (live != activity || !live.isWebViewActive()) { callback.complete(null, "browser_unavailable"); return; }
+            try {
+                live.webView.evaluateJavascript(script, value -> {
+                    if (ControlledBrowserScripts.isReadyResult(value)) callback.complete(value, null);
+                    else if (SystemClock.uptimeMillis() >= deadline) callback.complete(value, "browser_wait_timeout");
+                    else if (!live.isWebViewActive()) callback.complete(null, "browser_unavailable");
+                    else handler.postDelayed(poll[0], 200);
+                });
+            } catch (RuntimeException error) {
+                callback.complete(null, "browser_operation_failed");
+            }
         };
         activity.runOnUiThread(poll[0]);
         return true;

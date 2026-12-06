@@ -13,8 +13,10 @@ import org.json.JSONObject;
 
 /** Builds safe runtime profiles and isolated benchmark requests for explicit optimization. */
 final class AccelerationCoordinator {
-    // Profiles created before the Vulkan initialization fix may have rejected a working GPU.
-    private static final String CALIBRATION_VERSION = "two-stage-v3";
+    // Bump when default baseline backend selection or native delegate behavior changes.
+    private static final String CALIBRATION_VERSION = "two-stage-v5";
+    private static final int DEFAULT_GGUF_GPU_LAYERS = 99;
+    static final long QUARANTINE_TTL_MS = 24L * 60L * 60L * 1000L;
     interface BenchmarkRunner { JSONObject run(JSONObject request) throws Exception; }
 
     private final Context context;
@@ -37,11 +39,30 @@ final class AccelerationCoordinator {
         store.clearProfile(modelId);
     }
 
+    void clearProfile(String modelId) {
+        if (modelId != null && !modelId.isBlank()) store.clearProfile(modelId);
+    }
+
     JSONObject ensureProfile(String modelId, JSONObject job, List<File> models, BenchmarkRunner runner) throws Exception {
         JSONObject settings = settings(modelId);
         String key = cacheKey(job, models, settings.optString("mode"));
         JSONObject cached = store.profile(modelId, key);
+        if (cached != null && isQuarantineExpired(cached, System.currentTimeMillis())) {
+            store.clearProfile(modelId);
+            cached = null;
+        }
         return cached != null ? cached : createSafeBaseline(modelId, job, models, settings, key);
+    }
+
+    static boolean isQuarantineExpired(JSONObject profile, long nowMs) {
+        if (profile == null) return false;
+        JSONObject quarantine = profile.optJSONObject("quarantine");
+        if (quarantine == null) return false;
+        return isQuarantineTimestampExpired(quarantine.optLong("at", 0L), nowMs);
+    }
+
+    static boolean isQuarantineTimestampExpired(long quarantinedAt, long nowMs) {
+        return quarantinedAt > 0L && nowMs > quarantinedAt && (nowMs - quarantinedAt) >= QUARANTINE_TTL_MS;
     }
 
     JSONObject optimize(String modelId, JSONObject job, List<File> models, BenchmarkRunner runner) throws Exception {
@@ -58,24 +79,103 @@ final class AccelerationCoordinator {
         String key
     ) throws Exception {
         if (models == null || models.isEmpty()) throw new IllegalArgumentException("local_model_not_chat_model");
-        File selectedModel = null;
+        File genericLiteRt = null;
+        File npuLiteRt = null;
+        File ggufModel = null;
         for (File model : models) {
-            if (LocalModelFormat.isRunnableGgufPath(model.getPath())) {
-                selectedModel = model;
-                break;
-            }
-            if (selectedModel == null && model.getName().toLowerCase(Locale.ROOT).endsWith(".litertlm")) {
-                selectedModel = model;
+            if (LocalModelFormat.isLiteRtLm("", model.getPath())) {
+                boolean declaredNpu = declaredNpuCompatible(job, model);
+                if (declaredNpu && AccelerationRuntimeSupport.npuLibraryDir(context, model.getPath(), true) != null) {
+                    if (npuLiteRt == null) npuLiteRt = model;
+                } else if (genericLiteRt == null) {
+                    genericLiteRt = model;
+                }
+            } else if (ggufModel == null && LocalModelFormat.isRunnableGgufPath(model.getPath())) {
+                ggufModel = model;
             }
         }
+        File primaryLiteRt = genericLiteRt != null ? genericLiteRt : npuLiteRt;
+        File selectedModel = primaryLiteRt != null ? primaryLiteRt : ggufModel;
         if (selectedModel == null) throw new IllegalArgumentException("local_model_not_chat_model");
-
+        boolean isLiteRt = primaryLiteRt != null;
+        boolean npuReady = isLiteRt && npuLiteRt != null;
+        boolean gpuReady = isLiteRt
+            ? AccelerationRuntimeSupport.hasLiteRtGpuSupport(context)
+            : AccelerationRuntimeSupport.hasVulkanGpuSupport(context);
         int cpuThreads = AccelerationRuntimeSupport.preferredCpuThreads();
-        JSONObject selected = new JSONObject()
-            .put("backend", AccelerationPolicy.BACKEND_CPU)
-            .put("activeBackend", AccelerationPolicy.BACKEND_CPU)
-            .put("modelPath", selectedModel.getPath())
-            .put("gpuLayers", 0)
+        JSONObject profile = buildSafeBaselineProfile(
+            selectedModel,
+            npuLiteRt,
+            isLiteRt,
+            npuReady,
+            gpuReady,
+            cpuThreads,
+            settings.optString("mode", AccelerationPolicy.MODE_AUTO),
+            key,
+            AccelerationRuntimeSupport.thermalStatus(context)
+        );
+        store.saveProfile(modelId, profile);
+        return profile;
+    }
+
+    static JSONObject buildSafeBaselineProfile(
+        File selectedModel,
+        File npuModel,
+        boolean isLiteRt,
+        boolean npuReady,
+        boolean gpuReady,
+        int cpuThreads,
+        String mode,
+        String cacheKey,
+        int thermalStatus
+    ) throws JSONException {
+        AccelerationPolicy.BaselinePlan plan = AccelerationPolicy.buildBaselinePlan(
+            selectedModel.getPath(),
+            npuModel == null ? null : npuModel.getPath(),
+            isLiteRt,
+            npuReady,
+            gpuReady,
+            DEFAULT_GGUF_GPU_LAYERS,
+            cpuThreads
+        );
+        JSONArray benchmarks = new JSONArray();
+        JSONObject selectedJson = null;
+        boolean hasNpu = false;
+        for (AccelerationPolicy.BaselineCandidate candidate : plan.candidates) {
+            JSONObject entry = baselineEntry(
+                candidate.backend,
+                candidate.modelPath,
+                candidate.gpuLayers,
+                candidate.cpuThreads
+            );
+            benchmarks.put(entry);
+            if (AccelerationPolicy.BACKEND_NPU.equals(candidate.backend)) hasNpu = true;
+            if (candidate == plan.selected) selectedJson = entry;
+        }
+        if (selectedJson == null) throw new IllegalStateException("local_acceleration_profile_invalid");
+        String selectedPath = plan.selected.modelPath;
+        return new JSONObject()
+            .put("schemaVersion", 1)
+            .put("calibrationVersion", CALIBRATION_VERSION)
+            .put("cacheKey", cacheKey)
+            .put("mode", AccelerationPolicy.normalizeMode(mode))
+            .put("selectedBackend", plan.defaultBackend)
+            .put("selectedModelPath", selectedPath)
+            .put("selected", new JSONObject(selectedJson.toString()))
+            .put("benchmarks", benchmarks)
+            .put("declaredNpuCompatible", hasNpu)
+            .put("modelVariant", new File(selectedPath).getName())
+            .put("thermalStatus", thermalStatus)
+            .put("profileKind", "safe-baseline")
+            .put("optimizedAt", 0);
+    }
+
+    private static JSONObject baselineEntry(String backend, String modelPath, int gpuLayers, int cpuThreads) throws JSONException {
+        return new JSONObject()
+            .put("backend", backend)
+            .put("activeBackend", backend)
+            .put("modelPath", modelPath)
+            .put("gpuLayers", gpuLayers)
             .put("offloadedLayers", 0)
             .put("cpuThreads", cpuThreads)
             .put("initializationMs", 0)
@@ -84,22 +184,6 @@ final class AccelerationCoordinator {
             .put("decodeTokensPerSecond", 0)
             .put("residentBytes", 0)
             .put("score", 0);
-        JSONObject profile = new JSONObject()
-            .put("schemaVersion", 1)
-            .put("calibrationVersion", CALIBRATION_VERSION)
-            .put("cacheKey", key)
-            .put("mode", settings.optString("mode", AccelerationPolicy.MODE_AUTO))
-            .put("selectedBackend", AccelerationPolicy.BACKEND_CPU)
-            .put("selectedModelPath", selectedModel.getPath())
-            .put("selected", new JSONObject(selected.toString()))
-            .put("benchmarks", new JSONArray().put(selected))
-            .put("declaredNpuCompatible", declaredNpuCompatible(job, selectedModel))
-            .put("modelVariant", selectedModel.getName())
-            .put("thermalStatus", AccelerationRuntimeSupport.thermalStatus(context))
-            .put("profileKind", "safe-baseline")
-            .put("optimizedAt", 0);
-        store.saveProfile(modelId, profile);
-        return profile;
     }
 
     JSONObject runtimeConfiguration(String modelId, JSONObject profile) throws JSONException {
@@ -163,12 +247,31 @@ final class AccelerationCoordinator {
     }
 
     JSONObject quarantineAndFallback(String modelId, JSONObject profile, String failedBackend, String reason) throws Exception {
+        JSONObject updated = quarantineProfile(profile, failedBackend, reason, AccelerationRuntimeSupport.deviceIdentity(), appVersion(), System.currentTimeMillis());
+        store.saveProfile(modelId, updated);
+        JSONObject fallback = runtimeConfiguration(modelId, updated);
+        fallback.put("policyFallbackReason", reason);
+        return fallback;
+    }
+
+    static JSONObject quarantineProfile(
+        JSONObject profile,
+        String failedBackend,
+        String reason,
+        String deviceIdentity,
+        String runtimeVersion,
+        long timestampMs
+    ) throws JSONException {
         if (profile == null) throw new IllegalStateException("local_acceleration_profile_invalid");
         JSONObject updated = new JSONObject(profile.toString());
         String failed = AccelerationPolicy.normalizeBackend(failedBackend);
         JSONArray benchmarks = updated.optJSONArray("benchmarks");
+        if (benchmarks == null) {
+            benchmarks = new JSONArray();
+            updated.put("benchmarks", benchmarks);
+        }
         JSONObject next = null;
-        if (benchmarks != null) for (int index = 0; index < benchmarks.length(); index++) {
+        for (int index = 0; index < benchmarks.length(); index++) {
             JSONObject result = benchmarks.optJSONObject(index);
             if (result == null) continue;
             if (failed.equals(AccelerationPolicy.normalizeBackend(result.optString("backend")))) {
@@ -176,7 +279,19 @@ final class AccelerationCoordinator {
                 continue;
             }
             if (result.has("failureReason")) continue;
-            if (next == null || result.optDouble("score") > next.optDouble("score")) next = result;
+            if (next == null || compareFallbackCandidate(result, next) > 0) next = result;
+        }
+        if (next == null && !AccelerationPolicy.BACKEND_CPU.equals(failed)) {
+            String fallbackPath = updated.optString("selectedModelPath");
+            if (!fallbackPath.isBlank()) {
+                next = baselineEntry(
+                    AccelerationPolicy.BACKEND_CPU,
+                    fallbackPath,
+                    0,
+                    AccelerationRuntimeSupport.preferredCpuThreads()
+                );
+                benchmarks.put(next);
+            }
         }
         if (next == null) throw new IllegalStateException("local_acceleration_backends_unavailable");
         updated.put("selectedBackend", next.optString("backend", AccelerationPolicy.BACKEND_CPU))
@@ -185,13 +300,19 @@ final class AccelerationCoordinator {
             .put("quarantine", new JSONObject()
                 .put("backend", failed)
                 .put("reason", reason)
-                .put("device", AccelerationRuntimeSupport.deviceIdentity())
-                .put("runtimeVersion", appVersion())
-                .put("at", System.currentTimeMillis()));
-        store.saveProfile(modelId, updated);
-        JSONObject fallback = runtimeConfiguration(modelId, updated);
-        fallback.put("policyFallbackReason", reason);
-        return fallback;
+                .put("device", deviceIdentity)
+                .put("runtimeVersion", runtimeVersion)
+                .put("at", timestampMs));
+        return updated;
+    }
+
+    private static int compareFallbackCandidate(JSONObject left, JSONObject right) {
+        int scoreCompare = Double.compare(left.optDouble("score", 0.0), right.optDouble("score", 0.0));
+        if (scoreCompare != 0) return scoreCompare;
+        return Integer.compare(
+            AccelerationPolicy.backendPriority(left.optString("backend")),
+            AccelerationPolicy.backendPriority(right.optString("backend"))
+        );
     }
 
     private JSONObject optimize(
@@ -211,7 +332,7 @@ final class AccelerationCoordinator {
             boolean npuCompatible = declaredNpuCompatible(job, model);
             anyNpuCompatible |= npuCompatible;
             List<JSONObject> variantRequests;
-            if (model.getName().toLowerCase(Locale.ROOT).endsWith(".litertlm")) {
+            if (LocalModelFormat.isLiteRtLm("", model.getPath())) {
                 variantRequests = liteRtRequests(model, npuCompatible, mode);
             } else if (LocalModelFormat.isRunnableGgufPath(model.getPath())) {
                 variantRequests = ggufRequests(model, mode);
@@ -308,7 +429,7 @@ final class AccelerationCoordinator {
                 .put("gpuLayerPercent", 25).put("cpuThreads", defaultThreads)
                 .put("candidateRole", "gpu-fallback"));
             requests.add(new JSONObject().put("backend", AccelerationPolicy.BACKEND_GPU)
-                .put("gpuLayerPercent", 75).put("cpuThreads", defaultThreads)
+                .put("gpuLayerPercent", 100).put("cpuThreads", defaultThreads)
                 .put("candidateRole", "gpu-refinement"));
             return requests;
         }

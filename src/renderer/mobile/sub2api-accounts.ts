@@ -1,4 +1,5 @@
 import { Capacitor, CapacitorHttp } from '@capacitor/core'
+import { isRustCoreAvailable, yachiyoRustCoreNative } from '@/platform/native/yachiyo_rust_core'
 
 export const SUB2API_ACCOUNT_PLATFORMS = ['openai', 'anthropic', 'grok', 'antigravity'] as const
 export type Sub2ApiAccountPlatform = (typeof SUB2API_ACCOUNT_PLATFORMS)[number]
@@ -149,6 +150,19 @@ export class Sub2ApiAccountError extends Error {
   }
 }
 
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]'])
+
+function parseJsonPayload(value: unknown): unknown {
+  if (typeof value !== 'string') return value
+  const trimmed = value.trim()
+  if (!trimmed) return undefined
+  try {
+    return JSON.parse(trimmed)
+  } catch {
+    return undefined
+  }
+}
+
 function record(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {}
 }
@@ -198,10 +212,21 @@ function parseUrl(input: unknown, errorCode: string): URL {
 
 export function normalizeSub2ApiAccountOrigin(input: string): string {
   const url = parseUrl(input, 'sub2api_account_invalid_origin')
-  if (url.protocol !== 'https:' || url.pathname !== '/' || url.search || url.hash) {
+  const isLocalHttp = url.protocol === 'http:' && LOOPBACK_HOSTS.has(url.hostname)
+  if ((url.protocol !== 'https:' && !isLocalHttp) || url.pathname !== '/' || url.search || url.hash) {
     throw new Sub2ApiAccountError('sub2api_account_invalid_origin')
   }
   return url.origin
+}
+
+function isEquivalentLoopbackOrigin(left: URL, right: URL): boolean {
+  return (
+    left.protocol === 'http:' &&
+    right.protocol === 'http:' &&
+    LOOPBACK_HOSTS.has(left.hostname) &&
+    LOOPBACK_HOSTS.has(right.hostname) &&
+    left.port === right.port
+  )
 }
 
 function exactlyOne(url: URL, key: string) {
@@ -236,12 +261,13 @@ export function parseSub2ApiOAuthCallback(input: string, attempt: Sub2ApiOAuthAt
     // Claude's hosted callback displays a code with the state joined by '#'.
     const parts = value.split(/#|%23/i)
     if (parts.length !== 2) throw new Sub2ApiAccountError('sub2api_oauth_invalid_callback')
-    return parsedCode(parts[0], parts[1], attempt.state)
+    return parsedCode(parts[0].trim(), parts[1].trim(), attempt.state)
   }
 
   const callback = parseUrl(value, 'sub2api_oauth_invalid_callback')
   const expected = parseUrl(attempt.redirectUri, 'sub2api_oauth_invalid_redirect')
-  if (callback.origin !== expected.origin || callback.pathname !== expected.pathname || callback.hash) {
+  const originMatches = callback.origin === expected.origin || isEquivalentLoopbackOrigin(callback, expected)
+  if (!originMatches || callback.pathname !== expected.pathname || callback.hash) {
     throw new Sub2ApiAccountError('sub2api_oauth_invalid_callback')
   }
 
@@ -285,8 +311,19 @@ function exchangeCredentials(value: unknown, platform: 'anthropic' | 'antigravit
     if (typeof value === 'string' && value.length <= 16_384 && value.trim()) credentials[key] = value
   }
   if (!credentials.access_token) throw new Sub2ApiAccountError('sub2api_oauth_invalid_token_response')
-  const expiresAt = number(token.expires_at)
-  if (expiresAt !== undefined && expiresAt > 0) credentials.expires_at = String(Math.floor(expiresAt))
+  const rawExpiresAt =
+    number(token.expires_at) ??
+    (typeof token.expires_at === 'string' && /^\d+$/.test(token.expires_at.trim())
+      ? Number(token.expires_at.trim())
+      : undefined)
+  if (rawExpiresAt !== undefined && Number.isSafeInteger(rawExpiresAt) && rawExpiresAt > 0) {
+    credentials.expires_at = String(Math.floor(rawExpiresAt))
+  } else {
+    const expiresIn = number(token.expires_in)
+    if (expiresIn !== undefined && expiresIn > 0) {
+      credentials.expires_at = String(Math.floor(Date.now() / 1000 + expiresIn))
+    }
+  }
   return credentials
 }
 
@@ -432,17 +469,39 @@ export function parseSub2ApiAccountQuota(platform: Sub2ApiAccountPlatform, value
   }
 }
 
+async function assertSub2ApiOriginAllowed(url: string, allowHttp: boolean): Promise<void> {
+  let checkResult: { allowed?: boolean } | undefined
+  try {
+    if (!(await isRustCoreAvailable('net'))) return
+    checkResult = await yachiyoRustCoreNative.validateUrlSsrf({
+      url,
+      policy: { allowLocalhost: true, allowPrivateLan: true, allowHttp },
+    })
+  } catch {
+    return
+  }
+  if (checkResult && checkResult.allowed === false) {
+    throw new Sub2ApiAccountError('sub2api_account_invalid_origin')
+  }
+}
+
 export function createSub2ApiAccountClient(host: string, adminKey: string): Sub2ApiAccountClient {
   const origin = normalizeSub2ApiAccountOrigin(host)
+  const isLocalHttpOrigin = origin.startsWith('http://')
   const key = adminKey.trim()
   if (!key || key.length > 8192 || /[^\x21-\x7e]/.test(key))
     throw new Sub2ApiAccountError('sub2api_account_invalid_admin_key')
   const headers = { Accept: 'application/json', 'Content-Type': 'application/json', 'x-api-key': key }
   const attempts = new WeakMap<Sub2ApiOAuthAttempt, number>()
   const resetsInFlight = new Set<number>()
+  let originSsrfVerified = false
 
   async function request(method: 'GET' | 'POST', path: string, data?: unknown, idempotencyKey?: string) {
     const url = `${origin}/api/v1/admin${path}`
+    if (!originSsrfVerified) {
+      await assertSub2ApiOriginAllowed(url, isLocalHttpOrigin)
+      originSsrfVerified = true
+    }
     const isNative = Capacitor.isNativePlatform()
     const requestHeaders = idempotencyKey ? { ...headers, 'Idempotency-Key': idempotencyKey } : headers
     const readTimeout = idempotencyKey ? CLAUDE_RESET_TIMEOUT_MS : REQUEST_TIMEOUT_MS
@@ -461,7 +520,7 @@ export function createSub2ApiAccountClient(host: string, adminKey: string): Sub2
           readTimeout,
         })
         status = result.status
-        payload = result.data
+        payload = parseJsonPayload(result.data)
       } else {
         const result = await fetch(url, {
           method,
@@ -489,7 +548,11 @@ export function createSub2ApiAccountClient(host: string, adminKey: string): Sub2
           ? 'sub2api_account_admin_access_denied'
           : status === 404
             ? 'sub2api_account_endpoint_unavailable'
-            : 'sub2api_account_request_failed'
+            : status === 429
+              ? 'sub2api_account_rate_limited'
+              : status >= 500
+                ? 'sub2api_account_upstream_unavailable'
+                : 'sub2api_account_request_failed'
       throw new Sub2ApiAccountError(code, status)
     }
     if (response.code !== 0 || !('data' in response)) {

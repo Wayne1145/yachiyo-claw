@@ -2,11 +2,14 @@ package io.github.yachiyoclaw.plugin;
 
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
+import io.github.yachiyoclaw.rustcore.RustCallResult;
 import java.net.InetAddress;
 import java.net.Inet6Address;
+import java.net.URI;
 import java.util.List;
 import org.junit.Test;
 
@@ -56,5 +59,70 @@ public final class PluginNetworkPolicyTest {
                 host -> new InetAddress[] {publicAddress, privateAddress}
             )
         );
+    }
+
+    @Test
+    public void validateWithRustCoreFallsBackCleanlyOnJvmWhenNativeLibraryIsAbsent() throws Exception {
+        InetAddress publicAddress = InetAddress.getByAddress("api.example.com", new byte[] {8, 8, 8, 8});
+        InetAddress privateAddress = InetAddress.getByAddress("lan.internal", new byte[] {(byte) 192, (byte) 168, 1, 20});
+
+        URI allowed = PluginNetworkPolicy.validateWithRustCore(
+            null,
+            "https://api.example.com/data",
+            false,
+            host -> new InetAddress[] {publicAddress}
+        );
+        assertEquals("api.example.com", allowed.getHost());
+
+        assertThrows(
+            SecurityException.class,
+            () -> PluginNetworkPolicy.validateWithRustCore(
+                null,
+                "https://lan.internal/data",
+                false,
+                host -> new InetAddress[] {privateAddress}
+            )
+        );
+
+        URI allowedLan = PluginNetworkPolicy.validateWithRustCore(
+            null,
+            "https://lan.internal/data",
+            true,
+            host -> new InetAddress[] {privateAddress}
+        );
+        assertEquals("lan.internal", allowedLan.getHost());
+    }
+
+    @Test
+    public void evaluatesRustSsrfEnvelopesForAllowDenyAndUnavailableFallback() throws Exception {
+        URI target = new URI("https://api.example.com/mcp");
+        assertEquals(
+            target,
+            PluginNetworkPolicy.evaluateRustSsrfResult(
+                target,
+                new RustCallResult(true, "{\"allowed\":true,\"host\":\"api.example.com\"}", null, null, false)
+            )
+        );
+        assertThrows(
+            SecurityException.class,
+            () -> PluginNetworkPolicy.evaluateRustSsrfResult(
+                target,
+                new RustCallResult(true, "{\"allowed\":false,\"code\":\"ssrf_blocked\"}", null, null, false)
+            )
+        );
+        assertThrows(
+            SecurityException.class,
+            () -> PluginNetworkPolicy.evaluateRustSsrfResult(
+                target,
+                new RustCallResult(false, null, "ssrf_blocked", "blocked loopback", false)
+            )
+        );
+        assertNull(
+            PluginNetworkPolicy.evaluateRustSsrfResult(
+                target,
+                new RustCallResult(false, null, "unavailable", "native library not loaded", false)
+            )
+        );
+        assertTrue(PluginNetworkPolicy.buildRustSsrfRequestJson("https://api.example.com/a", false).contains("\"allowPrivateLan\":false"));
     }
 }

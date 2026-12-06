@@ -17,7 +17,7 @@ const MCPStatus: FC<{ status: MCPServerStatus | null }> = ({ status }) => {
         'rounded-full size-[6.6px]',
         (!status || status?.state === 'idle') && 'bg-gray-500',
         status?.state === 'running' && 'bg-green-500',
-        status?.state === 'starting' && 'bg-blue-500 animate-pulse',
+        status?.state === 'starting' && 'bg-chatbox-background-brand-primary animate-pulse',
         status?.state === 'stopping' && 'bg-yellow-500 animate-pulse',
         status?.error && 'bg-red-500'
       )}

@@ -1,5 +1,5 @@
 import { useSettingsConfirmation } from '@/components/settings/useSettingsConfirmation'
-import { ActionIcon, Anchor, Badge, Flex, Paper, SimpleGrid, Switch, Text } from '@mantine/core'
+import { Badge, Button, Flex, SimpleGrid, Switch, Text } from '@mantine/core'
 import { spotlight } from '@mantine/spotlight'
 import { IconPlus } from '@tabler/icons-react'
 import { type FC, useCallback, useEffect, useState } from 'react'
@@ -25,27 +25,38 @@ const ServerCard: FC<{
 }> = (props) => {
   const { t } = useTranslation()
   const { config, triggerEdit, onEnabledChange } = props
+  const endpointSummary =
+    config.transport.type === 'http'
+      ? config.transport.url
+      : `${config.transport.command} ${config.transport.args.join(' ')}`.trim()
+
   return (
-    <Paper shadow="xs" radius="md" withBorder p="sm">
-      <Flex justify="space-between" align="center">
-        <Text size="sm" fw={600}>
+    <div className="settings-subcard">
+      <Flex justify="space-between" align="center" gap="xs">
+        <Text size="sm" fw={600} lineClamp={1} style={{ minWidth: 0, flex: 1 }}>
           {config.name}
         </Text>
         <Switch
           size="xs"
+          aria-label={config.name}
           checked={config.enabled}
           onChange={(e) => onEnabledChange(config.id, e.currentTarget.checked)}
         />
       </Flex>
-      <Flex justify="space-between" align="center" mt="lg">
+      {endpointSummary && (
+        <Text size="xs" c="chatbox-tertiary" lineClamp={1} mt={6} style={{ overflowWrap: 'anywhere' }}>
+          {endpointSummary}
+        </Text>
+      )}
+      <Flex justify="space-between" align="center" mt="sm" gap="xs">
         <Badge size="sm" variant="light" color="chatbox-brand">
           {config.transport.type}
         </Badge>
-        <Anchor size="xs" c="chatbox-brand" onClick={() => triggerEdit(config)}>
+        <Button size="compact-sm" variant="subtle" color="chatbox-brand" onClick={() => triggerEdit(config)}>
           {t('Edit')}
-        </Anchor>
+        </Button>
       </Flex>
-    </Paper>
+    </div>
   )
 }
 
@@ -124,7 +135,17 @@ const CustomServersSection: FC<Props> = (props) => {
   }, [])
 
   const triggerImportJson = async () => {
-    const content = await navigator.clipboard.readText()
+    let content = ''
+    try {
+      if (!navigator.clipboard?.readText) {
+        toastError(t('无法读取剪贴板，请手动粘贴配置'))
+        return
+      }
+      content = await navigator.clipboard.readText()
+    } catch {
+      toastError(t('无法读取剪贴板，请检查权限或手动配置'))
+      return
+    }
     const servers = parseServersFromJson(content)
     trackEvent('import_mcp_servers_from_json', { count: servers.length })
     if (!servers.length) {
@@ -135,7 +156,7 @@ const CustomServersSection: FC<Props> = (props) => {
       draft.mcp.servers.push(...servers)
     })
     toast.success(
-      t('{{count}} MCP servers imported', { count: servers.length }) + ': ' + servers.map((s) => s.name).join(', ')
+      `${t('{{count}} MCP servers imported', { count: servers.length })}: ${servers.map((s) => s.name).join(', ')}`
     )
   }
 
@@ -144,26 +165,17 @@ const CustomServersSection: FC<Props> = (props) => {
       <Text size="sm" fw={600} mb={12}>
         {t('Custom MCP Servers')}
       </Text>
-      <SimpleGrid type="container" cols={{ base: 1, '450px': 2, '800px': 3, '1200px': 4 }}>
-        <Paper
-          tabIndex={-1}
-          shadow="xs"
-          radius="md"
-          withBorder
-          bd="1px dashed var(--chatbox-border-primary)"
-          p="sm"
-          className="cursor-pointer"
-          onClick={spotlight.open}
-        >
-          <Flex direction="column" justify="center" align="center" h="100%" gap={4}>
-            <ActionIcon variant="filled" size="sm">
-              <ScalableIcon icon={IconPlus} />
-            </ActionIcon>
-            <Text size="xs" c="chatbox-brand">
+      <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }} spacing="sm">
+        <button type="button" className="settings-subcard-dashed" onClick={spotlight.open}>
+          <Flex direction="column" justify="center" align="center" h="100%" gap={6}>
+            <span className="inline-flex h-7 w-7 items-center justify-center rounded-full bg-[var(--mantine-color-chatbox-brand-filled)] text-white">
+              <ScalableIcon icon={IconPlus} size={16} />
+            </span>
+            <Text size="xs" c="chatbox-brand" fw={580}>
               {t('Add Server')}
             </Text>
           </Flex>
-        </Paper>
+        </button>
         {mcpSettings.servers.map((server) => {
           return (
             <ServerCard

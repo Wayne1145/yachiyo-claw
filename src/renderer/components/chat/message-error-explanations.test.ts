@@ -14,4 +14,17 @@ describe('message error explanations', () => {
     expect(parseHttpStatus('HTTP 429', '401')).toBe(401)
     expect(parseHttpStatus('unclassified')).toBeUndefined()
   })
+
+  it('explains offline local model runtime errors without blaming cloud network or API keys', () => {
+    expect(explainRequestError('local_model_context_exceeded')).toContain('上下文')
+    expect(explainRequestError('local_acceleration_backends_unavailable')).toContain('加速后端')
+    expect(explainRequestError('local_inference_start_timeout')).toContain('启动超时')
+    expect(explainRequestError('local_inference_stalled')).toContain('无输出')
+    expect(explainRequestError('local_inference_timeout')).toContain('生成超时')
+    expect(explainRequestError('local_model_load_failed')).toContain('加载失败')
+    expect(explainRequestError('local_model_thermal_limit')).toContain('温度过高')
+    expect(explainRequestError('local_model_agent_step_limit')).toContain('步数上限')
+    expect(explainRequestError('local_model_header_invalid')).toContain('损坏')
+    expect(explainRequestError('local_model_custom_unknown')).not.toContain('API 密钥')
+  })
 })

@@ -14,9 +14,11 @@ const AttachLink = NiceModal.create(() => {
   }
   const onSubmit = () => {
     const raw = input.trim()
+    if (!raw) return
     const urls = raw
       .split(/\s+/)
       .map((url) => url.trim())
+      .filter(Boolean)
       .map((url) => (url.startsWith('http://') || url.startsWith('https://') ? url : `https://${url}`))
     modal.resolve(urls)
     modal.hide()
@@ -57,7 +59,9 @@ const AttachLink = NiceModal.create(() => {
 
       <AdaptiveModal.Actions>
         <AdaptiveModal.CloseButton onClick={onClose} />
-        <Button onClick={onSubmit}>{t('Submit')}</Button>
+        <Button onClick={onSubmit} disabled={!input.trim()}>
+          {t('Submit')}
+        </Button>
       </AdaptiveModal.Actions>
     </AdaptiveModal>
   )

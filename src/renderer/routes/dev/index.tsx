@@ -137,5 +137,3 @@ function DevIndexPage() {
     </Container>
   )
 }
-
-export default DevIndexPage

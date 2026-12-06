@@ -1,35 +1,96 @@
-import type { ModelArtifact, RemoteModel } from '@shared/models/model-catalog'
+import {
+  type DeviceCompatibilityProfile,
+  type ModelArtifact,
+  type RemoteModel,
+  socTokenMatches,
+} from '@shared/models/model-catalog'
 
 const GGUF_SHARD_RE = /^(.*?)-(\d{5})-of-(\d{5})\.gguf$/i
 const NON_PRIMARY_GGUF_RE = /(?:^|[._-])(mmproj|projector|vision|draft|speculative)(?:[._-]|$)/i
+const WEB_ONLY_LITERTLM_RE = /(?:^|[._-])web(?:[._-]|$)/i
+const MOBILE_QUANT_RE = /(?:^|[._-])(q4[_-]?k[_-]?m|int4|q4)(?:[._-]|$)/i
+
+export function isNpuOnlyLocalModelArtifact(artifact: ModelArtifact): boolean {
+  return Boolean(
+    artifact.backendTargets?.includes('npu') && !artifact.backendTargets.some((backend) => backend !== 'npu'),
+  )
+}
+
+export function matchesDeviceNpuArtifact(artifact: ModelArtifact, device?: DeviceCompatibilityProfile): boolean {
+  if (!device?.npu || !artifact.backendTargets?.includes('npu') || !artifact.socModels?.length) return false
+  return artifact.socModels.some((soc) => socTokenMatches(device.soc, soc))
+}
 
 export function isRunnableLocalModelArtifact(artifact: ModelArtifact, maxBytes: number): boolean {
   if (!artifact.sha256 || !artifact.sizeBytes || artifact.sizeBytes <= 0 || artifact.sizeBytes > maxBytes) return false
-  if (artifact.format === 'litertlm' || artifact.format === 'tflite') return true
+  if (artifact.format === 'litertlm') return !WEB_ONLY_LITERTLM_RE.test(artifact.filename || artifact.path)
+  if (artifact.format === 'tflite') return true
   if (artifact.format !== 'gguf') return false
   return !NON_PRIMARY_GGUF_RE.test(artifact.filename || artifact.path)
 }
 
-export function listRunnableLocalModelArtifacts(artifacts: ModelArtifact[], maxBytes: number): ModelArtifact[] {
+function artifactPreferenceRank(artifact: ModelArtifact, device?: DeviceCompatibilityProfile): number {
+  const name = artifact.filename || artifact.path
+  if (artifact.format === 'litertlm') {
+    if (matchesDeviceNpuArtifact(artifact, device)) return 0
+    if (isNpuOnlyLocalModelArtifact(artifact)) return 5
+    return MOBILE_QUANT_RE.test(name) ? 1 : 2
+  }
+  if (artifact.format === 'gguf') {
+    return /q4[_-]?k[_-]?m/i.test(name) ? 3 : 4
+  }
+  return 6
+}
+
+export function listRunnableLocalModelArtifacts(
+  artifacts: ModelArtifact[],
+  maxBytes: number,
+  device?: DeviceCompatibilityProfile,
+): ModelArtifact[] {
   return artifacts
     .filter((artifact) => isRunnableLocalModelArtifact(artifact, maxBytes))
+    .filter((artifact) => {
+      // Never offer an NPU artifact compiled for a different SoC when the device profile is known.
+      if (!device || !isNpuOnlyLocalModelArtifact(artifact)) return true
+      return matchesDeviceNpuArtifact(artifact, device)
+    })
     .filter((artifact) => {
       const match = (artifact.filename || artifact.path).match(GGUF_SHARD_RE)
       return !match || match[2] === '00001'
     })
-    .filter((artifact) => resolveLocalModelArtifactGroup(artifact, artifacts, maxBytes).length > 0)
+    .filter((artifact) => resolveLocalModelArtifactGroup(artifact, artifacts, maxBytes, device).length > 0)
     .sort((left, right) => {
-      const leftPreferred = /q4[_-]?k[_-]?m/i.test(left.filename || left.path) ? 0 : 1
-      const rightPreferred = /q4[_-]?k[_-]?m/i.test(right.filename || right.path) ? 0 : 1
-      return leftPreferred - rightPreferred || (left.sizeBytes || Infinity) - (right.sizeBytes || Infinity)
+      const leftRank = artifactPreferenceRank(left, device)
+      const rightRank = artifactPreferenceRank(right, device)
+      return leftRank - rightRank || (left.sizeBytes || Infinity) - (right.sizeBytes || Infinity)
     })
 }
 
 export function resolveLocalModelArtifactGroup(
   selected: ModelArtifact,
   allArtifacts: ModelArtifact[],
-  maxTotalBytes: number
+  maxTotalBytes: number,
+  device?: DeviceCompatibilityProfile,
 ): ModelArtifact[] {
+  if (selected.format === 'litertlm' && isNpuOnlyLocalModelArtifact(selected)) {
+    const genericFallback = allArtifacts
+      .filter(
+        (artifact) =>
+          artifact.id !== selected.id &&
+          artifact.format === 'litertlm' &&
+          isRunnableLocalModelArtifact(artifact, maxTotalBytes) &&
+          !isNpuOnlyLocalModelArtifact(artifact),
+      )
+      .sort(
+        (left, right) =>
+          artifactPreferenceRank(left, device) - artifactPreferenceRank(right, device) ||
+          (left.sizeBytes || Infinity) - (right.sizeBytes || Infinity),
+      )[0]
+    if (genericFallback && (selected.sizeBytes || 0) + (genericFallback.sizeBytes || 0) <= maxTotalBytes) {
+      return [{ ...selected, fallbackArtifactId: genericFallback.id }, genericFallback]
+    }
+    return [selected]
+  }
   if (selected.format !== 'gguf') return [selected]
   const selectedName = selected.filename || selected.path
   const match = selectedName.match(GGUF_SHARD_RE)
@@ -51,18 +112,20 @@ export function resolveLocalModelArtifactGroup(
 
 export function preferredRunnableLocalModelArtifactGroup(
   artifacts: ModelArtifact[],
-  maxTotalBytes: number
+  maxTotalBytes: number,
+  device?: DeviceCompatibilityProfile,
 ): ModelArtifact[] {
-  const preferred = listRunnableLocalModelArtifacts(artifacts, maxTotalBytes)[0]
-  return preferred ? resolveLocalModelArtifactGroup(preferred, artifacts, maxTotalBytes) : []
+  const preferred = listRunnableLocalModelArtifacts(artifacts, maxTotalBytes, device)[0]
+  return preferred ? resolveLocalModelArtifactGroup(preferred, artifacts, maxTotalBytes, device) : []
 }
 
 /** Exact bytes for the artifact choice shown first in the model detail screen. */
 export function preferredRunnableLocalModelDownloadBytes(
   artifacts: ModelArtifact[],
-  maxTotalBytes: number
+  maxTotalBytes: number,
+  device?: DeviceCompatibilityProfile,
 ): number | undefined {
-  const group = preferredRunnableLocalModelArtifactGroup(artifacts, maxTotalBytes)
+  const group = preferredRunnableLocalModelArtifactGroup(artifacts, maxTotalBytes, device)
   if (group.length === 0) return undefined
   const bytes = group.reduce((total, artifact) => total + (artifact.sizeBytes || 0), 0)
   return bytes > 0 ? bytes : undefined

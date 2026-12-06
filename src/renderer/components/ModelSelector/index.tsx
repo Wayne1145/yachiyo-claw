@@ -1,10 +1,15 @@
 import type { ComboboxProps } from '@mantine/core'
 import type { ModelProvider, ProviderModelInfo } from '@shared/types'
-import { forwardRef, type PropsWithChildren, useMemo, useState } from 'react'
+import { forwardRef, lazy, type PropsWithChildren, Suspense, useMemo, useState } from 'react'
+import { useInAndroidAppShell } from '@/components/yachiyo/AndroidAppShellContext'
 import { useProviders } from '@/hooks/useProviders'
 import { useIsSmallScreen } from '@/hooks/useScreenChange'
-import { DesktopModelSelector } from './DesktopModelSelector'
 import { MobileModelSelector } from './MobileModelSelector'
+import { fuzzyScoreModel, recordRecentModel } from './model-selector-utils'
+
+const LazyDesktopModelSelector = lazy(() =>
+  import('./DesktopModelSelector').then((module) => ({ default: module.DesktopModelSelector }))
+)
 
 export type { FavoriteModel } from './shared'
 // Re-export shared components and utilities
@@ -44,19 +49,23 @@ export const ModelSelector = forwardRef<HTMLDivElement, ModelSelectorProps>(
     const [search, setSearch] = useState('')
 
     const filteredProviders = useMemo(() => {
+      const trimmedSearch = search.trim()
       const filtered = providers.map((provider) => {
-        const models = provider.models?.filter(
-          (model) =>
-            (!model.type || model.type === 'chat') &&
-            (provider.id.toLowerCase().includes(search.toLowerCase()) ||
-              provider.name.toLowerCase().includes(search.toLowerCase()) ||
-              model.nickname?.toLowerCase().includes(search.toLowerCase()) ||
-              model.modelId?.toLowerCase().includes(search.toLowerCase())) &&
-            (!modelFilter || modelFilter(model, provider.id))
-        )
+        const scoredModels = (provider.models || [])
+          .filter((model) => (!model.type || model.type === 'chat') && (!modelFilter || modelFilter(model, provider.id)))
+          .map((model) => ({
+            model,
+            score: fuzzyScoreModel(trimmedSearch, provider, model),
+          }))
+          .filter((entry) => entry.score > 0)
+
+        if (trimmedSearch) {
+          scoredModels.sort((left, right) => right.score - left.score)
+        }
+
         return {
           ...provider,
-          models,
+          models: scoredModels.map((entry) => entry.model),
         }
       })
 
@@ -75,14 +84,17 @@ export const ModelSelector = forwardRef<HTMLDivElement, ModelSelectorProps>(
         )
 
         if (selectedProvider && selectedModel) {
+          recordRecentModel(selectedProvider.id, selectedModel.modelId)
           onSelect?.(selectedProvider.id, selectedModel.modelId)
         }
       }
     }
 
     const isSmallScreen = useIsSmallScreen()
+    const inAndroidAppShell = useInAndroidAppShell()
+    const useMobileSheet = isSmallScreen || inAndroidAppShell
 
-    return isSmallScreen ? (
+    return useMobileSheet ? (
       <MobileModelSelector
         ref={ref}
         showAuto={showAuto}
@@ -100,25 +112,27 @@ export const ModelSelector = forwardRef<HTMLDivElement, ModelSelectorProps>(
         {children}
       </MobileModelSelector>
     ) : (
-      <DesktopModelSelector
-        ref={ref}
-        showAuto={showAuto}
-        autoText={autoText}
-        selectedProviderId={selectedProviderId}
-        selectedModelId={selectedModelId}
-        activeTab={activeTab}
-        search={search}
-        filteredProviders={filteredProviders}
-        onTabChange={setActiveTab}
-        onSearchChange={setSearch}
-        onOptionSubmit={handleOptionSubmit}
-        onDropdownOpen={onDropdownOpen}
-        modelFilter={modelFilter}
-        comboboxProps={comboboxProps}
-        searchPosition={searchPosition}
-      >
-        {children}
-      </DesktopModelSelector>
+      <Suspense fallback={<>{children}</>}>
+        <LazyDesktopModelSelector
+          ref={ref}
+          showAuto={showAuto}
+          autoText={autoText}
+          selectedProviderId={selectedProviderId}
+          selectedModelId={selectedModelId}
+          activeTab={activeTab}
+          search={search}
+          filteredProviders={filteredProviders}
+          onTabChange={setActiveTab}
+          onSearchChange={setSearch}
+          onOptionSubmit={handleOptionSubmit}
+          onDropdownOpen={onDropdownOpen}
+          modelFilter={modelFilter}
+          comboboxProps={comboboxProps}
+          searchPosition={searchPosition}
+        >
+          {children}
+        </LazyDesktopModelSelector>
+      </Suspense>
     )
   }
 )

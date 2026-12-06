@@ -446,44 +446,60 @@ export default abstract class AbstractAISDKModel implements ModelInterface {
     })
 
     const streamIterator = result.fullStream[Symbol.asyncIterator]()
-    let nextChunk = streamIterator.next()
+    let nextChunk: Promise<IteratorResult<TextStreamPart<T>>> | null = null
+    let completed = false
 
-    while (true) {
-      let status = statusQueue.shift()
-      while (status) {
-        yield { type: 'status', status }
-        status = statusQueue.shift()
+    try {
+      while (true) {
+        let status = statusQueue.shift()
+        while (status) {
+          yield { type: 'status', status }
+          status = statusQueue.shift()
+        }
+
+        if (!nextChunk) {
+          nextChunk = streamIterator.next()
+        }
+
+        const currentVersion = statusQueue.getVersion()
+        const statusWait = statusQueue.waitForChange(currentVersion)
+        let next: { type: 'chunk'; iteration: IteratorResult<TextStreamPart<T>> } | { type: 'status' }
+        try {
+          next = await Promise.race([
+            nextChunk.then((iteration) => ({ type: 'chunk' as const, iteration })),
+            statusWait.promise.then(() => ({ type: 'status' as const })),
+          ])
+        } catch (error) {
+          nextChunk = null
+          this.handleError(error, ' while streaming')
+        } finally {
+          statusWait.cancel()
+        }
+
+        if (next.type === 'status') {
+          continue
+        }
+
+        nextChunk = null
+        if (next.iteration.done) {
+          completed = true
+          break
+        }
+
+        const chunk = next.iteration.value
+        if (chunk.type === 'error') {
+          this.handleError(chunk.error)
+        }
+
+        yield chunk
       }
-
-      const currentVersion = statusQueue.getVersion()
-      const statusWait = statusQueue.waitForChange(currentVersion)
-      let next: { type: 'chunk'; iteration: IteratorResult<TextStreamPart<T>> } | { type: 'status' }
-      try {
-        next = await Promise.race([
-          nextChunk.then((iteration) => ({ type: 'chunk' as const, iteration })),
-          statusWait.promise.then(() => ({ type: 'status' as const })),
-        ])
-      } catch (error) {
-        this.handleError(error, ' while streaming')
-      } finally {
-        statusWait.cancel()
+    } finally {
+      if (nextChunk) {
+        void nextChunk.catch(() => undefined)
       }
-
-      if (next.type === 'status') {
-        continue
+      if (!completed) {
+        await streamIterator.return?.().catch(() => undefined)
       }
-
-      if (next.iteration.done) {
-        break
-      }
-
-      const chunk = next.iteration.value
-      nextChunk = streamIterator.next()
-      if (chunk.type === 'error') {
-        this.handleError(chunk.error)
-      }
-
-      yield chunk
     }
 
     let status = statusQueue.shift()
@@ -726,8 +742,9 @@ export default abstract class AbstractAISDKModel implements ModelInterface {
         }
 
       case 'reasoning-delta':
-        // 部分提供方会随文本返回空的reasoning，防止分割正常的content
-        if (chunk.text.trim()) {
+        // 部分提供方会随文本返回空的reasoning，防止分割正常的content；
+        // 但已进入reasoning阶段时必须保留纯空白/换行token，避免思维链断行与空格丢失。
+        if (currentReasoningPart || chunk.text.trim()) {
           return {
             currentTextPart: undefined,
             currentReasoningPart: this.createOrUpdateReasoningPart(chunk.text, contentParts, currentReasoningPart),

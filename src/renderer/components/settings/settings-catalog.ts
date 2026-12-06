@@ -62,6 +62,7 @@ export const CORE_SETTINGS: SettingsEntry[] = [
     icon: IconSparkles,
     group: 'model',
     order: 100,
+    keywords: 'yachiyo api key 模型 服务地址',
   },
   {
     route: '/settings/provider',
@@ -79,6 +80,7 @@ export const CORE_SETTINGS: SettingsEntry[] = [
     icon: IconRobot,
     group: 'model',
     order: 300,
+    keywords: 'default model chat ocr naming 默认 模型',
   },
   {
     route: '/settings/platform-accounts',
@@ -96,6 +98,7 @@ export const CORE_SETTINGS: SettingsEntry[] = [
     icon: IconFileText,
     group: 'capability',
     order: 180,
+    keywords: 'document pdf parser mineru 文档 解析',
   },
   {
     route: '/settings/downloads',
@@ -104,6 +107,7 @@ export const CORE_SETTINGS: SettingsEntry[] = [
     icon: IconDownload,
     group: 'app',
     order: 100,
+    keywords: 'download proxy mirror 下载 代理 镜像',
   },
   {
     route: '/settings/general',
@@ -128,10 +132,11 @@ export const CORE_SETTINGS: SettingsEntry[] = [
 export const HOTKEY_SETTINGS: SettingsEntry = {
   route: '/settings/hotkeys',
   label: 'Keyboard Shortcuts',
-  detail: 'Keyboard Shortcuts',
+  detail: 'Send, new chat, and navigation shortcuts',
   icon: IconKeyboard,
   group: 'personal',
   order: 800,
+  keywords: 'hotkey shortcut keyboard 快捷键',
 }
 export const DEVELOPER_SETTINGS: SettingsEntry = {
   route: '/settings/plugin-runtime-test',
@@ -167,4 +172,167 @@ export function filterSettings(
       .toLocaleLowerCase()
     return words.every((word) => text.includes(word))
   })
+}
+
+export function formatMemoryKindLabel(kind: string, language?: string): string {
+  const lang = (language || '').toLowerCase()
+  if (lang.startsWith('zh-hant') || lang.startsWith('zh-tw') || lang.startsWith('zh-hk')) {
+    const map: Record<string, string> = { fact: '事實', preference: '偏好', goal: '目標', note: '備忘' }
+    return map[kind] || kind
+  }
+  if (lang.startsWith('zh')) {
+    const map: Record<string, string> = { fact: '事实', preference: '偏好', goal: '目标', note: '备忘' }
+    return map[kind] || kind
+  }
+  const map: Record<string, string> = { fact: 'Fact', preference: 'Preference', goal: 'Goal', note: 'Note' }
+  return map[kind] || kind
+}
+
+export interface SettingsSummaryBadge {
+  text: string
+  tone?: 'default' | 'accent' | 'positive'
+}
+
+export interface SettingsLiveSummaryInput {
+  providers?: Record<
+    string,
+    {
+      apiKey?: string
+      accessKey?: string
+      secretKey?: string
+      models?: Array<{ modelId: string; nickname?: string }>
+      oauth?: { accessToken?: string }
+    }
+  >
+  customProviders?: ReadonlyArray<{ id: string; name: string }>
+  defaultChatModel?: { provider: string; model: string }
+  mcp?: { servers?: ReadonlyArray<{ enabled?: boolean }>; enabledBuiltinServers?: ReadonlyArray<string> }
+  skills?: { enabledSkillNames?: ReadonlyArray<string> }
+  webSearchProvider?: string
+  activeThemeId?: string | null
+  installedThemes?: ReadonlyArray<{ id: string; name: string }>
+  liquidGlassHardwareTier?: string
+  hasSharedUserMemory?: boolean
+  installedPluginsCount?: number
+  systemProviders?: ReadonlyArray<{
+    id: string
+    name: string
+    defaultSettings?: { models?: ReadonlyArray<{ modelId: string; nickname?: string }> }
+  }>
+}
+
+const MODEL_ONLY_PROVIDER_IDS = new Set(['ollama', 'lm-studio', 'local', 'chatgpt-account'])
+
+const WEB_SEARCH_PROVIDER_NAMES: Record<string, string> = {
+  bing: 'Bing',
+  'build-in': 'Bing',
+  tavily: 'Tavily',
+  bocha: 'Bocha',
+  querit: 'Querit',
+}
+
+export function resolveSettingsEntrySummary(
+  route: string,
+  input: SettingsLiveSummaryInput,
+  translate: (key: string) => string
+): SettingsSummaryBadge | null {
+  switch (route) {
+    case '/settings/themes': {
+      const isMoonPaper = input.activeThemeId === 'yachiyo-moon-paper'
+      const customTheme = input.activeThemeId
+        ? input.installedThemes?.find((theme) => theme.id === input.activeThemeId)
+        : undefined
+      const baseLabel = isMoonPaper
+        ? translate('月白流云')
+        : customTheme
+          ? customTheme.name
+          : translate('Yachiyo 流光玻璃')
+      return { text: baseLabel, tone: 'default' }
+    }
+
+    case '/settings/provider/yachiyo': {
+      if (!input.providers) return null
+      const configured = Boolean(input.providers.yachiyo?.apiKey?.trim())
+      return {
+        text: configured ? translate('已配置') : translate('未配置'),
+        tone: configured ? 'positive' : 'default',
+      }
+    }
+
+    case '/settings/provider': {
+      if (!input.providers) return null
+      const customIds = new Set((input.customProviders ?? []).map((provider) => provider.id))
+      let configuredCount = 0
+      for (const [id, settings] of Object.entries(input.providers)) {
+        if (id === 'yachiyo' || id === 'chatbox-ai' || !settings) continue
+        const hasCreds = Boolean(
+          settings.apiKey?.trim() ||
+            settings.oauth?.accessToken ||
+            (settings.accessKey?.trim() && settings.secretKey?.trim())
+        )
+        const hasModelOnly = Boolean(
+          settings.models?.length && (MODEL_ONLY_PROVIDER_IDS.has(id) || customIds.has(id))
+        )
+        if (hasCreds || hasModelOnly) configuredCount += 1
+      }
+      return configuredCount > 0
+        ? { text: `${configuredCount} ${translate('已配置')}`, tone: 'positive' }
+        : { text: translate('未配置'), tone: 'default' }
+    }
+
+    case '/settings/default-models': {
+      const selected = input.defaultChatModel
+      if (selected?.provider && selected?.model) {
+        const providerModels =
+          input.providers?.[selected.provider]?.models ??
+          input.systemProviders?.find((provider) => provider.id === selected.provider)?.defaultSettings?.models ??
+          []
+        const matched = providerModels.find((candidate) => candidate.modelId === selected.model)
+        return { text: matched?.nickname || selected.model, tone: 'accent' }
+      }
+      if (input.providers !== undefined) {
+        return { text: translate('自动'), tone: 'default' }
+      }
+      return null
+    }
+
+    case '/settings/mcp': {
+      if (!input.mcp) return null
+      const builtinCount = input.mcp.enabledBuiltinServers?.length ?? 0
+      const customCount = input.mcp.servers?.filter((server) => server.enabled).length ?? 0
+      const total = builtinCount + customCount
+      return total > 0
+        ? { text: `${total} ${translate('可用')}`, tone: 'positive' }
+        : { text: '0', tone: 'default' }
+    }
+
+    case '/settings/skills': {
+      if (!input.skills) return null
+      const enabledCount = input.skills.enabledSkillNames?.length ?? 0
+      return enabledCount > 0
+        ? { text: `${enabledCount} ${translate('可用')}`, tone: 'positive' }
+        : { text: '0', tone: 'default' }
+    }
+
+    case '/settings/user-memory': {
+      if (input.hasSharedUserMemory === undefined) return null
+      return input.hasSharedUserMemory
+        ? { text: translate('已配置'), tone: 'positive' }
+        : { text: translate('未配置'), tone: 'default' }
+    }
+
+    case '/settings/plugins': {
+      if (!input.installedPluginsCount) return null
+      return { text: `${input.installedPluginsCount} ${translate('已安装')}`, tone: 'default' }
+    }
+
+    case '/settings/web-search': {
+      if (!input.webSearchProvider) return null
+      const label = WEB_SEARCH_PROVIDER_NAMES[input.webSearchProvider] || input.webSearchProvider
+      return { text: label, tone: 'default' }
+    }
+
+    default:
+      return null
+  }
 }

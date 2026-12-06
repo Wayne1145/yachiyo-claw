@@ -1,5 +1,6 @@
 import type { LiquidGlassQuality } from '@shared/types/settings'
 import { getLogger } from '@/lib/utils'
+import type { NativeLiquidGlassCapabilities, NativeLiquidGlassTier } from '@/platform/native/yachiyo_liquid_glass'
 
 const log = getLogger('flow-glass-quality')
 let lastLoggedDecision: string | undefined
@@ -17,6 +18,12 @@ export interface LiquidGlassCapabilities {
   androidMajorVersion?: number
   deviceMemoryGb?: number
   hardwareConcurrency?: number
+  nativeHardwareTier?: NativeLiquidGlassTier
+  nativeSupportsAgsl?: boolean
+  nativeSupportsRenderEffect?: boolean
+  nativePowerSaveMode?: boolean
+  nativeThermalThrottled?: boolean
+  nativeShaderVersion?: string
 }
 
 export const LIQUID_GLASS_QUALITY_STORAGE_KEY = 'yachiyo:appearance:liquid-glass-quality:v1'
@@ -30,6 +37,8 @@ export type LiquidGlassFallbackReason =
   | 'high-contrast'
   | 'forced-colors'
   | 'save-data'
+  | 'power-saver'
+  | 'thermal-throttled'
   | 'reduced-motion'
   | 'android-version'
   | 'hardware-concurrency'
@@ -39,6 +48,84 @@ export type LiquidGlassFallbackReason =
 export interface LiquidGlassQualityDecision {
   quality: ResolvedLiquidGlassQuality
   reason: LiquidGlassFallbackReason
+}
+
+export interface LiquidGlassQualitySnapshot extends LiquidGlassQualityDecision {
+  preference: LiquidGlassQuality
+  hardwareTier: NativeLiquidGlassTier
+  shaderVersion?: string
+}
+
+const qualityListeners = new Set<(snapshot: LiquidGlassQualitySnapshot) => void>()
+let currentPreference: LiquidGlassQuality | undefined
+let currentSnapshot: LiquidGlassQualitySnapshot | undefined
+let cachedNativeCapabilities: NativeLiquidGlassCapabilities | undefined
+
+function hardwareTierToDataAttribute(tier: NativeLiquidGlassTier): string | undefined {
+  if (tier === 'HARDWARE_AGSL') return 'hardware-agsl'
+  if (tier === 'HARDWARE_BLUR') return 'hardware-blur'
+  if (tier === 'SURFACE_FALLBACK') return 'surface-fallback'
+  return undefined
+}
+
+function apiLevelToAndroidMajorVersion(apiLevel: number): number | undefined {
+  if (apiLevel >= 35) return 15
+  if (apiLevel === 34) return 14
+  if (apiLevel === 33) return 13
+  if (apiLevel >= 31) return 12
+  if (apiLevel === 30) return 11
+  return undefined
+}
+
+export function parseLiquidGlassQualityPreference(value: string | null | undefined): LiquidGlassQuality {
+  if (value === 'full' || value === 'balanced' || value === 'reduced' || value === 'auto') return value
+  return 'auto'
+}
+
+export function readLiquidGlassQualityPreference(): LiquidGlassQuality {
+  try {
+    const stored = localStorage.getItem(LIQUID_GLASS_QUALITY_STORAGE_KEY)
+    if (stored !== null) return parseLiquidGlassQualityPreference(stored)
+    return 'auto'
+  } catch {
+    return currentPreference ?? 'auto'
+  }
+}
+
+export function getCachedNativeLiquidGlassCapabilities(): NativeLiquidGlassCapabilities | undefined {
+  return cachedNativeCapabilities
+}
+
+export function getLiquidGlassQualitySnapshot(
+  capabilities?: LiquidGlassCapabilities
+): LiquidGlassQualitySnapshot {
+  const preference = readLiquidGlassQualityPreference()
+  if (capabilities === undefined && currentSnapshot && currentSnapshot.preference === preference) {
+    return currentSnapshot
+  }
+  const effectiveCapabilities = capabilities ?? detectLiquidGlassCapabilities()
+  const decision = resolveLiquidGlassQualityDecision(preference, effectiveCapabilities)
+  return {
+    preference,
+    ...decision,
+    hardwareTier: effectiveCapabilities.nativeHardwareTier ?? 'NOT_ANDROID',
+    ...(effectiveCapabilities.nativeShaderVersion ? { shaderVersion: effectiveCapabilities.nativeShaderVersion } : {}),
+  }
+}
+
+export function subscribeLiquidGlassQuality(
+  listener: (snapshot: LiquidGlassQualitySnapshot) => void
+): () => void {
+  qualityListeners.add(listener)
+  return () => {
+    qualityListeners.delete(listener)
+  }
+}
+
+function notifyLiquidGlassQualityListeners(snapshot: LiquidGlassQualitySnapshot): void {
+  for (const listener of qualityListeners) {
+    listener(snapshot)
+  }
 }
 
 export function resolveLiquidGlassQuality(
@@ -59,27 +146,39 @@ export function resolveLiquidGlassQualityDecision(
   if (preference === 'reduced') return { quality: 'reduced', reason: 'none' }
   if (preference === 'balanced') return { quality: 'balanced', reason: 'none' }
   if (preference === 'full') {
-    return capabilities.supportsSvgDisplacement
+    return capabilities.supportsSvgDisplacement || capabilities.nativeSupportsAgsl
       ? { quality: 'full', reason: 'none' }
       : { quality: 'balanced', reason: 'missing-svg-displacement' }
   }
 
   if (capabilities.saveData) return { quality: 'reduced', reason: 'save-data' }
+  if (capabilities.nativePowerSaveMode) return { quality: 'reduced', reason: 'power-saver' }
   if (capabilities.deviceMemoryGb !== undefined && capabilities.deviceMemoryGb <= 2)
     return { quality: 'reduced', reason: 'device-memory' }
   if (capabilities.hardwareConcurrency !== undefined && capabilities.hardwareConcurrency < 4)
     return { quality: 'reduced', reason: 'hardware-concurrency' }
-  // Balanced blurs only the floating chrome. Content surfaces are never glass,
-  // so streamed messages no longer multiply composited layers inside the
-  // scroller, which is what exhausted the WebView tile budget. The SVG
-  // refraction of Full stays an explicit choice on Android.
-  if (capabilities.androidMajorVersion !== undefined) return { quality: 'balanced', reason: 'android-version' }
+  if (capabilities.nativeThermalThrottled) return { quality: 'balanced', reason: 'thermal-throttled' }
+  // Balanced blurs only the floating chrome; content surfaces stay solid paper.
+  // Flagship Android 13+ devices with native AGSL or SVG displacement and ample cores/RAM unlock
+  // full convex-bezel refraction automatically while suspending displacement during
+  // live tab drags; older Android (<= 12) and mid-range GPUs stay on balanced.
+  if (capabilities.androidMajorVersion !== undefined && capabilities.androidMajorVersion < 13)
+    return { quality: 'balanced', reason: 'android-version' }
   if (capabilities.prefersReducedMotion) return { quality: 'balanced', reason: 'reduced-motion' }
-  if (!capabilities.supportsSvgDisplacement) return { quality: 'balanced', reason: 'missing-svg-displacement' }
+  if (!capabilities.supportsSvgDisplacement && !capabilities.nativeSupportsAgsl)
+    return { quality: 'balanced', reason: 'missing-svg-displacement' }
+  if (capabilities.nativeSupportsAgsl) {
+    if (capabilities.hardwareConcurrency !== undefined && capabilities.hardwareConcurrency < 6)
+      return { quality: 'balanced', reason: 'hardware-concurrency' }
+    if (capabilities.deviceMemoryGb !== undefined && capabilities.deviceMemoryGb < 6)
+      return { quality: 'balanced', reason: 'device-memory' }
+    return { quality: 'full', reason: 'none' }
+  }
   if (capabilities.hardwareConcurrency === undefined || capabilities.deviceMemoryGb === undefined)
     return { quality: 'balanced', reason: 'unknown-hardware' }
   if (capabilities.hardwareConcurrency < 6) return { quality: 'balanced', reason: 'hardware-concurrency' }
-  if (capabilities.deviceMemoryGb < 4) return { quality: 'balanced', reason: 'device-memory' }
+  const minimumFullMemoryGb = capabilities.androidMajorVersion !== undefined ? 6 : 4
+  if (capabilities.deviceMemoryGb < minimumFullMemoryGb) return { quality: 'balanced', reason: 'device-memory' }
 
   return { quality: 'full', reason: 'none' }
 }
@@ -120,18 +219,30 @@ export function detectLiquidGlassCapabilities(): LiquidGlassCapabilities {
       CSS.supports('-webkit-backdrop-filter', 'url("#yachiyo-flow-capability-test") blur(1px)')) &&
     Boolean(displacementElement && 'scale' in displacementElement)
   const androidMatch = runtimeNavigator?.userAgent.match(/Android\s+(\d+)/i)
+  const parsedAndroidMajor = androidMatch?.[1] ? Number.parseInt(androidMatch[1], 10) : undefined
+  const nativeCaps = cachedNativeCapabilities && cachedNativeCapabilities.tier !== 'NOT_ANDROID' ? cachedNativeCapabilities : undefined
 
   return {
     supportsBackdropFilter,
     supportsSvgDisplacement,
-    prefersReducedMotion: mediaMatches('(prefers-reduced-motion: reduce)'),
+    prefersReducedMotion: mediaMatches('(prefers-reduced-motion: reduce)') || nativeCaps?.reducedMotion === true,
     prefersReducedTransparency: mediaMatches('(prefers-reduced-transparency: reduce)'),
     prefersHighContrast: mediaMatches('(prefers-contrast: more)'),
     forcedColors: mediaMatches('(forced-colors: active)'),
     saveData: runtimeNavigator?.connection?.saveData === true,
-    androidMajorVersion: androidMatch?.[1] ? Number.parseInt(androidMatch[1], 10) : undefined,
+    androidMajorVersion: parsedAndroidMajor ?? (nativeCaps ? apiLevelToAndroidMajorVersion(nativeCaps.apiLevel) : undefined),
     deviceMemoryGb: runtimeNavigator?.deviceMemory,
     hardwareConcurrency: runtimeNavigator?.hardwareConcurrency,
+    ...(nativeCaps
+      ? {
+          nativeHardwareTier: nativeCaps.tier,
+          nativeSupportsAgsl: nativeCaps.supportsAgsl,
+          nativeSupportsRenderEffect: nativeCaps.supportsRenderEffect,
+          nativePowerSaveMode: nativeCaps.powerSaveMode,
+          nativeThermalThrottled: nativeCaps.thermalThrottled,
+          nativeShaderVersion: nativeCaps.shaderVersion,
+        }
+      : {}),
   }
 }
 
@@ -141,17 +252,29 @@ export function applyLiquidGlassQuality(
 ): ResolvedLiquidGlassQuality {
   const decision = resolveLiquidGlassQualityDecision(preference, capabilities)
   const resolved = decision.quality
-  const decisionKey = `${resolved}:${decision.reason}`
+  const hardwareTier = capabilities.nativeHardwareTier ?? 'NOT_ANDROID'
+  const decisionKey = `${resolved}:${decision.reason}:${hardwareTier}`
+  currentPreference = preference
+  const snapshot: LiquidGlassQualitySnapshot = {
+    preference,
+    ...decision,
+    hardwareTier,
+    ...(capabilities.nativeShaderVersion ? { shaderVersion: capabilities.nativeShaderVersion } : {}),
+  }
+  currentSnapshot = snapshot
 
   if (decisionKey !== lastLoggedDecision) {
     lastLoggedDecision = decisionKey
-    log.info(`quality=${resolved} fallback=${decision.reason}`)
+    log.info(`quality=${resolved} fallback=${decision.reason} hardware=${hardwareTier}`)
   }
 
   if (typeof document !== 'undefined') {
     document.documentElement.dataset.yachiyoLiquidGlassQualityPreference = preference
     document.documentElement.dataset.yachiyoLiquidGlassQuality = resolved
     document.documentElement.dataset.yachiyoLiquidGlassFallback = decision.reason
+    const hardwareAttr = hardwareTierToDataAttribute(hardwareTier)
+    if (hardwareAttr) document.documentElement.dataset.yachiyoLiquidGlassHardware = hardwareAttr
+    else delete document.documentElement.dataset.yachiyoLiquidGlassHardware
   }
 
   try {
@@ -161,11 +284,27 @@ export function applyLiquidGlassQuality(
     // The attributes still apply for this session when the early-paint mirror is unavailable.
   }
 
+  notifyLiquidGlassQualityListeners(snapshot)
   return resolved
 }
 
+export function setNativeLiquidGlassCapabilities(
+  capabilities: NativeLiquidGlassCapabilities | undefined
+): ResolvedLiquidGlassQuality {
+  cachedNativeCapabilities = capabilities && capabilities.tier !== 'NOT_ANDROID' ? capabilities : undefined
+  return applyLiquidGlassQuality(currentPreference ?? readLiquidGlassQualityPreference())
+}
+
+export function setLiquidGlassQualityPreference(
+  preference: LiquidGlassQuality,
+  capabilities = detectLiquidGlassCapabilities()
+): ResolvedLiquidGlassQuality {
+  return applyLiquidGlassQuality(preference, capabilities)
+}
+
 export function observeLiquidGlassQuality(preference: LiquidGlassQuality): () => void {
-  const update = () => applyLiquidGlassQuality(preference)
+  currentPreference = preference
+  const update = () => applyLiquidGlassQuality(currentPreference ?? preference)
   update()
 
   if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return () => undefined

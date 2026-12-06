@@ -1,7 +1,7 @@
 import type { MessageFile, MessageLink } from '@shared/types'
 import { useQuery } from '@tanstack/react-query'
 import { ChevronDown, ChevronUp } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import platform from '@/platform'
 import * as toastActions from '@/stores/toastActions'
@@ -19,6 +19,15 @@ export function MessageAttachmentGrid({ files, links, align = 'start' }: Message
   const { t } = useTranslation()
   const [expanded, setExpanded] = useState(false)
   const [retryingIds, setRetryingIds] = useState<number[]>([])
+  const retryingIdsRef = useRef(new Set<number>())
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   const fileItems = files ?? []
   const linkItems = links ?? []
@@ -77,10 +86,11 @@ export function MessageAttachmentGrid({ files, links, align = 'start' }: Message
   const shouldRightAlignLastItem = align === 'end' && visibleTotalCount % 2 === 1 && visibleTotalCount > 1
 
   const retryAttachment = async (attachmentId: number) => {
-    if (platform.type !== 'mobile') {
+    if (platform.type !== 'mobile' || retryingIdsRef.current.has(attachmentId)) {
       return
     }
-    setRetryingIds((prev) => [...prev, attachmentId])
+    retryingIdsRef.current.add(attachmentId)
+    setRetryingIds((prev) => (prev.includes(attachmentId) ? prev : [...prev, attachmentId]))
     try {
       await platform.getSessionAttachmentRagController().retryAttachment(attachmentId)
       toastActions.add(t('Retry queued'))
@@ -92,7 +102,10 @@ export function MessageAttachmentGrid({ files, links, align = 'start' }: Message
         })
       )
     } finally {
-      setRetryingIds((prev) => prev.filter((id) => id !== attachmentId))
+      retryingIdsRef.current.delete(attachmentId)
+      if (mountedRef.current) {
+        setRetryingIds((prev) => prev.filter((id) => id !== attachmentId))
+      }
     }
   }
 

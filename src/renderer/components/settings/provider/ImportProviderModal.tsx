@@ -1,6 +1,5 @@
 import { Box, Button, Flex, ScrollArea, Stack, Text, TextInput } from '@mantine/core'
 import type { ModelProviderEnum, ProviderInfo, ProviderSettings } from '@shared/types'
-import { ModelProviderType } from '@shared/types'
 import { IconAlertTriangle } from '@tabler/icons-react'
 import { useNavigate } from '@tanstack/react-router'
 import { useCallback } from 'react'
@@ -54,10 +53,6 @@ export function ImportProviderModal({ opened, onClose, importedConfig, existingP
   const apiHost = importedConfig?.apiHost || existingProvider?.apiHost || ''
   const apiPath = importedConfig?.apiPath || ''
   const apiKey = importedConfig?.apiKey || ''
-  const providerType =
-    (importedConfig && 'type' in importedConfig ? importedConfig.type : undefined) ||
-    (existingProvider && 'type' in existingProvider ? existingProvider.type : undefined) ||
-    ModelProviderType.OpenAI
 
   // Filter out duplicate model IDs, fallback to existing provider models
   const allModels = importedConfig?.models || existingProvider?.models || []
@@ -97,6 +92,7 @@ export function ImportProviderModal({ opened, onClose, importedConfig, existingP
       title={t('Import Provider Configuration')}
       centered
       size="lg"
+      className="settings-surface"
       styles={{
         content: {
           borderRadius: 'var(--yachiyo-r-surface)',
@@ -136,15 +132,19 @@ export function ImportProviderModal({ opened, onClose, importedConfig, existingP
 
         {/* Form fields */}
         <Box>
-          <Flex gap="md" mb="md">
-            <ReadOnlyInput label="Provider Name" value={providerName} style={{ flex: 1 }} />
-            <ReadOnlyInput label="ID" value={providerId} style={{ flex: 1 }} />
+          <Flex gap="md" mb="md" wrap="wrap">
+            <ReadOnlyInput label="Provider Name" value={providerName} style={{ flex: '1 1 180px', minWidth: 0 }} />
+            <ReadOnlyInput label="ID" value={providerId} style={{ flex: '1 1 180px', minWidth: 0 }} />
           </Flex>
 
           {(importedConfig?.apiHost || importedConfig?.apiPath) && (
-            <Flex gap="md" mb="md">
-              {importedConfig?.apiHost && <ReadOnlyInput label="API Host" value={apiHost} style={{ flex: 1 }} />}
-              {importedConfig?.apiPath && <ReadOnlyInput label="API Path" value={apiPath} style={{ flex: 1 }} />}
+            <Flex gap="md" mb="md" wrap="wrap">
+              {importedConfig?.apiHost && (
+                <ReadOnlyInput label="API Host" value={apiHost} style={{ flex: '1 1 200px', minWidth: 0 }} />
+              )}
+              {importedConfig?.apiPath && (
+                <ReadOnlyInput label="API Path" value={apiPath} style={{ flex: '1 1 160px', minWidth: 0 }} />
+              )}
             </Flex>
           )}
 

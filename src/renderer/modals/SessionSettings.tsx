@@ -5,12 +5,12 @@ import {
   Button,
   FileButton,
   Flex,
-  Input,
   Slider,
   Stack,
   Switch,
   Text,
   Textarea,
+  TextInput,
   Tooltip,
 } from '@mantine/core'
 import { chatSessionSettings, pictureSessionSettings } from '@shared/defaults'
@@ -28,7 +28,6 @@ import {
   getSupportedGoogleThinkingLevels,
 } from '@shared/utils/google-thinking'
 import { IconInfoCircle, IconTrash, IconUpload } from '@tabler/icons-react'
-import { pick } from 'lodash'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AdaptiveModal } from '@/components/common/AdaptiveModal'
@@ -75,7 +74,10 @@ const SessionSettingsModal = NiceModal.create(
         _editingData
           ? {
               ..._editingData,
-              settings: pick(_editingData.settings, ['provider', 'modelId']),
+              settings: {
+                ...(_editingData.settings?.provider !== undefined ? { provider: _editingData.settings.provider } : {}),
+                ...(_editingData.settings?.modelId !== undefined ? { modelId: _editingData.settings.modelId } : {}),
+              },
             }
           : _editingData
       )
@@ -144,7 +146,7 @@ const SessionSettingsModal = NiceModal.create(
         trapFocus={false}
         // fullWidth
       >
-        <div style={{ maxHeight: '60vh', overflowY: 'auto', overflowX: 'hidden' }}>
+        <div style={isSmallScreen ? undefined : { maxHeight: '60vh', overflowY: 'auto', overflowX: 'hidden' }}>
           <Stack>
             <FileButton
               accept="image/png,image/jpeg"
@@ -174,16 +176,17 @@ const SessionSettingsModal = NiceModal.create(
                     {editingData.assistantAvatarKey && (
                       <ActionIcon
                         color="chatbox-error"
-                        size={24}
+                        size={36}
                         radius="xl"
-                        bottom={0}
-                        right={0}
+                        bottom={-4}
+                        right={-4}
                         className="absolute"
+                        aria-label={String(t('Delete'))}
                         onClick={() => {
                           setEditingData({ ...editingData, assistantAvatarKey: undefined })
                         }}
                       >
-                        <ScalableIcon icon={IconTrash} size={18} />
+                        <ScalableIcon icon={IconTrash} size={16} />
                       </ActionIcon>
                     )}
                   </Flex>
@@ -191,18 +194,17 @@ const SessionSettingsModal = NiceModal.create(
               )}
             </FileButton>
 
-            <Stack gap="xs">
-              <Text fw={700}>{t('Name')}</Text>
-              <Input
-                placeholder={t('Name')}
-                autoFocus={!isSmallScreen}
-                value={editingData.name}
-                onChange={(e) => setEditingData({ ...editingData, name: e.target.value })}
-                classNames={{
-                  input: '!text-chatbox-tint-primary',
-                }}
-              />
-            </Stack>
+            <TextInput
+              label={t('Name')}
+              placeholder={t('Name') || ''}
+              autoFocus={!isSmallScreen}
+              value={editingData.name}
+              onChange={(e) => setEditingData({ ...editingData, name: e.target.value })}
+              classNames={{
+                label: 'font-bold mb-1',
+                input: '!text-chatbox-tint-primary',
+              }}
+            />
 
             <Stack gap="xs">
               <Flex align="center" justify="space-between">
@@ -212,7 +214,13 @@ const SessionSettingsModal = NiceModal.create(
                 </Button>
               </Flex>
 
-              <Box p="sm" className="border border-solid border-chatbox-border-primary rounded-md">
+              <Box
+                p="sm"
+                style={{
+                  border: '1px solid var(--chatbox-border-primary)',
+                  borderRadius: 'var(--yachiyo-r-control, 14px)',
+                }}
+              >
                 {isChatSession(session) && (
                   <ChatConfig
                     settings={editingData.settings}
@@ -243,7 +251,11 @@ const SessionSettingsModal = NiceModal.create(
                 align="center"
                 gap="sm"
                 wrap="wrap"
-                className="p-sm border border-solid border-chatbox-border-primary rounded-md"
+                p="sm"
+                style={{
+                  border: '1px solid var(--chatbox-border-primary)',
+                  borderRadius: 'var(--yachiyo-r-control, 14px)',
+                }}
               >
                 <Flex align="center" gap="xxs">
                   <Text>{t('Background Image')}</Text>
@@ -251,8 +263,16 @@ const SessionSettingsModal = NiceModal.create(
                     label={t('Support jpg or png file smaller than 5MB. Overrides global background when set.')}
                     withArrow
                     offset={4}
+                    events={{ hover: true, focus: true, touch: true }}
                   >
-                    <ScalableIcon icon={IconInfoCircle} size={20} className="text-chatbox-tint-tertiary" />
+                    <ActionIcon
+                      variant="subtle"
+                      color="gray"
+                      size={32}
+                      aria-label={String(t('Background Image'))}
+                    >
+                      <ScalableIcon icon={IconInfoCircle} size={18} className="text-chatbox-tint-tertiary" />
+                    </ActionIcon>
                   </Tooltip>
                 </Flex>
 
@@ -294,11 +314,12 @@ const SessionSettingsModal = NiceModal.create(
 
                     <ActionIcon
                       color="chatbox-error"
-                      size={20}
-                      radius="var(--yachiyo-r-sm)"
-                      bottom={3}
-                      right={3}
+                      size={32}
+                      radius="xl"
+                      bottom={2}
+                      right={2}
                       className="absolute"
+                      aria-label={String(t('Delete'))}
                       onClick={() => {
                         if (editingData.backgroundImage) {
                           if (editingData.backgroundImage.type === 'storage-key') {
@@ -308,7 +329,7 @@ const SessionSettingsModal = NiceModal.create(
                         }
                       }}
                     >
-                      <ScalableIcon icon={IconTrash} size={16} />
+                      <ScalableIcon icon={IconTrash} size={15} />
                     </ActionIcon>
                   </Box>
                 ) : null}
@@ -619,12 +640,14 @@ function OpenAIProviderConfig({
         </Tooltip>
       </Flex>
 
-      <SegmentedControl
-        key="reasoning-effort-control"
-        value={currentValue}
-        onChange={handleReasoningEffortChange}
-        data={reasoningEffortOptions}
-      />
+      <div style={{ minWidth: 0, overflowX: 'auto' }}>
+        <SegmentedControl
+          key="reasoning-effort-control"
+          value={currentValue}
+          onChange={handleReasoningEffortChange}
+          data={reasoningEffortOptions}
+        />
+      </div>
     </Stack>
   )
 }
@@ -714,10 +737,14 @@ export function ChatConfig({
 
   return (
     <Stack gap="md">
-      <Flex align="center" justify="space-between">
-        <Stack gap={2}>
-          <Text size="sm" fw="600">Reasoning strength</Text>
-          <Text size="xs" c="dimmed">Off, Minimal, Low, Medium, High, or MAX</Text>
+      <Flex align="center" justify="space-between" wrap="wrap" gap="sm">
+        <Stack gap={2} style={{ minWidth: 0, flex: '1 1 160px' }}>
+          <Text size="sm" fw="600">
+            {t('Reasoning strength')}
+          </Text>
+          <Text size="xs" c="dimmed">
+            {t('Off, Minimal, Low, Medium, High, or MAX')}
+          </Text>
         </Stack>
         <ReasoningStrengthControl
           settings={settings}
@@ -773,7 +800,7 @@ export function ChatConfig({
         <SliderWithInput value={settings?.topP} onChange={(v) => onSettingsChange({ topP: v })} max={1} />
       </Stack>
 
-      <Flex justify="space-between" align="center">
+      <Flex justify="space-between" align="center" wrap="wrap" gap="sm">
         <Flex align="center" gap="xs">
           <Text size="sm" fw="600">
             {t('Max Output Tokens')}

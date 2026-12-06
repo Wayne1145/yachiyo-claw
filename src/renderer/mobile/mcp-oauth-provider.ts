@@ -94,6 +94,7 @@ export class MobileMcpOAuthProvider implements OAuthClientProvider {
   private readonly openExternal: (url: string) => Promise<void>
   private readonly protect: (plaintext: string) => Promise<string>
   private readonly now: () => number
+  private createdPendingStateKey?: string
 
   constructor(options: McpOAuthProviderOptions) {
     validateConfig(options.config)
@@ -130,9 +131,19 @@ export class MobileMcpOAuthProvider implements OAuthClientProvider {
       serverId: this.config.id,
       expiresAt: this.now() + OAUTH_PENDING_TTL_MS,
     }
-    this.storage.setItem(`${OAUTH_PENDING_PREFIX}${state}`, await this.protect(JSON.stringify(record)))
+    const pendingKey = `${OAUTH_PENDING_PREFIX}${state}`
+    this.storage.setItem(pendingKey, await this.protect(JSON.stringify(record)))
     this.storage.setItem(activeKey, String(record.expiresAt))
+    this.createdPendingStateKey = pendingKey
     return state
+  }
+
+  /** Roll back a pending OAuth state created by this instance if starting authorization fails. */
+  clearPendingState(): void {
+    if (!this.createdPendingStateKey) return
+    this.storage.removeItem(this.createdPendingStateKey)
+    this.storage.removeItem(activeStateKey(this.config.id))
+    this.createdPendingStateKey = undefined
   }
 
   async clientInformation(): Promise<OAuthClientInformationMixed | undefined> {
@@ -212,14 +223,19 @@ export function createSafeMcpOAuthFetch(fetchImpl: typeof fetch = fetch): typeof
 
 export async function beginMcpOAuth(options: McpOAuthProviderOptions): Promise<void> {
   const provider = new MobileMcpOAuthProvider(options)
-  await auth(provider, {
-    serverUrl: options.config.transport.url,
-    scope: options.config.transport.oauth?.scopes?.join(' '),
-    resourceMetadataUrl: options.config.transport.oauth?.resourceMetadataUrl
-      ? new URL(options.config.transport.oauth.resourceMetadataUrl)
-      : undefined,
-    fetchFn: createSafeMcpOAuthFetch(options.fetchImpl),
-  })
+  try {
+    await auth(provider, {
+      serverUrl: options.config.transport.url,
+      scope: options.config.transport.oauth?.scopes?.join(' '),
+      resourceMetadataUrl: options.config.transport.oauth?.resourceMetadataUrl
+        ? new URL(options.config.transport.oauth.resourceMetadataUrl)
+        : undefined,
+      fetchFn: createSafeMcpOAuthFetch(options.fetchImpl),
+    })
+  } catch (error) {
+    provider.clearPendingState()
+    throw error
+  }
 }
 
 export async function consumePendingMcpOAuthCallback(input: {

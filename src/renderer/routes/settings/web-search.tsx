@@ -1,11 +1,12 @@
 import { SettingsPage, SettingsSection } from '@/components/settings/SettingsPage'
-import { Button, Flex, PasswordInput, Select, Stack, Text, Title, Tooltip } from '@mantine/core'
-import { IconCheck, IconX } from '@tabler/icons-react'
+import { Badge, Button, Flex, Group, PasswordInput, Stack, Text, Title, Tooltip } from '@mantine/core'
+import { IconCheck, IconInfoCircle, IconX } from '@tabler/icons-react'
 import { createFileRoute } from '@tanstack/react-router'
 import { ofetch } from 'ofetch'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AdaptiveSelect } from '@/components/AdaptiveSelect'
+import { ScalableIcon } from '@/components/common/ScalableIcon'
 import { PROVIDERS_WITH_PARSE_LINK } from '@/packages/web-search'
 import { BochaSearch } from '@/packages/web-search/bocha'
 import { QUERIT_SEARCH_URL } from '@/packages/web-search/querit'
@@ -16,88 +17,104 @@ export const Route = createFileRoute('/settings/web-search')({
   component: RouteComponent,
 })
 
-export function RouteComponent() {
+function RouteComponent() {
   const { t } = useTranslation()
   const setSettings = useSettingsStore((state) => state.setSettings)
   const extension = useSettingsStore((state) => state.extension)
 
+  const mountedRef = useRef(true)
+  const queritCheckRef = useRef(0)
+  const bochaCheckRef = useRef(0)
+  const tavilyCheckRef = useRef(0)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
   const [checkingQuerit, setCheckingQuerit] = useState(false)
   const [queritAvailable, setQueritAvailable] = useState<boolean>()
   const checkQuerit = async () => {
-    if (extension.webSearch.queritApiKey) {
-      setCheckingQuerit(true)
-      setQueritAvailable(undefined)
-      try {
-        await ofetch(QUERIT_SEARCH_URL, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${extension.webSearch.queritApiKey}`,
-          },
-          body: { query: 'Chatbox' },
-        })
-        setQueritAvailable(true)
-      } catch (e) {
-        setQueritAvailable(false)
-      } finally {
-        setCheckingQuerit(false)
-      }
+    const apiKey = extension.webSearch.queritApiKey?.trim()
+    if (!apiKey) return
+    const checkId = ++queritCheckRef.current
+    setCheckingQuerit(true)
+    setQueritAvailable(undefined)
+    try {
+      await ofetch(QUERIT_SEARCH_URL, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: { query: 'Yachiyo Claw' },
+      })
+      if (mountedRef.current && queritCheckRef.current === checkId) setQueritAvailable(true)
+    } catch {
+      if (mountedRef.current && queritCheckRef.current === checkId) setQueritAvailable(false)
+    } finally {
+      if (mountedRef.current && queritCheckRef.current === checkId) setCheckingQuerit(false)
     }
   }
 
   const [checkingBocha, setCheckingBocha] = useState(false)
   const [bochaAvailable, setBochaAvailable] = useState<boolean>()
   const checkBocha = async () => {
-    if (extension.webSearch.bochaApiKey) {
-      setCheckingBocha(true)
-      setBochaAvailable(undefined)
-      try {
-        await new BochaSearch(extension.webSearch.bochaApiKey).search('Chatbox')
-        setBochaAvailable(true)
-      } catch (e) {
-        setBochaAvailable(false)
-      } finally {
-        setCheckingBocha(false)
-      }
+    const apiKey = extension.webSearch.bochaApiKey?.trim()
+    if (!apiKey) return
+    const checkId = ++bochaCheckRef.current
+    setCheckingBocha(true)
+    setBochaAvailable(undefined)
+    try {
+      await new BochaSearch(apiKey).search('Yachiyo Claw')
+      if (mountedRef.current && bochaCheckRef.current === checkId) setBochaAvailable(true)
+    } catch {
+      if (mountedRef.current && bochaCheckRef.current === checkId) setBochaAvailable(false)
+    } finally {
+      if (mountedRef.current && bochaCheckRef.current === checkId) setCheckingBocha(false)
     }
   }
 
   const [checkingTavily, setCheckingTavily] = useState(false)
-  const [tavilyAvaliable, setTavilyAvaliable] = useState<boolean>()
+  const [tavilyAvailable, setTavilyAvailable] = useState<boolean>()
   const checkTavily = async () => {
-    if (extension.webSearch.tavilyApiKey) {
-      setCheckingTavily(true)
-      setTavilyAvaliable(undefined)
-      try {
-        await ofetch('https://api.tavily.com/search', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${extension.webSearch.tavilyApiKey}`,
-          },
-          body: {
-            query: 'Chatbox',
-            search_depth: 'basic',
-            include_domains: [],
-            exclude_domains: [],
-          },
-        })
-        setTavilyAvaliable(true)
-      } catch (e) {
-        setTavilyAvaliable(false)
-      } finally {
-        setCheckingTavily(false)
-      }
+    const apiKey = extension.webSearch.tavilyApiKey?.trim()
+    if (!apiKey) return
+    const checkId = ++tavilyCheckRef.current
+    setCheckingTavily(true)
+    setTavilyAvailable(undefined)
+    try {
+      await ofetch('https://api.tavily.com/search', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: {
+          query: 'Yachiyo Claw',
+          search_depth: 'basic',
+          include_domains: [],
+          exclude_domains: [],
+        },
+      })
+      if (mountedRef.current && tavilyCheckRef.current === checkId) setTavilyAvailable(true)
+    } catch {
+      if (mountedRef.current && tavilyCheckRef.current === checkId) setTavilyAvailable(false)
+    } finally {
+      if (mountedRef.current && tavilyCheckRef.current === checkId) setCheckingTavily(false)
     }
   }
 
+  const supportsParseLink = PROVIDERS_WITH_PARSE_LINK.has(extension.webSearch.provider)
+
   return (
     <SettingsPage title={t('Web Search')} description={t('搜索服务与网页检索')}>
-      <SettingsSection>
+      <SettingsSection title={t('Search Provider')}>
         <AdaptiveSelect
           comboboxProps={{ withinPortal: true, withArrow: true }}
           data={[
-            { value: 'bing', label: 'Bing Search (Free)' },
+            { value: 'bing', label: String(t('Bing Search (Free)')) },
             { value: 'tavily', label: 'Tavily' },
             { value: 'bocha', label: 'BoCha' },
             { value: 'querit', label: 'Querit' },
@@ -118,48 +135,50 @@ export function RouteComponent() {
           label={t('Search Provider')}
           w="100%"
         />
-        <Stack gap={4}>
-          <Text size="xs" c="chatbox-gray">
+
+        <Stack gap={6}>
+          <Text size="xs" c="chatbox-tertiary">
             {t('Provided tools')}
           </Text>
-          {(() => {
-            const supportsParseLink = PROVIDERS_WITH_PARSE_LINK.has(extension.webSearch.provider)
-            const tools: { label: string; supported: boolean }[] = [
+          <Group gap="xs" wrap="wrap">
+            {[
               { label: t('Web Search'), supported: true },
               { label: t('Read Webpage'), supported: supportsParseLink },
-            ]
-            return tools.map(({ label, supported }) => (
-              <Flex key={label} align="center" gap="xs">
-                {supported ? (
-                  <IconCheck size={14} color="var(--mantine-color-chatbox-success-6)" />
-                ) : (
-                  <IconX size={14} color="var(--mantine-color-chatbox-gray-5)" />
-                )}
-                <Text size="xs" c={supported ? undefined : 'chatbox-gray'}>
-                  {label}
-                </Text>
-              </Flex>
-            ))
-          })()}
+            ].map(({ label, supported }) => (
+              <Badge
+                key={label}
+                variant="light"
+                color={supported ? 'teal' : 'gray'}
+                size="sm"
+                leftSection={supported ? <IconCheck size={12} /> : <IconX size={12} />}
+              >
+                {label}
+              </Badge>
+            ))}
+          </Group>
         </Stack>
+
         {extension.webSearch.provider === 'bing' && (
-          <Text size="xs" c="chatbox-gray">
+          <Text size="xs" c="chatbox-tertiary">
             {t(
               'Bing Search is provided for free use, but it may have limitations and is subject to change by Microsoft.'
             )}
           </Text>
         )}
+
         {/* Tavily API Key */}
         {extension.webSearch.provider === 'tavily' && (
           <Stack gap="xs">
-            <Text fw="600">{t('Tavily API Key')}</Text>
-            <Flex align="center" gap="xs">
+            <Text size="sm" fw={600}>
+              {t('Tavily API Key')}
+            </Text>
+            <div className="settings-inline-row">
               <PasswordInput
-                flex={1}
-                w="100%"
                 value={extension.webSearch.tavilyApiKey}
                 onChange={(e) => {
-                  setTavilyAvaliable(undefined)
+                  tavilyCheckRef.current += 1
+                  setCheckingTavily(false)
+                  setTavilyAvailable(undefined)
                   setSettings({
                     extension: {
                       ...extension,
@@ -170,10 +189,10 @@ export function RouteComponent() {
                     },
                   })
                 }}
-                error={tavilyAvaliable === false}
+                error={tavilyAvailable === false}
               />
               <Button
-                color="blue"
+                color="chatbox-brand"
                 variant="light"
                 onClick={checkTavily}
                 loading={checkingTavily}
@@ -181,15 +200,15 @@ export function RouteComponent() {
               >
                 {t('Check')}
               </Button>
-            </Flex>
+            </div>
 
-            {typeof tavilyAvaliable === 'boolean' ? (
-              tavilyAvaliable ? (
-                <Text size="xs" c="chatbox-success">
+            {typeof tavilyAvailable === 'boolean' ? (
+              tavilyAvailable ? (
+                <Text size="xs" c="chatbox-success" role="status">
                   {t('Connection successful!')}
                 </Text>
               ) : (
-                <Text size="xs" c="chatbox-error">
+                <Text size="xs" c="chatbox-error" role="alert">
                   {t('API key invalid!')}
                 </Text>
               )
@@ -199,22 +218,25 @@ export function RouteComponent() {
               size="compact-xs"
               px={0}
               className="self-start"
-              onClick={() => platform.openLink('https://app.tavily.com?utm_source=chatbox')}
+              onClick={() => platform.openLink('https://app.tavily.com')}
             >
               {t('Get API Key')}
             </Button>
           </Stack>
         )}
+
         {/* BoCha API Key */}
         {extension.webSearch.provider === 'bocha' && (
           <Stack gap="xs">
-            <Text fw="600">{t('BoCha API Key')}</Text>
-            <Flex align="center" gap="xs">
+            <Text size="sm" fw={600}>
+              {t('BoCha API Key')}
+            </Text>
+            <div className="settings-inline-row">
               <PasswordInput
-                flex={1}
-                w="100%"
                 value={extension.webSearch.bochaApiKey}
                 onChange={(e) => {
+                  bochaCheckRef.current += 1
+                  setCheckingBocha(false)
                   setBochaAvailable(undefined)
                   setSettings({
                     extension: {
@@ -229,7 +251,7 @@ export function RouteComponent() {
                 error={bochaAvailable === false}
               />
               <Button
-                color="blue"
+                color="chatbox-brand"
                 variant="light"
                 onClick={checkBocha}
                 loading={checkingBocha}
@@ -237,15 +259,15 @@ export function RouteComponent() {
               >
                 {t('Check')}
               </Button>
-            </Flex>
+            </div>
 
             {typeof bochaAvailable === 'boolean' ? (
               bochaAvailable ? (
-                <Text size="xs" c="chatbox-success">
+                <Text size="xs" c="chatbox-success" role="status">
                   {t('Connection successful!')}
                 </Text>
               ) : (
-                <Text size="xs" c="chatbox-error">
+                <Text size="xs" c="chatbox-error" role="alert">
                   {t('API key invalid!')}
                 </Text>
               )
@@ -261,16 +283,19 @@ export function RouteComponent() {
             </Button>
           </Stack>
         )}
+
         {/* Querit API Key */}
         {extension.webSearch.provider === 'querit' && (
           <Stack gap="xs">
-            <Text fw="600">{t('Querit API Key')}</Text>
-            <Flex align="center" gap="xs">
+            <Text size="sm" fw={600}>
+              {t('Querit API Key')}
+            </Text>
+            <div className="settings-inline-row">
               <PasswordInput
-                flex={1}
-                w="100%"
                 value={extension.webSearch.queritApiKey}
                 onChange={(e) => {
+                  queritCheckRef.current += 1
+                  setCheckingQuerit(false)
                   setQueritAvailable(undefined)
                   setSettings({
                     extension: {
@@ -286,7 +311,7 @@ export function RouteComponent() {
                 error={queritAvailable === false}
               />
               <Button
-                color="blue"
+                color="chatbox-brand"
                 variant="light"
                 onClick={checkQuerit}
                 loading={checkingQuerit}
@@ -294,15 +319,15 @@ export function RouteComponent() {
               >
                 {t('Check')}
               </Button>
-            </Flex>
+            </div>
 
             {typeof queritAvailable === 'boolean' ? (
               queritAvailable ? (
-                <Text size="xs" c="chatbox-success">
+                <Text size="xs" c="chatbox-success" role="status">
                   {t('Connection successful!')}
                 </Text>
               ) : (
-                <Text size="xs" c="chatbox-error">
+                <Text size="xs" c="chatbox-error" role="alert">
                   {t('API key invalid!')}
                 </Text>
               )
@@ -319,85 +344,95 @@ export function RouteComponent() {
             </Button>
 
             {/* Querit Configuration Options */}
-            <Stack mt="md" gap="sm">
+            <Stack mt="sm" gap="sm">
               <Title order={6}>{t('Querit Search Options')}</Title>
 
-              {/* Max Results */}
-              <Stack gap="xs">
-                <Flex align="center" gap="xs">
-                  <Text size="sm">{t('Max Results')}</Text>
-                  <Tooltip label={t('Maximum number of results to return.')}>
-                    <Text size="sm" c="gray">
-                      ⓘ
+              <div className="settings-field-grid">
+                {/* Max Results */}
+                <Stack gap="xxs">
+                  <Flex align="center" gap="xs">
+                    <Text size="sm" fw={580}>
+                      {t('Max Results')}
                     </Text>
-                  </Tooltip>
-                </Flex>
-                <Select
-                  comboboxProps={{ withinPortal: true, withArrow: true }}
-                  data={[
-                    { value: '1', label: '1' },
-                    { value: '2', label: '2' },
-                    { value: '3', label: '3' },
-                    { value: '4', label: '4' },
-                    { value: '5', label: '5' },
-                    { value: '6', label: '6' },
-                    { value: '7', label: '7' },
-                    { value: '8', label: '8' },
-                    { value: '9', label: '9' },
-                    { value: '10', label: '10' },
-                  ]}
-                  value={String(extension.webSearch.queritMaxResults || 5)}
-                  onChange={(e) =>
-                    e &&
-                    setSettings({
-                      extension: {
-                        ...extension,
-                        webSearch: {
-                          ...extension.webSearch,
-                          queritMaxResults: parseInt(e),
+                    <Tooltip
+                      label={t('Maximum number of results to return.')}
+                      withArrow
+                      events={{ hover: true, focus: true, touch: true }}
+                    >
+                      <ScalableIcon icon={IconInfoCircle} size={16} className="text-chatbox-tint-tertiary" />
+                    </Tooltip>
+                  </Flex>
+                  <AdaptiveSelect
+                    comboboxProps={{ withinPortal: true, withArrow: true }}
+                    data={[
+                      { value: '1', label: '1' },
+                      { value: '2', label: '2' },
+                      { value: '3', label: '3' },
+                      { value: '4', label: '4' },
+                      { value: '5', label: '5' },
+                      { value: '6', label: '6' },
+                      { value: '7', label: '7' },
+                      { value: '8', label: '8' },
+                      { value: '9', label: '9' },
+                      { value: '10', label: '10' },
+                    ]}
+                    value={String(extension.webSearch.queritMaxResults || 5)}
+                    onChange={(e) =>
+                      e &&
+                      setSettings({
+                        extension: {
+                          ...extension,
+                          webSearch: {
+                            ...extension.webSearch,
+                            queritMaxResults: Number.parseInt(e, 10),
+                          },
                         },
-                      },
-                    })
-                  }
-                  w="100%"
-                />
-              </Stack>
+                      })
+                    }
+                    w="100%"
+                  />
+                </Stack>
 
-              {/* Time Range */}
-              <Stack gap="xs">
-                <Flex align="center" gap="xs">
-                  <Text size="sm">{t('Time Range')}</Text>
-                  <Tooltip label={t('Time range of the search. For example, the last month.')}>
-                    <Text size="sm" c="gray">
-                      ⓘ
+                {/* Time Range */}
+                <Stack gap="xxs">
+                  <Flex align="center" gap="xs">
+                    <Text size="sm" fw={580}>
+                      {t('Time Range')}
                     </Text>
-                  </Tooltip>
-                </Flex>
-                <Select
-                  comboboxProps={{ withinPortal: true, withArrow: true }}
-                  data={[
-                    { value: 'none', label: 'None' },
-                    { value: 'd1', label: 'Day' },
-                    { value: 'w1', label: 'Week' },
-                    { value: 'm1', label: 'Month' },
-                    { value: 'y1', label: 'Year' },
-                  ]}
-                  value={extension.webSearch.queritTimeRange || 'none'}
-                  onChange={(e) =>
-                    e &&
-                    setSettings({
-                      extension: {
-                        ...extension,
-                        webSearch: {
-                          ...extension.webSearch,
-                          queritTimeRange: e,
+                    <Tooltip
+                      label={t('Time range of the search. For example, the last month.')}
+                      withArrow
+                      events={{ hover: true, focus: true, touch: true }}
+                    >
+                      <ScalableIcon icon={IconInfoCircle} size={16} className="text-chatbox-tint-tertiary" />
+                    </Tooltip>
+                  </Flex>
+                  <AdaptiveSelect
+                    comboboxProps={{ withinPortal: true, withArrow: true }}
+                    data={[
+                      { value: 'none', label: String(t('None')) },
+                      { value: 'd1', label: String(t('Day')) },
+                      { value: 'w1', label: String(t('Week')) },
+                      { value: 'm1', label: String(t('Month')) },
+                      { value: 'y1', label: String(t('Year')) },
+                    ]}
+                    value={extension.webSearch.queritTimeRange || 'none'}
+                    onChange={(e) =>
+                      e &&
+                      setSettings({
+                        extension: {
+                          ...extension,
+                          webSearch: {
+                            ...extension.webSearch,
+                            queritTimeRange: e,
+                          },
                         },
-                      },
-                    })
-                  }
-                  w="100%"
-                />
-              </Stack>
+                      })
+                    }
+                    w="100%"
+                  />
+                </Stack>
+              </div>
             </Stack>
           </Stack>
         )}

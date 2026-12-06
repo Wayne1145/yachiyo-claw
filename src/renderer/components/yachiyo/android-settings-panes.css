@@ -4,6 +4,9 @@
   min-height: 0;
   min-width: 0;
 }
+.yachiyo-settings-pane-content {
+  overflow: hidden;
+}
 .yachiyo-settings-panes[data-split] {
   display: grid;
   grid-template-columns: clamp(11rem, 24%, 17rem) minmax(0, 1fr);
@@ -12,12 +15,13 @@
 .yachiyo-settings-catalog {
   min-width: 0;
   min-height: 0;
-  overflow: auto;
+  overflow-x: hidden;
+  overflow-y: auto;
   overscroll-behavior: contain;
   /* Keep the first section below the shared header on the original Android 11 WebView. */
-  padding-top: calc(var(--flow-header-height, 56px) + 0.5rem);
-  padding-bottom: max(0.5rem, var(--mobile-safe-area-inset-bottom, 0px));
-  border-inline-end: 1px solid var(--chatbox-border-primary);
+  padding-top: calc(var(--flow-header-height, 56px) + 0.65rem);
+  padding-bottom: max(1rem, var(--mobile-safe-area-inset-bottom, 0px));
+  border-inline-end: 1px solid var(--settings-line, var(--chatbox-border-primary));
 }
 .yachiyo-settings-catalog .settings-navigation-compact {
   padding: 0 0.65rem;
@@ -25,21 +29,37 @@
 .yachiyo-settings-catalog .settings-page-heading {
   display: none;
 }
+.yachiyo-settings-catalog .settings-search {
+  min-height: 40px;
+  padding: 0 12px;
+  margin-bottom: 14px;
+  font-size: 0.875rem;
+}
 .yachiyo-settings-catalog .settings-nav-row {
   min-height: 44px;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+.yachiyo-settings-catalog .settings-nav-row:active {
+  background: var(--settings-field-hover);
 }
 .yachiyo-settings-catalog .settings-nav-group {
-  margin-top: 0.75rem;
-  margin-bottom: 0.75rem;
+  margin-top: 0;
+  margin-bottom: 0;
+}
+.yachiyo-settings-catalog .settings-navigation-groups {
+  gap: 16px;
 }
 
 html[data-yachiyo-appearance='moon-paper'] .yachiyo-settings-panes[data-split] .yachiyo-settings-detail {
   box-sizing: border-box;
-  padding-top: calc(var(--flow-header-height) + .65rem);
-  padding-bottom: max(.75rem, var(--mobile-safe-area-inset-bottom, 0px));
+  padding-top: calc(var(--flow-header-height, 56px) + 0.65rem);
+  padding-bottom: max(0.75rem, var(--mobile-safe-area-inset-bottom, 0px));
   background: var(--moon-page);
 }
 html[data-yachiyo-appearance='moon-paper'] .yachiyo-settings-panes .settings-surface {
   --settings-page: var(--moon-page);
   background-color: var(--moon-page);
+}
+html[data-yachiyo-appearance='moon-paper'] .yachiyo-settings-catalog {
+  background: var(--moon-page);
 }

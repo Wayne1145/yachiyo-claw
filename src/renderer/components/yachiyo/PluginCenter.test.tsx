@@ -220,4 +220,43 @@ describe('PluginCenter', () => {
 
     await waitFor(() => expect(mocks.confirmInstall).toHaveBeenCalledWith(['ui', 'storage']))
   })
+
+  it('scopes loading indicators strictly to the active plugin action without spinning sibling buttons', async () => {
+    mocks.installed = [
+      plugin({
+        source: 'marketplace',
+        signatureVerified: true,
+        signerKeyId: 'official',
+        manifest: { ...plugin().manifest, id: 'plugin-a', displayName: 'Plugin Alpha' },
+      }),
+      plugin({
+        source: 'marketplace',
+        signatureVerified: true,
+        signerKeyId: 'official',
+        manifest: { ...plugin().manifest, id: 'plugin-b', displayName: 'Plugin Beta' },
+      }),
+    ]
+    let resolveCheck: ((value: unknown[]) => void) | undefined
+    mocks.loadMarketplace
+      .mockResolvedValueOnce([])
+      .mockImplementationOnce(() => new Promise((resolve) => {
+        resolveCheck = resolve
+      }))
+
+    renderCenter()
+    const checkAllButton = await screen.findByRole('button', { name: '检查全部更新' })
+    await waitFor(() => expect(checkAllButton.hasAttribute('data-loading')).toBe(false))
+
+    fireEvent.click(checkAllButton)
+    await waitFor(() => expect(checkAllButton.getAttribute('data-loading')).toBe('true'))
+
+    const perPluginButtons = screen.getAllByRole('button', { name: '检查更新' })
+    expect(perPluginButtons.length).toBe(2)
+    for (const button of perPluginButtons) {
+      expect(button.hasAttribute('data-loading')).toBe(false)
+    }
+
+    resolveCheck?.([])
+    await waitFor(() => expect(checkAllButton.hasAttribute('data-loading')).toBe(false))
+  })
 })

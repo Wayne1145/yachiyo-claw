@@ -28,6 +28,9 @@ describe('Android conversation chrome UI contract', () => {
     expect(shellSource).toMatch(/id: 'more'[\s\S]*?collapseStrategy: 'overflow'/)
     expect(shellSource).toContain('className="yachiyo-agent-disclosure-trigger"')
     expect(shellSource).toContain('aria-expanded={!conversationHeaderCollapsed}')
+    expect(shellSource).toContain(
+      "const showAgentDisclosureBar = activeTab === 'chat' && (isAgentTaskPath || !conversationHeaderCollapsed)"
+    )
     expect(shellSource).toContain('setOpenSearchDialog(true, !toolbarSessionId)')
     expect(pagerHeaderSource).toContain('className="yachiyo-connection-indicator"')
     expect(shellStyles).toMatch(/\.yachiyo-mobile-conversation-tools\s*{[^}]*min-width:\s*132px;[^}]*max-width:/s)
@@ -53,7 +56,15 @@ describe('Android conversation chrome UI contract', () => {
     expect(shellSource).toContain('? activePlugin.manifest.displayName')
     expect(pluginHostSource).toContain('{!inAndroidAppShell && (')
     expect(shellSource).toContain('data-shell-tab={activeTab}')
-    expect(flowStyles).toMatch(/\.yachiyo-mobile-header\[data-shell-tab=['"]settings['"]\][\s\S]*?blur\(24px\)/)
+    expect(shellSource).toContain("'platform-accounts': '平台账号'")
+    expect(shellSource).toContain("'developer-environment': '开发环境'")
+    expect(shellSource).toContain("realtime: '实时语音 / 视频通话'")
+    expect(shellSource).toContain("usage: '用量统计'")
+    expect(shellSource).toContain('onReselectTab={handleTabReselect}')
+    expect(shellSource).toContain('hasOpenAndroidPagerBlockingLayer')
+    expect(flowStyles).toMatch(
+      /\.yachiyo-mobile-header\[data-shell-tab=['"]settings['"]\]\s*\{[^}]*background:\s*transparent;[^}]*backdrop-filter:\s*none;/s
+    )
   })
 
   it('removes the duplicate Android Agent footer while keeping desktop directory controls', () => {
@@ -131,7 +142,7 @@ describe('Android conversation chrome UI contract', () => {
     expect(inputBoxSource).toContain('opened={mobileToolsOpened}')
     expect(inputBoxSource).toContain('onClick={() => setMobileToolsOpened(false)}')
     expect(flowStyles).toMatch(
-      /\.yachiyo-mobile-composer-row \.yachiyo-composer-primary\s*\{[^}]*background:\s*#202124;[^}]*backdrop-filter:\s*none;/s
+      /\.yachiyo-mobile-composer-row \.yachiyo-composer-primary\s*\{[^}]*background:\s*var\(--flow-blue\);[^}]*backdrop-filter:\s*none;/s
     )
     expect(flowStyles).toMatch(/--flow-composer-height:\s*116px;/)
     expect(shellStyles).toMatch(

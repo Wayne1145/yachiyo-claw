@@ -19,16 +19,45 @@ function isAbortError(error: unknown): boolean {
   return error instanceof Error && error.name === 'AbortError'
 }
 
-async function retryRequest<T>(fn: () => Promise<T>, retry: number, url: string): Promise<T> {
+function createAbortError(signal?: AbortSignal): DOMException {
+  const message = signal?.reason instanceof Error ? signal.reason.message : 'The request was aborted.'
+  return new DOMException(message, 'AbortError')
+}
+
+async function waitWithAbort(delayMs: number, signal?: AbortSignal): Promise<void> {
+  if (!signal) {
+    await new Promise((resolve) => setTimeout(resolve, delayMs))
+    return
+  }
+  if (signal.aborted) {
+    throw createAbortError(signal)
+  }
+  await new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer)
+      reject(createAbortError(signal))
+    }
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort)
+      resolve()
+    }, delayMs)
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+async function retryRequest<T>(fn: () => Promise<T>, retry: number, url: string, signal?: AbortSignal): Promise<T> {
   let requestError: BaseError | null = null
 
   for (let i = 0; i <= retry; i++) {
+    if (signal?.aborted) {
+      throw createAbortError(signal)
+    }
     try {
       return await fn()
     } catch (error) {
       // API responses and explicit cancellation must not be replayed.
-      if (error instanceof ApiError || isAbortError(error)) {
-        throw error
+      if (error instanceof ApiError || isAbortError(error) || signal?.aborted) {
+        throw signal?.aborted && !isAbortError(error) ? createAbortError(signal) : error
       }
       let origin = 'unknown'
       try {
@@ -38,7 +67,7 @@ async function retryRequest<T>(fn: () => Promise<T>, retry: number, url: string)
       requestError = error instanceof BaseError ? error : new NetworkError(message, origin)
 
       if (i < retry) {
-        await new Promise((resolve) => setTimeout(resolve, 500))
+        await waitWithAbort(500, signal)
       }
     }
   }
@@ -48,7 +77,9 @@ async function retryRequest<T>(fn: () => Promise<T>, retry: number, url: string)
 
 function buildHeaders(options: RequestOptions, url: string): Headers {
   const headers = new Headers(options.headers)
-  headers.set('Content-Type', 'application/json')
+  if (!headers.has('Content-Type') && !(typeof FormData !== 'undefined' && options.body instanceof FormData)) {
+    headers.set('Content-Type', 'application/json')
+  }
 
   if (options.useProxy && !isLocalHost(url) && platform.type !== 'mobile') {
     headers.set('CHATBOX-TARGET-URI', url)
@@ -84,10 +115,10 @@ async function doRequest(url: string, options: RequestOptions): Promise<Response
     return response
   }
 
-  if (!usesAndroidDiagnostics()) return retryRequest(makeRequest, retry, requestUrl)
+  if (!usesAndroidDiagnostics()) return retryRequest(makeRequest, retry, requestUrl, signal)
   const startedAt = performance.now()
   try {
-    const result = await retryRequest(makeRequest, retry, requestUrl)
+    const result = await retryRequest(makeRequest, retry, requestUrl, signal)
     recordAndroidDiagnostic({
       source: 'network',
       event: 'request',
@@ -117,6 +148,10 @@ async function doRequest(url: string, options: RequestOptions): Promise<Response
 }
 
 export const apiRequest = {
+  request(url: string, options: RequestOptions) {
+    return doRequest(url, options)
+  },
+
   post(url: string, headers: Record<string, string>, body: RequestInit['body'], options?: Partial<RequestOptions>) {
     return doRequest(url, { ...options, method: 'POST', headers, body })
   },
@@ -127,11 +162,14 @@ export const apiRequest = {
 }
 
 export function fetchWithProxy(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-  return doRequest(input.toString(), {
-    method: init?.method || 'GET',
-    headers: init?.headers,
+  const isRequest = typeof Request !== 'undefined' && input instanceof Request
+  const url = isRequest ? input.url : input.toString()
+  const headers = init?.headers ?? (isRequest ? input.headers : undefined)
+  return doRequest(url, {
+    method: init?.method || (isRequest ? input.method : 'GET'),
+    headers,
     body: init?.body,
-    signal: init?.signal || undefined,
+    signal: init?.signal || (isRequest ? input.signal : undefined) || undefined,
     useProxy: true,
   })
 }

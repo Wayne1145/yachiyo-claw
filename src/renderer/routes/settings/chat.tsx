@@ -3,7 +3,7 @@ import { Box, Button, FileButton, Flex, Slider, Stack, Switch, Text, Tooltip } f
 import { chatSessionSettings } from '@shared/defaults'
 import { IconInfoCircle } from '@tabler/icons-react'
 import { createFileRoute } from '@tanstack/react-router'
-import { useMemo } from 'react'
+import { useMemo, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AssistantAvatar, UserAvatar } from '@/components/common/Avatar'
 import MaxContextMessageCountSlider from '@/components/common/MaxContextMessageCountSlider'
@@ -22,117 +22,38 @@ export const Route = createFileRoute('/settings/chat')({
   component: RouteComponent,
 })
 
-export function RouteComponent() {
+function RouteComponent() {
   const { t } = useTranslation()
   const { setSettings, ...settings } = useSettingsStore((state) => state)
+  const userAvatarResetRef = useRef<() => void>(null)
+  const assistantAvatarResetRef = useRef<() => void>(null)
+  const backgroundResetRef = useRef<() => void>(null)
+  const markdownEnabled = settings.enableMarkdownRendering !== false
 
   return (
     <SettingsPage title={t('Chat Settings')} description={t('消息、渲染与上下文')}>
-      {/* Avatars */}
-      <SettingsSection title={t('Edit Avatars')}>
-        <Stack gap="xxs">
-          <Text size="xs" c="chatbox-tertiary">
-            {t('Support jpg or png file smaller than 5MB')}
-          </Text>
-        </Stack>
-
-        {/* User Avatar' */}
-        <Stack>
-          <Text size="xs" c="chatbox-secondary">
-            {t('User Avatar')}
-          </Text>
-          <Flex align="center" gap="xs">
-            <UserAvatar size={56} avatarKey={settings.userAvatarKey} />
-            <FileButton
-              onChange={(file) => {
-                if (file) {
-                  if (file.size > MAX_IMAGE_SIZE) {
-                    addToast(t('Support jpg or png file smaller than 5MB'))
-                    return
-                  }
-                  const key = StorageKeyGenerator.picture('user-avatar')
-                  handleImageInputAndSave(
-                    file,
-                    key,
-                    () => setSettings({ userAvatarKey: key }),
-                    (k, v) => storage.setBlob(k, v)
-                  )
-                }
-              }}
-              accept="image/png,image/jpeg"
-            >
-              {(props) => (
-                <Button {...props} variant="outline" size="xs">
-                  {t('Upload Image')}
-                </Button>
-              )}
-            </FileButton>
-            {!!settings.userAvatarKey && (
-              <Button color="chatbox-gray" size="xs" onClick={() => setSettings({ userAvatarKey: undefined })}>
-                {t('Delete')}
-              </Button>
-            )}
-          </Flex>
-        </Stack>
-
-        {/* Default Assistant Avatar */}
-        <Stack>
-          <Text size="xs" c="chatbox-secondary">
-            {t('Default Assistant Avatar')}
-          </Text>
-          <Flex align="center" gap="xs">
-            <AssistantAvatar avatarKey={settings.defaultAssistantAvatarKey} size={56} />
-            <FileButton
-              onChange={(file) => {
-                if (file) {
-                  if (file.size > MAX_IMAGE_SIZE) {
-                    addToast(t('Support jpg or png file smaller than 5MB'))
-                    return
-                  }
-                  const key = StorageKeyGenerator.picture('default-assistant-avatar')
-                  handleImageInputAndSave(
-                    file,
-                    key,
-                    () => setSettings({ defaultAssistantAvatarKey: key }),
-                    (k, v) => storage.setBlob(k, v)
-                  )
-                }
-              }}
-              accept="image/png,image/jpeg"
-            >
-              {(props) => (
-                <Button {...props} variant="outline" size="xs">
-                  {t('Upload Image')}
-                </Button>
-              )}
-            </FileButton>
-            {!!settings.defaultAssistantAvatarKey && (
-              <Button
-                color="chatbox-gray"
-                size="xs"
-                onClick={() => setSettings({ defaultAssistantAvatarKey: undefined })}
-              >
-                {t('Delete')}
-              </Button>
-            )}
-          </Flex>
-        </Stack>
-      </SettingsSection>
-
       {/* Default Settings */}
       <SettingsSection title={t('Default Settings for New Conversation')}>
+        <Switch
+          label={t('Stream output')}
+          checked={settings?.stream ?? true}
+          onChange={(v) => setSettings({ stream: v.currentTarget.checked })}
+        />
+
         {/* Max Context Message Count */}
         <MaxContextMessageCountSlider
           wrapperProps={{ gap: 'xxs' }}
-          labelProps={{ fw: undefined }}
-          value={settings?.maxContextMessageCount ?? chatSessionSettings().maxContextMessageCount!}
+          labelProps={{ fw: 580 }}
+          value={settings?.maxContextMessageCount ?? chatSessionSettings().maxContextMessageCount ?? 20}
           onChange={(v) => setSettings({ maxContextMessageCount: v })}
         />
 
         {/* Temperature */}
         <Stack gap="xxs">
           <Flex align="center" gap="xs">
-            <Text size="sm">{t('Temperature')}</Text>
+            <Text size="sm" fw={580}>
+              {t('Temperature')}
+            </Text>
             <Tooltip
               label={t(
                 'Modify the creativity of AI responses; the higher the value, the more random and intriguing the answers become, while a lower value ensures greater stability and reliability.'
@@ -143,7 +64,7 @@ export function RouteComponent() {
               zIndex={3000}
               events={{ hover: true, focus: true, touch: true }}
             >
-              <ScalableIcon icon={IconInfoCircle} size={20} className="text-chatbox-tint-tertiary" />
+              <ScalableIcon icon={IconInfoCircle} size={18} className="text-chatbox-tint-tertiary" />
             </Tooltip>
           </Flex>
 
@@ -153,7 +74,9 @@ export function RouteComponent() {
         {/* Top P */}
         <Stack gap="xxs">
           <Flex align="center" gap="xs">
-            <Text size="sm">Top P</Text>
+            <Text size="sm" fw={580}>
+              Top P
+            </Text>
             <Tooltip
               label={t(
                 'The topP parameter controls the diversity of AI responses: lower values make the output more focused and predictable, while higher values allow for more varied and creative replies.'
@@ -164,7 +87,7 @@ export function RouteComponent() {
               zIndex={3000}
               events={{ hover: true, focus: true, touch: true }}
             >
-              <ScalableIcon icon={IconInfoCircle} size={20} className="text-chatbox-tint-tertiary" />
+              <ScalableIcon icon={IconInfoCircle} size={18} className="text-chatbox-tint-tertiary" />
             </Tooltip>
           </Flex>
 
@@ -172,20 +95,36 @@ export function RouteComponent() {
         </Stack>
 
         {/* Background Image */}
-        <Stack gap="xs">
-          <Text>{t('Background Image')}</Text>
-          <Flex align="center" gap="sm" wrap="wrap">
-            {settings.backgroundImageKey ? (
-              <Box w={160} h={90} className="overflow-hidden rounded bg-chatbox-tertiary/20 flex-shrink-0">
-                <ImageInStorage storageKey={settings.backgroundImageKey} className="object-cover w-full h-full" />
-              </Box>
-            ) : null}
-            <Flex gap="xs" align="center">
+        <div className="settings-row-item">
+          <div className="settings-avatar-row">
+            <div className="settings-avatar-identity">
+              {settings.backgroundImageKey ? (
+                <Box
+                  w={96}
+                  h={54}
+                  className="overflow-hidden bg-chatbox-tertiary/20 flex-shrink-0"
+                  style={{ borderRadius: 'var(--yachiyo-r-sm)' }}
+                >
+                  <ImageInStorage storageKey={settings.backgroundImageKey} className="object-cover w-full h-full" />
+                </Box>
+              ) : null}
+              <div className="settings-avatar-copy">
+                <Text size="sm" fw={580}>
+                  {t('Background Image')}
+                </Text>
+                <Text size="xs" c="chatbox-tertiary">
+                  {t('Support jpg or png file smaller than 5MB')}
+                </Text>
+              </div>
+            </div>
+            <div className="settings-avatar-actions">
               <FileButton
+                resetRef={backgroundResetRef}
                 onChange={(file) => {
                   if (file) {
                     if (file.size > MAX_IMAGE_SIZE) {
                       addToast(t('Support jpg or png file smaller than 5MB'))
+                      backgroundResetRef.current?.()
                       return
                     }
                     const key = StorageKeyGenerator.picture('background-image')
@@ -195,49 +134,40 @@ export function RouteComponent() {
                       () => setSettings({ backgroundImageKey: key }),
                       (k, v) => storage.setBlob(k, v)
                     )
+                    backgroundResetRef.current?.()
                   }
                 }}
                 accept="image/png,image/jpeg"
               >
                 {(props) => (
-                  <Button {...props} variant="outline" size="xs">
+                  <Button {...props} variant="light" size="xs">
                     {t('Upload Image')}
                   </Button>
                 )}
               </FileButton>
               {!!settings.backgroundImageKey && (
-                <Button color="chatbox-gray" size="xs" onClick={() => setSettings({ backgroundImageKey: undefined })}>
+                <Button
+                  variant="subtle"
+                  color="red"
+                  size="xs"
+                  onClick={() => setSettings({ backgroundImageKey: undefined })}
+                >
                   {t('Remove')}
                 </Button>
               )}
-            </Flex>
-          </Flex>
-        </Stack>
-
-        {/* Stream output */}
-        <Stack gap="xxs">
-          <Flex align="center" gap="xs" justify="space-between">
-            <Text size="sm">{t('Stream output')}</Text>
-            <Switch
-              aria-label={String(t('Stream output'))}
-              checked={settings?.stream ?? true}
-              onChange={(v) => setSettings({ stream: v.target.checked })}
-            />
-          </Flex>
-        </Stack>
+            </div>
+          </div>
+        </div>
       </SettingsSection>
 
-      {/* Conversation Settings */}
-      <SettingsSection title={t('Conversation Settings')}>
-        {/* Display */}
-        <Stack gap="sm">
-          <Text c="chatbox-tertiary">{t('Display')}</Text>
+      {/* Message Display */}
+      <SettingsSection title={t('Display')}>
+        <MessageLayoutSelector
+          value={settings.messageLayout ?? 'left'}
+          onValueChange={(val) => setSettings({ messageLayout: val })}
+        />
 
-          <MessageLayoutSelector
-            value={settings.messageLayout ?? 'left'}
-            onValueChange={(val) => setSettings({ messageLayout: val })}
-          />
-
+        <div className="settings-switch-list">
           <Switch
             label={t('Show Avatar')}
             checked={settings.showAvatar ?? true}
@@ -258,22 +188,12 @@ export function RouteComponent() {
             }
           />
 
-          {/* <Switch
-            label={t('show message token count')}
-            checked={settings.showTokenCount}
-            onChange={() =>
-              setSettings({
-                showTokenCount: !settings.showTokenCount,
-              })
-            }
-          /> */}
-
           <Switch
             label={t('show message token usage')}
             checked={settings.showTokenUsed}
             onChange={() =>
-              setSettings({
-                showTokenUsed: !settings.showTokenUsed,
+              setSettings((draft) => {
+                draft.showTokenUsed = !draft.showTokenUsed
               })
             }
           />
@@ -282,8 +202,8 @@ export function RouteComponent() {
             label={t('show model name')}
             checked={settings.showModelName}
             onChange={() =>
-              setSettings({
-                showModelName: !settings.showModelName,
+              setSettings((draft) => {
+                draft.showModelName = !draft.showModelName
               })
             }
           />
@@ -292,8 +212,8 @@ export function RouteComponent() {
             label={t('show message timestamp')}
             checked={settings.showMessageTimestamp}
             onChange={() =>
-              setSettings({
-                showMessageTimestamp: !settings.showMessageTimestamp,
+              setSettings((draft) => {
+                draft.showMessageTimestamp = !draft.showMessageTimestamp
               })
             }
           />
@@ -302,17 +222,155 @@ export function RouteComponent() {
             label={t('show first token latency')}
             checked={settings.showFirstTokenLatency}
             onChange={() =>
-              setSettings({
-                showFirstTokenLatency: !settings.showFirstTokenLatency,
+              setSettings((draft) => {
+                draft.showFirstTokenLatency = !draft.showFirstTokenLatency
               })
             }
           />
-        </Stack>
+        </div>
+      </SettingsSection>
 
-        {/* Function */}
-        <Stack gap="sm">
-          <Text c="chatbox-tertiary">{t('Function')}</Text>
+      {/* Avatars */}
+      <SettingsSection title={t('Edit Avatars')} description={t('Support jpg or png file smaller than 5MB')}>
+        <div className="settings-row-group">
+          <div className="settings-row-item">
+            <div className="settings-avatar-row">
+              <div className="settings-avatar-identity">
+                <UserAvatar size={48} avatarKey={settings.userAvatarKey} />
+                <div className="settings-avatar-copy">
+                  <Text size="sm" fw={580}>
+                    {t('User Avatar')}
+                  </Text>
+                </div>
+              </div>
+              <div className="settings-avatar-actions">
+                <FileButton
+                  resetRef={userAvatarResetRef}
+                  onChange={(file) => {
+                    if (file) {
+                      if (file.size > MAX_IMAGE_SIZE) {
+                        addToast(t('Support jpg or png file smaller than 5MB'))
+                        userAvatarResetRef.current?.()
+                        return
+                      }
+                      const key = StorageKeyGenerator.picture('user-avatar')
+                      handleImageInputAndSave(
+                        file,
+                        key,
+                        () => setSettings({ userAvatarKey: key }),
+                        (k, v) => storage.setBlob(k, v)
+                      )
+                      userAvatarResetRef.current?.()
+                    }
+                  }}
+                  accept="image/png,image/jpeg"
+                >
+                  {(props) => (
+                    <Button {...props} variant="light" size="xs">
+                      {t('Upload Image')}
+                    </Button>
+                  )}
+                </FileButton>
+                {!!settings.userAvatarKey && (
+                  <Button
+                    variant="subtle"
+                    color="red"
+                    size="xs"
+                    onClick={() => setSettings({ userAvatarKey: undefined })}
+                  >
+                    {t('Delete')}
+                  </Button>
+                )}
+              </div>
+            </div>
+          </div>
 
+          <div className="settings-row-item">
+            <div className="settings-avatar-row">
+              <div className="settings-avatar-identity">
+                <AssistantAvatar avatarKey={settings.defaultAssistantAvatarKey} size={48} />
+                <div className="settings-avatar-copy">
+                  <Text size="sm" fw={580}>
+                    {t('Default Assistant Avatar')}
+                  </Text>
+                </div>
+              </div>
+              <div className="settings-avatar-actions">
+                <FileButton
+                  resetRef={assistantAvatarResetRef}
+                  onChange={(file) => {
+                    if (file) {
+                      if (file.size > MAX_IMAGE_SIZE) {
+                        addToast(t('Support jpg or png file smaller than 5MB'))
+                        assistantAvatarResetRef.current?.()
+                        return
+                      }
+                      const key = StorageKeyGenerator.picture('default-assistant-avatar')
+                      handleImageInputAndSave(
+                        file,
+                        key,
+                        () => setSettings({ defaultAssistantAvatarKey: key }),
+                        (k, v) => storage.setBlob(k, v)
+                      )
+                      assistantAvatarResetRef.current?.()
+                    }
+                  }}
+                  accept="image/png,image/jpeg"
+                >
+                  {(props) => (
+                    <Button {...props} variant="light" size="xs">
+                      {t('Upload Image')}
+                    </Button>
+                  )}
+                </FileButton>
+                {!!settings.defaultAssistantAvatarKey && (
+                  <Button
+                    variant="subtle"
+                    color="red"
+                    size="xs"
+                    onClick={() => setSettings({ defaultAssistantAvatarKey: undefined })}
+                  >
+                    {t('Delete')}
+                  </Button>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      </SettingsSection>
+
+      {/* Rendering & Behavior */}
+      <SettingsSection title={t('Function')}>
+        <div className="settings-switch-list">
+          <Switch
+            label={t('Markdown Rendering')}
+            checked={markdownEnabled}
+            onChange={(event) =>
+              setSettings({
+                enableMarkdownRendering: event.currentTarget.checked,
+              })
+            }
+          />
+          <Switch
+            label={t('LaTeX Rendering (Requires Markdown)')}
+            checked={markdownEnabled && Boolean(settings.enableLaTeXRendering)}
+            disabled={!markdownEnabled}
+            onChange={(event) =>
+              setSettings({
+                enableLaTeXRendering: event.currentTarget.checked,
+              })
+            }
+          />
+          <Switch
+            label={t('Mermaid Diagrams & Charts Rendering')}
+            checked={markdownEnabled && Boolean(settings.enableMermaidRendering)}
+            disabled={!markdownEnabled}
+            onChange={(event) =>
+              setSettings({
+                enableMermaidRendering: event.currentTarget.checked,
+              })
+            }
+          />
           <Switch
             label={t('Auto-collapse code blocks')}
             checked={settings.autoCollapseCodeBlock}
@@ -325,50 +383,18 @@ export function RouteComponent() {
           <Switch
             label={t('Auto-Generate Chat Titles')}
             checked={settings.autoGenerateTitle}
-            onChange={() =>
+            onChange={(event) =>
               setSettings({
-                ...settings,
-                autoGenerateTitle: !settings.autoGenerateTitle,
+                autoGenerateTitle: event.currentTarget.checked,
               })
             }
           />
           <Switch
             label={t('Spell Check')}
             checked={settings.spellCheck}
-            onChange={() =>
+            onChange={(event) =>
               setSettings({
-                ...settings,
-                spellCheck: !settings.spellCheck,
-              })
-            }
-          />
-          <Switch
-            label={t('Markdown Rendering')}
-            checked={settings.enableMarkdownRendering}
-            onChange={() =>
-              setSettings({
-                ...settings,
-                enableMarkdownRendering: !settings.enableMarkdownRendering,
-              })
-            }
-          />
-          <Switch
-            label={t('LaTeX Rendering (Requires Markdown)')}
-            checked={settings.enableLaTeXRendering}
-            onChange={() =>
-              setSettings({
-                ...settings,
-                enableLaTeXRendering: !settings.enableLaTeXRendering,
-              })
-            }
-          />
-          <Switch
-            label={t('Mermaid Diagrams & Charts Rendering')}
-            checked={settings.enableMermaidRendering}
-            onChange={() =>
-              setSettings({
-                ...settings,
-                enableMermaidRendering: !settings.enableMermaidRendering,
+                spellCheck: event.currentTarget.checked,
               })
             }
           />
@@ -376,10 +402,9 @@ export function RouteComponent() {
             label={t('Inject default metadata')}
             checked={settings.injectDefaultMetadata}
             description={t('e.g., Model Name, Current Date')}
-            onChange={() =>
+            onChange={(event) =>
               setSettings({
-                ...settings,
-                injectDefaultMetadata: !settings.injectDefaultMetadata,
+                injectDefaultMetadata: event.currentTarget.checked,
               })
             }
           />
@@ -387,10 +412,9 @@ export function RouteComponent() {
             label={t('Auto-preview artifacts')}
             checked={settings.autoPreviewArtifacts}
             description={t('Automatically render generated artifacts (e.g., HTML with CSS, JS, Tailwind)')}
-            onChange={() =>
+            onChange={(event) =>
               setSettings({
-                ...settings,
-                autoPreviewArtifacts: !settings.autoPreviewArtifacts,
+                autoPreviewArtifacts: event.currentTarget.checked,
               })
             }
           />
@@ -400,14 +424,13 @@ export function RouteComponent() {
             description={t(
               'Pasting long text will automatically insert it as a file, keeping chats clean and reducing token usage with prompt caching.'
             )}
-            onChange={() =>
+            onChange={(event) =>
               setSettings({
-                ...settings,
-                pasteLongTextAsAFile: !settings.pasteLongTextAsAFile,
+                pasteLongTextAsAFile: event.currentTarget.checked,
               })
             }
           />
-        </Stack>
+        </div>
       </SettingsSection>
 
       {/* Context Management */}
@@ -419,10 +442,12 @@ export function RouteComponent() {
 function ContextManagementSection() {
   const { t } = useTranslation()
   const { setSettings, ...settings } = useSettingsStore((state) => state)
+  const threshold = settings.compactionThreshold ?? 0.6
+  const thresholdPercent = Math.round(threshold * 100)
+  const autoCompactionEnabled = settings.autoCompaction ?? true
 
   // Get strategy hint based on threshold value
   const strategyHint = useMemo(() => {
-    const threshold = settings.compactionThreshold ?? 0.6
     if (threshold <= 0.5) {
       return t('Cost Priority: Compacts early to save tokens, may lose some context')
     }
@@ -430,18 +455,31 @@ function ContextManagementSection() {
       return t('Context Priority: Preserves more context, uses more tokens')
     }
     return t('Balanced: Good balance between cost and context preservation')
-  }, [settings.compactionThreshold, t])
+  }, [threshold, t])
 
   return (
     <SettingsSection title={t('Context Management')}>
-      {/* Auto Compaction Toggle */}
-      <Stack gap="sm">
-        <Flex align="center" gap="xs" justify="space-between">
+      <Switch
+        label={t('Auto Compaction')}
+        description={t('When enabled, conversations will be automatically summarized to manage context window usage.')}
+        checked={autoCompactionEnabled}
+        onChange={(event) =>
+          setSettings({
+            autoCompaction: event.currentTarget.checked,
+          })
+        }
+      />
+
+      {/* Compaction Threshold Slider */}
+      <Stack gap="xs" style={autoCompactionEnabled ? undefined : { opacity: 0.55 }}>
+        <div className="settings-slider-header">
           <Flex align="center" gap="xs">
-            <Text size="sm">{t('Auto Compaction')}</Text>
+            <Text size="sm" fw={580}>
+              {t('Compaction Threshold')}
+            </Text>
             <Tooltip
               label={t(
-                'Automatically summarize and compact conversation history when context size exceeds the threshold, preserving key information while reducing token usage.'
+                'The percentage of context window usage that triggers automatic compaction. Lower values save tokens but may lose context earlier.'
               )}
               withArrow={true}
               maw={320}
@@ -449,51 +487,21 @@ function ContextManagementSection() {
               zIndex={3000}
               events={{ hover: true, focus: true, touch: true }}
             >
-              <ScalableIcon icon={IconInfoCircle} size={20} className="text-chatbox-tint-tertiary" />
+              <ScalableIcon icon={IconInfoCircle} size={18} className="text-chatbox-tint-tertiary" />
             </Tooltip>
           </Flex>
-          <Switch
-            aria-label={String(t('Auto Compaction'))}
-            checked={settings.autoCompaction ?? true}
-            onChange={() =>
-              setSettings({
-                autoCompaction: !(settings.autoCompaction ?? true),
-              })
-            }
-          />
-        </Flex>
-        <Text c="chatbox-tertiary" size="xs">
-          {t('When enabled, conversations will be automatically summarized to manage context window usage.')}
-        </Text>
-      </Stack>
+          <span className="settings-font-value">{thresholdPercent}%</span>
+        </div>
 
-      {/* Compaction Threshold Slider */}
-      <Stack gap="sm">
-        <Flex align="center" gap="xs">
-          <Text size="sm">{t('Compaction Threshold')}</Text>
-          <Tooltip
-            label={t(
-              'The percentage of context window usage that triggers automatic compaction. Lower values save tokens but may lose context earlier.'
-            )}
-            withArrow={true}
-            maw={320}
-            className="!whitespace-normal"
-            zIndex={3000}
-            events={{ hover: true, focus: true, touch: true }}
-          >
-            <ScalableIcon icon={IconInfoCircle} size={20} className="text-chatbox-tint-tertiary" />
-          </Tooltip>
-        </Flex>
-
-        <Stack gap="xs" mt="xs">
+        <Stack gap="xs">
           <Slider
             min={0.4}
             max={0.9}
             step={0.05}
-            value={settings.compactionThreshold ?? 0.6}
+            value={threshold}
             onChange={(v) => setSettings({ compactionThreshold: v })}
             label={(v) => `${Math.round(v * 100)}%`}
-            disabled={!(settings.autoCompaction ?? true)}
+            disabled={!autoCompactionEnabled}
           />
           <Flex justify="space-between" px={2}>
             <Text size="xs" c="chatbox-tertiary">

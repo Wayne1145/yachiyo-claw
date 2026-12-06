@@ -1,10 +1,34 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+
+const brokerRustMocks = vi.hoisted(() => ({
+  isNativePlatform: false,
+  status: vi.fn(),
+  agentEvaluateToolPolicy: vi.fn(),
+}))
+
+vi.mock('@capacitor/core', () => ({
+  Capacitor: {
+    isNativePlatform: () => brokerRustMocks.isNativePlatform,
+  },
+  registerPlugin: (name: string) => {
+    if (name === 'YachiyoRustCore') {
+      return {
+        status: (...args: unknown[]) => brokerRustMocks.status(...args),
+        agentEvaluateToolPolicy: (...args: unknown[]) => brokerRustMocks.agentEvaluateToolPolicy(...args),
+      }
+    }
+    return {}
+  },
+}))
+
 import { CORE_AGENT_PRINCIPAL } from '@shared/agent'
+import { resetRustCoreStatusCache } from '@/platform/native/yachiyo_rust_core'
 import {
   AgentActionAlreadyAppliedError,
   AgentActionRecoveryRequiredError,
   ANDROID_AGENT_WORKING_DIRECTORY,
   clearCachedRootCapability,
+  evaluateAgentToolPolicy,
   executeAgentAction,
   executeRootShell,
   getAgentBackend,
@@ -44,6 +68,9 @@ describe('Android Agent Tool Broker', () => {
   })
 
   beforeEach(() => {
+    vi.clearAllMocks()
+    brokerRustMocks.isNativePlatform = false
+    resetRustCoreStatusCache()
     localStorage.clear()
     clearCachedRootCapability()
   })
@@ -318,5 +345,127 @@ describe('Android Agent Tool Broker', () => {
       executeAgentAction({ ...request, stepId: 'step-after-restart', callId: 'call-after-restart' })
     ).rejects.toBeInstanceOf(AgentActionRecoveryRequiredError)
     expect(execute).toHaveBeenCalledTimes(1)
+  })
+
+  it('strictly serializes 3+ concurrent waiters on the same lock key even when the first fails', async () => {
+    const checkpointStore = new AgentCheckpointStore({ storage: new MemoryCheckpointStorage() })
+    let active = 0
+    let maxActive = 0
+    const order: string[] = []
+    let releaseFirst!: () => void
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve
+    })
+    let releaseSecond!: () => void
+    const secondGate = new Promise<void>((resolve) => {
+      releaseSecond = resolve
+    })
+
+    const makeRequest = (label: string, gate: Promise<void> | null, shouldFail = false) => ({
+      featureId: 'android-device',
+      principal: CORE_AGENT_PRINCIPAL,
+      toolId: 'device.screen.observe' as const,
+      backend: 'accessibility' as const,
+      parameters: { semantic: true },
+      taskId: 'task-3way',
+      stepId: 'step-shared',
+      callId: 'call-shared',
+      deadline: Date.now() + 30_000,
+      sideEffect: false,
+      checkpointStore,
+      execute: async () => {
+        active += 1
+        maxActive = Math.max(maxActive, active)
+        order.push(`${label}:start`)
+        try {
+          if (gate) await gate
+          if (shouldFail) throw new Error(`${label}_failed`)
+          order.push(`${label}:end`)
+          return { label }
+        } finally {
+          active -= 1
+        }
+      },
+    })
+
+    const p1 = executeAgentAction(makeRequest('first', firstGate, true))
+    const p2 = executeAgentAction(makeRequest('second', secondGate))
+    const p3 = executeAgentAction(makeRequest('third', null))
+
+    await vi.waitFor(() => expect(order).toEqual(['first:start']))
+    releaseFirst()
+    await expect(p1).rejects.toThrow('first_failed')
+
+    await vi.waitFor(() => expect(order).toEqual(['first:start', 'second:start']))
+    releaseSecond()
+    await expect(p2).resolves.toEqual({ label: 'second' })
+    await expect(p3).resolves.toEqual({ label: 'third' })
+
+    expect(maxActive).toBe(1)
+    expect(order).toEqual(['first:start', 'second:start', 'second:end', 'third:start', 'third:end'])
+  })
+
+  it('delegates tool risk/policy evaluation to Rust Core on Android native and enforces denials with audit + fallback', async () => {
+    brokerRustMocks.isNativePlatform = true
+    brokerRustMocks.status.mockResolvedValue({
+      loaded: true,
+      available: true,
+      version: '0.1.0',
+      abiVersion: 1,
+      initialized: true,
+      engines: { storage: true, net: true, agent: true, localIpc: true },
+      proxyConfigured: false,
+      keystoreHostAttached: true,
+      deviceHostAttached: false,
+      localInferenceHostAttached: false,
+    })
+    brokerRustMocks.agentEvaluateToolPolicy.mockResolvedValueOnce({
+      allowed: false,
+      requiresApproval: true,
+      foregroundRequired: false,
+      riskTier: 'privilegedDevice',
+      reason: 'dangerous_shell_command_blocked',
+      approvalKey: 'conv-1:device.shell.exec:abc',
+    })
+
+    const execute = vi.fn().mockResolvedValue({ stdout: '', stderr: '', exitCode: 0 })
+    await expect(
+      executeAgentAction({
+        featureId: 'android-device',
+        principal: CORE_AGENT_PRINCIPAL,
+        toolId: 'device.shell.exec',
+        backend: 'root',
+        parameters: { command: 'rm -rf /' },
+        taskId: 'conv-1',
+        stepId: 'step-1',
+        callId: 'call-danger',
+        useRustCore: true,
+        execute,
+      })
+    ).rejects.toThrow('dangerous_shell_command_blocked')
+    expect(execute).not.toHaveBeenCalled()
+    expect(readAgentAudit({ limit: 1 })[0]).toMatchObject({
+      status: 'denied',
+      approvalDecision: 'deny',
+      toolId: 'device.shell.exec',
+      errorCode: 'dangerous_shell_command_blocked',
+    })
+
+    // Bridge error gracefully falls back to local deterministic policy evaluation
+    brokerRustMocks.agentEvaluateToolPolicy.mockRejectedValueOnce(new Error('bridge_down'))
+    const fallbackEval = await evaluateAgentToolPolicy({
+      conversationId: 'conv-1',
+      toolId: 'device.screen.observe',
+      backend: 'accessibility',
+      parameters: { semantic: true },
+      sideEffect: false,
+      useRustCore: true,
+    })
+    expect(fallbackEval).toMatchObject({
+      allowed: true,
+      riskTier: 'readOnly',
+      requiresApproval: false,
+      source: 'local',
+    })
   })
 })

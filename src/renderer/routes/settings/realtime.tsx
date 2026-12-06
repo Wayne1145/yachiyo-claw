@@ -1,42 +1,66 @@
 import { Button, PasswordInput, Select, Switch, Text, TextInput } from '@mantine/core'
 import { createFileRoute } from '@tanstack/react-router'
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { SettingsPage, SettingsSection } from '@/components/settings/SettingsPage'
+import { SettingsActions, SettingsPage, SettingsSection } from '@/components/settings/SettingsPage'
+import { realtimeEndpoint } from '@/mobile/realtime-protocol'
 import {
   getRealtimeApiKey,
   getRealtimeSettings,
   REALTIME_DEFAULTS,
+  type RealtimeProtocol,
   saveRealtimeApiKey,
   saveRealtimeSettings,
-  type RealtimeProtocol,
 } from '@/mobile/realtime-settings'
-import { realtimeEndpoint } from '@/mobile/realtime-protocol'
 
 export const Route = createFileRoute('/settings/realtime')({ component: RealtimeSettingsPage })
+
 function RealtimeSettingsPage() {
   const { t } = useTranslation()
   const [value, setValue] = useState(getRealtimeSettings)
   const [key, setKey] = useState('')
-  const [ready, setReady] = useState(false)
+  const [loadState, setLoadState] = useState<'loading' | 'ready' | 'error'>('loading')
   const [saving, setSaving] = useState(false)
-  const [message, setMessage] = useState('')
-  useEffect(() => {
-    let active = true
+  const [feedback, setFeedback] = useState<{ text: string; tone: 'success' | 'error' } | null>(null)
+
+  const tRef = useRef(t)
+  tRef.current = t
+  const mountedRef = useRef(true)
+  const loadSeqRef = useRef(0)
+
+  const loadApiKey = useCallback(() => {
+    const seq = ++loadSeqRef.current
+    setLoadState('loading')
+    setFeedback(null)
     void getRealtimeApiKey()
       .then((stored) => {
-        if (active) {
-          setKey(stored)
-          setReady(true)
-        }
+        if (!mountedRef.current || loadSeqRef.current !== seq) return
+        setKey(stored)
+        setLoadState('ready')
       })
       .catch(() => {
-        if (active) setMessage(String(t('无法读取语音配置')))
+        if (!mountedRef.current || loadSeqRef.current !== seq) return
+        setLoadState('error')
+        setFeedback({ text: String(tRef.current('无法读取语音配置')), tone: 'error' })
       })
+  }, [])
+
+  useEffect(() => {
+    mountedRef.current = true
+    loadApiKey()
     return () => {
-      active = false
+      mountedRef.current = false
+      loadSeqRef.current += 1
     }
-  }, [t])
+  }, [loadApiKey])
+
+  const patchValue = (updater: (current: typeof value) => typeof value) => {
+    setFeedback(null)
+    setValue(updater)
+  }
+
+  const protocolDefaults = REALTIME_DEFAULTS[value.protocol]
+
   return (
     <SettingsPage
       title={t('实时语音 / 视频通话')}
@@ -51,48 +75,93 @@ function RealtimeSettingsPage() {
             { value: 'openai', label: 'OpenAI Realtime (GA)' },
             { value: 'dashscope', label: 'DashScope / Qwen Omni Realtime' },
           ]}
-          onChange={(protocol) => protocol && setValue({ ...REALTIME_DEFAULTS[protocol as RealtimeProtocol] })}
+          onChange={(protocol) =>
+            protocol &&
+            patchValue((current) => ({
+              ...REALTIME_DEFAULTS[protocol as RealtimeProtocol],
+              video: current.video,
+              vadThreshold: current.vadThreshold,
+            }))
+          }
         />
         <TextInput
           label={t('WebSocket 地址')}
+          placeholder={protocolDefaults.endpoint}
           value={value.endpoint}
-          onChange={(e) => setValue({ ...value, endpoint: e.currentTarget.value })}
+          onChange={(e) => {
+            const endpoint = e.currentTarget.value
+            patchValue((current) => ({ ...current, endpoint }))
+          }}
         />
-        <PasswordInput label="API Key" value={key} disabled={!ready} onChange={(e) => setKey(e.currentTarget.value)} />
-        <TextInput
-          label={t('模型 ID')}
-          value={value.model}
-          onChange={(e) => setValue({ ...value, model: e.currentTarget.value })}
+        <PasswordInput
+          label="API Key"
+          placeholder="sk-..."
+          value={key}
+          disabled={loadState !== 'ready' || saving}
+          onChange={(e) => {
+            setFeedback(null)
+            setKey(e.currentTarget.value)
+          }}
         />
-        <TextInput
-          label={t('音色')}
-          value={value.voice}
-          onChange={(e) => setValue({ ...value, voice: e.currentTarget.value })}
-        />
+      </SettingsSection>
+
+      <SettingsSection title={t('实时通话')}>
+        <div className="settings-field-grid">
+          <TextInput
+            label={t('模型 ID')}
+            placeholder={protocolDefaults.model}
+            value={value.model}
+            onChange={(e) => {
+              const model = e.currentTarget.value
+              patchValue((current) => ({ ...current, model }))
+            }}
+          />
+          <TextInput
+            label={t('音色')}
+            placeholder={protocolDefaults.voice}
+            value={value.voice}
+            onChange={(e) => {
+              const voice = e.currentTarget.value
+              patchValue((current) => ({ ...current, voice }))
+            }}
+          />
+        </div>
         <Switch
           label={t('允许通话期间发送摄像头画面')}
           description={t('还需在交互页开启摄像头并确认发送。每秒最多一帧；关闭或离开页面即停止。')}
           checked={value.video}
-          onChange={(e) => setValue({ ...value, video: e.currentTarget.checked })}
+          onChange={(e) => {
+            const video = e.currentTarget.checked
+            patchValue((current) => ({ ...current, video }))
+          }}
         />
-        <Text size="xs" c="dimmed">
+        <Text size="xs" c="chatbox-tertiary">
           {t(
             '模型名可按上游实际 ID 修改。模板不是可用性保证；需上游同时支持该协议、音频与图像。Android 使用 Keystore 加密密钥。'
           )}
         </Text>
+      </SettingsSection>
+
+      <SettingsActions>
+        {loadState === 'error' && (
+          <Button variant="light" onClick={loadApiKey}>
+            {t('重试')}
+          </Button>
+        )}
         <Button
-          disabled={!ready}
+          disabled={loadState !== 'ready' || saving}
           loading={saving}
-          radius="xl"
           onClick={async () => {
+            if (loadState !== 'ready' || saving) return
             setSaving(true)
+            setFeedback(null)
             try {
               realtimeEndpoint(value)
               await saveRealtimeApiKey(key.trim())
               saveRealtimeSettings(value)
-              setMessage(String(t('已保存')))
+              setFeedback({ text: String(t('已保存')), tone: 'success' })
             } catch {
-              setMessage(String(t('请检查 WSS 地址、模型 ID 和密钥配置')))
+              setFeedback({ text: String(t('请检查 WSS 地址、模型 ID 和密钥配置')), tone: 'error' })
             } finally {
               setSaving(false)
             }
@@ -100,8 +169,16 @@ function RealtimeSettingsPage() {
         >
           {t('保存')}
         </Button>
-        {message && <Text size="sm">{message}</Text>}
-      </SettingsSection>
+        {feedback && (
+          <Text
+            size="sm"
+            c={feedback.tone === 'error' ? 'chatbox-error' : 'chatbox-success'}
+            role={feedback.tone === 'error' ? 'alert' : 'status'}
+          >
+            {feedback.text}
+          </Text>
+        )}
+      </SettingsActions>
     </SettingsPage>
   )
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { DownloadJob } from '@shared/models/model-catalog'
-import { reconcileInstalledLocalModels } from './local-model-provider-sync'
+import { inferContextWindowForJob, reconcileInstalledLocalModels } from './local-model-provider-sync'
 
 function functionGemmaJob(): DownloadJob {
   return {
@@ -74,5 +74,44 @@ describe('installed local model provider reconciliation', () => {
 
     expect(result).toHaveLength(1)
     expect(result[0].modelId).toBe('qa-functiongemma-270m-v011')
+  })
+
+  it('reconciles Gemma 4 E4B LiteRT-LM capabilities and preserves explicit ekv contextWindow', () => {
+    const gemma4Job: DownloadJob = {
+      ...functionGemmaJob(),
+      id: 'job-gemma4',
+      modelId: 'litert-community/gemma-4-E4B-it-litert-lm',
+      repository: 'litert-community/gemma-4-E4B-it-litert-lm',
+      artifacts: [
+        {
+          ...functionGemmaJob().artifacts[0],
+          modelId: 'litert-community/gemma-4-E4B-it-litert-lm',
+          path: 'gemma-4-E4B-it-int4-ekv4096.litertlm',
+          filename: 'gemma-4-E4B-it-int4-ekv4096.litertlm',
+        },
+      ],
+    }
+    const result = reconcileInstalledLocalModels([], [gemma4Job])
+
+    expect(result).toHaveLength(1)
+    expect(result[0]).toMatchObject({
+      modelId: 'litert-community/gemma-4-E4B-it-litert-lm',
+      type: 'chat',
+      contextWindow: 4096,
+    })
+    expect(result[0].capabilities).toEqual(expect.arrayContaining(['vision', 'audio_input', 'reasoning', 'tool_use']))
+    expect(inferContextWindowForJob(gemma4Job)).toBe(4096)
+    expect(
+      inferContextWindowForJob({
+        ...gemma4Job,
+        artifacts: [{ ...gemma4Job.artifacts[0], filename: 'gemma-4-E4B-it-ekv8192.litertlm', path: 'gemma-4-E4B-it-ekv8192.litertlm' }],
+      }),
+    ).toBe(8192)
+    expect(
+      inferContextWindowForJob({
+        ...gemma4Job,
+        artifacts: [{ ...gemma4Job.artifacts[0], filename: 'gemma-4-E4B-it.litertlm', path: 'gemma-4-E4B-it.litertlm' }],
+      }),
+    ).toBeUndefined()
   })
 })

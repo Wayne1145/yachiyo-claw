@@ -257,7 +257,7 @@ function GeneratedImageGalleryItem({
                 size="sm"
                 radius="xl"
                 onClick={handleReport}
-                className="absolute right-3 bottom-3 z-[1] !bg-white/70 !text-red-500 shadow-sm opacity-65 transition-opacity hover:opacity-100 pointer-events-auto"
+                className="absolute right-3 bottom-3 z-[1] !bg-chatbox-background-primary/80 !text-chatbox-tint-error shadow-sm opacity-65 transition-opacity hover:opacity-100 pointer-events-auto"
               >
                 <IconMessageReport size={14} />
               </ActionIcon>

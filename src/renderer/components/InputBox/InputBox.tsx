@@ -48,6 +48,7 @@ import { useQuery } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import { useAtom, useAtomValue } from 'jotai'
 import _, { pick } from 'lodash'
+import { useShallow } from 'zustand/react/shallow'
 import type React from 'react'
 import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
 import { useDropzone } from 'react-dropzone'
@@ -141,6 +142,7 @@ export type InputBoxPayload = {
 
 export type InputBoxRef = {
   setQuote: (quote: string) => void
+  setInput: (value: string) => void
 }
 
 export type InputBoxProps = {
@@ -313,6 +315,9 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
     }, [])
 
     const onMessageInputValueChange = useCallback((value: string) => {
+      if (value === latestInputRef.current && !debouncedUpdateTimerRef.current) {
+        return
+      }
       latestInputRef.current = value
       const hasContent = value.trim().length > 0
       setHasTextContent((prev) => {
@@ -346,6 +351,7 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
     const speechInFlightRef = useRef(false)
     const speechAttemptRef = useRef(0)
     const spokenAssistantRef = useRef<string>()
+    const autoSpeakSessionRef = useRef<string>()
 
     const startVoiceInput = useCallback(() => {
       if (speechInFlightRef.current) return
@@ -396,11 +402,22 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
     )
 
     useEffect(() => {
-      if (!autoSpeak || !currentSession) return
+      if (!autoSpeak) {
+        autoSpeakSessionRef.current = undefined
+        return
+      }
+      if (!currentSession) return
       const assistant = [...currentSession.messages].reverse().find((message) => message.role === 'assistant')
+      if (autoSpeakSessionRef.current !== currentSession.id) {
+        autoSpeakSessionRef.current = currentSession.id
+        // Never auto-read historical messages when opening a session or enabling auto-speak.
+        spokenAssistantRef.current = assistant && !assistant.generating ? assistant.id : undefined
+        return
+      }
       if (!assistant || assistant.generating || assistant.id === spokenAssistantRef.current) return
       spokenAssistantRef.current = assistant.id
-      void speakText(getMessageText(assistant))
+      const text = getMessageText(assistant).trim()
+      if (text) void speakText(text)
     }, [autoSpeak, currentSession])
     const { sessionSettings: currentSessionMergedSettings } = useSessionSettings(sessionId || null)
 
@@ -419,6 +436,7 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
 
     const [links, setLinks] = useAtom(atoms.inputBoxLinksFamily(currentSessionId || 'new'))
     const [isSubmitting, setIsSubmitting] = useState(false)
+    const isSubmittingRef = useRef(false)
     const [unreadyAttachmentSubmitPrompt, setUnreadyAttachmentSubmitPrompt] = useState<{
       opened: boolean
       count: number
@@ -528,14 +546,11 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
               file.sessionAttachmentId ? [file.sessionAttachmentId] : []
             )
           )
-        ),
+        ).sort((a, b) => a - b),
       [preConstructedMessage.preprocessedFiles]
     )
     const { data: preprocessedAttachmentStates = [] } = useQuery<SessionAttachment[]>({
-      queryKey: [
-        'input-box-session-attachment-rag-attachments',
-        ...preprocessedSessionAttachmentIds.sort((a, b) => a - b),
-      ],
+      queryKey: ['input-box-session-attachment-rag-attachments', ...preprocessedSessionAttachmentIds],
       queryFn: () => {
         if (platform.type !== 'mobile' || preprocessedSessionAttachmentIds.length === 0) {
           return []
@@ -647,14 +662,19 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
         constructedMessage: preConstructedMessage.message,
       })
 
-    const globalSettings = useSettingsStore((state) => state)
-    const [isCompacting, setIsCompacting] = useState(false)
+    const globalAutoCompactionSettings = useSettingsStore(
+      useShallow((state) => ({
+        autoCompaction: state.autoCompaction,
+      }))
+    )
 
     const compactionUIStateMap = useAtomValue(compactionUIStateMapAtom)
     const isCompactionRunning = useMemo(() => {
       if (!currentSessionId || isNewSession) return false
       return compactionUIStateMap[currentSessionId]?.status === 'running'
     }, [compactionUIStateMap, currentSessionId, isNewSession])
+    const isCompacting =
+      isCompactionRunning || (!isNewSession && !!currentSessionId && isCompactionInProgress(currentSessionId))
     const submitBlocked =
       isPreprocessing || isSubmitting || isCompactionRunning || hasPreprocessErrors || hasBlockedSessionRagFiles
     const mobilePrimaryMode = resolveMobileComposerPrimaryMode({
@@ -669,9 +689,9 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
       (mobilePrimaryMode === 'speech' && (isSubmitting || isCompactionRunning))
 
     const autoCompactionEnabled = useMemo(() => {
-      if (!currentSession) return globalSettings.autoCompaction ?? true
-      return isAutoCompactionEnabled(currentSession.settings, globalSettings)
-    }, [currentSession, globalSettings])
+      if (!currentSession) return globalAutoCompactionSettings.autoCompaction ?? true
+      return isAutoCompactionEnabled(currentSession.settings, globalAutoCompactionSettings)
+    }, [currentSession, globalAutoCompactionSettings])
 
     const contextWindowKnown = useMemo(() => {
       if (!model?.modelId) return false
@@ -698,19 +718,6 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
       if (!effectiveContextWindow || effectiveContextWindow <= 0) return null
       return Math.round((totalTokens / effectiveContextWindow) * 100)
     }, [totalTokens, effectiveContextWindow])
-
-    useEffect(() => {
-      if (!currentSessionId || isNewSession) {
-        setIsCompacting(false)
-        return
-      }
-      const checkCompacting = () => {
-        setIsCompacting(isCompactionInProgress(currentSessionId))
-      }
-      checkCompacting()
-      const interval = setInterval(checkCompacting, 1000)
-      return () => clearInterval(interval)
-    }, [currentSessionId, isNewSession])
 
     const handleAutoCompactionChange = useCallback(
       async (enabled: boolean) => {
@@ -785,6 +792,11 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
           dom.focusMessageInput()
           dom.setMessageInputCursorToEnd()
         },
+        setInput: (data) => {
+          messageInputFieldRef.current?.setValue(data)
+          dom.focusMessageInput()
+          dom.setMessageInputCursorToEnd()
+        },
       }),
       []
     )
@@ -801,12 +813,21 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
     const insertFilesRef = useRef<(files: File[]) => void>(() => {})
     const insertLinksRef = useRef<(urls: string[]) => void>(() => {})
 
-    const closeSelectModelErrorTipCb = useRef<NodeJS.Timeout>()
+    const closeSelectModelErrorTipCb = useRef<ReturnType<typeof setTimeout>>()
+    useEffect(
+      () => () => {
+        if (closeSelectModelErrorTipCb.current) {
+          clearTimeout(closeSelectModelErrorTipCb.current)
+        }
+      },
+      []
+    )
     const handleSubmit = async (needGenerating = true, options: SubmitOptions = {}) => {
       if (
         disableSubmit ||
         generating ||
         isSubmitting ||
+        isSubmittingRef.current ||
         isPreprocessing ||
         hasPreprocessErrors ||
         hasBlockedSessionRagFiles
@@ -816,6 +837,10 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
 
       // 未选择模型时 显示error tip
       if (!model) {
+        if (isSmallScreen) {
+          toastActions.add(t('Please select a model'))
+          return
+        }
         // 如果不延时执行，会导致error tip 立即消失
         await delay(100)
         if (closeSelectModelErrorTipCb.current) {
@@ -829,6 +854,7 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
       // Cancel any pending debounce so it won't overwrite the reset after send
       clearTimeout(debouncedUpdateTimerRef.current)
 
+      isSubmittingRef.current = true
       setIsSubmitting(true)
       try {
         let preprocessedFilesForSubmit = preConstructedMessage.preprocessedFiles
@@ -912,6 +938,7 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
         console.error('Error submitting message:', e)
         toastActions.add((e as Error)?.message || t('An error occurred while sending the message.'))
       } finally {
+        isSubmittingRef.current = false
         setIsSubmitting(false)
       }
     }
@@ -929,6 +956,10 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
 
     const onKeyDown = useCallback(
       (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
+        // Never intercept Enter/shortcut confirmation while a CJK IME composition is active.
+        if (event.nativeEvent.isComposing || event.keyCode === 229) {
+          return
+        }
         const isPressedHash: Record<ShortcutSendValue, boolean> = {
           '': false,
           Enter: event.keyCode === 13 && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey,
@@ -1514,15 +1545,22 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
                       contextWindow={effectiveContextWindow ?? undefined}
                       currentMessageCount={currentContextMessageIds?.length ?? 0}
                       maxContextMessageCount={currentSessionMergedSettings?.maxContextMessageCount}
-                      onCompressClick={sessionId && !isNewSession ? () => setShowCompressionModal(true) : undefined}
+                      onCompressClick={
+                        sessionId && !isNewSession
+                          ? () => {
+                              setMobileToolsOpened(false)
+                              setShowCompressionModal(true)
+                            }
+                          : undefined
+                      }
                       autoCompactionEnabled={autoCompactionEnabled}
                       isCompacting={isCompacting}
                       contextWindowKnown={contextWindowKnown}
                       onAutoCompactionChange={sessionId && !isNewSession ? handleAutoCompactionChange : undefined}
                     >
                       <Menu.Item
+                        closeMenuOnClick={false}
                         leftSection={<ScalableIcon icon={IconArrowUp} size={16} />}
-                        onClick={() => setMobileToolsOpened(false)}
                       >
                         {t('Estimated Token Usage')} · {isCalculating ? '~' : ''}
                         {formatNumber(totalTokens)}
@@ -1584,6 +1622,19 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
                   disabled={mobilePrimaryDisabled}
                   variant="filled"
                   radius="xl"
+                  title={
+                    t(
+                      mobilePrimaryMode === 'stop'
+                        ? '停止生成'
+                        : mobilePrimaryMode === 'recording'
+                          ? '停止录音'
+                          : mobilePrimaryMode === 'processing'
+                            ? '正在识别'
+                            : mobilePrimaryMode === 'send'
+                              ? '发送消息'
+                              : '开始语音输入'
+                    ) || undefined
+                  }
                   aria-label={t(
                     mobilePrimaryMode === 'stop'
                       ? '停止生成'
@@ -1598,7 +1649,7 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
                   onClick={handleMobilePrimaryAction}
                 >
                   {mobilePrimaryMode === 'stop' || mobilePrimaryMode === 'recording' ? (
-                    <ScalableIcon icon={IconPlayerStopFilled} size={16} />
+                    <ScalableIcon icon={IconPlayerStopFilled} size={17} />
                   ) : mobilePrimaryMode === 'processing' ? (
                     <Loader size={17} color="currentColor" />
                   ) : mobilePrimaryMode === 'send' ? (
@@ -1624,29 +1675,42 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
                   onKeyDown={onKeyDown}
                   onPaste={onPaste}
                 />
-                <ActionIcon
-                  disabled={(disableSubmit || submitBlocked) && !generating}
-                  size={32}
-                  variant="filled"
-                  color={generating ? 'dark' : 'chatbox-brand'}
-                  radius="xl"
-                  onClick={generating ? onStopGenerating : () => handleSubmit()}
-                  className={cn(
-                    'shrink-0 mb-1',
-                    !generating && (disableSubmit || submitBlocked) && 'disabled:!opacity-100 !text-white'
-                  )}
-                  style={
-                    !generating && (disableSubmit || submitBlocked)
-                      ? { backgroundColor: 'rgba(222, 226, 230, 1)' }
-                      : undefined
-                  }
+                <Tooltip
+                  label={generating ? t('Stop generating') : t('Send')}
+                  position="top"
+                  withArrow
+                  openDelay={500}
                 >
-                  {generating ? (
-                    <ScalableIcon icon={IconPlayerStopFilled} size={16} />
-                  ) : (
-                    <ScalableIcon icon={IconArrowUp} size={16} />
-                  )}
-                </ActionIcon>
+                  <ActionIcon
+                    disabled={(disableSubmit || submitBlocked) && !generating}
+                    size={32}
+                    variant="filled"
+                    color={generating ? 'dark' : 'chatbox-brand'}
+                    radius="xl"
+                    data-mode={generating ? 'stop' : 'send'}
+                    aria-label={generating ? String(t('Stop generating')) : String(t('Send'))}
+                    onClick={generating ? onStopGenerating : () => handleSubmit()}
+                    className={cn(
+                      'shrink-0 mb-1',
+                      generating && 'yachiyo-composer-primary',
+                      !generating && (disableSubmit || submitBlocked) && 'disabled:!opacity-100'
+                    )}
+                    style={
+                      !generating && (disableSubmit || submitBlocked)
+                        ? {
+                            backgroundColor: 'var(--chatbox-background-disabled)',
+                            color: 'var(--chatbox-tint-disabled)',
+                          }
+                        : undefined
+                    }
+                  >
+                    {generating ? (
+                      <ScalableIcon icon={IconPlayerStopFilled} size={16} />
+                    ) : (
+                      <ScalableIcon icon={IconArrowUp} size={16} />
+                    )}
+                  </ActionIcon>
+                </Tooltip>
               </Flex>
             )}
 
@@ -1719,139 +1783,141 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
                     </Text>
                   </Flex>
                 )}
-                {pictureKeys?.map((picKey) => (
-                  <ImageMiniCard key={picKey} storageKey={picKey} onDelete={() => onImageDeleteClick(picKey)} />
-                ))}
-                {attachments?.map((file) => {
-                  const fileKey = inputFileKeyByFileRef.current.get(file) ?? StorageKeyGenerator.fileUniqKey(file)
-                  const status = preConstructedMessage.preprocessingStatus.files[fileKey]
-                  const preprocessedFile = preConstructedMessage.preprocessedFiles.find(
-                    (f) => f.inputFileKey === fileKey || StorageKeyGenerator.fileUniqKey(f.file) === fileKey
-                  )
-                  const effectiveIndexStatus = preprocessedFile?.sessionAttachmentId
-                    ? (preprocessedAttachmentIndexStatusMap.get(preprocessedFile.sessionAttachmentId) ??
-                      preprocessedFile.sessionAttachmentIndexStatus)
-                    : preprocessedFile?.sessionAttachmentIndexStatus
-                  const effectiveAttachmentError = preprocessedFile?.sessionAttachmentId
-                    ? (preprocessedAttachmentErrorMap.get(preprocessedFile.sessionAttachmentId) ??
-                      preprocessedFile?.error)
-                    : preprocessedFile?.error
-                  const attachmentProgress = preprocessedFile?.sessionAttachmentId
-                    ? preprocessedAttachmentProgressMap.get(preprocessedFile.sessionAttachmentId)
-                    : undefined
-                  const totalChunks =
-                    attachmentProgress?.totalChunks ?? preprocessedFile?.sessionAttachmentTotalChunks ?? 0
-                  const embeddedChunks =
-                    attachmentProgress?.embeddedChunks ?? preprocessedFile?.sessionAttachmentEmbeddedChunks ?? 0
-                  const indexingStage =
-                    attachmentProgress?.indexingStage ?? preprocessedFile?.sessionAttachmentIndexingStage
-                  const progressValue = getSessionAttachmentProgressValue(embeddedChunks, totalChunks)
-                  const isSessionAttachmentTakingLong =
-                    !!attachmentProgress?.processingStartedAt &&
-                    effectiveIndexStatus !== 'ready' &&
-                    Date.now() - attachmentProgress.processingStartedAt > 30000
-                  const statusText =
-                    preprocessedFile?.ragMode === 'session-retrieval' && effectiveIndexStatus !== 'ready'
-                      ? progressValue !== undefined
-                        ? `${isSessionAttachmentTakingLong ? t('Still indexing') : getSessionAttachmentStageLabel(indexingStage, t)} · ${progressValue}%`
-                        : isSessionAttachmentTakingLong
-                          ? t('Still indexing')
-                          : getSessionAttachmentStageLabel(indexingStage, t)
-                      : status === 'processing'
-                        ? t('Preparing')
-                        : undefined
-                  return (
-                    <FileMiniCard
-                      key={fileKey}
-                      name={file.name}
-                      fileType={file.type}
-                      status={
-                        effectiveAttachmentError
-                          ? 'error'
-                          : preprocessedFile?.ragMode === 'session-retrieval'
-                            ? effectiveIndexStatus === 'ready'
-                              ? 'completed'
-                              : 'processing'
-                            : status
-                      }
-                      statusText={statusText}
-                      progressValue={progressValue}
-                      isTakingLong={isSessionAttachmentTakingLong}
-                      errorMessage={effectiveAttachmentError}
-                      onErrorClick={() => {
-                        const errorCode = effectiveAttachmentError
-                        if (errorCode) {
-                          void NiceModal.show('file-parse-error', {
-                            errorCode,
-                            fileName: file.name,
-                          })
-                        }
-                      }}
-                      onPreviewClick={
-                        preprocessedFile?.storageKey
-                          ? () => {
-                              void NiceModal.show('content-viewer', {
-                                title: `${t('File Content')}: ${file.name}`,
-                                storageKey: preprocessedFile.storageKey,
-                              })
-                            }
+                <div className="yachiyo-composer-attachments-strip w-full">
+                  {pictureKeys?.map((picKey) => (
+                    <ImageMiniCard key={picKey} storageKey={picKey} onDelete={() => onImageDeleteClick(picKey)} />
+                  ))}
+                  {attachments?.map((file) => {
+                    const fileKey = inputFileKeyByFileRef.current.get(file) ?? StorageKeyGenerator.fileUniqKey(file)
+                    const status = preConstructedMessage.preprocessingStatus.files[fileKey]
+                    const preprocessedFile = preConstructedMessage.preprocessedFiles.find(
+                      (f) => f.inputFileKey === fileKey || StorageKeyGenerator.fileUniqKey(f.file) === fileKey
+                    )
+                    const effectiveIndexStatus = preprocessedFile?.sessionAttachmentId
+                      ? (preprocessedAttachmentIndexStatusMap.get(preprocessedFile.sessionAttachmentId) ??
+                        preprocessedFile.sessionAttachmentIndexStatus)
+                      : preprocessedFile?.sessionAttachmentIndexStatus
+                    const effectiveAttachmentError = preprocessedFile?.sessionAttachmentId
+                      ? (preprocessedAttachmentErrorMap.get(preprocessedFile.sessionAttachmentId) ??
+                        preprocessedFile?.error)
+                      : preprocessedFile?.error
+                    const attachmentProgress = preprocessedFile?.sessionAttachmentId
+                      ? preprocessedAttachmentProgressMap.get(preprocessedFile.sessionAttachmentId)
+                      : undefined
+                    const totalChunks =
+                      attachmentProgress?.totalChunks ?? preprocessedFile?.sessionAttachmentTotalChunks ?? 0
+                    const embeddedChunks =
+                      attachmentProgress?.embeddedChunks ?? preprocessedFile?.sessionAttachmentEmbeddedChunks ?? 0
+                    const indexingStage =
+                      attachmentProgress?.indexingStage ?? preprocessedFile?.sessionAttachmentIndexingStage
+                    const progressValue = getSessionAttachmentProgressValue(embeddedChunks, totalChunks)
+                    const isSessionAttachmentTakingLong =
+                      !!attachmentProgress?.processingStartedAt &&
+                      effectiveIndexStatus !== 'ready' &&
+                      Date.now() - attachmentProgress.processingStartedAt > 30000
+                    const statusText =
+                      preprocessedFile?.ragMode === 'session-retrieval' && effectiveIndexStatus !== 'ready'
+                        ? progressValue !== undefined
+                          ? `${isSessionAttachmentTakingLong ? t('Still indexing') : getSessionAttachmentStageLabel(indexingStage, t)} · ${progressValue}%`
+                          : isSessionAttachmentTakingLong
+                            ? t('Still indexing')
+                            : getSessionAttachmentStageLabel(indexingStage, t)
+                        : status === 'processing'
+                          ? t('Preparing')
                           : undefined
-                      }
-                      onDelete={() => {
-                        const fileKeysToRemove = new Set([fileKey])
-                        // Cancel any ongoing MinerU parsing for this file
-                        const filePath = platform.getLocalFilePath(file)
-                        fileKeysToRemove.add(StorageKeyGenerator.fileUniqKey(file))
-                        for (const key of fileKeysToRemove) {
-                          activeFilePreprocessingKeysRef.current.delete(key)
+                    return (
+                      <FileMiniCard
+                        key={fileKey}
+                        name={file.name}
+                        fileType={file.type}
+                        status={
+                          effectiveAttachmentError
+                            ? 'error'
+                            : preprocessedFile?.ragMode === 'session-retrieval'
+                              ? effectiveIndexStatus === 'ready'
+                                ? 'completed'
+                                : 'processing'
+                              : status
                         }
-                        if (filePath && platform.cancelMineruParse) {
-                          platform.cancelMineruParse(filePath).catch(() => {
-                            // Ignore cancellation errors
-                          })
+                        statusText={statusText}
+                        progressValue={progressValue}
+                        isTakingLong={isSessionAttachmentTakingLong}
+                        errorMessage={effectiveAttachmentError}
+                        onErrorClick={() => {
+                          const errorCode = effectiveAttachmentError
+                          if (errorCode) {
+                            void NiceModal.show('file-parse-error', {
+                              errorCode,
+                              fileName: file.name,
+                            })
+                          }
+                        }}
+                        onPreviewClick={
+                          preprocessedFile?.storageKey
+                            ? () => {
+                                void NiceModal.show('content-viewer', {
+                                  title: `${t('File Content')}: ${file.name}`,
+                                  storageKey: preprocessedFile.storageKey,
+                                })
+                              }
+                            : undefined
                         }
-                        if (platform.type === 'mobile' && preprocessedFile?.sessionAttachmentId) {
-                          void platform
-                            .getSessionAttachmentRagController()
-                            .deleteAttachment(preprocessedFile.sessionAttachmentId)
-                            .catch(() => {
+                        onDelete={() => {
+                          const fileKeysToRemove = new Set([fileKey])
+                          // Cancel any ongoing MinerU parsing for this file
+                          const filePath = platform.getLocalFilePath(file)
+                          fileKeysToRemove.add(StorageKeyGenerator.fileUniqKey(file))
+                          for (const key of fileKeysToRemove) {
+                            activeFilePreprocessingKeysRef.current.delete(key)
+                          }
+                          if (filePath && platform.cancelMineruParse) {
+                            platform.cancelMineruParse(filePath).catch(() => {
                               // Ignore cancellation errors
                             })
-                        }
-                        setPreConstructedMessage((prev) =>
-                          cleanupFile(prev, file, { fileKeys: fileKeysToRemove, removeAttachment: true })
-                        )
-                      }}
-                    />
-                  )
-                })}
-                {links?.map((link) => {
-                  const linkKey = StorageKeyGenerator.linkUniqKey(link.url)
-                  const status = preConstructedMessage.preprocessingStatus.links[linkKey]
-                  const preprocessedLink = preConstructedMessage.preprocessedLinks.find(
-                    (l) => StorageKeyGenerator.linkUniqKey(l.url) === linkKey
-                  )
-                  return (
-                    <LinkMiniCard
-                      key={linkKey}
-                      url={link.url}
-                      status={status}
-                      errorMessage={preprocessedLink?.error}
-                      onErrorClick={() => {
-                        if (preprocessedLink?.error) {
-                          void NiceModal.show('file-parse-error', {
-                            errorCode: preprocessedLink.error,
-                            fileName: link.url,
-                          })
-                        }
-                      }}
-                      onDelete={() => {
-                        setLinks(links.filter((l) => l.url !== link.url))
-                        setPreConstructedMessage((prev) => cleanupLink(prev, link.url))
-                      }}
-                    />
-                  )
-                })}
+                          }
+                          if (platform.type === 'mobile' && preprocessedFile?.sessionAttachmentId) {
+                            void platform
+                              .getSessionAttachmentRagController()
+                              .deleteAttachment(preprocessedFile.sessionAttachmentId)
+                              .catch(() => {
+                                // Ignore cancellation errors
+                              })
+                          }
+                          setPreConstructedMessage((prev) =>
+                            cleanupFile(prev, file, { fileKeys: fileKeysToRemove, removeAttachment: true })
+                          )
+                        }}
+                      />
+                    )
+                  })}
+                  {links?.map((link) => {
+                    const linkKey = StorageKeyGenerator.linkUniqKey(link.url)
+                    const status = preConstructedMessage.preprocessingStatus.links[linkKey]
+                    const preprocessedLink = preConstructedMessage.preprocessedLinks.find(
+                      (l) => StorageKeyGenerator.linkUniqKey(l.url) === linkKey
+                    )
+                    return (
+                      <LinkMiniCard
+                        key={linkKey}
+                        url={link.url}
+                        status={status}
+                        errorMessage={preprocessedLink?.error}
+                        onErrorClick={() => {
+                          if (preprocessedLink?.error) {
+                            void NiceModal.show('file-parse-error', {
+                              errorCode: preprocessedLink.error,
+                              fileName: link.url,
+                            })
+                          }
+                        }}
+                        onDelete={() => {
+                          setLinks(links.filter((l) => l.url !== link.url))
+                          setPreConstructedMessage((prev) => cleanupLink(prev, link.url))
+                        }}
+                      />
+                    )
+                  })}
+                </div>
               </Flex>
             )}
 
@@ -2042,7 +2108,7 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
                         <UnstyledButton
                           className={cn(
                             'flex min-w-0 max-w-full items-center gap-1 px-2 py-1 rounded-lg hover:bg-[var(--chatbox-background-tertiary)] transition-colors',
-                            !model && 'animate-pulse bg-blue-500/20'
+                            !model && 'animate-pulse bg-chatbox-background-brand-secondary'
                           )}
                         >
                           {!!model && <ProviderImageIcon size={18} provider={model.provider} />}
@@ -2204,14 +2270,18 @@ const MessageInputField = memo(
       },
       ref
     ) => {
-      const persistedInput = useMessageInput('', { isNewSession, saveDraft: !retainedStateKey })
+      const {
+        messageInput: persistedMessageInput,
+        setMessageInput: setPersistedMessageInput,
+        clearDraft: clearPersistedDraft,
+      } = useMessageInput('', { isNewSession, saveDraft: !retainedStateKey })
       const [retainedInput, setRetainedInput] = useAndroidRetainedState(retainedStateKey, '')
-      const messageInput = retainedStateKey ? retainedInput : persistedInput.messageInput
-      const setMessageInput = retainedStateKey ? setRetainedInput : persistedInput.setMessageInput
+      const messageInput = retainedStateKey ? retainedInput : persistedMessageInput
+      const setMessageInput = retainedStateKey ? setRetainedInput : setPersistedMessageInput
       const clearDraft = useCallback(() => {
         if (retainedStateKey) setRetainedInput('')
-        else persistedInput.clearDraft()
-      }, [persistedInput, retainedStateKey, setRetainedInput])
+        else clearPersistedDraft()
+      }, [clearPersistedDraft, retainedStateKey, setRetainedInput])
       const inputRef = useRef<HTMLTextAreaElement | null>(null)
       const messageInputRef = useRef(messageInput)
       messageInputRef.current = messageInput
@@ -2242,7 +2312,7 @@ const MessageInputField = memo(
       return (
         <Textarea
           unstyled={true}
-          styles={{ input: { fontSize: 14 } }}
+          styles={{ input: { fontSize: isSmallScreen ? 16 : 14 } }}
           classNames={{
             root: 'flex-1',
             wrapper: 'flex-1',

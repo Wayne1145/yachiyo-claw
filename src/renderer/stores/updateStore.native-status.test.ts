@@ -1,13 +1,26 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-vi.mock('@/platform', () => ({
-  default: { type: 'mobile' },
+const platformMock = vi.hoisted(() => ({
+  type: 'mobile' as const,
+  getUpdateDownloadStatus: vi.fn(),
 }))
 
-import { applyNativeUpdateDownloadStatus, useUpdateStore } from './updateStore'
+vi.mock('@/platform', () => ({
+  default: platformMock,
+}))
+
+import {
+  applyNativeUpdateDownloadStatus,
+  startUpdateDownloadMonitor,
+  stopUpdateDownloadMonitor,
+  useUpdateStore,
+} from './updateStore'
 
 describe('Android update download recovery', () => {
   beforeEach(() => {
+    vi.useRealTimers()
+    stopUpdateDownloadMonitor()
+    platformMock.getUpdateDownloadStatus.mockReset()
     useUpdateStore.setState({
       status: 'idle',
       progress: 0,
@@ -17,6 +30,11 @@ describe('Android update download recovery', () => {
       error: null,
       dismissedVersion: null,
     })
+  })
+
+  afterEach(() => {
+    stopUpdateDownloadMonitor()
+    vi.useRealTimers()
   })
 
   it('restores an in-flight task and keeps polling', () => {
@@ -63,5 +81,39 @@ describe('Android update download recovery', () => {
     useUpdateStore.setState({ status: 'downloaded', version: '0.0.11', progress: 100 })
     applyNativeUpdateDownloadStatus({ ready: false, version: '', status: 'idle', progress: 0 })
     expect(useUpdateStore.getState()).toMatchObject({ status: 'idle', version: null, progress: 0, error: null })
+  })
+
+  it('stops polling when stopUpdateDownloadMonitor is called during an in-flight request', async () => {
+    vi.useFakeTimers()
+    let resolvePoll!: (value: { ready: boolean; version: string; status: 'downloading'; progress: number }) => void
+    platformMock.getUpdateDownloadStatus.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolvePoll = resolve
+        }),
+    )
+
+    startUpdateDownloadMonitor()
+    await vi.advanceTimersByTimeAsync(250)
+    expect(platformMock.getUpdateDownloadStatus).toHaveBeenCalledTimes(1)
+
+    stopUpdateDownloadMonitor()
+    resolvePoll({ ready: false, version: '0.0.12', status: 'downloading', progress: 50 })
+    await Promise.resolve()
+    await vi.advanceTimersByTimeAsync(5_000)
+
+    expect(platformMock.getUpdateDownloadStatus).toHaveBeenCalledTimes(1)
+    expect(useUpdateStore.getState().status).toBe('idle')
+  })
+
+  it('stops polling after repeated consecutive poll failures instead of looping forever', async () => {
+    vi.useFakeTimers()
+    platformMock.getUpdateDownloadStatus.mockRejectedValue(new Error('bridge_disconnected'))
+
+    startUpdateDownloadMonitor()
+    await vi.advanceTimersByTimeAsync(250)
+    await vi.advanceTimersByTimeAsync(20_000)
+
+    expect(platformMock.getUpdateDownloadStatus).toHaveBeenCalledTimes(5)
   })
 })

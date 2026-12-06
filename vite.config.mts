@@ -69,6 +69,86 @@ function dvhToVh(): Plugin {
   }
 }
 
+/**
+ * `/dev/context-generator` is unreachable in production (`FORCE_ENABLE_DEV_PAGES === false`),
+ * yet importing `@faker-js/faker` bundles ~3.84 MB of dev-only locale tables into the APK.
+ */
+function stripDevOnlyFakerInProduction(): Plugin {
+  const virtualId = '\u0000yachiyo:dev-faker-stub'
+  return {
+    name: 'strip-dev-only-faker-in-production',
+    enforce: 'pre',
+    resolveId(source) {
+      if (source === '@faker-js/faker' || source.startsWith('@faker-js/faker/')) {
+        return virtualId
+      }
+      return null
+    },
+    load(id) {
+      if (id !== virtualId) return null
+      return [
+        'export const faker = {',
+        '  lorem: {',
+        '    lines: () => "",',
+        '    paragraph: () => "",',
+        '  },',
+        '};',
+        'export default faker;',
+      ].join('\n')
+    },
+  }
+}
+
+/**
+ * Android 11+ WebView and modern browsers always expose `Worker`, so the non-`?url`
+ * `pdfjs-dist/legacy/build/pdf.worker.mjs` fallback (used only in jsdom unit tests) is dead code
+ * in production bundles and would otherwise ship a duplicate ~1.1 MB worker copy inside `assets/public`.
+ */
+function deduplicatePdfWorkerInProduction(): Plugin {
+  const virtualId = '\u0000yachiyo:pdf-worker-fallback-stub'
+  return {
+    name: 'deduplicate-pdf-worker-in-production',
+    enforce: 'pre',
+    resolveId(source) {
+      if (source === 'pdfjs-dist/legacy/build/pdf.worker.mjs') {
+        return virtualId
+      }
+      return null
+    },
+    load(id) {
+      if (id !== virtualId) return null
+      return 'export default {};\n'
+    },
+  }
+}
+
+/**
+ * `stores/session/messages.ts` lazily imports `generate` via the `../sessionActions.js` barrel
+ * (left over from before `generate` moved into `stores/session/generation.ts`). That dynamic import
+ * turns `sessionActions.ts` into a separate dynamic entry chunk from `stores/session/*`, triggering
+ * Rollup circular cross-chunk re-export warnings for lazy modals. Resolve that internal import
+ * directly to `stores/session/generation.ts` so `sessionActions.ts` and `stores/session/*` stay
+ * co-located in the entry chunk without introducing a `session <-> index` manual chunk cycle.
+ */
+function avoidSessionActionsBarrelCycle(): Plugin {
+  const generationPath = resolve(__dirname, 'src/renderer/stores/session/generation.ts').split(path.sep).join('/')
+  return {
+    name: 'avoid-session-actions-barrel-cycle',
+    enforce: 'pre',
+    resolveId(source, importer) {
+      if (!importer) return null
+      const normalizedImporter = importer.split(path.sep).join('/')
+      if (
+        normalizedImporter.endsWith('/src/renderer/stores/session/messages.ts') &&
+        (source === '../sessionActions' || source === '../sessionActions.js' || source === '../sessionActions.ts')
+      ) {
+        return generationPath
+      }
+      return null
+    },
+  }
+}
+
 const inferredRelease = process.env.SENTRY_RELEASE || packageJson.version
 const inferredDist = process.env.SENTRY_DIST || undefined
 process.env.SENTRY_RELEASE = inferredRelease
@@ -96,6 +176,9 @@ export default defineConfig(({ mode }) => {
       }),
       react({}),
       dvhToVh(),
+      avoidSessionActionsBarrelCycle(),
+      isProduction ? stripDevOnlyFakerInProduction() : undefined,
+      isProduction ? deduplicatePdfWorkerInProduction() : undefined,
       injectViewportContent(),
       isWeb ? injectBaseTag() : undefined,
       injectReleaseDate(),
@@ -139,13 +222,8 @@ export default defineConfig(({ mode }) => {
             const normalizedId = id.split(path.sep).join('/')
             const isNodeModulePackage = (pkg: string) => normalizedId.includes(`/node_modules/${pkg}/`)
             if (!normalizedId.includes('/node_modules/')) return undefined
-            if (
-              isNodeModulePackage('@ai-sdk') ||
-              isNodeModulePackage('ai') ||
-              isNodeModulePackage('@mantine') ||
-              isNodeModulePackage('@tabler')
-            ) {
-              return 'vendor-app'
+            if (isNodeModulePackage('pdfjs-dist')) {
+              return 'vendor-pdf'
             }
             if (
               isNodeModulePackage('mermaid') ||
@@ -153,6 +231,79 @@ export default defineConfig(({ mode }) => {
               /\/node_modules\/d3-[^/]+\//.test(normalizedId)
             ) {
               return 'vendor-charts'
+            }
+            if (isNodeModulePackage('@pixi')) {
+              return 'vendor-live2d'
+            }
+            if (
+              (isNodeModulePackage('shiki') && !normalizedId.includes('/wasm.')) ||
+              isNodeModulePackage('@shikijs/core') ||
+              isNodeModulePackage('@shikijs/vscode-textmate') ||
+              isNodeModulePackage('@shikijs/engine-javascript') ||
+              isNodeModulePackage('@shikijs/engine-oniguruma') ||
+              isNodeModulePackage('@shikijs/primitive')
+            ) {
+              return 'vendor-shiki'
+            }
+            if (isNodeModulePackage('js-tiktoken')) {
+              return 'vendor-tokenizer'
+            }
+            if (
+              isNodeModulePackage('react-markdown') ||
+              isNodeModulePackage('micromark') ||
+              isNodeModulePackage('katex') ||
+              isNodeModulePackage('rehype-katex') ||
+              isNodeModulePackage('remark-math') ||
+              /\/node_modules\/(?:micromark|mdast-util|hast-util|remark|rehype|unist-util|vfile)-[^/]+\//.test(
+                normalizedId
+              )
+            ) {
+              return 'vendor-markdown'
+            }
+            if (
+              isNodeModulePackage('framer-motion') ||
+              isNodeModulePackage('motion-dom') ||
+              isNodeModulePackage('motion-utils')
+            ) {
+              return 'vendor-motion'
+            }
+            if (
+              isNodeModulePackage('@mui') ||
+              isNodeModulePackage('@emotion') ||
+              isNodeModulePackage('@popperjs/core')
+            ) {
+              return 'vendor-mui'
+            }
+            if (
+              isNodeModulePackage('photoswipe') ||
+              isNodeModulePackage('react-photoswipe-gallery') ||
+              isNodeModulePackage('react-zoom-pan-pinch') ||
+              isNodeModulePackage('jszip')
+            ) {
+              return 'vendor-media'
+            }
+            if (isNodeModulePackage('@modelcontextprotocol/sdk')) {
+              return 'vendor-mcp'
+            }
+            if (
+              isNodeModulePackage('@ai-sdk') ||
+              isNodeModulePackage('@openrouter/ai-sdk-provider') ||
+              isNodeModulePackage('ai') ||
+              isNodeModulePackage('@mantine') ||
+              isNodeModulePackage('@tabler')
+            ) {
+              return 'vendor-app'
+            }
+            if (
+              isNodeModulePackage('lodash') ||
+              isNodeModulePackage('date-fns') ||
+              isNodeModulePackage('dayjs') ||
+              isNodeModulePackage('zod') ||
+              isNodeModulePackage('axios') ||
+              isNodeModulePackage('localforage') ||
+              isNodeModulePackage('immer')
+            ) {
+              return 'vendor-utils'
             }
             return undefined
           },

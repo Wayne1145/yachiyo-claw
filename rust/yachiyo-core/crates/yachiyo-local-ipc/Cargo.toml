@@ -1,0 +1,13 @@
+[package]
+name = "yachiyo-local-ipc"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+yachiyo-types.workspace = true
+serde_json.workspace = true
+bytes.workspace = true
+sha2.workspace = true
+hex.workspace = true

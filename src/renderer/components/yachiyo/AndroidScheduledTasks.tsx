@@ -5,6 +5,7 @@ import {
   IconChevronRight,
   IconClock,
   IconHistory,
+  IconPencil,
   IconPlayerPlay,
   IconRepeat,
   IconTrash,
@@ -47,12 +48,14 @@ export function AndroidScheduledTaskRunner() {
 
 function ScheduleForm({
   opened,
+  editingTask,
   onClose,
-  onCreated,
+  onSaved,
 }: {
   opened: boolean
+  editingTask?: ScheduledAgentTask | null
   onClose: () => void
-  onCreated: (id: string) => void
+  onSaved: (id: string) => void
 }) {
   const { t } = useTranslation()
   const [title, setTitle] = useState('')
@@ -61,13 +64,48 @@ function ScheduleForm({
   const [repeat, setRepeat] = useState<ScheduledTaskRepeat>('once')
   const [error, setError] = useState('')
 
-  const handleCreate = () => {
+  useEffect(() => {
+    if (!opened) return
+    if (editingTask) {
+      setTitle(editingTask.title)
+      setPrompt(editingTask.prompt)
+      const nextTime = editingTask.runAt > Date.now() ? editingTask.runAt : Date.now() + 5 * 60_000
+      setRunAt(toLocalDateTimeInput(nextTime))
+      setRepeat(editingTask.repeat)
+    } else {
+      setTitle('')
+      setPrompt('')
+      setRunAt(toLocalDateTimeInput(Date.now() + 5 * 60_000))
+      setRepeat('once')
+    }
+    setError('')
+  }, [editingTask, opened])
+
+  const handleSave = () => {
     setError('')
     try {
+      const trimmedPrompt = prompt.trim()
+      if (!trimmedPrompt) throw new Error('task_prompt_required')
       const timestamp = new Date(runAt).getTime()
       if (!Number.isFinite(timestamp) || timestamp <= Date.now()) throw new Error('schedule_time_in_past')
+      if (editingTask) {
+        updateScheduledAgentTask(editingTask.id, {
+          title: title.trim() || editingTask.title,
+          prompt: trimmedPrompt,
+          runAt: timestamp,
+          repeat,
+          enabled: true,
+          status: 'scheduled',
+        })
+        onSaved(editingTask.id)
+        return
+      }
       const task = createScheduledAgentTask({ title, prompt, runAt: timestamp, repeat })
-      onCreated(task.id)
+      setTitle('')
+      setPrompt('')
+      setRunAt(toLocalDateTimeInput(Date.now() + 5 * 60_000))
+      setRepeat('once')
+      onSaved(task.id)
     } catch (reason) {
       const message = reason instanceof Error ? reason.message : String(reason)
       setError(
@@ -81,7 +119,7 @@ function ScheduleForm({
   }
 
   return (
-    <AdaptiveModal opened={opened} onClose={onClose} title={t('新建定时任务')} centered>
+    <AdaptiveModal opened={opened} onClose={onClose} title={t(editingTask ? '编辑定时任务' : '新建定时任务')} centered>
       <div className="yachiyo-scheduled-task-form">
         <TextInput
           label={t('名称')}
@@ -91,6 +129,8 @@ function ScheduleForm({
         />
         <Textarea
           label={t('Agent 指令')}
+          withAsterisk
+          required
           placeholder={String(t('描述需要 Agent 完成的操作'))}
           minRows={3}
           autosize
@@ -121,7 +161,7 @@ function ScheduleForm({
           <Button variant="subtle" color="gray" onClick={onClose}>
             {t('取消')}
           </Button>
-          <Button className="yachiyo-primary-button" onClick={handleCreate}>
+          <Button className="yachiyo-primary-button" onClick={handleSave}>
             {t('保存任务')}
           </Button>
         </AdaptiveModal.Actions>
@@ -133,12 +173,14 @@ function ScheduleForm({
 function ScheduleDetail({
   task,
   locale,
+  onEdit,
   onRun,
   onDelete,
   busy,
 }: {
   task: ScheduledAgentTask
   locale: string
+  onEdit: () => void
   onRun: () => void
   onDelete: () => void
   busy: string | null
@@ -184,26 +226,41 @@ function ScheduleDetail({
               checked={task.enabled}
               aria-label={`${task.title} ${t('启用状态')}`}
               disabled={running}
-              onChange={(event) =>
+              onChange={(event) => {
+                const checked = event.currentTarget.checked
+                if (checked && task.repeat === 'once' && task.runAt <= Date.now()) {
+                  onEdit()
+                  return
+                }
                 updateScheduledAgentTask(task.id, {
-                  enabled: event.currentTarget.checked,
-                  status: event.currentTarget.checked ? 'scheduled' : task.status,
+                  enabled: checked,
+                  status: checked ? 'scheduled' : task.status,
                 })
-              }
+              }}
             />
           </dd>
         </div>
       </dl>
       <div className="schedule-action-row">
-        <Button
-          className="yachiyo-primary-button"
-          leftSection={<IconPlayerPlay size={17} />}
-          loading={busy === task.id}
-          disabled={Boolean(busy) || running}
-          onClick={onRun}
-        >
-          {t('立即运行')}
-        </Button>
+        <div className="schedule-action-primary">
+          <Button
+            className="yachiyo-primary-button"
+            leftSection={<IconPlayerPlay size={17} />}
+            loading={busy === task.id}
+            disabled={Boolean(busy) || running}
+            onClick={onRun}
+          >
+            {t('立即运行')}
+          </Button>
+          <Button
+            variant="light"
+            leftSection={<IconPencil size={16} />}
+            disabled={running}
+            onClick={onEdit}
+          >
+            {t('编辑')}
+          </Button>
+        </div>
         <ActionIcon
           variant="subtle"
           color="gray"
@@ -253,6 +310,7 @@ export function AndroidScheduledTasks() {
   const [selectedId, setSelectedId] = useAndroidRetainedState<string | null>('scheduled-tasks:selected', null)
   const selected = tasks.find((task) => task.id === selectedId) ?? groups[0]?.tasks[0]
   const [opened, setOpened] = useState(false)
+  const [editingTask, setEditingTask] = useState<ScheduledAgentTask | null>(null)
   const [deleteId, setDeleteId] = useState<string | null>(null)
   const deleteTarget = tasks.find((task) => task.id === deleteId)
   const [runningId, setRunningId] = useState<string | null>(null)
@@ -301,13 +359,18 @@ export function AndroidScheduledTasks() {
               <h1>{t('执行计划')}</h1>
               <p>{t('已启用 {{active}} / {{total}}', { active: enabledCount, total: tasks.length })}</p>
             </div>
-            <Button
-              className="yachiyo-primary-button"
-              leftSection={<IconCalendarPlus size={17} />}
-              onClick={() => setOpened(true)}
-            >
-              {t('新建定时任务')}
-            </Button>
+            {selected && (
+              <Button
+                className="yachiyo-primary-button"
+                leftSection={<IconCalendarPlus size={17} />}
+                onClick={() => {
+                  setEditingTask(null)
+                  setOpened(true)
+                }}
+              >
+                {t('新建定时任务')}
+              </Button>
+            )}
           </header>
           {selected ? (
             <section className="schedule-agenda" aria-label={String(t('定时任务列表'))}>
@@ -346,9 +409,23 @@ export function AndroidScheduledTasks() {
             </section>
           ) : (
             <div className="schedule-empty">
-              <IconClock size={32} aria-hidden="true" />
+              <span className="schedule-empty-icon" aria-hidden="true">
+                <IconClock size={26} />
+              </span>
               <h2>{t('暂无定时任务')}</h2>
               <p>{t('点击“新建定时任务”添加第一项计划。')}</p>
+              <Button
+                className="yachiyo-primary-button"
+                radius="xl"
+                mt="xs"
+                leftSection={<IconCalendarPlus size={17} />}
+                onClick={() => {
+                  setEditingTask(null)
+                  setOpened(true)
+                }}
+              >
+                {t('新建定时任务')}
+              </Button>
             </div>
           )}
         </section>
@@ -363,6 +440,10 @@ export function AndroidScheduledTasks() {
               <ScheduleDetail
                 task={selected}
                 locale={locale}
+                onEdit={() => {
+                  setEditingTask(selected)
+                  setOpened(true)
+                }}
                 onRun={() => void handleRun(selected.id)}
                 onDelete={() => setDeleteId(selected.id)}
                 busy={runningId}
@@ -374,9 +455,14 @@ export function AndroidScheduledTasks() {
       {opened && (
         <ScheduleForm
           opened={opened}
-          onClose={() => setOpened(false)}
-          onCreated={(id) => {
+          editingTask={editingTask}
+          onClose={() => {
             setOpened(false)
+            setEditingTask(null)
+          }}
+          onSaved={(id) => {
+            setOpened(false)
+            setEditingTask(null)
             selectTask(id)
           }}
         />

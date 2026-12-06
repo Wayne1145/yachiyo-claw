@@ -1,25 +1,41 @@
 package io.github.yachiyoclaw.model;
 
-import android.app.Service;
+import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
 import android.content.Intent;
-import android.os.IBinder;
-import android.os.Debug;
+import android.content.pm.ServiceInfo;
 import android.os.Build;
+import android.os.Bundle;
+import android.os.Debug;
+import android.os.IBinder;
 import android.os.PerformanceHintManager;
 import android.os.PowerManager;
+import android.os.ResultReceiver;
 import android.os.SystemClock;
-import androidx.core.app.NotificationCompat;
+import androidx.core.app.ServiceCompat;
+import androidx.core.content.IntentCompat;
+import io.github.yachiyoclaw.MainActivity;
+import io.github.yachiyoclaw.R;
+import io.github.yachiyoclaw.liveisland.LiveIslandNotificationEnhancer;
+import io.github.yachiyoclaw.liveisland.LiveIslandSpec;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -27,14 +43,32 @@ import org.json.JSONObject;
 /** Runs native model code in a disposable process so a vendor/native crash cannot kill the UI process. */
 public final class LocalInferenceService extends Service {
     static final String EXTRA_REQUEST = "request";
+    static final String EXTRA_EVENT_RECEIVER = "eventReceiver";
     static final String ACTION_CANCEL = "io.github.yachiyoclaw.model.CANCEL";
     static final String ACTION_UNLOAD = "io.github.yachiyoclaw.model.UNLOAD";
     static final String EXTRA_REQUEST_ID = "requestId";
+    static final int EVENT_DELTA = 1;
+    static final int EVENT_PROGRESS = 2;
+    static final int EVENT_FINISHED = 3;
+    static final String KEY_DELTA = "delta";
+    static final String KEY_KIND = "kind";
+    static final String KEY_STAGE = "stage";
+    static final String KEY_PERCENT = "percent";
+    static final String KEY_INDETERMINATE = "indeterminate";
     private static final String CHANNEL_ID = "yachiyo-local-inference";
     private static final int NOTIFICATION_ID = 4816;
+    private static final long CANCEL_WATCHDOG_MS = 5_000L;
+    private static final int MAX_CANCELLED_IDS = 64;
+    private record PendingRequest(File requestFile, ResultReceiver eventReceiver) {}
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private final ScheduledExecutorService monitorExecutor = Executors.newSingleThreadScheduledExecutor();
     private final android.os.Handler mainHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private final AtomicLong activeGenerationId = new AtomicLong(0L);
+    private final AtomicReference<String> activeRequestId = new AtomicReference<>("");
+    private final AtomicReference<File> activeRequestFile = new AtomicReference<>(null);
+    private final AtomicReference<ResultReceiver> activeEventReceiver = new AtomicReference<>(null);
+    private final ConcurrentHashMap<String, PendingRequest> pendingRequests = new ConcurrentHashMap<>();
+    private final Set<String> cancelledRequestIds = ConcurrentHashMap.newKeySet();
     private volatile String activeRuntime = "";
     private volatile boolean ggufBridgeReady = false;
     private volatile String loadedRuntime = "";
@@ -43,100 +77,296 @@ public final class LocalInferenceService extends Service {
     private volatile long loadedModelBytes = 0L;
     private volatile long loadedResidentBytes = 0L;
     private volatile long loadedDurationMs = 0L;
+    private volatile int latestStartId = -1;
     private volatile JSONObject loadedAcceleration = new JSONObject();
 
     @Override public void onCreate() {
         super.onCreate();
-        NotificationManager manager = getSystemService(NotificationManager.class);
-        manager.createNotificationChannel(new NotificationChannel(CHANNEL_ID, "本地模型运行", NotificationManager.IMPORTANCE_LOW));
+        try {
+            NotificationManager manager = getSystemService(NotificationManager.class);
+            if (manager != null) {
+                NotificationChannel channel = new NotificationChannel(CHANNEL_ID, "本地模型运行", NotificationManager.IMPORTANCE_DEFAULT);
+                channel.setSound(null, null);
+                channel.enableVibration(false);
+                channel.enableLights(false);
+                channel.setShowBadge(false);
+                channel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+                manager.createNotificationChannel(channel);
+            }
+        } catch (RuntimeException ignored) {
+            // OEM notification restrictions must never prevent isolated inference startup.
+        }
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
+        latestStartId = startId;
         // Each startForegroundService call must be acknowledged, even after a previous request stopped.
-        startForeground(NOTIFICATION_ID, notification(loadedModelPath.isEmpty()
-            ? "本地模型运行时正在准备" : "本地模型已就绪"));
+        promoteToForeground(loadedModelPath.isEmpty() ? "本地模型运行时正在准备" : "本地模型已就绪");
         if (intent != null && ACTION_CANCEL.equals(intent.getAction())) {
-            if ("litert-lm".equals(activeRuntime)) {
-                // LiteRT-LM has no cooperative cancellation API; killing only this disposable process is safe.
-                android.os.Process.killProcess(android.os.Process.myPid());
+            String requestId = intent.getStringExtra(EXTRA_REQUEST_ID);
+            String normalizedCancelId = requestId == null ? "" : requestId;
+            if (!normalizedCancelId.isEmpty()) {
+                if (cancelledRequestIds.size() >= MAX_CANCELLED_IDS) cancelledRequestIds.clear();
+                cancelledRequestIds.add(normalizedCancelId);
+            }
+            String currentActiveId = activeRequestId.get();
+            boolean matchesActive = normalizedCancelId.isEmpty()
+                || currentActiveId == null
+                || currentActiveId.isEmpty()
+                || normalizedCancelId.equals(currentActiveId);
+            if ("litert-lm".equals(activeRuntime) && matchesActive) {
+                // Prefer cooperative LiteRT-LM cancellation so the warm Engine stays loaded across turns.
+                final long generationToCancel = activeGenerationId.get();
+                LiteRtLmRunner.cancel(normalizedCancelId);
+                scheduleStuckCancelWatchdog(generationToCancel);
                 return START_NOT_STICKY;
             }
-            GgufRunner.cancel(intent.getStringExtra(EXTRA_REQUEST_ID));
-            if (activeRuntime.isEmpty() && loadedModelPath.isEmpty()) stopWhenIdle(startId);
+            if ("llama.cpp".equals(activeRuntime) && matchesActive) {
+                final long generationToCancel = activeGenerationId.get();
+                GgufRunner.cancel(normalizedCancelId);
+                scheduleStuckCancelWatchdog(generationToCancel);
+                return START_NOT_STICKY;
+            }
+            if (matchesActive) {
+                GgufRunner.cancel(normalizedCancelId);
+            }
+            if (activeRuntime.isEmpty() && loadedModelPath.isEmpty() && pendingRequests.isEmpty()) stopWhenIdle(startId);
             return START_NOT_STICKY;
         }
         if (intent != null && ACTION_UNLOAD.equals(intent.getAction())) {
+            final long generationToCancel = activeGenerationId.get();
             if ("litert-lm".equals(activeRuntime)) {
-                android.os.Process.killProcess(android.os.Process.myPid());
-                return START_NOT_STICKY;
+                LiteRtLmRunner.cancel("");
+                scheduleStuckCancelWatchdog(generationToCancel);
+            } else if ("llama.cpp".equals(activeRuntime)) {
+                GgufRunner.cancel("");
+                scheduleStuckCancelWatchdog(generationToCancel);
+            } else {
+                GgufRunner.cancel("");
             }
-            GgufRunner.cancel("");
             executor.execute(() -> {
-                GgufRunner.unload();
-                LiteRtLmRunner.unload();
-                MediaPipeTextEmbeddingRunner.unload();
-                loadedRuntime = "";
-                loadedModelPath = "";
-                loadedEager = false;
-                loadedModelBytes = 0L;
-                loadedResidentBytes = 0L;
-                loadedDurationMs = 0L;
-                loadedAcceleration = new JSONObject();
+                unloadAllModels();
                 stopWhenIdle(startId);
             });
             return START_NOT_STICKY;
         }
         String request = intent == null ? null : intent.getStringExtra(EXTRA_REQUEST);
-        if (request != null) executor.execute(() -> run(new File(request), startId));
-        else if (activeRuntime.isEmpty() && loadedModelPath.isEmpty()) stopWhenIdle(startId);
+        String queuedRequestId = intent == null ? null : intent.getStringExtra(EXTRA_REQUEST_ID);
+        ResultReceiver eventReceiver = extractEventReceiver(intent);
+        if (request != null) {
+            File requestFile = new File(request);
+            pendingRequests.put(requestFile.getAbsolutePath(), new PendingRequest(requestFile, eventReceiver));
+            executor.execute(() -> run(requestFile, queuedRequestId, startId, eventReceiver));
+        } else if (activeRuntime.isEmpty() && loadedModelPath.isEmpty() && pendingRequests.isEmpty()) {
+            stopWhenIdle(startId);
+        }
         return START_NOT_STICKY;
+    }
+
+    @Override public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (executor.isShutdown() || !activeRuntime.isEmpty() || !pendingRequests.isEmpty() || loadedModelPath.isEmpty()) return;
+        final int startIdSnapshot = latestStartId;
+        try {
+            if (level >= TRIM_MEMORY_COMPLETE) {
+                executor.execute(() -> {
+                    if (!activeRuntime.isEmpty() || !pendingRequests.isEmpty()) return;
+                    unloadAllModels();
+                    mainHandler.post(() -> {
+                        if (!activeRuntime.isEmpty() || !pendingRequests.isEmpty() || !loadedModelPath.isEmpty()) return;
+                        if (startIdSnapshot > 0) {
+                            if (stopSelfResult(startIdSnapshot)) stopForeground(STOP_FOREGROUND_REMOVE);
+                        } else {
+                            stopForeground(STOP_FOREGROUND_REMOVE);
+                            stopSelf();
+                        }
+                    });
+                });
+            } else if (level >= TRIM_MEMORY_RUNNING_LOW && "litert-lm".equals(loadedRuntime)) {
+                executor.execute(() -> {
+                    if (activeRuntime.isEmpty()) LiteRtLmRunner.trimIdleCache();
+                });
+            }
+        } catch (RejectedExecutionException ignored) {
+            // Service is tearing down; ignore late trim callbacks.
+        }
+    }
+
+    @Override public void onLowMemory() {
+        super.onLowMemory();
+        onTrimMemory(TRIM_MEMORY_COMPLETE);
+    }
+
+    private static ResultReceiver extractEventReceiver(Intent intent) {
+        if (intent == null) return null;
+        try {
+            return IntentCompat.getParcelableExtra(intent, EXTRA_EVENT_RECEIVER, ResultReceiver.class);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private void promoteToForeground(String text) {
+        int foregroundType = Build.VERSION.SDK_INT >= 34 ? ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE : 0;
+        try {
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification(text, "准备中", null, true), foregroundType);
+        } catch (RuntimeException ignored) {
+            // Android 12+ background FGS restrictions or OEM notification quirks must not crash inference.
+        }
+    }
+
+    private void scheduleStuckCancelWatchdog(long generationId) {
+        if (generationId <= 0L) return;
+        monitorExecutor.schedule(() -> {
+            if (("litert-lm".equals(activeRuntime) || "llama.cpp".equals(activeRuntime))
+                && activeGenerationId.get() == generationId) {
+                // Notify the cancelled active request and any queued next request BEFORE terminating
+                // so a queued turn retries on the same GPU backend instead of falsely quarantining GPU.
+                File currentFile = activeRequestFile.get();
+                if (currentFile != null) {
+                    try {
+                        Files.write(
+                            new File(currentFile.getPath() + ".error").toPath(),
+                            "local_inference_cancelled".getBytes(StandardCharsets.US_ASCII)
+                        );
+                    } catch (Throwable ignored) {}
+                }
+                sendReceiverEvent(activeEventReceiver.get(), EVENT_FINISHED, Bundle.EMPTY);
+                for (PendingRequest pending : pendingRequests.values()) {
+                    try {
+                        Files.write(
+                            new File(pending.requestFile.getPath() + ".error").toPath(),
+                            LiteRtSessionPolicy.ERROR_PROCESS_RESTARTING.getBytes(StandardCharsets.US_ASCII)
+                        );
+                    } catch (Throwable ignored) {}
+                    sendReceiverEvent(pending.eventReceiver, EVENT_FINISHED, Bundle.EMPTY);
+                }
+                // Fallback only if the vendor delegate hangs inside native decode and ignores cancelProcess().
+                android.os.Process.killProcess(android.os.Process.myPid());
+            }
+        }, CANCEL_WATCHDOG_MS, TimeUnit.MILLISECONDS);
+    }
+
+    private void unloadAllModels() {
+        try { GgufRunner.unload(); } catch (Throwable ignored) {}
+        try { LiteRtLmRunner.unload(); } catch (Throwable ignored) {}
+        try { MediaPipeTextEmbeddingRunner.unload(); } catch (Throwable ignored) {}
+        clearLoadedState();
+    }
+
+    private void clearLoadedState() {
+        loadedRuntime = "";
+        loadedModelPath = "";
+        loadedEager = false;
+        loadedModelBytes = 0L;
+        loadedResidentBytes = 0L;
+        loadedDurationMs = 0L;
+        loadedAcceleration = new JSONObject();
     }
 
     private void stopWhenIdle(int startId) {
         // Serialize notification removal with onStartCommand and keep newer starts in foreground.
         mainHandler.post(() -> {
-            if (stopSelfResult(startId)) stopForeground(STOP_FOREGROUND_REMOVE);
+            if (stopSelfResult(startId)) {
+                LiveIslandNotificationEnhancer.markDismissed("local-model-inference");
+                stopForeground(STOP_FOREGROUND_REMOVE);
+            }
         });
     }
 
     @Override public IBinder onBind(Intent intent) { return null; }
     @Override public void onDestroy() {
+        LiveIslandNotificationEnhancer.markDismissed("local-model-inference");
+        pendingRequests.clear();
+        cancelledRequestIds.clear();
         monitorExecutor.shutdownNow();
         executor.shutdownNow();
-        LiteRtLmRunner.unload();
-        GgufRunner.unload();
-        MediaPipeTextEmbeddingRunner.unload();
+        unloadAllModels();
         super.onDestroy();
     }
 
-    private android.app.Notification notification(String text) {
-        return new NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(getApplicationInfo().icon)
+    private Notification notification(String text, String shortText, Integer progress, boolean indeterminate) {
+        Intent launch = new Intent(this, MainActivity.class)
+            .setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        PendingIntent pending = PendingIntent.getActivity(
+            this,
+            NOTIFICATION_ID,
+            launch,
+            PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+        );
+        String safeText = text == null ? "" : text;
+        String safeShort = shortText == null || shortText.isBlank() ? "推理中" : shortText;
+        Notification.Builder builder = new Notification.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_launcher_monochrome)
             .setContentTitle("Yachiyo Claw 本地模型")
-            .setContentText(text)
+            .setContentText(safeText)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .setCategory(NotificationCompat.CATEGORY_SERVICE)
-            .build();
+            .setContentIntent(pending);
+        LiveIslandNotificationEnhancer.enhance(
+            this,
+            builder,
+            LiveIslandSpec.forLocalModel(
+                "local-model-inference",
+                "Yachiyo Claw 本地模型",
+                safeText,
+                safeShort,
+                progress,
+                indeterminate,
+                true
+            )
+        );
+        return LiveIslandNotificationEnhancer.buildAndVerify(builder);
     }
 
     private void updateNotification(String text) {
-        getSystemService(NotificationManager.class).notify(NOTIFICATION_ID, notification(text));
+        updateNotification(text, "就绪", null, false);
     }
 
-    private void run(File requestFile, int startId) {
+    private void updateNotification(String text, String shortText, Integer progress, boolean indeterminate) {
+        try {
+            NotificationManager manager = getSystemService(NotificationManager.class);
+            if (manager != null) manager.notify(NOTIFICATION_ID, notification(text, shortText, progress, indeterminate));
+        } catch (RuntimeException ignored) {
+            // Revoked notification permissions or OEM rate limits must never fail inference.
+        }
+    }
+
+    private void run(File requestFile, String queuedRequestId, int startId, ResultReceiver eventReceiver) {
+        pendingRequests.remove(requestFile.getAbsolutePath());
+        activeRequestFile.set(requestFile);
+        activeEventReceiver.set(eventReceiver);
+        if (queuedRequestId != null && !queuedRequestId.isEmpty()) {
+            activeRequestId.set(queuedRequestId);
+        }
         PowerManager.WakeLock wakeLock = null;
         PerformanceHintManager.Session hintSession = null;
+        int previousThreadPriority = Integer.MIN_VALUE;
         long workStartedNanos = System.nanoTime();
-        PowerManager powerManager = getSystemService(PowerManager.class);
-        if (powerManager != null) {
-            wakeLock = powerManager.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, getPackageName() + ":local-model");
-            wakeLock.acquire(TimeUnit.MINUTES.toMillis(30));
+        try {
+            previousThreadPriority = android.os.Process.getThreadPriority(android.os.Process.myTid());
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DISPLAY);
+        } catch (Throwable ignored) {
+            previousThreadPriority = Integer.MIN_VALUE;
+        }
+        try {
+            PowerManager powerManager = getSystemService(PowerManager.class);
+            if (powerManager != null) {
+                wakeLock = powerManager.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, getPackageName() + ":local-model");
+                wakeLock.acquire(TimeUnit.MINUTES.toMillis(30));
+            }
+        } catch (Throwable ignored) {
+            wakeLock = null;
         }
         if (Build.VERSION.SDK_INT >= 31) {
-            PerformanceHintManager hintManager = getSystemService(PerformanceHintManager.class);
-            if (hintManager != null) {
-                hintSession = hintManager.createHintSession(new int[] { android.os.Process.myTid() }, 16_666_667L);
+            try {
+                PerformanceHintManager hintManager = getSystemService(PerformanceHintManager.class);
+                if (hintManager != null) {
+                    hintSession = hintManager.createHintSession(new int[] { android.os.Process.myTid() }, 16_666_667L);
+                }
+            } catch (Throwable ignored) {
+                // OEM ADPF HAL quirks must never crash the inference worker thread.
+                hintSession = null;
             }
         }
         File resultTemp = new File(requestFile.getPath() + ".result.tmp");
@@ -147,6 +377,9 @@ public final class LocalInferenceService extends Service {
         File streamFile = new File(requestFile.getPath() + ".stream");
         streamFile.delete();
         AtomicReference<String> stage = new AtomicReference<>("starting");
+        AtomicReference<String> lastPushedStage = new AtomicReference<>("");
+        AtomicInteger lastPushedPercent = new AtomicInteger(-1);
+        AtomicBoolean lastPushedIndeterminate = new AtomicBoolean(false);
         final long opStartedAt = SystemClock.elapsedRealtime();
         ScheduledFuture<?> monitor = monitorExecutor.scheduleAtFixedRate(() -> {
             try {
@@ -164,36 +397,70 @@ public final class LocalInferenceService extends Service {
                     percent = 15;
                 }
                 if ("litert-lm".equals(activeRuntime) && "loading".equals(currentStage)) {
-                    // LiteRT-LM engine initialization (NPU graph compile in particular) exposes no
+                    // LiteRT-LM engine initialization (OpenCL shader/NPU graph compile) exposes no
                     // progress callback. Report an indeterminate state with a slow bounded creep so
                     // the UI never shows a frozen bar.
                     indeterminate = true;
                     long elapsedSeconds = (SystemClock.elapsedRealtime() - opStartedAt) / 1000L;
                     percent = (int) Math.min(90L, 15L + elapsedSeconds / 2L);
                 }
-                JSONObject progress = new JSONObject()
-                    .put("stage", currentStage)
-                    .put("percent", Math.max(0, Math.min(100, percent)))
-                    .put("indeterminate", indeterminate);
-                Files.write(progressFile.toPath(), progress.toString().getBytes(StandardCharsets.UTF_8));
+                int clampedPercent = Math.max(0, Math.min(100, percent));
+                if (eventReceiver != null) {
+                    boolean changed = !currentStage.equals(lastPushedStage.get())
+                        || clampedPercent != lastPushedPercent.get()
+                        || indeterminate != lastPushedIndeterminate.get();
+                    if (changed) {
+                        lastPushedStage.set(currentStage);
+                        lastPushedPercent.set(clampedPercent);
+                        lastPushedIndeterminate.set(indeterminate);
+                        Bundle progressBundle = new Bundle(3);
+                        progressBundle.putString(KEY_STAGE, currentStage);
+                        progressBundle.putInt(KEY_PERCENT, clampedPercent);
+                        progressBundle.putBoolean(KEY_INDETERMINATE, indeterminate);
+                        sendReceiverEvent(eventReceiver, EVENT_PROGRESS, progressBundle);
+                    }
+                } else {
+                    JSONObject progress = new JSONObject()
+                        .put("stage", currentStage)
+                        .put("percent", clampedPercent)
+                        .put("indeterminate", indeterminate);
+                    Files.write(progressFile.toPath(), progress.toString().getBytes(StandardCharsets.UTF_8));
+                }
             } catch (Throwable ignored) {
                 // The caller also has an overall timeout; progress reporting must never abort inference.
             }
         }, 0L, 250L, TimeUnit.MILLISECONDS);
         try {
+            if (queuedRequestId != null && !queuedRequestId.isEmpty() && cancelledRequestIds.remove(queuedRequestId)) {
+                throw new IllegalStateException("local_inference_cancelled");
+            }
             JSONObject request = new JSONObject(new String(Files.readAllBytes(requestFile.toPath()), StandardCharsets.UTF_8));
             String op = request.optString("op", "chat");
             String modelPath = request.getString("modelPath");
             String requestId = request.optString("requestId");
+            activeRequestId.set(requestId == null ? "" : requestId);
+            if (requestId != null && !requestId.isEmpty() && cancelledRequestIds.remove(requestId)) {
+                throw new IllegalStateException("local_inference_cancelled");
+            }
             JSONObject configuration = request.optJSONObject("configuration");
             if (configuration == null) configuration = new JSONObject();
             String selectedBackend = configuration.optString("selectedBackend", AccelerationPolicy.BACKEND_CPU);
-            int cpuThreads = Math.max(1, configuration.optInt("cpuThreads", Math.min(8, Runtime.getRuntime().availableProcessors())));
+            int cpuThreads = Math.max(1, configuration.optInt("cpuThreads", AccelerationRuntimeSupport.preferredCpuThreads()));
             int gpuLayers = Math.max(0, configuration.optInt("gpuLayers", 0));
             boolean declaredNpuCompatible = configuration.optBoolean("declaredNpuCompatible", false);
+            long totalRamBytes = request.optLong("totalRamBytes", 0L);
+            int requestedContextTokens = request.optInt("maxContextTokens", 0);
+            int liteRtContextTokens = LocalModelMemoryPolicy.recommendedLiteRtContextTokens(totalRamBytes, requestedContextTokens);
+            int ggufContextTokens = LocalModelMemoryPolicy.recommendedGgufContextTokens(totalRamBytes, requestedContextTokens);
+            boolean enableThinking = request.optBoolean("enableThinking", false);
+            boolean ephemeral = request.optBoolean("ephemeral", false);
+            String sessionId = request.optString("sessionId", "");
+            boolean binderTransport = eventReceiver != null;
             JSONObject result;
             if ("benchmark".equals(op)) {
                 stage.set("benchmarking");
+                // Free any resident model before benchmarking so large models never double-allocate RAM.
+                unloadAllModels();
                 result = benchmark(request, modelPath);
             } else if ("embed".equals(op)) {
                 stage.set("embedding");
@@ -201,11 +468,13 @@ public final class LocalInferenceService extends Service {
                 result = new JSONObject().put("embeddings", vectors);
             } else if ("load".equals(op)) {
                 stage.set("loading");
+                updateNotification("正在加载本地模型…", "加载中", null, true);
                 long loadStartedAt = SystemClock.elapsedRealtime();
                 boolean eager = request.optBoolean("eager", false);
-                if (modelPath.toLowerCase().endsWith(".litertlm")) {
+                if (LocalModelFormat.isLiteRtLm("", modelPath)) {
                     activeRuntime = "litert-lm";
-                    LiteRtLmRunner.load(this, modelPath, selectedBackend, declaredNpuCompatible, cpuThreads);
+                    activeGenerationId.incrementAndGet();
+                    LiteRtLmRunner.load(this, modelPath, selectedBackend, declaredNpuCompatible, cpuThreads, liteRtContextTokens);
                     loadedRuntime = "litert-lm";
                     eager = true;
                 } else if (LocalModelFormat.isRunnableGgufPath(modelPath)) {
@@ -218,7 +487,7 @@ public final class LocalInferenceService extends Service {
                 loadedModelBytes = new File(modelPath).length();
                 loadedDurationMs = Math.max(0L, SystemClock.elapsedRealtime() - loadStartedAt);
                 loadedResidentBytes = processResidentBytes();
-                loadedAcceleration = accelerationResult(configuration);
+                loadedAcceleration = accelerationResult(configuration, cpuThreads, loadedResidentBytes, binderTransport);
                 stage.set("ready");
                 updateNotification("本地模型已加载到内存");
                 result = runtimeResult(true);
@@ -236,25 +505,78 @@ public final class LocalInferenceService extends Service {
                 if (tools == null) tools = new JSONObject();
                 int maxTokens = request.optInt("maxTokens", 2048);
                 boolean retainedEagerLoad = loadedModelPath.equals(modelPath) && loadedEager;
+                StreamDeltaBatcher deltaBatcher = binderTransport
+                    ? new StreamDeltaBatcher((kind, chunk) -> {
+                        Bundle deltaBundle = new Bundle(2);
+                        deltaBundle.putString(KEY_KIND, kind);
+                        deltaBundle.putString(KEY_DELTA, chunk);
+                        sendReceiverEvent(eventReceiver, EVENT_DELTA, deltaBundle);
+                    })
+                    : null;
                 JSONArray events;
                 JSONObject liteRtResult = null;
-                if (modelPath.toLowerCase().endsWith(".litertlm")) {
+                if (LocalModelFormat.isLiteRtLm("", modelPath)) {
                     activeRuntime = "litert-lm";
-                    stage.set(loadedModelPath.equals(modelPath) ? "generating" : "loading");
+                    activeGenerationId.incrementAndGet();
+                    boolean warm = loadedModelPath.equals(modelPath);
+                    stage.set(warm ? "generating" : "loading");
+                    updateNotification(
+                        warm ? "本地模型正在推理生成…" : "正在加载本地模型…",
+                        warm ? "推理中" : "加载中",
+                        null,
+                        true
+                    );
+                    LiteRtLmRunner.DeltaListener deltaListener = deltaBatcher == null ? null
+                        : (kind, chunk) -> deltaBatcher.append(kind, chunk, SystemClock.elapsedRealtime());
                     liteRtResult = LiteRtLmRunner.infer(
                         this, modelPath, messages, tools, requestId, maxTokens,
-                        selectedBackend, declaredNpuCompatible, cpuThreads, streamFile.getAbsolutePath());
+                        selectedBackend, declaredNpuCompatible, cpuThreads,
+                        deltaBatcher == null ? streamFile.getAbsolutePath() : "",
+                        liteRtContextTokens, enableThinking, sessionId, ephemeral, deltaListener);
+                    if (deltaBatcher != null) deltaBatcher.flush(SystemClock.elapsedRealtime());
                     events = liteRtResult.getJSONArray("events");
                     loadedRuntime = "litert-lm";
                     retainedEagerLoad = true;
                 } else if (LocalModelFormat.isRunnableGgufPath(modelPath)) {
                     prepareGgufRuntime();
-                    stage.set(loadedModelPath.equals(modelPath) ? "generating" : "loading");
-                    JSONArray preparedMessages = LocalToolProtocol.prepareMessages(messages, tools);
+                    boolean warm = loadedModelPath.equals(modelPath);
+                    stage.set(warm ? "generating" : "loading");
+                    updateNotification(
+                        warm ? "本地模型正在推理生成…" : "正在加载本地模型…",
+                        warm ? "推理中" : "加载中",
+                        null,
+                        true
+                    );
+                    JSONArray preparedMessages = LocalToolProtocol.prepareMessages(messages, tools, ggufContextTokens);
+                    ThinkingStreamSplitter thinkingSplitter = deltaBatcher == null
+                        ? null
+                        : new ThinkingStreamSplitter(enableThinking);
+                    GgufRunner.TokenCallback tokenCallback = deltaBatcher == null ? null
+                        : chunk -> thinkingSplitter.push(
+                            chunk,
+                            (kind, piece) -> deltaBatcher.append(kind, piece, SystemClock.elapsedRealtime())
+                        );
                     String text = GgufRunner.infer(
                         modelPath, preparedMessages, maxTokens, requestId, gpuLayers, cpuThreads,
-                        streamFile.getAbsolutePath());
-                    events = LocalToolProtocol.parseEvents(text, tools, requestId);
+                        deltaBatcher == null ? streamFile.getAbsolutePath() : null,
+                        enableThinking, ephemeral, tokenCallback, ggufContextTokens);
+                    if (thinkingSplitter != null) {
+                        thinkingSplitter.finish(
+                            (kind, piece) -> deltaBatcher.append(kind, piece, SystemClock.elapsedRealtime())
+                        );
+                    }
+                    if (deltaBatcher != null) deltaBatcher.flush(SystemClock.elapsedRealtime());
+                    ThinkingStreamSplitter.Result split = ThinkingStreamSplitter.split(text, enableThinking);
+                    JSONArray parsed = LocalToolProtocol.parseEvents(split.text(), tools, requestId);
+                    if (enableThinking && !split.reasoning().isEmpty()) {
+                        events = new JSONArray();
+                        events.put(new JSONObject().put("type", "reasoning").put("text", split.reasoning()));
+                        for (int index = 0; index < parsed.length(); index++) {
+                            events.put(parsed.get(index));
+                        }
+                    } else {
+                        events = parsed;
+                    }
                     loadedRuntime = "llama.cpp";
                 }
                 else throw new IllegalArgumentException("local_model_not_chat_model");
@@ -263,11 +585,16 @@ public final class LocalInferenceService extends Service {
                 if (!retainedEagerLoad) loadedDurationMs = 0L;
                 loadedModelBytes = new File(modelPath).length();
                 loadedResidentBytes = processResidentBytes();
-                loadedAcceleration = accelerationResult(configuration);
+                loadedAcceleration = accelerationResult(configuration, cpuThreads, loadedResidentBytes, binderTransport);
                 if (liteRtResult != null) {
                     loadedAcceleration.put("firstTokenMs", liteRtResult.optLong("firstTokenMs"))
                         .put("firstTextMs", liteRtResult.optLong("firstTextMs"))
-                        .put("reusedConversation", liteRtResult.optBoolean("reusedConversation"));
+                        .put("prefillTokensPerSecond", liteRtResult.optDouble("prefillTokensPerSecond", 0.0))
+                        .put("decodeTokensPerSecond", liteRtResult.optDouble("decodeTokensPerSecond", 0.0))
+                        .put("inputTokens", liteRtResult.optInt("inputTokens", 0))
+                        .put("outputTokens", liteRtResult.optInt("outputTokens", 0))
+                        .put("reusedConversation", liteRtResult.optBoolean("reusedConversation"))
+                        .put("speculativeDecoding", liteRtResult.optBoolean("speculativeDecoding"));
                 }
                 stage.set("ready");
                 updateNotification(loadedEager ? "本地模型已完整加载到内存" : "本地模型已就绪（按需映射）");
@@ -277,25 +604,47 @@ public final class LocalInferenceService extends Service {
             // Write then rename so the UI process never observes a half-written result file.
             Files.write(resultTemp.toPath(), result.toString().getBytes(StandardCharsets.UTF_8));
             Files.move(resultTemp.toPath(), resultFile.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            sendReceiverEvent(eventReceiver, EVENT_FINISHED, Bundle.EMPTY);
         } catch (Throwable error) {
             // Only Java-level faults land here; a native SIGSEGV kills just this process and is detected by the caller.
             try { Files.write(errorFile.toPath(), safe(error).getBytes(StandardCharsets.US_ASCII)); } catch (Exception ignored) {}
+            sendReceiverEvent(eventReceiver, EVENT_FINISHED, Bundle.EMPTY);
         } finally {
-            if (hintSession != null) {
-                hintSession.reportActualWorkDuration(Math.max(1L, System.nanoTime() - workStartedNanos));
-                hintSession.close();
+            if (previousThreadPriority != Integer.MIN_VALUE) {
+                try { android.os.Process.setThreadPriority(previousThreadPriority); } catch (Throwable ignored) {}
             }
-            if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
+            if (hintSession != null) {
+                try {
+                    hintSession.reportActualWorkDuration(Math.max(1L, System.nanoTime() - workStartedNanos));
+                    hintSession.close();
+                } catch (Throwable ignored) {}
+            }
+            if (wakeLock != null && wakeLock.isHeld()) {
+                try { wakeLock.release(); } catch (Throwable ignored) {}
+            }
             monitor.cancel(true);
             activeRuntime = "";
+            activeRequestId.set("");
+            activeRequestFile.set(null);
+            activeEventReceiver.set(null);
             resultTemp.delete();
             heartbeatFile.delete();
             progressFile.delete();
-            streamFile.delete();
+            // Do not delete streamFile here: the UI process drains any final trailing bytes after seeing resultFile
+            // and deletes streamFile in its own finally block.
             requestFile.delete();
             if (loadedModelPath.isEmpty()) {
                 stopWhenIdle(startId);
             }
+        }
+    }
+
+    private static void sendReceiverEvent(ResultReceiver receiver, int eventCode, Bundle payload) {
+        if (receiver == null) return;
+        try {
+            receiver.send(eventCode, payload);
+        } catch (Throwable ignored) {
+            // Caller process may have restarted or timed out; IPC notification must never fail inference.
         }
     }
 
@@ -314,12 +663,12 @@ public final class LocalInferenceService extends Service {
 
     private JSONObject benchmark(JSONObject request, String modelPath) throws Exception {
         String backend = AccelerationPolicy.normalizeBackend(request.optString("backend"));
-        int cpuThreads = Math.max(1, request.optInt("cpuThreads", Math.min(8, Runtime.getRuntime().availableProcessors())));
+        int cpuThreads = Math.max(1, request.optInt("cpuThreads", AccelerationRuntimeSupport.preferredCpuThreads()));
         boolean npuCompatible = request.optBoolean("declaredNpuCompatible", false);
         String benchmarkMode = AccelerationPolicy.normalizeMode(request.optString("benchmarkMode"));
         String benchmarkPhase = request.optString("benchmarkPhase", "verify");
         JSONObject result;
-        if (modelPath.toLowerCase().endsWith(".litertlm")) {
+        if (LocalModelFormat.isLiteRtLm("", modelPath)) {
             activeRuntime = "litert-lm";
             result = LiteRtLmRunner.benchmarkBackend(
                 this, modelPath, backend, npuCompatible, cpuThreads, benchmarkMode, benchmarkPhase);
@@ -337,7 +686,7 @@ public final class LocalInferenceService extends Service {
                 .put("role", "user").put("content", "Reply with a concise factual sentence about Android."));
             int benchmarkTokens = "verify".equals(benchmarkPhase)
                 || AccelerationPolicy.MODE_EXTREME.equals(benchmarkMode) ? 32 : 12;
-            GgufRunner.infer(modelPath, messages, benchmarkTokens, "benchmark-infer", layers, cpuThreads, null);
+            GgufRunner.infer(modelPath, messages, benchmarkTokens, "benchmark-infer", layers, cpuThreads, null, false);
             result = GgufRunner.runtimeMetrics()
                 .put("initializationMs", initializationMs)
                 .put("backend", layers > 0 ? AccelerationPolicy.BACKEND_GPU : AccelerationPolicy.BACKEND_CPU)
@@ -355,7 +704,7 @@ public final class LocalInferenceService extends Service {
             .put("thermalStatus", AccelerationRuntimeSupport.thermalStatus(this));
     }
 
-    private JSONObject accelerationResult(JSONObject configuration) throws Exception {
+    private JSONObject accelerationResult(JSONObject configuration, int cpuThreads, long residentBytes, boolean binderTransport) throws Exception {
         JSONObject profile = configuration.optJSONObject("profile");
         JSONObject result = profile == null || profile.optJSONObject("selected") == null
             ? new JSONObject() : new JSONObject(profile.optJSONObject("selected").toString());
@@ -363,9 +712,13 @@ public final class LocalInferenceService extends Service {
         result.put("mode", configuration.optString("mode", AccelerationPolicy.MODE_AUTO));
         result.put("modelVariant", configuration.optString("modelVariant"));
         result.put("thermalStatus", AccelerationRuntimeSupport.thermalStatus(this));
+        result.put("cpuThreads", cpuThreads);
+        result.put("residentBytes", residentBytes);
+        result.put("ipcTransport", binderTransport ? "binder" : "file");
         String policyFallback = configuration.optString("policyFallbackReason");
         if ("litert-lm".equals(loadedRuntime)) {
             result.put("activeBackend", LiteRtLmRunner.activeBackend());
+            result.put("speculativeDecoding", LiteRtLmRunner.speculativeDecodingActive());
             String runtimeFallback = LiteRtLmRunner.fallbackReason();
             result.put("fallbackReason", runtimeFallback == null || runtimeFallback.isBlank() ? policyFallback : runtimeFallback);
         } else if ("llama.cpp".equals(loadedRuntime)) {
@@ -387,6 +740,7 @@ public final class LocalInferenceService extends Service {
             ggufBridgeReady = true;
         }
         activeRuntime = "llama.cpp";
+        activeGenerationId.incrementAndGet();
     }
 
     private static long processResidentBytes() {

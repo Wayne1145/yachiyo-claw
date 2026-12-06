@@ -6,8 +6,8 @@ export function useI18nEffect() {
   const language = useLanguage()
   const { i18n } = useTranslation()
   useEffect(() => {
-    ;(async () => {
-      i18n.changeLanguage(language)
-    })()
-  }, [language])
+    if (language && i18n.language !== language) {
+      void i18n.changeLanguage(language)
+    }
+  }, [i18n, language])
 }

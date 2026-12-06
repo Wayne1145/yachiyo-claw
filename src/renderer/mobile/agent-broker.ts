@@ -1,3 +1,4 @@
+import { Capacitor } from '@capacitor/core'
 import {
   AgentPrincipalSchema,
   CORE_AGENT_PRINCIPAL,
@@ -8,6 +9,11 @@ import {
   type ToolId,
 } from '@shared/agent'
 import { type RootCommandResult, yachiyoAgentNative } from '@/platform/native/yachiyo_agent'
+import {
+  isRustCoreAvailable,
+  yachiyoRustCoreNative,
+  type RustToolRiskTier,
+} from '@/platform/native/yachiyo_rust_core'
 import { createFeatureLocalStore } from '@/features/feature-settings'
 import {
   type BrokerToolId,
@@ -323,6 +329,100 @@ export interface AgentExecutionOptions<T> {
   approvalDecision?: 'once' | 'conversation' | 'deny' | 'not-required'
   /** Stops a backend process when cancellation or the call deadline wins the race. */
   onAbort?: () => void | Promise<void>
+  headless?: boolean
+  useRustCore?: boolean
+}
+
+export interface AgentToolPolicyEvaluation {
+  allowed: boolean
+  requiresApproval: boolean
+  foregroundRequired: boolean
+  riskTier: RustToolRiskTier
+  reason?: string
+  approvalKey: string
+  source: 'rust' | 'local'
+}
+
+function resolveLocalRiskTier(
+  toolId: BrokerToolId,
+  backend: AgentExecutionBackend,
+  sideEffect?: boolean
+): RustToolRiskTier {
+  if (sideEffect === false && (toolId === 'device.screen.observe' || toolId.endsWith('.read') || toolId.endsWith('.list'))) {
+    return 'readOnly'
+  }
+  if (
+    backend === 'root' ||
+    backend === 'shizuku' ||
+    backend === 'accessibility' ||
+    backend === 'adb' ||
+    backend === 'companion' ||
+    toolId.startsWith('device.')
+  ) {
+    return 'privilegedDevice'
+  }
+  if (toolId.startsWith('web.') || toolId.startsWith('mcp.')) {
+    return 'externalNetwork'
+  }
+  return sideEffect === false ? 'readOnly' : 'workspaceWrite'
+}
+
+function toRecordArguments(parameters: JsonValue): Record<string, unknown> {
+  if (parameters && typeof parameters === 'object' && !Array.isArray(parameters)) {
+    return parameters as Record<string, unknown>
+  }
+  return { value: parameters }
+}
+
+/**
+ * Evaluates tool risk tier and execution policy via Rust Core (`agentEvaluateToolPolicy`)
+ * on Android native when available, falling back cleanly to local deterministic tiering.
+ */
+export async function evaluateAgentToolPolicy(input: {
+  conversationId?: string
+  toolId: BrokerToolId
+  backend: AgentExecutionBackend
+  parameters: JsonValue
+  sideEffect?: boolean
+  headless?: boolean
+  useRustCore?: boolean
+}): Promise<AgentToolPolicyEvaluation> {
+  const conversationId = input.conversationId || 'android-agent'
+  const localRiskTier = resolveLocalRiskTier(input.toolId, input.backend, input.sideEffect)
+  const localFallback: AgentToolPolicyEvaluation = {
+    allowed: !(input.headless && localRiskTier === 'privilegedDevice'),
+    requiresApproval: localRiskTier !== 'readOnly',
+    foregroundRequired: Boolean(input.headless && localRiskTier === 'privilegedDevice'),
+    riskTier: localRiskTier,
+    reason: input.headless && localRiskTier === 'privilegedDevice' ? 'headless_privileged_device_blocked' : undefined,
+    approvalKey: `${conversationId}:${input.toolId}`,
+    source: 'local',
+  }
+  const rustEnabled = input.useRustCore ?? Capacitor.isNativePlatform()
+  if (!rustEnabled || !(await isRustCoreAvailable('agent'))) {
+    return localFallback
+  }
+  try {
+    const evaluated = await yachiyoRustCoreNative.agentEvaluateToolPolicy({
+      conversationId,
+      toolName: input.toolId,
+      arguments: toRecordArguments(input.parameters),
+      riskTier: localRiskTier,
+      headless: Boolean(input.headless),
+      internalToolsEnabled: true,
+    })
+    return {
+      allowed: Boolean(evaluated.allowed),
+      requiresApproval: Boolean(evaluated.requiresApproval),
+      foregroundRequired: Boolean(evaluated.foregroundRequired),
+      riskTier: evaluated.riskTier ?? localRiskTier,
+      reason: evaluated.reason,
+      approvalKey: evaluated.approvalKey || localFallback.approvalKey,
+      source: 'rust',
+    }
+  } catch {
+    return localFallback
+  }
 }
 
 let defaultCheckpointStore: AgentCheckpointStore | null = null
@@ -410,6 +510,32 @@ export async function executeAgentAction<T>(options: AgentExecutionOptions<T>): 
     })
     throw error
   }
+  const policyEvaluation = await evaluateAgentToolPolicy({
+    conversationId: taskId,
+    toolId: options.toolId,
+    backend: options.backend,
+    parameters: options.parameters,
+    sideEffect: options.sideEffect,
+    headless: options.headless,
+    useRustCore: options.useRustCore,
+  })
+  if (!policyEvaluation.allowed) {
+    const policyCode = policyEvaluation.foregroundRequired
+      ? 'agent_foreground_required'
+      : policyEvaluation.reason || 'agent_policy_denied'
+    appendAgentAudit({
+      at: Date.now(),
+      callId,
+      toolId: options.toolId,
+      principal,
+      backend: options.backend,
+      parameterDigest,
+      approvalDecision: 'deny',
+      status: 'denied',
+      errorCode: brokerErrorCode(new Error(policyCode)),
+    })
+    throw new Error(policyCode)
+  }
   const sideEffect = options.sideEffect !== false
   // Parameter-deduplicated calls need a digest lock as well as a call lock.
   // Otherwise two distinct tool-call ids can pass the checkpoint read before
@@ -417,11 +543,14 @@ export async function executeAgentAction<T>(options: AgentExecutionOptions<T>): 
   const lockKey = options.dedupeByParameters
     ? `${taskId}\u0000${options.toolId}\u0000${parameterDigest}`
     : `${taskId}\u0000${stepId}\u0000${callId}`
-  const previousLock = actionLocks.get(lockKey)
-  if (previousLock) await previousLock
+  // Chain synchronously onto the tail of the per-key promise queue BEFORE any await so
+  // 3+ concurrent calls serialize strictly and an earlier rejection never poisons waiters.
+  const previousLock = actionLocks.get(lockKey) ?? Promise.resolve()
 
-  const run = (async () => {
-    const store = options.checkpointStore || getAgentCheckpointStore()
+  const run = previousLock
+    .catch(() => undefined)
+    .then(async () => {
+      const store = options.checkpointStore || getAgentCheckpointStore()
     const previous = await store.get(taskId, stepId, callId)
     const matchingCheckpoint = options.dedupeByParameters
       ? (await store.list(taskId)).find(
@@ -484,7 +613,7 @@ export async function executeAgentAction<T>(options: AgentExecutionOptions<T>): 
         .catch(() => undefined)
       throw error
     }
-  })()
+    })
   actionLocks.set(lockKey, run)
   try {
     const result = await run

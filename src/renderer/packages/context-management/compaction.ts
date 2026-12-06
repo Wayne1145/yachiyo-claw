@@ -39,7 +39,10 @@ export interface CompactionResult {
   summaryMessageId?: string
 }
 
-export function isAutoCompactionEnabled(sessionSettings?: SessionSettings, globalSettings?: Settings): boolean {
+export function isAutoCompactionEnabled(
+  sessionSettings?: SessionSettings,
+  globalSettings?: Pick<Settings, 'autoCompaction'>
+): boolean {
   if (sessionSettings?.autoCompaction !== undefined) {
     return sessionSettings.autoCompaction
   }
@@ -121,11 +124,19 @@ export async function runCompactionWithUIState(
   sessionId: string,
   options: CompactionOptions = {}
 ): Promise<CompactionResult> {
+  if (ongoingCompactions.has(sessionId)) {
+    return { success: true, compacted: false }
+  }
+
   if (!options.force) {
     const shouldCompact = await needsCompaction(sessionId)
     if (!shouldCompact) {
       return { success: true, compacted: false }
     }
+  }
+
+  if (ongoingCompactions.has(sessionId)) {
+    return { success: true, compacted: false }
   }
 
   setCompactionUIState(sessionId, { status: 'running', error: null, streamingText: '' })

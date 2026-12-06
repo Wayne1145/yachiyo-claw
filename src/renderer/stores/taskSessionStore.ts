@@ -6,6 +6,7 @@ import { combine, persist } from 'zustand/middleware'
 import { getLogger } from '@/lib/utils'
 import platform from '@/platform'
 import type { TaskSessionStorage, TaskSessionUpdate } from '@/storage/TaskSessionStorage'
+import { clearCompactionUIState } from '@/stores/atoms/compactionAtoms'
 import { queryClient } from '@/stores/queryClient'
 import { safeStorage } from '@/stores/safeStorage'
 
@@ -45,6 +46,7 @@ export const taskSessionStore = createStore(
 )
 
 let storage: TaskSessionStorage | null = null
+let initStoragePromise: Promise<void> | null = null
 
 function getStorage(): TaskSessionStorage {
   if (!storage) {
@@ -56,15 +58,20 @@ function getStorage(): TaskSessionStorage {
 async function initializeStore(): Promise<void> {
   const store = taskSessionStore.getState()
   if (store.initialized) return
-
-  try {
-    await getStorage().initialize()
-    store.setInitialized(true)
-    log.debug('Task session storage initialized')
-  } catch (error) {
-    log.error('Failed to initialize task session storage:', error)
-    throw error
+  if (!initStoragePromise) {
+    initStoragePromise = getStorage()
+      .initialize()
+      .then(() => {
+        taskSessionStore.getState().setInitialized(true)
+        log.debug('Task session storage initialized')
+      })
+      .catch((error) => {
+        initStoragePromise = null
+        log.error('Failed to initialize task session storage:', error)
+        throw error
+      })
   }
+  await initStoragePromise
 }
 
 export const TASK_SESSION_QUERY_KEY = 'task-session'
@@ -146,7 +153,17 @@ export async function listAllTaskSessions(): Promise<TaskSession[]> {
   }
 }
 
-export async function updateTaskSession(id: string, updates: TaskSessionUpdate): Promise<TaskSession | null> {
+export interface UpdateTaskSessionOptions {
+  skipCacheUpdate?: boolean
+  skipListInvalidation?: boolean
+  skipLinkedChatSync?: boolean
+}
+
+export async function updateTaskSession(
+  id: string,
+  updates: TaskSessionUpdate,
+  options?: UpdateTaskSessionOptions
+): Promise<TaskSession | null> {
   const store = taskSessionStore.getState()
   if (!store.initialized) {
     await initializeStore()
@@ -160,9 +177,13 @@ export async function updateTaskSession(id: string, updates: TaskSessionUpdate):
   if (!updated) {
     log.info('Task session not found for update:', id)
   } else {
-    queryClient.setQueryData([TASK_SESSION_QUERY_KEY, id], updated)
-    void queryClient.invalidateQueries({ queryKey: [TASK_SESSION_LIST_QUERY_KEY] })
-    if (updated.linkedSessionId) {
+    if (!options?.skipCacheUpdate) {
+      queryClient.setQueryData([TASK_SESSION_QUERY_KEY, id], updated)
+    }
+    if (!options?.skipListInvalidation) {
+      void queryClient.invalidateQueries({ queryKey: [TASK_SESSION_LIST_QUERY_KEY] })
+    }
+    if (updated.linkedSessionId && !options?.skipLinkedChatSync) {
       try {
         const { syncTaskSessionToChat } = await import('@/mobile/conversation-sync')
         await syncTaskSessionToChat(updated)
@@ -181,7 +202,9 @@ export async function deleteTaskSession(id: string): Promise<void> {
   }
 
   await getStorage().delete(id)
+  queryClient.removeQueries({ queryKey: [TASK_SESSION_QUERY_KEY, id], exact: true })
   queryClient.invalidateQueries({ queryKey: [TASK_SESSION_LIST_QUERY_KEY] })
+  clearCompactionUIState(id)
   log.debug('Deleted task session:', id)
 
   // Clear current task if it's the one being deleted

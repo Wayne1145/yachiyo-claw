@@ -233,7 +233,8 @@ export function injectModelSystemPrompt(
   const injectedMessages = messages.map((m) => {
     if (m.role === role && !hasInjected) {
       m = cloneMessage(m) // 复制，防止原始数据在其他地方被直接渲染使用
-      m.contentParts = [{ type: 'text', text: metadataPrompt + getMessageText(m) }]
+      const nonTextParts = (m.contentParts || []).filter((part) => part.type !== 'text')
+      m.contentParts = [{ type: 'text', text: metadataPrompt + getMessageText(m, false) }, ...nonTextParts]
       hasInjected = true
     }
     return m

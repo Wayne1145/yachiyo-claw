@@ -7,7 +7,7 @@ export const Route = createFileRoute('/settings/document-parser')({
   component: RouteComponent,
 })
 
-export function RouteComponent() {
+function RouteComponent() {
   const { t } = useTranslation()
   return (
     <SettingsPage title={t('Document Parser')} description={t('文件解析与识别服务')}>

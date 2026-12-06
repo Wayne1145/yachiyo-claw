@@ -93,7 +93,7 @@ export const ProviderHeader = ({
       <Flex
         align="center"
         gap="xs"
-        className={isMobile && onClick ? 'cursor-pointer select-none' : ''}
+        className={clsx('min-w-0', isMobile && 'min-h-[44px]', isMobile && onClick && 'cursor-pointer select-none')}
         onClick={isMobile ? handleClick : undefined}
         onKeyDown={isMobile ? handleKeyDown : undefined}
         role={isClickable && isMobile ? 'button' : undefined}
@@ -104,24 +104,24 @@ export const ProviderHeader = ({
           <ScalableIcon
             icon={IconChevronDown}
             size={12}
-            className={clsx('transition-transform', isCollapsed ? '-rotate-90' : '')}
+            className={clsx('shrink-0 transition-transform', isCollapsed ? '-rotate-90' : '')}
           />
         )}
         {isFavorite ? (
-          <ScalableIcon icon={IconStarFilled} size={iconSize} className={iconClass} />
+          <ScalableIcon icon={IconStarFilled} size={iconSize} className={clsx('shrink-0', iconClass)} />
         ) : provider.isCustom ? (
-          <ScalableIcon icon={IconServer} size={iconSize} className={iconClass} />
+          <ScalableIcon icon={IconServer} size={iconSize} className={clsx('shrink-0', iconClass)} />
         ) : (
           // ProviderIcon renders its own SVG icon per provider.id and doesn't conform
           // to tabler's IconProps interface, so we render it directly instead of
           // wrapping in ScalableIcon which expects a tabler-compatible icon component.
-          <ProviderIcon size={iconSize} provider={provider.id} className={iconClass} />
+          <ProviderIcon size={iconSize} provider={provider.id} className={clsx('shrink-0', iconClass)} />
         )}
-        <Text span c={textColor} size="sm" fw={textWeight}>
+        <Text span c={textColor} size="sm" fw={textWeight} className="min-w-0 flex-1 truncate">
           {t(provider.name)}
         </Text>
         {(showModelCount || isMobile) && modelCount !== undefined && (
-          <Text span c="dimmed" size="xs" ml="auto">
+          <Text span c="dimmed" size="xs" ml="auto" className="shrink-0" style={{ fontVariantNumeric: 'tabular-nums' }}>
             {modelCount}
           </Text>
         )}

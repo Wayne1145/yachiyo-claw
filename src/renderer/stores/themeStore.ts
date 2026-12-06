@@ -45,19 +45,19 @@ export const BUILT_IN_LIQUID_GLASS_THEME: ThemeManifest = parseThemeManifest({
 })
 
 const BUILT_IN_FLOW_GLASS_LIGHT_VARIABLES: Record<string, string> = {
-  '--chatbox-tint-primary': '#17212b',
-  '--chatbox-tint-secondary': '#455463',
+  '--chatbox-tint-primary': '#161f29',
+  '--chatbox-tint-secondary': '#485666',
   '--chatbox-tint-tertiary': '#687786',
   '--chatbox-tint-brand': '#007aff',
-  '--chatbox-border-primary': 'rgba(69, 87, 104, 0.16)',
-  '--chatbox-border-secondary': 'rgba(69, 87, 104, 0.1)',
+  '--chatbox-border-primary': 'rgba(20, 32, 48, 0.1)',
+  '--chatbox-border-secondary': 'rgba(20, 32, 48, 0.06)',
   '--chatbox-border-brand': '#007aff',
   '--chatbox-background-primary': '#ffffff',
-  '--chatbox-background-primary-hover': '#f5f9fc',
-  '--chatbox-background-secondary': 'rgba(250, 252, 255, 0.68)',
-  '--chatbox-background-secondary-hover': 'rgba(240, 247, 253, 0.82)',
-  '--chatbox-background-tertiary': 'rgba(232, 241, 249, 0.7)',
-  '--chatbox-background-tertiary-hover': 'rgba(222, 235, 247, 0.82)',
+  '--chatbox-background-primary-hover': '#f5f8fc',
+  '--chatbox-background-secondary': 'rgba(247, 250, 254, 0.84)',
+  '--chatbox-background-secondary-hover': 'rgba(238, 244, 252, 0.9)',
+  '--chatbox-background-tertiary': 'rgba(232, 239, 248, 0.78)',
+  '--chatbox-background-tertiary-hover': 'rgba(222, 233, 246, 0.88)',
   '--chatbox-background-brand-primary': '#007aff',
   '--chatbox-background-brand-primary-hover': '#006ee6',
   '--chatbox-background-brand-secondary': 'rgba(0, 122, 255, 0.12)',
@@ -65,23 +65,41 @@ const BUILT_IN_FLOW_GLASS_LIGHT_VARIABLES: Record<string, string> = {
 }
 
 const BUILT_IN_FLOW_GLASS_DARK_VARIABLES: Record<string, string> = {
-  '--chatbox-tint-primary': '#f4f7fa',
-  '--chatbox-tint-secondary': '#b9c2cc',
-  '--chatbox-tint-tertiary': '#8d99a5',
+  '--chatbox-tint-primary': '#f3f6fa',
+  '--chatbox-tint-secondary': '#b4bec9',
+  '--chatbox-tint-tertiary': '#8a96a3',
   '--chatbox-tint-brand': '#0a84ff',
-  '--chatbox-border-primary': 'rgba(230, 237, 244, 0.14)',
-  '--chatbox-border-secondary': 'rgba(230, 237, 244, 0.09)',
+  '--chatbox-border-primary': 'rgba(232, 240, 250, 0.11)',
+  '--chatbox-border-secondary': 'rgba(232, 240, 250, 0.07)',
   '--chatbox-border-brand': '#0a84ff',
   '--chatbox-background-primary': '#181d24',
-  '--chatbox-background-primary-hover': '#20262e',
-  '--chatbox-background-secondary': 'rgba(27, 33, 41, 0.72)',
-  '--chatbox-background-secondary-hover': 'rgba(38, 45, 54, 0.82)',
-  '--chatbox-background-tertiary': 'rgba(43, 50, 60, 0.76)',
-  '--chatbox-background-tertiary-hover': 'rgba(52, 61, 72, 0.86)',
+  '--chatbox-background-primary-hover': '#202630',
+  '--chatbox-background-secondary': 'rgba(28, 33, 41, 0.82)',
+  '--chatbox-background-secondary-hover': 'rgba(38, 44, 54, 0.88)',
+  '--chatbox-background-tertiary': 'rgba(42, 49, 60, 0.8)',
+  '--chatbox-background-tertiary-hover': 'rgba(52, 60, 72, 0.88)',
   '--chatbox-background-brand-primary': '#0a84ff',
   '--chatbox-background-brand-primary-hover': '#409cff',
   '--chatbox-background-brand-secondary': 'rgba(10, 132, 255, 0.16)',
   '--chatbox-background-brand-secondary-hover': 'rgba(10, 132, 255, 0.24)',
+}
+
+export type ActiveAppearanceMaterial = 'flow-glass' | 'moon-paper'
+
+export function resolveThemeColorMeta(appearance: ActiveAppearanceMaterial, scheme: 'light' | 'dark'): string {
+  if (appearance === 'moon-paper') return scheme === 'dark' ? '#1d201e' : '#f7f5f0'
+  return scheme === 'dark' ? '#0a0f18' : '#ecf1f8'
+}
+
+export function resolveSystemBarNavigationColor(appearance: ActiveAppearanceMaterial, scheme: 'light' | 'dark'): string {
+  if (appearance === 'moon-paper') return scheme === 'dark' ? '#1D201EF2' : '#F7F5F0F2'
+  return scheme === 'dark' ? '#0A0F18F2' : '#ECF1F8F2'
+}
+
+function syncThemeColorMeta(appearance: ActiveAppearanceMaterial, scheme: 'light' | 'dark'): void {
+  if (typeof document === 'undefined') return
+  const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')
+  if (meta) meta.setAttribute('content', resolveThemeColorMeta(appearance, scheme))
 }
 
 function isBuiltInThemeId(id: string): boolean {
@@ -251,7 +269,9 @@ export function applyActiveTheme(): void {
   const selectedTheme = previewingTheme ?? installedTheme
   const scheme = currentScheme()
   const moonPaper = activeThemeId === MOON_PAPER_THEME_ID && !previewingTheme
-  if (typeof document !== 'undefined') document.documentElement.dataset.yachiyoAppearance = moonPaper ? 'moon-paper' : 'flow-glass'
+  const appearance: ActiveAppearanceMaterial = moonPaper ? 'moon-paper' : 'flow-glass'
+  if (typeof document !== 'undefined') document.documentElement.dataset.yachiyoAppearance = appearance
+  syncThemeColorMeta(appearance, scheme)
   if (moonPaper) {
     applyVariables(resolveThemeVariables(moonPaperTheme, scheme))
     return

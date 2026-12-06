@@ -3,11 +3,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   applyLiquidGlassQuality,
+  getLiquidGlassQualitySnapshot,
   LIQUID_GLASS_QUALITY_STORAGE_KEY,
   LIQUID_GLASS_RESOLVED_QUALITY_STORAGE_KEY,
   observeLiquidGlassQuality,
-  type LiquidGlassCapabilities,
+  readLiquidGlassQualityPreference,
   resolveLiquidGlassQuality,
+  resolveLiquidGlassQualityDecision,
+  setLiquidGlassQualityPreference,
+  setNativeLiquidGlassCapabilities,
+  subscribeLiquidGlassQuality,
+  type LiquidGlassCapabilities,
 } from './liquid-glass-quality'
 
 const capable: LiquidGlassCapabilities = {
@@ -26,8 +32,10 @@ const capable: LiquidGlassCapabilities = {
 describe('Liquid Glass quality', () => {
   beforeEach(() => {
     localStorage.clear()
+    setNativeLiquidGlassCapabilities(undefined)
     delete document.documentElement.dataset.yachiyoLiquidGlassQuality
     delete document.documentElement.dataset.yachiyoLiquidGlassQualityPreference
+    delete document.documentElement.dataset.yachiyoLiquidGlassHardware
   })
 
   afterEach(() => {
@@ -41,8 +49,10 @@ describe('Liquid Glass quality', () => {
   })
 
   it('uses capability hints for automatic quality', () => {
-    expect(resolveLiquidGlassQuality('auto', capable)).toBe('balanced')
-    expect(resolveLiquidGlassQuality('auto', { ...capable, hardwareConcurrency: 6 })).toBe('balanced')
+    expect(resolveLiquidGlassQuality('auto', capable)).toBe('full')
+    expect(resolveLiquidGlassQuality('auto', { ...capable, androidMajorVersion: 13, hardwareConcurrency: 6, deviceMemoryGb: 6 })).toBe('full')
+    expect(resolveLiquidGlassQuality('auto', { ...capable, deviceMemoryGb: 4 })).toBe('balanced')
+    expect(resolveLiquidGlassQuality('auto', { ...capable, hardwareConcurrency: 4 })).toBe('balanced')
     expect(resolveLiquidGlassQuality('auto', { ...capable, androidMajorVersion: 12 })).toBe('balanced')
     expect(resolveLiquidGlassQuality('auto', { ...capable, hardwareConcurrency: 3 })).toBe('reduced')
     expect(resolveLiquidGlassQuality('auto', { ...capable, deviceMemoryGb: 2 })).toBe('reduced')
@@ -56,19 +66,24 @@ describe('Liquid Glass quality', () => {
     expect(resolveLiquidGlassQuality('auto', { ...capable, forcedColors: true })).toBe('reduced')
   })
 
-  it('keeps Android auto on chrome-only blur and never on SVG refraction', () => {
+  it('unlocks full refraction on flagship Android 13+ while downgrading older or constrained devices', () => {
     expect(resolveLiquidGlassQuality('auto', { ...capable, supportsSvgDisplacement: false })).toBe('balanced')
     expect(resolveLiquidGlassQuality('auto', { ...capable, prefersReducedMotion: true })).toBe('balanced')
+    expect(resolveLiquidGlassQuality('auto', { ...capable, androidMajorVersion: 12 })).toBe('balanced')
     expect(resolveLiquidGlassQuality('auto', { ...capable, androidMajorVersion: undefined, supportsSvgDisplacement: false })).toBe('balanced')
+    expect(resolveLiquidGlassQuality('auto', { ...capable, androidMajorVersion: undefined, deviceMemoryGb: 4 })).toBe('full')
   })
 
   it('mirrors requested and resolved quality for first-paint attributes', () => {
-    expect(applyLiquidGlassQuality('auto', capable)).toBe('balanced')
+    expect(applyLiquidGlassQuality('auto', capable)).toBe('full')
     expect(document.documentElement.dataset.yachiyoLiquidGlassQualityPreference).toBe('auto')
-    expect(document.documentElement.dataset.yachiyoLiquidGlassQuality).toBe('balanced')
-    expect(document.documentElement.dataset.yachiyoLiquidGlassFallback).toBe('android-version')
+    expect(document.documentElement.dataset.yachiyoLiquidGlassQuality).toBe('full')
+    expect(document.documentElement.dataset.yachiyoLiquidGlassFallback).toBe('none')
     expect(localStorage.getItem(LIQUID_GLASS_QUALITY_STORAGE_KEY)).toBe('auto')
-    expect(localStorage.getItem(LIQUID_GLASS_RESOLVED_QUALITY_STORAGE_KEY)).toBe('balanced')
+    expect(localStorage.getItem(LIQUID_GLASS_RESOLVED_QUALITY_STORAGE_KEY)).toBe('full')
+
+    expect(applyLiquidGlassQuality('auto', { ...capable, androidMajorVersion: 12 })).toBe('balanced')
+    expect(document.documentElement.dataset.yachiyoLiquidGlassFallback).toBe('android-version')
   })
 
   it('re-resolves quality when an accessibility media preference changes', () => {
@@ -101,5 +116,107 @@ describe('Liquid Glass quality', () => {
 
     stop()
     expect(listeners.get(forcedColorsQuery)).toHaveLength(0)
+  })
+
+  it('notifies subscribers and updates active observers when quality preference changes live', () => {
+    const matches = new Map<string, boolean>()
+    const listeners = new Map<string, Set<() => void>>()
+    vi.stubGlobal('CSS', { supports: () => true })
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: matches.get(query) ?? false,
+      media: query,
+      onchange: null,
+      addEventListener: (_type: string, listener: () => void) => {
+        const queryListeners = listeners.get(query) ?? new Set<() => void>()
+        queryListeners.add(listener)
+        listeners.set(query, queryListeners)
+      },
+      removeEventListener: (_type: string, listener: () => void) => listeners.get(query)?.delete(listener),
+      addListener: undefined,
+      removeListener: undefined,
+      dispatchEvent: () => true,
+    }))
+
+    const received: string[] = []
+    const unsubscribe = subscribeLiquidGlassQuality((snapshot) => {
+      received.push(`${snapshot.preference}:${snapshot.quality}`)
+    })
+    const stop = observeLiquidGlassQuality('balanced')
+
+    expect(setLiquidGlassQualityPreference('full', capable)).toBe('full')
+    expect(readLiquidGlassQualityPreference()).toBe('full')
+    expect(getLiquidGlassQualitySnapshot(capable).quality).toBe('full')
+    expect(getLiquidGlassQualitySnapshot({ ...capable, supportsSvgDisplacement: false }).quality).toBe('balanced')
+    expect(received.at(-1)).toBe('full:full')
+
+    // Re-triggering a media query must respect the live 'full' preference rather than stale 'balanced'.
+    const reducedMotionQuery = '(prefers-reduced-motion: reduce)'
+    for (const listener of listeners.get(reducedMotionQuery) ?? []) listener()
+    expect(document.documentElement.dataset.yachiyoLiquidGlassQualityPreference).toBe('full')
+
+    localStorage.clear()
+    expect(readLiquidGlassQualityPreference()).toBe('auto')
+    expect(getLiquidGlassQualitySnapshot(capable)).toMatchObject({ preference: 'auto', quality: 'full' })
+    expect(getLiquidGlassQualitySnapshot({ ...capable, androidMajorVersion: 12 })).toMatchObject({
+      preference: 'auto',
+      quality: 'balanced',
+    })
+
+    unsubscribe()
+    stop()
+  })
+
+  it('integrates Android AGSL hardware capabilities, power-saver, and thermal throttling', () => {
+    vi.stubGlobal('CSS', { supports: () => true })
+    expect(
+      resolveLiquidGlassQualityDecision('auto', {
+        ...capable,
+        deviceMemoryGb: undefined,
+        hardwareConcurrency: undefined,
+        nativeHardwareTier: 'HARDWARE_AGSL',
+        nativeSupportsAgsl: true,
+        nativeSupportsRenderEffect: true,
+      })
+    ).toEqual({ quality: 'full', reason: 'none' })
+
+    expect(
+      resolveLiquidGlassQualityDecision('auto', {
+        ...capable,
+        nativeHardwareTier: 'HARDWARE_AGSL',
+        nativeSupportsAgsl: true,
+        nativePowerSaveMode: true,
+      })
+    ).toEqual({ quality: 'reduced', reason: 'power-saver' })
+
+    expect(
+      resolveLiquidGlassQualityDecision('auto', {
+        ...capable,
+        nativeHardwareTier: 'HARDWARE_AGSL',
+        nativeSupportsAgsl: true,
+        nativeThermalThrottled: true,
+      })
+    ).toEqual({ quality: 'balanced', reason: 'thermal-throttled' })
+
+    setNativeLiquidGlassCapabilities({
+      tier: 'HARDWARE_AGSL',
+      supportsAgsl: true,
+      supportsRenderEffect: true,
+      supportsCrossWindowBlur: true,
+      apiLevel: 35,
+      recommendedQuality: 'full',
+      powerSaveMode: false,
+      reducedMotion: false,
+      thermalThrottled: false,
+      shaderVersion: 'agsl-glisse-v1',
+    })
+    expect(document.documentElement.dataset.yachiyoLiquidGlassHardware).toBe('hardware-agsl')
+    expect(getLiquidGlassQualitySnapshot()).toMatchObject({
+      quality: 'full',
+      hardwareTier: 'HARDWARE_AGSL',
+      shaderVersion: 'agsl-glisse-v1',
+    })
+
+    setNativeLiquidGlassCapabilities(undefined)
+    expect(document.documentElement.dataset.yachiyoLiquidGlassHardware).toBeUndefined()
   })
 })

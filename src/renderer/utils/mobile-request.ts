@@ -62,6 +62,27 @@ export function bodyRequestsStream(body?: RequestInit['body']): boolean {
   }
 }
 
+export function urlRequestsStream(url: string): boolean {
+  try {
+    const parsed = new URL(url, 'https://localhost')
+    if (parsed.searchParams.get('alt')?.toLowerCase() === 'sse') return true
+    return /:streamgeneratecontent$/i.test(parsed.pathname)
+  } catch {
+    return false
+  }
+}
+
+export function isStreamingMobileRequest(url: string, headers: Headers, body?: RequestInit['body']): boolean {
+  if (bodyRequestsStream(body)) return true
+  if (urlRequestsStream(url)) return true
+  const accept = headers.get('accept') || ''
+  return accept.toLowerCase().includes('text/event-stream')
+}
+
+function isBodylessStatus(status: number): boolean {
+  return status === 101 || status === 204 || status === 205 || status === 304
+}
+
 function headersToRecord(headers: Headers): Record<string, string> {
   const result: Record<string, string> = {}
   headers.forEach((value, key) => {
@@ -98,17 +119,19 @@ export async function handleMobileRequest(
 
   const timeouts = normalizeMobileTimeouts(options)
   const headerObj = headersToRecord(headers)
-  const isStreaming = bodyRequestsStream(body)
+  const isStreaming = isStreamingMobileRequest(url, headers, body)
 
   if (isStreaming) {
     const streamHeaders = new Headers(headers)
-    streamHeaders.set('Accept', 'text/event-stream')
+    if (!streamHeaders.has('Accept')) {
+      streamHeaders.set('Accept', 'text/event-stream')
+    }
     const nativeResponse = await createNativeReadableStream(
       {
         url,
         method,
         headers: headersToRecord(streamHeaders),
-        body: body as string,
+        ...(typeof body === 'string' ? { body } : {}),
         ...timeouts,
       },
       signal
@@ -119,7 +142,7 @@ export async function handleMobileRequest(
       throw new ApiError(`Status Code ${nativeResponse.status}`, errorBody, nativeResponse.status)
     }
 
-    const bodylessStatus = nativeResponse.status === 204 || nativeResponse.status === 205
+    const bodylessStatus = isBodylessStatus(nativeResponse.status)
     return new Response(bodylessStatus ? null : nativeResponse.stream, {
       status: nativeResponse.status,
       headers: nativeResponse.headers,
@@ -145,7 +168,7 @@ export async function handleMobileRequest(
     throw new ApiError(`Status Code ${response.status}`, rawData, response.status)
   }
 
-  const bodylessStatus = response.status === 204 || response.status === 205
+  const bodylessStatus = isBodylessStatus(response.status)
   return new Response(bodylessStatus ? null : rawData, {
     status: response.status,
     headers: response.headers,

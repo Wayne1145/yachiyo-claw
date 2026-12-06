@@ -980,5 +980,21 @@
   "Your license has expired.": "您的許可證已過期。",
   "Your license has expired. Please check your subscription or purchase a new one.": "您的授權已過期。請檢查您的訂閱方案或購買新的授權。",
   "Your license has expired. You can continue using your expansion pack.": "您的授權已過期。您可以繼續使用您的擴充包。",
-  "Your rating on the App Store would help make Chatbox even better!": "您的 App Store 評分將幫助 Chatbox 變得更好！"
+  "Your rating on the App Store would help make Chatbox even better!": "您的 App Store 評分將幫助 Chatbox 變得更好！",
+  "Break down this topic step by step with a concrete example:\n": "請由淺入深拆解這個概念，並給出一個直觀的例子：\n",
+  "Clarify notes": "梳理思路",
+  "Deep dive": "深入拆解",
+  "Expand all ({{count}} lines)": "展開全部 ({{count}} 行)",
+  "Good afternoon": "下午好",
+  "Good evening": "晚上好",
+  "Good morning": "早安",
+  "Help me implement this cleanly and explain the key design choices:\n": "請幫我實作以下需求，程式碼保持簡潔可維護，並說明核心思路：\n",
+  "Organize these rough thoughts into clear takeaways and next steps:\n": "請幫我把下面這段想法整理成清晰的要點與行動步驟：\n",
+  "Polish writing": "潤飾表達",
+  "Refine the following text so it reads clearly and concisely:\n": "請幫我潤飾下面這段文字，保持克制自然、邏輯順暢：\n",
+  "Show full output": "顯示完整內容",
+  "Starter prompts": "快速開始",
+  "Wrap": "換行",
+  "Write code": "寫段程式碼",
+  "{{count}} lines": "{{count}} 行"
 }

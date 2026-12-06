@@ -1,5 +1,5 @@
 import { useSettingsConfirmation } from '@/components/settings/useSettingsConfirmation'
-import { SettingsPage } from '@/components/settings/SettingsPage'
+import { SettingsPage, SettingsSection } from '@/components/settings/SettingsPage'
 import { Alert, Badge, Group, Stack, Switch, Text } from '@mantine/core'
 import { IconShieldLock } from '@tabler/icons-react'
 import { useMemo, useState } from 'react'
@@ -9,6 +9,7 @@ import { BUILTIN_FEATURES } from '@/features/builtin-features'
 import { previewFeatureToggle, setFeatureEnabled } from '@/features/feature-settings'
 import { getEnabledFeatureIds, resolveRendererFeaturePlatform } from '@/features/feature-runtime'
 import { useSettingsStore } from '@/stores/settingsStore'
+import { add as addToast } from '@/stores/toastActions'
 
 const FEATURE_LABELS: Record<string, string> = {
   'core-agent': 'Agent 核心',
@@ -54,10 +55,33 @@ const FEATURE_DETAILS: Record<string, string> = {
   updater: '检查、下载并安装签名一致的新版本',
 }
 
-function trustLabel(feature: FeatureManifest): { key: string; color: string } {
+const FEATURE_GROUPS: ReadonlyArray<{ id: string; titleKey: string; ids: ReadonlyArray<string> }> = [
+  {
+    id: 'chat-interactive',
+    titleKey: '对话与交互',
+    ids: ['interactive', 'speech', 'character-profiles', 'long-term-memory', 'camera'],
+  },
+  {
+    id: 'agent-tools',
+    titleKey: 'Agent 与工具',
+    ids: ['core-agent', 'web-search', 'file', 'session-attachment-rag', 'knowledge-base', 'mcp', 'skills', 'tasks'],
+  },
+  {
+    id: 'extensions-dev',
+    titleKey: '扩展与开发',
+    ids: ['local-models', 'plugins', 'sandbox', 'workspace'],
+  },
+  {
+    id: 'device-system',
+    titleKey: '设备与系统',
+    ids: ['android-device', 'updater'],
+  },
+]
+
+function trustLabel(feature: FeatureManifest): { key: string; color: string } | null {
   if (feature.trust === 'privileged') return { key: '特权能力', color: 'red' }
   if (feature.trust === 'sandboxed') return { key: '受控能力', color: 'yellow' }
-  return { key: '应用内能力', color: 'gray' }
+  return null
 }
 
 export function FeatureManager() {
@@ -67,6 +91,21 @@ export function FeatureManager() {
   const platform = resolveRendererFeaturePlatform() as FeaturePlatform
   const enabled = useMemo(() => getEnabledFeatureIds(platform, overrides), [overrides, platform])
   const features = useMemo(() => BUILTIN_FEATURES.filter((feature) => feature.platforms.includes(platform)), [platform])
+  const groupedFeatures = useMemo(() => {
+    const byId = new Map(features.map((feature) => [feature.id, feature]))
+    const assigned = new Set<string>()
+    const sections: Array<{ id: string; titleKey: string; items: FeatureManifest[] }> = []
+    for (const group of FEATURE_GROUPS) {
+      const items = group.ids
+        .map((id) => byId.get(id))
+        .filter((item): item is FeatureManifest => Boolean(item))
+      for (const item of items) assigned.add(item.id)
+      if (items.length > 0) sections.push({ id: group.id, titleKey: group.titleKey, items })
+    }
+    const remaining = features.filter((feature) => !assigned.has(feature.id))
+    if (remaining.length > 0) sections.push({ id: 'other', titleKey: '其他能力', items: remaining })
+    return sections
+  }, [features])
   const [busyId, setBusyId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
 
@@ -76,14 +115,14 @@ export function FeatureManager() {
     if (checked) {
       const blocker = preview.blocked.find((item) => item.feature === feature.id)
       if (blocker) {
-        setError(
-          String(
-            t('无法启用“{{feature}}”：请先启用 {{requirement}}。', {
-              feature: t(FEATURE_LABELS[feature.id] ?? feature.displayName),
-              requirement: t(FEATURE_LABELS[blocker.missingRequirement] ?? blocker.missingRequirement),
-            })
-          )
+        const message = String(
+          t('无法启用“{{feature}}”：请先启用 {{requirement}}。', {
+            feature: t(FEATURE_LABELS[feature.id] ?? feature.displayName),
+            requirement: t(FEATURE_LABELS[blocker.missingRequirement] ?? blocker.missingRequirement),
+          })
         )
+        setError(message)
+        addToast(message)
         return
       }
     } else {
@@ -108,7 +147,9 @@ export function FeatureManager() {
     try {
       await setFeatureEnabled(feature.id, checked, platform)
     } catch (cause) {
-      setError(cause instanceof Error ? String(t(cause.message)) : String(t('功能设置保存失败')))
+      const message = cause instanceof Error ? String(t(cause.message)) : String(t('功能设置保存失败'))
+      setError(message)
+      addToast(message)
     } finally {
       setBusyId(null)
     }
@@ -126,51 +167,59 @@ export function FeatureManager() {
         </Alert>
       )}
 
-      <section className="yachiyo-settings-panel">
-        <Stack gap={0}>
-          {features.map((feature) => {
-            const trust = trustLabel(feature)
-            const checked = enabled.has(feature.id)
-            return (
-              <div className="yachiyo-feature-row" key={feature.id} data-enabled={checked ? 'true' : 'false'}>
-                <div className="yachiyo-feature-copy">
-                  <Group gap="xs" wrap="wrap">
-                    <Text fw={650}>{t(FEATURE_LABELS[feature.id] ?? feature.displayName)}</Text>
-                    <Badge
-                      size="xs"
-                      color={trust.color}
-                      variant="light"
-                      leftSection={feature.trust === 'privileged' ? <IconShieldLock size={11} /> : undefined}
-                    >
-                      {t(trust.key)}
-                    </Badge>
-                  </Group>
-                  <Text size="xs" c="dimmed">
-                    {t(FEATURE_DETAILS[feature.id] ?? feature.description)}
-                  </Text>
-                  {feature.requires?.length ? (
+      {groupedFeatures.map((section) => (
+        <SettingsSection key={section.id} title={t(section.titleKey)}>
+          <Stack gap={0}>
+            {section.items.map((feature) => {
+              const trust = trustLabel(feature)
+              const checked = enabled.has(feature.id)
+              return (
+                <div className="yachiyo-feature-row" key={feature.id} data-enabled={checked ? 'true' : 'false'}>
+                  <div className="yachiyo-feature-copy">
+                    <Group gap="xs" align="center" wrap="wrap">
+                      <Text fw={650}>{t(FEATURE_LABELS[feature.id] ?? feature.displayName)}</Text>
+                      {trust && (
+                        <Badge
+                          size="xs"
+                          color={trust.color}
+                          variant="light"
+                          style={{ flexShrink: 0 }}
+                          leftSection={feature.trust === 'privileged' ? <IconShieldLock size={11} /> : undefined}
+                        >
+                          {t(trust.key)}
+                        </Badge>
+                      )}
+                    </Group>
                     <Text size="xs" c="dimmed">
-                      {t('依赖：{{dependencies}}', {
-                        dependencies: feature.requires.map((id) => t(FEATURE_LABELS[id] ?? id)).join(String(t('、'))),
-                      })}
+                      {t(FEATURE_DETAILS[feature.id] ?? feature.description)}
                     </Text>
-                  ) : null}
+                    {feature.requires?.length ? (
+                      <Text size="xs" c="dimmed">
+                        {t('依赖：{{dependencies}}', {
+                          dependencies: feature.requires
+                            .map((id) => t(FEATURE_LABELS[id] ?? id))
+                            .join(String(t('、'))),
+                        })}
+                      </Text>
+                    ) : null}
+                  </div>
+                  <Switch
+                    style={{ flexShrink: 0 }}
+                    aria-label={String(
+                      t(checked ? '关闭 {{feature}}' : '启用 {{feature}}', {
+                        feature: t(FEATURE_LABELS[feature.id] ?? feature.displayName),
+                      })
+                    )}
+                    checked={checked}
+                    disabled={busyId !== null}
+                    onChange={(event) => void toggle(feature, event.currentTarget.checked)}
+                  />
                 </div>
-                <Switch
-                  aria-label={String(
-                    t(checked ? '关闭 {{feature}}' : '启用 {{feature}}', {
-                      feature: t(FEATURE_LABELS[feature.id] ?? feature.displayName),
-                    })
-                  )}
-                  checked={checked}
-                  disabled={busyId !== null}
-                  onChange={(event) => void toggle(feature, event.currentTarget.checked)}
-                />
-              </div>
-            )
-          })}
-        </Stack>
-      </section>
+              )
+            })}
+          </Stack>
+        </SettingsSection>
+      ))}
       {confirmation}
     </SettingsPage>
   )

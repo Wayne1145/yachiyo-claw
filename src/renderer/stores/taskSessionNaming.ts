@@ -1,6 +1,6 @@
 import * as Sentry from '@sentry/react'
 import { ApiError, NetworkError } from '@shared/models/errors'
-import type { ModelProvider, TaskSession } from '@shared/types'
+import { type ModelProvider, ModelProviderEnum, type TaskSession } from '@shared/types'
 import { createModel } from '@/adapters'
 import { languageNameMap } from '@/i18n/locales'
 import { generateText } from '@/packages/model-calls'
@@ -29,6 +29,18 @@ async function _generateTaskName(taskId: string) {
           modelId: globalSettings.threadNamingModel.model,
         }
       : {}),
+  }
+
+  // Avoid queuing background task-title generation on the single-threaded native local model:
+  // it would block Turn 2 and evict the active task's KV cache.
+  if (settings.provider === ModelProviderEnum.Local) {
+    const name = fallbackSessionName(session.messages)
+    const updated = await updateTaskSession(taskId, { name })
+    if (updated) {
+      queryClient.setQueryData([TASK_SESSION_QUERY_KEY, taskId], updated)
+    }
+    queryClient.invalidateQueries({ queryKey: [TASK_SESSION_LIST_QUERY_KEY] })
+    return
   }
 
   try {

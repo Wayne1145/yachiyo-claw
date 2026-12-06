@@ -4,6 +4,7 @@ import type { Message, ModelProvider } from '@shared/types'
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { useCallback, useEffect, useMemo, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useStore } from 'zustand'
 import MessageList, { type MessageListRef } from '@/components/chat/MessageList'
 import { ErrorBoundary } from '@/components/common/ErrorBoundary'
 import InputBox from '@/components/InputBox/InputBox'
@@ -16,7 +17,6 @@ import * as scrollActions from '@/stores/scrollActions'
 import { modifyMessage, submitNewUserMessage } from '@/stores/session/messages'
 import { removeCurrentThread, startNewThread } from '@/stores/session/threads'
 import { getAllMessageList } from '@/stores/sessionHelpers'
-import { useStore } from 'zustand'
 
 export const Route = createFileRoute('/session/$sessionId')({
   component: RouteComponent,
@@ -37,66 +37,69 @@ function RouteComponent() {
   )
 
   const messageListRef = useRef<MessageListRef>(null)
+  // Keep latest session & generating message in refs so InputBox callback props remain
+  // referentially stable across 30–80 tok/s streaming ticks, preserving memo(InputBox).
+  const currentSessionRef = useRef(currentSession)
+  currentSessionRef.current = currentSession
+  const lastGeneratingMessageRef = useRef(lastGeneratingMessage)
+  lastGeneratingMessageRef.current = lastGeneratingMessage
 
   const goHome = useCallback(() => {
     navigate({ to: '/', replace: true })
   }, [navigate])
 
   useEffect(() => {
-    setTimeout(() => {
+    const timer = setTimeout(() => {
       scrollActions.scrollToBottom('auto') // 每次启动时自动滚动到底部
     }, 200)
+    return () => clearTimeout(timer)
   }, [])
+
+  const sessionProvider = currentSession?.settings?.provider
+  const sessionModelId = currentSession?.settings?.modelId
+  const sessionType = currentSession?.type
 
   // currentSession变化时（包括session settings变化），存下当前的settings作为新Session的默认值
   useEffect(() => {
-    if (currentSession) {
-      if (currentSession.type === 'chat' && currentSession.settings) {
-        const { provider, modelId } = currentSession.settings
-        if (provider && modelId) {
-          setLastUsedChatModel(provider, modelId)
-        }
-      }
-      if (currentSession.type === 'picture' && currentSession.settings) {
-        const { provider, modelId } = currentSession.settings
-        if (provider && modelId) {
-          setLastUsedPictureModel(provider, modelId)
-        }
-      }
+    if (!sessionProvider || !sessionModelId) return
+    if (sessionType === 'chat') {
+      setLastUsedChatModel(sessionProvider, sessionModelId)
+    } else if (sessionType === 'picture') {
+      setLastUsedPictureModel(sessionProvider, sessionModelId)
     }
-  }, [currentSession?.settings, currentSession?.type, currentSession, setLastUsedChatModel, setLastUsedPictureModel])
+  }, [sessionProvider, sessionModelId, sessionType, setLastUsedChatModel, setLastUsedPictureModel])
 
-  const onSelectModel = useCallback(
-    (provider: ModelProvider, modelId: string) => {
-      if (!currentSession) {
-        return
-      }
-      void updateSessionStore(currentSession.id, {
-        settings: {
-          ...(currentSession.settings || {}),
-          provider,
-          modelId,
-        },
-      })
-    },
-    [currentSession]
-  )
+  const onSelectModel = useCallback((provider: ModelProvider, modelId: string) => {
+    const session = currentSessionRef.current
+    if (!session) {
+      return
+    }
+    void updateSessionStore(session.id, {
+      settings: {
+        ...(session.settings || {}),
+        provider,
+        modelId,
+      },
+    })
+  }, [])
 
   const onStartNewThread = useCallback(() => {
-    if (!currentSession) {
+    const session = currentSessionRef.current
+    if (!session) {
       return false
     }
-    void startNewThread(currentSession.id)
+    void startNewThread(session.id)
     return true
-  }, [currentSession])
+  }, [])
 
   const onRollbackThread = useCallback(() => {
-    if (!currentSession) {
+    const session = currentSessionRef.current
+    if (!session) {
       return false
     }
-    void removeCurrentThread(currentSession.id)
+    void removeCurrentThread(session.id)
     return true
-  }, [currentSession])
+  }, [])
 
   const onSubmit = useCallback(
     async ({
@@ -110,59 +113,63 @@ function RouteComponent() {
     }) => {
       messageListRef.current?.setIsNewMessage(true)
 
-      if (!currentSession) {
+      const session = currentSessionRef.current
+      if (!session) {
         return
       }
       messageListRef.current?.scrollToBottom('instant')
 
-      await submitNewUserMessage(currentSession.id, {
+      await submitNewUserMessage(session.id, {
         newUserMsg: constructedMessage,
         needGenerating,
         onUserMessageReady,
       })
     },
-    [currentSession]
+    []
   )
 
   const onClickSessionSettings = useCallback(() => {
-    if (!currentSession) {
+    const session = currentSessionRef.current
+    if (!session) {
       return false
     }
     void NiceModal.show('session-settings', {
-      session: currentSession,
+      session,
     })
     return true
-  }, [currentSession])
+  }, [])
 
   const onStopGenerating = useCallback(() => {
-    if (!currentSession) {
+    const session = currentSessionRef.current
+    if (!session) {
       return false
     }
-    if (lastGeneratingMessage?.generating) {
-      lastGeneratingMessage?.cancel?.()
-      void modifyMessage(currentSession.id, { ...lastGeneratingMessage, generating: false }, true)
+    const generatingMsg = lastGeneratingMessageRef.current
+    if (generatingMsg?.generating) {
+      generatingMsg.cancel?.()
+      void modifyMessage(session.id, { ...generatingMsg, generating: false }, true)
     }
     return true
-  }, [currentSession, lastGeneratingMessage])
+  }, [])
 
   const model = useMemo(() => {
-    if (!currentSession?.settings?.modelId || !currentSession?.settings?.provider) {
+    if (!sessionModelId || !sessionProvider) {
       return undefined
     }
     return {
-      provider: currentSession.settings.provider,
-      modelId: currentSession.settings.modelId,
+      provider: sessionProvider,
+      modelId: sessionModelId,
     }
-  }, [currentSession?.settings?.provider, currentSession?.settings?.modelId])
+  }, [sessionProvider, sessionModelId])
 
   return currentSession ? (
-    <div className="flex flex-col h-full">
+    <div className="yachiyo-chat-session-shell flex flex-col h-full">
       <Header session={currentSession} />
 
       {/* MessageList 设置 key，确保每个 session 对应新的 MessageList 实例 */}
       <MessageList ref={messageListRef} key={`message-list${currentSessionId}`} currentSession={currentSession} />
 
-      <Box className="relative shrink-0">
+      <Box className="yachiyo-chat-composer-wrapper relative shrink-0">
         {/* <ScrollButtons /> */}
         <ErrorBoundary name="session-inputbox">
           <InputBox
@@ -186,7 +193,7 @@ function RouteComponent() {
     !isFetching && (
       <Page title="">
         <div className="flex flex-1 flex-col items-center justify-center min-h-[60vh]">
-          <div className="text-2xl font-semibold text-gray-700 mb-4">{t('Conversation not found')}</div>
+          <div className="text-2xl font-semibold text-chatbox-tint-primary mb-4">{t('Conversation not found')}</div>
           <Button variant="outline" onClick={goHome}>
             {t('Back to HomePage')}
           </Button>

@@ -11,6 +11,7 @@ import { createModel, createModelDependencies } from '@/adapters'
 import { getLogger } from '@/lib/utils'
 import { getDisabledAgentCapabilityPrompt } from '@/mobile/agent-disabled-prompt'
 import { buildRelevantLongTermMemoryPrompt, rememberDurableUserStatements } from '@/mobile/automatic-memory'
+import { type ChatLiveIslandTracker, createChatLiveIslandTracker } from '@/mobile/live-island-controller'
 import { buildSharedUserContextPrompt } from '@/mobile/shared-user-context'
 import { createUsageTracker } from '@/mobile/usage-statistics'
 import { convertToModelMessages, injectModelSystemPrompt } from '@/packages/model-calls/message-utils'
@@ -27,8 +28,10 @@ import { applyLegacyToolFallback } from './legacy-tool-fallback'
 import { persistStreamingMessage, updateStreamingCache } from './messages'
 import { getOCRModel, ocrImagesInMessages } from './ocr-helper'
 import { createInitialState, processStreamChunk } from './stream-chunk-processor'
+import { hasStreamingVisibleText, StreamingPersistenceController } from './stream-flusher'
 import { buildToolsForSession } from './tools-builder'
 import {
+  finalizePendingToolCalls,
   findTargetMessageIndex,
   getSessionWebBrowsing,
   handleGenerationError,
@@ -118,17 +121,29 @@ export async function orchestrateGeneration(
   const startTime = Date.now()
   let firstTokenLatency: number | undefined
   const persistInterval = 2000
-  let lastPersistTimestamp = Date.now()
-
-  targetMsg = await initializeTargetMessage(targetMsg, settings, globalSettings, session.type)
-
-  await persistStreamingMessage(sessionId, targetMsg)
-
-  const found = findTargetMessageIndex(session, targetMsg.id)
-  if (!found) return
-  const { messages, index: targetMsgIx } = found
 
   const controller = new AbortController()
+  let streamFlusher: StreamingPersistenceController<Message> | undefined
+  let liveIslandTracker: ChatLiveIslandTracker | undefined
+  let liveIslandFinished = false
+
+  targetMsg = {
+    ...(await initializeTargetMessage(targetMsg, settings, globalSettings, session.type)),
+    cancel: () => controller.abort(),
+  }
+
+  await persistStreamingMessage(sessionId, targetMsg)
+  // Restore non-serializable cancel handle in cache right after persisting so Stop works
+  // during pre-stream phases (OCR, legacy web search, MCP tool loading, model init).
+  updateStreamingCache(sessionId, targetMsg)
+
+  const found = findTargetMessageIndex(session, targetMsg.id)
+  if (!found) {
+    targetMsg = { ...targetMsg, generating: false, cancel: undefined, status: [] }
+    await persistStreamingMessage(sessionId, targetMsg)
+    return
+  }
+  const { messages, index: targetMsgIx } = found
 
   try {
     const dependencies = await createModelDependencies()
@@ -240,6 +255,10 @@ export async function orchestrateGeneration(
     }
     updateStreamingCache(sessionId, targetMsg)
 
+    if (controller.signal.aborted) {
+      throw new DOMException('The request was aborted.', 'AbortError')
+    }
+
     const chatOptions: ChatStreamOptions = {
       sessionId: session.id,
       signal: controller.signal,
@@ -263,8 +282,40 @@ export async function orchestrateGeneration(
     }
 
     const trackUsage = createUsageTracker({ id: `${targetMsg.id}:${uuidv4()}`, provider: String(settings.provider), model: model.modelId, mode: 'chat' })
+    // Pass sessionId so Live Island deep-links back to this chat and respects backgroundOnly gating.
+    liveIslandTracker = createChatLiveIslandTracker({
+      sessionId,
+      modelLabel: model.modelId || settings.modelId || String(settings.provider),
+    })
+    liveIslandTracker.start()
+    let liveIslandChars = 0
+    streamFlusher = new StreamingPersistenceController<Message>({
+      persistIntervalMs: persistInterval,
+      onCacheUpdate: (snapshot) => {
+        updateStreamingCache(sessionId, snapshot)
+      },
+      onPersistDraft: (snapshot) => persistStreamingMessage(sessionId, snapshot, { skipCacheUpdate: true }),
+      onPersistError: (err) => {
+        log.warn('Periodic streaming persist failed:', err)
+      },
+    })
+
     for await (const chunk of stream) {
       trackUsage(chunk)
+      if (chunk.type === 'text-delta' || chunk.type === 'reasoning-delta') {
+        liveIslandChars += chunk.text.length
+        liveIslandTracker.onChunk({
+          approxChars: liveIslandChars,
+          reasoning: chunk.type === 'reasoning-delta',
+          elapsedMs: Date.now() - startTime,
+        })
+      } else if (chunk.type === 'tool-call') {
+        liveIslandTracker.onChunk({
+          approxChars: liveIslandChars,
+          toolName: chunk.toolName,
+          elapsedMs: Date.now() - startTime,
+        })
+      }
       const result = await processStreamChunk(chunk, processorState, streamCallbacks)
       processorState = result.state
 
@@ -274,36 +325,35 @@ export async function orchestrateGeneration(
             ...targetMsg,
             status: result.statusChunk.status ? [result.statusChunk.status] : [],
           }
-          updateStreamingCache(sessionId, targetMsg)
+          streamFlusher.push(targetMsg, { immediateUi: true })
         }
         continue
       }
 
-      const nextMsg: Message = {
-        ...targetMsg,
-        contentParts: [...infoParts, ...processorState.contentParts],
-      }
-
-      const textLength = getMessageText(nextMsg, true, true).length
-      if (!firstTokenLatency && textLength > 0) {
+      const contentParts = [...infoParts, ...processorState.contentParts]
+      const needsTextCheck = !firstTokenLatency || (targetMsg.status !== undefined && targetMsg.status.length > 0)
+      const hasVisibleText = needsTextCheck && hasStreamingVisibleText(contentParts)
+      const isFirstVisibleToken = !firstTokenLatency && hasVisibleText
+      if (isFirstVisibleToken) {
         firstTokenLatency = Date.now() - startTime
       }
 
       targetMsg = {
-        ...nextMsg,
-        status: textLength > 0 ? [] : nextMsg.status,
+        ...targetMsg,
+        contentParts,
+        status: hasVisibleText ? [] : targetMsg.status,
         firstTokenLatency,
       }
 
-      const shouldPersist = Date.now() - lastPersistTimestamp >= persistInterval
-      if (shouldPersist) {
-        void persistStreamingMessage(sessionId, targetMsg)
-      } else {
-        updateStreamingCache(sessionId, targetMsg)
-      }
-      if (shouldPersist) {
-        lastPersistTimestamp = Date.now()
-      }
+      const isStructuralChunk =
+        isFirstVisibleToken ||
+        chunk.type === 'tool-call' ||
+        chunk.type === 'tool-result' ||
+        chunk.type === 'tool-error' ||
+        chunk.type === 'file'
+      // Emit the first visible token and structural chunks immediately (0ms TTFT overhead),
+      // and coalesce steady-state text/reasoning bursts through a single animation frame.
+      streamFlusher.push(targetMsg, isStructuralChunk ? { immediateUi: true } : undefined)
     }
 
     for (const part of processorState.contentParts) {
@@ -316,27 +366,50 @@ export async function orchestrateGeneration(
       ...targetMsg,
       generating: false,
       cancel: undefined,
-      contentParts: [...infoParts, ...processorState.contentParts],
+      contentParts: finalizePendingToolCalls([...infoParts, ...processorState.contentParts], 'Tool call did not complete'),
       tokensUsed: targetMsg.tokensUsed ?? estimateTokensFromMessages([...promptMsgs, targetMsg]),
       status: [],
       finishReason: processorState.finishReason,
       usage: processorState.usage,
     }
 
-    await persistStreamingMessage(sessionId, targetMsg, { refreshCounting: true })
+    const finalMsg = targetMsg
+    await streamFlusher.finalize(() => persistStreamingMessage(sessionId, finalMsg, { refreshCounting: true }))
+    liveIslandFinished = true
+    liveIslandTracker.finish()
   } catch (err: unknown) {
+    const runFinalPersist = (persistFn: () => Promise<void>) =>
+      streamFlusher ? streamFlusher.finalize(persistFn) : persistFn()
+
     if (controller.signal.aborted) {
+      liveIslandFinished = true
+      liveIslandTracker?.finish({ aborted: true })
+      for (const part of targetMsg.contentParts) {
+        if (part.type === 'reasoning' && part.startTime && !part.duration) {
+          part.duration = Date.now() - part.startTime
+        }
+      }
       targetMsg = {
         ...targetMsg,
         generating: false,
         cancel: undefined,
+        contentParts: finalizePendingToolCalls(targetMsg.contentParts || [], 'Generation stopped'),
         status: [],
       }
-      await persistStreamingMessage(sessionId, targetMsg, { refreshCounting: true })
+      const abortedMsg = targetMsg
+      await runFinalPersist(() => persistStreamingMessage(sessionId, abortedMsg, { refreshCounting: true }))
       return
     }
 
+    liveIslandFinished = true
+    liveIslandTracker?.finish({ failed: true })
     targetMsg = handleGenerationError(err, targetMsg, settings)
-    await persistStreamingMessage(sessionId, targetMsg, { refreshCounting: true })
+    const errorMsg = targetMsg
+    await runFinalPersist(() => persistStreamingMessage(sessionId, errorMsg, { refreshCounting: true }))
+  } finally {
+    if (!liveIslandFinished) {
+      liveIslandTracker?.finish({ aborted: true })
+    }
+    streamFlusher?.dispose()
   }
 }

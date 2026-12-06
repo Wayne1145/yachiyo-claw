@@ -16,19 +16,54 @@ export function useThinkingTimer(startTime: number | undefined, isActive: boolea
       return
     }
 
-    // Update immediately to avoid delay
-    const updateElapsed = () => {
-      setElapsedTime(Date.now() - startTime)
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let disposed = false
+
+    const scheduleNext = (elapsed: number) => {
+      if (disposed) return
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        return
+      }
+      // Sub-minute formatting shows 0.1s precision; beyond 60s only whole seconds are displayed.
+      const delay = elapsed >= 60_000 ? 1_000 : 100
+      timer = setTimeout(tick, delay)
     }
 
-    updateElapsed()
+    const tick = () => {
+      timer = undefined
+      if (disposed) return
+      const elapsed = Math.max(0, Date.now() - startTime)
+      setElapsedTime(elapsed)
+      scheduleNext(elapsed)
+    }
 
-    // Set up interval to update every 100ms for smooth real-time updates
-    // This provides responsive feedback while being performant
-    const interval = setInterval(updateElapsed, 100)
+    const handleVisibilityChange = () => {
+      if (timer !== undefined) {
+        clearTimeout(timer)
+        timer = undefined
+      }
+      if (!disposed && typeof document !== 'undefined' && document.visibilityState !== 'hidden') {
+        tick()
+      }
+    }
 
-    // Cleanup interval on unmount or when dependencies change
-    return () => clearInterval(interval)
+    tick()
+
+    const hasDocument = typeof document !== 'undefined' && typeof document.addEventListener === 'function'
+    if (hasDocument) {
+      document.addEventListener('visibilitychange', handleVisibilityChange)
+    }
+
+    return () => {
+      disposed = true
+      if (timer !== undefined) {
+        clearTimeout(timer)
+        timer = undefined
+      }
+      if (hasDocument) {
+        document.removeEventListener('visibilitychange', handleVisibilityChange)
+      }
+    }
   }, [startTime, isActive])
 
   return elapsedTime

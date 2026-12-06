@@ -2,10 +2,12 @@ apply plugin: 'com.android.application'
 apply plugin: 'kotlin-android'
 
 def workspaceRoot = rootProject.projectDir.parentFile
+def skipWebSync = project.hasProperty('skipWebSync') && project.property('skipWebSync').toString().toLowerCase(Locale.ROOT) != 'false'
 
 def syncAndroidWebAssets = tasks.register('syncAndroidWebAssets', Exec) {
     group = 'build setup'
     description = 'Builds the Android renderer and synchronizes Capacitor assets before packaging.'
+    onlyIf { !skipWebSync }
     workingDir workspaceRoot
     if (System.getProperty('os.name').toLowerCase(Locale.ROOT).contains('windows')) {
         commandLine 'powershell.exe', '-ExecutionPolicy', 'Bypass', '-File', 'scripts/yachiyo-env.ps1', '-NoProxy',
@@ -13,7 +15,8 @@ def syncAndroidWebAssets = tasks.register('syncAndroidWebAssets', Exec) {
     } else {
         commandLine 'pnpm', 'run', 'mobile:sync:android'
     }
-    // Renderer source is outside Gradle's normal input graph, so always synchronize before an Android build.
+    // Renderer source is outside Gradle's normal input graph; pass -PskipWebSync or -x syncAndroidWebAssets
+    // when web assets are already synchronized.
     outputs.upToDateWhen { false }
 }
 
@@ -37,6 +40,27 @@ def releaseStorePassword = System.getenv('YACHIYO_KEYSTORE_PASSWORD')
 def releaseKeyPassword = System.getenv('YACHIYO_KEY_PASSWORD')
 def hasReleaseSigningCredentials = hasNewDreamStudioKeystore && releaseStorePassword && releaseKeyPassword
 
+def allowedAbis = ['arm64-v8a', 'x86_64'] as Set
+def requestedAbiProp = project.findProperty('yachiyoAbi')?.toString()?.trim()
+def yachiyoAbis = requestedAbiProp
+    ? requestedAbiProp.split(',').collect { it.trim() }.findAll { allowedAbis.contains(it) }
+    : ['arm64-v8a', 'x86_64']
+if (yachiyoAbis.isEmpty()) {
+    throw new GradleException("Invalid -PyachiyoAbi value '${requestedAbiProp}'. Supported ABIs: ${allowedAbis.join(', ')}")
+}
+def yachiyoSplitAbis = project.hasProperty('yachiyoSplitAbis') && project.property('yachiyoSplitAbis').toString().toLowerCase(Locale.ROOT) != 'false'
+def requestedBundleAsrProp = project.findProperty('yachiyoBundleAsr')?.toString()?.trim()?.toLowerCase(Locale.ROOT)
+def yachiyoBundleAsr = true
+if (requestedBundleAsrProp != null && !requestedBundleAsrProp.isEmpty()) {
+    if (requestedBundleAsrProp == 'true') {
+        yachiyoBundleAsr = true
+    } else if (requestedBundleAsrProp == 'false') {
+        yachiyoBundleAsr = false
+    } else {
+        throw new GradleException("Invalid -PyachiyoBundleAsr value '${requestedBundleAsrProp}'. Expected 'true' or 'false'.")
+    }
+}
+
 android {
     namespace "io.github.yachiyoclaw"
     compileSdk rootProject.ext.compileSdkVersion
@@ -44,11 +68,13 @@ android {
         applicationId "io.github.yachiyoclaw"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 28
-        versionName "0.0.28"
+        versionCode 29
+        versionName "0.0.29"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
-        ndk {
-            abiFilters 'arm64-v8a', 'x86_64'
+        if (!yachiyoSplitAbis) {
+            ndk {
+                abiFilters.addAll(yachiyoAbis)
+            }
         }
         externalNativeBuild {
             cmake {
@@ -59,7 +85,24 @@ android {
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
              // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
-            ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
+            def baseIgnoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
+            def ignorePatterns = [baseIgnoreAssetsPattern]
+            // Pass -PyachiyoBundleAsr=false to exclude bundled offline ASR assets (~40.29 MB compressed)
+            // for slim APKs; YachiyoOfflineAsrEngine loads on-demand models from filesDir/asr/.
+            if (!yachiyoBundleAsr) {
+                ignorePatterns.add('<dir>asr')
+            }
+            // Exclude non-target ABI Alpine rootfs tarballs and sandbox helpers on single-ABI slim builds
+            // (~3.53 MB savings on arm64-v8a builds).
+            if (!yachiyoAbis.contains('x86_64')) {
+                ignorePatterns.add('!*x86_64.tgz')
+                ignorePatterns.add('<dir>x86_64')
+            }
+            if (!yachiyoAbis.contains('arm64-v8a')) {
+                ignorePatterns.add('!*aarch64.tgz')
+                ignorePatterns.add('<dir>arm64-v8a')
+            }
+            ignoreAssetsPattern ignorePatterns.join(':')
             // Alpine archives are signature-checked at runtime; preserve their exact name and bytes.
             noCompress 'tgz'
         }
@@ -81,6 +124,14 @@ android {
     packagingOptions {
         jniLibs {
             useLegacyPackaging true
+        }
+    }
+    splits {
+        abi {
+            enable yachiyoSplitAbis
+            reset()
+            include(yachiyoAbis as String[])
+            universalApk false
         }
     }
     signingConfigs {
@@ -112,8 +163,9 @@ android {
             }
         }
         release {
-            minifyEnabled false
-            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
             if (hasReleaseSigningCredentials) {
                 signingConfig signingConfigs.newDreamStudioRelease
             }

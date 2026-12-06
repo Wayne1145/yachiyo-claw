@@ -82,12 +82,9 @@ export function normalizeOpenAIResponsesHostAndPath(options: { apiHost?: string;
 }
 
 export function normalizeClaudeHost(apiHost: string) {
-  apiHost = apiHost.trim()
+  apiHost = apiHost.trim().replace(/\/+$/, '')
   if (apiHost === 'https://api.anthropic.com') {
     apiHost = `${apiHost}/v1`
-  }
-  if (apiHost.endsWith('/')) {
-    apiHost = apiHost.slice(0, apiHost.length - 1)
   }
   return {
     apiHost,
@@ -96,11 +93,10 @@ export function normalizeClaudeHost(apiHost: string) {
 }
 
 export function normalizeGeminiHost(apiHost: string) {
-  apiHost = apiHost.trim()
-  if (apiHost.endsWith('/')) {
-    apiHost = apiHost.slice(0, apiHost.length - 1)
+  apiHost = apiHost.trim().replace(/\/+$/, '')
+  if (!/\/v1(?:beta)?$/i.test(apiHost)) {
+    apiHost = `${apiHost}/v1beta`
   }
-  apiHost = `${apiHost}/v1beta`
   return {
     apiHost,
     apiPath: '/models/[model]',

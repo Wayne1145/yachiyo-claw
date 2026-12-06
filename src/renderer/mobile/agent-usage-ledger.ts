@@ -1,7 +1,7 @@
-import { Tiktoken } from 'js-tiktoken/lite'
-
-// @ts-ignore The ranks package ships JSON data without a TypeScript declaration.
-import cl100kBase from 'js-tiktoken/ranks/cl100k_base'
+import {
+  estimateFastCl100kTokens,
+  getLoadedExactTokenizer,
+} from '@/packages/token-estimation/tokenizer'
 
 export const AGENT_USAGE_LEDGER_STORAGE_KEY = 'yachiyo-agent-usage-ledger-v1'
 export const AGENT_USAGE_LEDGER_SCHEMA_VERSION = 1 as const
@@ -9,7 +9,7 @@ export const AGENT_USAGE_LEDGER_MAX_RECORDS = 500
 export const AGENT_USAGE_LEDGER_RETENTION_MS = 30 * 24 * 60 * 60 * 1000
 export const DEFAULT_AGENT_OUTPUT_TOKEN_RESERVATION = 512
 
-export type AgentUsageTokenizer = 'js-tiktoken' | 'deepseek-heuristic' | 'fallback'
+export type AgentUsageTokenizer = 'js-tiktoken' | 'fast-heuristic' | 'deepseek-heuristic' | 'fallback'
 export type AgentUsageRecordStatus = 'reserved' | 'settled' | 'released'
 export type AgentUsageBudgetLimit = 'tokens' | 'costUsd' | 'modelRequests'
 
@@ -223,13 +223,6 @@ export interface AgentUsageLedgerOptions {
   tokenCounter?: (text: string, model: AgentUsageModel) => number
 }
 
-let encoder: Tiktoken | null = null
-
-function getEncoder(): Tiktoken {
-  if (!encoder) encoder = new Tiktoken(cl100kBase)
-  return encoder
-}
-
 function isFiniteNonNegative(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0
 }
@@ -307,7 +300,7 @@ function countText(
   tokens: number
   tokenizer: AgentUsageTokenizer
 } {
-  if (!text) return { tokens: 0, tokenizer: 'js-tiktoken' }
+  if (!text) return { tokens: 0, tokenizer: getLoadedExactTokenizer() ? 'js-tiktoken' : 'fast-heuristic' }
   try {
     if (counter) {
       const tokens = counter(text, model)
@@ -319,7 +312,11 @@ function countText(
     if (modelIsDeepSeek(model)) {
       return { tokens: estimateDeepSeekTokens(text), tokenizer: 'deepseek-heuristic' }
     }
-    return { tokens: getEncoder().encode(text).length, tokenizer: 'js-tiktoken' }
+    const exact = getLoadedExactTokenizer()
+    if (exact) {
+      return { tokens: exact.encode(text).length, tokenizer: 'js-tiktoken' }
+    }
+    return { tokens: estimateFastCl100kTokens(text), tokenizer: 'fast-heuristic' }
   } catch {
     return { tokens: fallbackTokens(text), tokenizer: 'fallback' }
   }
@@ -328,6 +325,7 @@ function countText(
 function mergeTokenizer(left: AgentUsageTokenizer, right: AgentUsageTokenizer): AgentUsageTokenizer {
   if (left === 'fallback' || right === 'fallback') return 'fallback'
   if (left === 'deepseek-heuristic' || right === 'deepseek-heuristic') return 'deepseek-heuristic'
+  if (left === 'fast-heuristic' || right === 'fast-heuristic') return 'fast-heuristic'
   return 'js-tiktoken'
 }
 
@@ -411,7 +409,7 @@ function parseRecord(value: unknown): AgentUsageRecord | null {
   if (candidate.settledAt !== undefined && !isFiniteNonNegative(candidate.settledAt)) return null
   if (candidate.estimatedCostUsd !== undefined && !isFiniteNonNegative(candidate.estimatedCostUsd)) return null
   if (candidate.costUsd !== undefined && !isFiniteNonNegative(candidate.costUsd)) return null
-  if (!['js-tiktoken', 'deepseek-heuristic', 'fallback'].includes(candidate.tokenizer || '')) return null
+  if (!['js-tiktoken', 'fast-heuristic', 'deepseek-heuristic', 'fallback'].includes(candidate.tokenizer || '')) return null
   if (typeof candidate.usageTrusted !== 'boolean') return null
   return candidate as AgentUsageRecord
 }

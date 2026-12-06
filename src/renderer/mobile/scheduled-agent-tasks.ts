@@ -9,6 +9,7 @@ import type {
 import { ModelProviderEnum, ModelProviderType } from '@shared/types'
 import { getProviderDefinition } from '@shared/providers'
 import { YACHIYO_API_HOST, YACHIYO_DEFAULT_MODEL } from '@shared/providers/definitions/yachiyo'
+import { normalizeOpenAIApiHostAndPath } from '@shared/utils/llm_utils'
 import { useSyncExternalStore } from 'react'
 import { copyAgentSessionConfig, saveAgentSessionConfig } from '@/mobile/agent-session-config'
 import { buildAgentIdentityPrompt } from '@/mobile/agent-profile'
@@ -219,11 +220,10 @@ export function buildHeadlessRuntimeSnapshot(taskId: string): HeadlessRuntimeSna
   ).replace(/\/+$/, '')
   if (!apiHost.startsWith('https://')) return undefined
   const apiPath = provider?.apiPath || definition?.defaultSettings?.apiPath || custom?.defaultSettings?.apiPath || ''
-  const endpointHost = /chat\/completions$/i.test(apiHost)
-    ? apiHost
-    : /chat\/completions$/i.test(apiPath)
-      ? `${apiHost}/${apiPath.replace(/^\/+/, '')}`
-      : apiHost
+  const normalized = normalizeOpenAIApiHostAndPath({ apiHost, apiPath })
+  const endpointHost = /chat\/completions$/i.test(normalized.apiHost)
+    ? normalized.apiHost
+    : `${normalized.apiHost.replace(/\/+$/, '')}/${normalized.apiPath.replace(/^\/+/, '')}`
   return {
     version: 1,
     protocol: 'openai-chat-completions',
@@ -299,9 +299,15 @@ export function updateScheduledAgentTask(
 
 export function deleteScheduledAgentTask(id: string): void {
   const previous = getScheduledAgentTasks()
+  const removed = previous.find((task) => task.id === id)
   publish(previous.filter((task) => task.id !== id))
-  if (usesNativeScheduler()) {
-    void deleteNativeSchedule(id).catch(() => publish(previous))
+  if (usesNativeScheduler() && removed) {
+    void deleteNativeSchedule(id).catch(() => {
+      const current = getScheduledAgentTasks()
+      if (!current.some((task) => task.id === removed.id)) {
+        publish([...current, removed])
+      }
+    })
   }
 }
 
@@ -502,6 +508,8 @@ async function initializeNativeScheduler(): Promise<void> {
     await refreshNativeSchedules()
     await drainNativeScheduleEvents()
   })().catch((error) => {
+    // Allow subsequent calls to retry after a transient native scheduler startup error.
+    nativeInitialization = null
     // Do not fall back to localStorage as a second Android source of truth.
     publish(
       cachedTasks.map((task) => ({ ...task, status: 'failed', lastError: 'native_scheduler_unavailable' }))
@@ -551,6 +559,9 @@ export async function executeScheduledAgentTask(
   const startedAt = Date.now()
   try {
     const sessionId = await createAndRunAgentConversation(task, options.navigateToConversation ?? true)
+    const session = queryClient.getQueryData<{ messages?: Array<{ error?: string }> }>([TASK_SESSION_QUERY_KEY, sessionId])
+    const lastMessage = session?.messages?.[session.messages.length - 1]
+    if (lastMessage?.error) throw new Error(String(lastMessage.error).slice(0, 1_024))
     const consumeSchedule = options.consumeSchedule ?? false
     const repeating = task.repeat !== 'once'
     updateScheduledAgentTask(
@@ -626,22 +637,28 @@ export function installScheduledAgentTaskRunner(): () => void {
     void subscribeNativeScheduleStatus((record) => {
       const projected = projectNativeSchedule(record)
       publish([...cachedTasks.filter((task) => task.id !== projected.id), projected])
-    }).then((handle) => {
-      if (disposed) void handle.remove()
-      else removeNativeStatusListener = () => handle.remove()
     })
-    void subscribeNativeScheduleOutbox(() => void drainNativeScheduleEvents()).then((handle) => {
-      if (disposed) void handle.remove()
-      else removeNativeOutboxListener = () => handle.remove()
-    })
+      .then((handle) => {
+        if (disposed) void handle.remove()
+        else removeNativeStatusListener = () => handle.remove()
+      })
+      .catch(() => undefined)
+    void subscribeNativeScheduleOutbox(() => void drainNativeScheduleEvents())
+      .then((handle) => {
+        if (disposed) void handle.remove()
+        else removeNativeOutboxListener = () => handle.remove()
+      })
+      .catch(() => undefined)
   }
 
   void App.addListener('appStateChange', ({ isActive }) => {
     if (isActive) check()
-  }).then((handle) => {
-    if (disposed) void handle.remove()
-    else removeAppStateListener = () => handle.remove()
   })
+    .then((handle) => {
+      if (disposed) void handle.remove()
+      else removeAppStateListener = () => handle.remove()
+    })
+    .catch(() => undefined)
   check()
 
   return () => {

@@ -60,7 +60,10 @@ async function runAbortable<T>(run: Promise<T>, signal: AbortSignal | undefined)
   if (signal.aborted) throw new Error('skill_script_cancelled')
   return new Promise<T>((resolve, reject) => {
     const cancel = () => {
-      void yachiyoSandboxNative.kill().finally(() => reject(new Error('skill_script_cancelled')))
+      void yachiyoSandboxNative
+        .kill()
+        .catch(() => undefined)
+        .finally(() => reject(new Error('skill_script_cancelled')))
     }
     signal.addEventListener('abort', cancel, { once: true })
     run.then(resolve, reject).finally(() => signal.removeEventListener('abort', cancel))
@@ -84,10 +87,26 @@ function scriptCommand(
   return `cd ${shellQuote(cwd)} && ${runner} ${shellQuote(entrypoint)}${args.length ? ` ${args.map(shellQuote).join(' ')}` : ''}`
 }
 
+function requireSafeSkillName(name: string): string {
+  const trimmed = name.trim()
+  if (
+    !trimmed ||
+    trimmed === '.' ||
+    trimmed === '..' ||
+    trimmed.length > 128 ||
+    /[/\\\0]/.test(trimmed) ||
+    trimmed.includes('..')
+  ) {
+    throw new Error('invalid_skill_name')
+  }
+  return trimmed
+}
+
 /** Execute one installed, hash-bound entrypoint inside the app-private Linux sandbox. */
 export async function executeMobileSkillScript(
   options: MobileSkillScriptExecutionOptions,
 ): Promise<MobileSkillScriptResult> {
+  const safeSkillName = requireSafeSkillName(options.skillName)
   const entrypoint = SkillScriptEntrypointSchema.parse(options.script.entrypoint)
   const args = options.args || []
   if (args.length > 64 || args.some((argument) => typeof argument !== 'string' || argument.includes('\0'))) {
@@ -119,7 +138,7 @@ export async function executeMobileSkillScript(
   })
   if (!approved) return { success: false, stdout: '', stderr: 'skill_script_approval_denied', exitCode: 126 }
 
-  const scriptRoot = `.yachiyo/skills/${options.skillName}/${entrypoint.sha256.slice(0, 16)}`
+  const scriptRoot = `.yachiyo/skills/${safeSkillName}/${entrypoint.sha256.slice(0, 16)}`
   const scriptPath = `${scriptRoot}/${entrypoint.path}`
   const scriptText = new TextDecoder('utf-8', { fatal: true }).decode(decodeBase64(options.script.scriptBase64))
   const writeResult = await yachiyoSandboxNative.write({ filePath: scriptPath, content: scriptText })

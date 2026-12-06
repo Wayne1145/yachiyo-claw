@@ -92,11 +92,15 @@ public final class YachiyoRealtimePlugin extends Plugin {
         socket = client.newWebSocket(request.build(), new WebSocketListener() {
             private boolean opened;
             @Override public void onOpen(WebSocket ws, Response response) {
-                if (active != generation) { ws.cancel(); return; }
-                opened = true;
-                pendingConnect = null;
+                PluginCall toResolve;
+                synchronized (YachiyoRealtimePlugin.this) {
+                    if (active != generation) { ws.cancel(); return; }
+                    opened = true;
+                    toResolve = pendingConnect;
+                    pendingConnect = null;
+                }
                 ws.send(update.toString());
-                call.resolve(new JSObject().put("connected", true));
+                if (toResolve != null) toResolve.resolve(new JSObject().put("connected", true));
             }
             @Override public void onMessage(WebSocket ws, String text) {
                 if (active != generation) return;
@@ -122,9 +126,16 @@ public final class YachiyoRealtimePlugin extends Plugin {
                 } catch (Exception error) { emitState("error", "realtime_event_invalid"); }
             }
             @Override public void onFailure(WebSocket ws, Throwable error, Response response) {
-                if (active != generation) return;
+                PluginCall toReject = null;
                 String message = "realtime_connection_failed" + (response == null ? "" : ": HTTP " + response.code());
-                if (!opened) { pendingConnect = null; call.reject(message); }
+                synchronized (YachiyoRealtimePlugin.this) {
+                    if (active != generation) return;
+                    if (!opened && pendingConnect != null) {
+                        toReject = pendingConnect;
+                        pendingConnect = null;
+                    }
+                }
+                if (toReject != null) toReject.reject(message);
                 emitState("error", message);
                 disconnectInternal();
             }
@@ -146,15 +157,17 @@ public final class YachiyoRealtimePlugin extends Plugin {
             recorder = new AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION, inputRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, Math.max(minimum * 2, inputRate / 5));
             if (recorder.getState() != AudioRecord.STATE_INITIALIZED) throw new IllegalStateException();
             audioManager = (AudioManager) getContext().getSystemService(android.content.Context.AUDIO_SERVICE);
-            previousAudioMode = audioManager.getMode();
-            previousSpeakerphone = audioManager.isSpeakerphoneOn();
-            audioManager.setMode(AudioManager.MODE_IN_COMMUNICATION);
-            boolean headset = false;
-            for (android.media.AudioDeviceInfo device : audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
-                int type = device.getType();
-                if (type == android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES || type == android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET || type == android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP || type == android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO || type == android.media.AudioDeviceInfo.TYPE_USB_HEADSET) headset = true;
+            if (audioManager != null) {
+                previousAudioMode = audioManager.getMode();
+                previousSpeakerphone = audioManager.isSpeakerphoneOn();
+                audioManager.setMode(AudioManager.MODE_IN_COMMUNICATION);
+                boolean headset = false;
+                for (android.media.AudioDeviceInfo device : audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
+                    int type = device.getType();
+                    if (type == android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES || type == android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET || type == android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP || type == android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO || type == android.media.AudioDeviceInfo.TYPE_USB_HEADSET) headset = true;
+                }
+                if (!headset) audioManager.setSpeakerphoneOn(true);
             }
-            if (!headset) audioManager.setSpeakerphoneOn(true);
             if (AcousticEchoCanceler.isAvailable()) { echo = AcousticEchoCanceler.create(recorder.getAudioSessionId()); if (echo != null) echo.setEnabled(true); }
             recorder.startRecording();
             listening = true;
@@ -250,8 +263,12 @@ public final class YachiyoRealtimePlugin extends Plugin {
             AudioTrack current = track;
             if (active != generation || epoch != playbackGeneration || current == null || target != framesWritten) return;
             try {
-                if (Integer.toUnsignedLong(current.getPlaybackHeadPosition()) >= target) { playbackSpeaking = false; emitState("silent", ""); }
-                else pollPlaybackEnd(active, epoch, target);
+                if (current.getPlayState() != AudioTrack.PLAYSTATE_PLAYING || Integer.toUnsignedLong(current.getPlaybackHeadPosition()) >= target) {
+                    playbackSpeaking = false;
+                    emitState("silent", "");
+                } else {
+                    pollPlaybackEnd(active, epoch, target);
+                }
             } catch (RuntimeException ignored) { /* Track was released during interruption. */ }
         }, 60);
     }
@@ -288,5 +305,11 @@ public final class YachiyoRealtimePlugin extends Plugin {
     }
 
     @Override protected void handleOnPause() { emitState("disconnected", ""); disconnectInternal(); super.handleOnPause(); }
-    @Override protected void handleOnDestroy() { disconnectInternal(); client.dispatcher().executorService().shutdown(); super.handleOnDestroy(); }
+    @Override protected void handleOnDestroy() {
+        disconnectInternal();
+        main.removeCallbacksAndMessages(null);
+        playback.shutdownNow();
+        client.dispatcher().executorService().shutdown();
+        super.handleOnDestroy();
+    }
 }

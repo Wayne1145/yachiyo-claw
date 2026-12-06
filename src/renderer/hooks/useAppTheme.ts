@@ -43,13 +43,42 @@ export default function useAppTheme(forceLight = false) {
   }, [forceLight])
 
   useLayoutEffect(() => {
+    const root = document.documentElement
+    const previousTheme = root.getAttribute('data-theme')
+    const isFlipping = Boolean(previousTheme && previousTheme !== realTheme)
+    let frame1 = 0
+    let frame2 = 0
+
+    if (isFlipping) {
+      // Suppress per-element CSS color transitions across the document during a
+      // Light/Dark flip so Android WebView repaints in a single crisp frame.
+      root.dataset.themeSwitch = 'swap'
+    }
+
     // update material-ui theme
-    document.querySelector('html')?.setAttribute('data-theme', realTheme)
+    root.setAttribute('data-theme', realTheme)
+    root.setAttribute('data-mantine-color-scheme', realTheme)
     // update tailwindcss theme
     if (realTheme === 'dark') {
-      document.documentElement.classList.add('dark')
+      root.classList.add('dark')
     } else {
-      document.documentElement.classList.remove('dark')
+      root.classList.remove('dark')
+    }
+
+    if (isFlipping && typeof requestAnimationFrame === 'function') {
+      frame1 = requestAnimationFrame(() => {
+        frame2 = requestAnimationFrame(() => {
+          delete root.dataset.themeSwitch
+        })
+      })
+    } else if (isFlipping) {
+      delete root.dataset.themeSwitch
+    }
+
+    return () => {
+      if (frame1 && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame1)
+      if (frame2 && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame2)
+      delete root.dataset.themeSwitch
     }
   }, [realTheme])
 

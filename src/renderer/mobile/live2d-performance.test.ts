@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { describeLive2DMocFormat, getLive2DResolution, readLive2DMocFormat, resolveLive2DAssetUrl } from './live2d-performance'
+import {
+  describeLive2DMocFormat,
+  getLive2DMaxFps,
+  getLive2DResolution,
+  readLive2DMocFormat,
+  resolveLive2DAssetUrl,
+} from './live2d-performance'
 
 describe('Live2D render quality', () => {
   it('caps the device pixel ratio for each quality profile', () => {
@@ -28,6 +34,14 @@ describe('Live2D render quality', () => {
       })
     ).toBeCloseTo(2048 / 2400)
   })
+
+  it('caps frame rate cleanly across quality tiers, Android thermal profiles, and reduced motion', () => {
+    expect(getLive2DMaxFps('performance', { isAndroid: true })).toBe(30)
+    expect(getLive2DMaxFps('balanced', { isAndroid: true })).toBe(45)
+    expect(getLive2DMaxFps('balanced', { isAndroid: false })).toBe(60)
+    expect(getLive2DMaxFps('high', { isAndroid: true })).toBe(60)
+    expect(getLive2DMaxFps('high', { isAndroid: false, reducedMotion: true })).toBe(30)
+  })
 })
 
 describe('Live2D asset URLs', () => {
@@ -44,6 +58,12 @@ describe('Live2D asset URLs', () => {
     )
     expect(resolveLive2DAssetUrl('/live2d/core/live2dcubismcore.min.js', 'https://localhost/index.html')).toBe(
       'https://localhost/live2d/core/live2dcubismcore.min.js'
+    )
+    expect(resolveLive2DAssetUrl('/live2d/yachiyo/model.model3.json', 'https://localhost/session/chat-123')).toBe(
+      'https://localhost/live2d/yachiyo/model.model3.json'
+    )
+    expect(resolveLive2DAssetUrl('/live2d/core/live2dcubismcore.min.js', 'capacitor://localhost/settings/interactive')).toBe(
+      'capacitor://localhost/live2d/core/live2dcubismcore.min.js'
     )
   })
 

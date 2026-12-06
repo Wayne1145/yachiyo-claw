@@ -36,6 +36,14 @@ const CORE_ANDROID_SETTINGS_ROUTES = [
   '/settings/plugin-runtime-test',
 ] as const
 
+export function normalizeAndroidShellPathname(pathname: string): string {
+  const trimmed = pathname.trim()
+  if (!trimmed) return '/'
+  const withoutQuery = trimmed.split(/[?#]/, 1)[0] || '/'
+  const normalized = withoutQuery.length > 1 ? withoutQuery.replace(/\/+$/, '') : withoutQuery
+  return normalized || '/'
+}
+
 export function shouldUseAndroidAppShell(platformType: string, buildPlatform: string): boolean {
   // Browser previews use web storage and transports while rendering the Android UI.
   return (platformType === 'mobile' || platformType === 'web') && buildPlatform === 'android'
@@ -43,32 +51,41 @@ export function shouldUseAndroidAppShell(platformType: string, buildPlatform: st
 
 export function resolveAndroidShellTab(pathname: string, workspaceTab?: 'tasks'): AndroidShellTab {
   if (workspaceTab) return workspaceTab
-  if (pathname === '/about' || pathname === '/settings' || pathname.startsWith('/settings/')) return 'settings'
+  const normalizedPath = normalizeAndroidShellPathname(pathname)
+  if (normalizedPath === '/about' || normalizedPath === '/settings' || normalizedPath.startsWith('/settings/')) {
+    return 'settings'
+  }
   registerBuiltinFeatures()
   registerBuiltinFeatureUi()
-  return findFeatureTabForPath(pathname, androidFeatureEnvironment())?.id ?? 'chat'
+  return findFeatureTabForPath(normalizedPath, androidFeatureEnvironment())?.id ?? 'chat'
 }
 
 export function resolveAndroidShellWorkspaceView(pathname: string, workspaceTab?: 'tasks'): AndroidShellWorkspaceView {
-  if (resolveAndroidShellTab(pathname, workspaceTab) === 'tasks') return 'tasks'
-  if (pathname === '/about') return 'about'
-  if (pathname === '/settings') return 'settings'
+  const normalizedPath = normalizeAndroidShellPathname(pathname)
+  if (resolveAndroidShellTab(normalizedPath, workspaceTab) === 'tasks') return 'tasks'
+  if (normalizedPath === '/about') return 'about'
+  if (normalizedPath === '/settings') return 'settings'
   return 'route'
 }
 
 export function resolveAndroidShellBackAction(pathname: string): AndroidShellBackAction {
-  if (pathname === '/about' || pathname.startsWith('/settings/')) return 'settings'
-  if (pathname === '/settings') return 'chat'
-  if (pathname.startsWith('/plugin/')) return 'chat'
+  const normalizedPath = normalizeAndroidShellPathname(pathname)
+  if (normalizedPath === '/about' || normalizedPath.startsWith('/settings/')) return 'settings'
+  if (normalizedPath === '/settings') return 'chat'
+  if (normalizedPath.startsWith('/plugin/')) return 'chat'
   registerBuiltinFeatures()
   registerBuiltinFeatureUi()
-  const tab = findFeatureTabForPath(pathname, androidFeatureEnvironment())
+  const tab = findFeatureTabForPath(normalizedPath, androidFeatureEnvironment())
   if (tab && tab.id !== 'chat') return 'chat'
   return 'minimize'
 }
 
 export function resolveAndroidShellParentPath(pathname: string): string | undefined {
-  const normalizedPath = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname
+  const normalizedPath = normalizeAndroidShellPathname(pathname)
+  // On Android, Yachiyo API is a top-level destination in Settings Home and is hidden from /settings/provider.
+  if (normalizedPath === '/settings/provider/yachiyo' || normalizedPath.startsWith('/settings/provider/yachiyo/')) {
+    return '/settings'
+  }
   const providerDetail = normalizedPath.match(/^\/settings\/provider\/[^/]+(?:\/.*)?$/)
   if (providerDetail) return '/settings/provider'
 
@@ -81,19 +98,37 @@ export function resolveAndroidShellParentPath(pathname: string): string | undefi
   return undefined
 }
 
+export function resolveSettingsBackTarget(
+  pathname: string,
+  options: { isSmallScreen: boolean; inAndroidAppShell: boolean }
+): string | undefined {
+  const normalizedPath = normalizeAndroidShellPathname(pathname)
+  if (normalizedPath === '/settings') return undefined
+  if (options.inAndroidAppShell) return resolveAndroidShellParentPath(normalizedPath)
+  const isProviderDetail = /^\/settings\/provider\/[^/]+(?:\/.*)?$/.test(normalizedPath)
+  if (isProviderDetail) {
+    // Desktop split-pane auto-redirects /settings/provider to /settings/provider/openai,
+    // so stepping back to /settings/provider on wide screens would bounce straight back into the detail page.
+    return options.isSmallScreen ? '/settings/provider' : '/settings'
+  }
+  if (normalizedPath.startsWith('/settings/') || normalizedPath === '/about') return '/settings'
+  return undefined
+}
+
 export function isAllowedAndroidShellPath(pathname: string): boolean {
+  const normalizedPath = normalizeAndroidShellPathname(pathname)
   const corePath =
-    pathname === '/' ||
-    pathname === '/about' ||
-    pathname === '/task' ||
-    pathname.startsWith('/task/') ||
-    pathname.startsWith('/session/') ||
-    pathname === '/settings' ||
-    CORE_ANDROID_SETTINGS_ROUTES.some((route) => pathname === route || pathname.startsWith(`${route}/`))
+    normalizedPath === '/' ||
+    normalizedPath === '/about' ||
+    normalizedPath === '/task' ||
+    normalizedPath.startsWith('/task/') ||
+    normalizedPath.startsWith('/session/') ||
+    normalizedPath === '/settings' ||
+    CORE_ANDROID_SETTINGS_ROUTES.some((route) => normalizedPath === route || normalizedPath.startsWith(`${route}/`))
   if (corePath) return true
   registerBuiltinFeatures()
   registerBuiltinFeatureUi()
-  return getOwnedRoutes(androidFeatureEnvironment()).some((route) => routeMatchesFeaturePath(pathname, route))
+  return getOwnedRoutes(androidFeatureEnvironment()).some((route) => routeMatchesFeaturePath(normalizedPath, route))
 }
 
 export function getAndroidShellTabs(overrides?: Readonly<Record<string, boolean>>) {
@@ -114,6 +149,7 @@ export function hasConfiguredModelProvider(
     if (provider.accessKey?.trim() && provider.secretKey?.trim()) return true
     return (
       (providerId === ModelProviderEnum.Local ||
+        providerId === ModelProviderEnum.ChatGPTAccount ||
         providerId === ModelProviderEnum.Ollama ||
         providerId === ModelProviderEnum.LMStudio) &&
       Boolean(provider.models?.length)

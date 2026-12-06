@@ -1,8 +1,8 @@
 package io.github.yachiyoclaw.appearance;
 
 final class AppearanceSystemBarPolicy {
-    static final String DEFAULT_LIGHT_NAVIGATION_COLOR = "#F7F9FCF2";
-    static final String DEFAULT_DARK_NAVIGATION_COLOR = "#15191FF2";
+    static final String DEFAULT_LIGHT_NAVIGATION_COLOR = "#ECF1F8F2";
+    static final String DEFAULT_DARK_NAVIGATION_COLOR = "#0A0F18F2";
 
     enum Scheme {
         LIGHT,
@@ -55,6 +55,12 @@ final class AppearanceSystemBarPolicy {
     static boolean requiresNavigationContrast(NavigationMode mode) {
         // Unknown is deliberately conservative until the first root-insets pass completes.
         return mode != NavigationMode.GESTURE;
+    }
+
+    static boolean requiresStatusBarContrast() {
+        // Edge-to-edge Liquid Glass manages top legibility via its own luminous veil and icons;
+        // disabling Android's system status-bar contrast scrim avoids a dark seam on MIUI/HyperOS.
+        return false;
     }
 
     static double cssPixels(int physicalPixels, float density) {

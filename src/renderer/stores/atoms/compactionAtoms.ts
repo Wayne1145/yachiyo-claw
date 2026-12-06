@@ -34,3 +34,14 @@ export function setCompactionUIState(sessionId: string, state: Partial<Compactio
     },
   })
 }
+
+export function clearCompactionUIState(sessionId: string): void {
+  const store = getDefaultStore()
+  const currentMap = store.get(compactionUIStateMapAtom)
+  if (!(sessionId in currentMap)) {
+    return
+  }
+  const nextMap = { ...currentMap }
+  delete nextMap[sessionId]
+  store.set(compactionUIStateMapAtom, nextMap)
+}

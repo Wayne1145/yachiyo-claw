@@ -1,6 +1,6 @@
 import { ActionIcon, Alert, Button, Paper, Stack, Text, Title, Tooltip } from '@mantine/core'
 import { IconDownload, IconFolderOpen, IconRefresh, IconShare, IconUpload } from '@tabler/icons-react'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import platform from '@/platform'
 import { AdaptiveActionCluster, type AdaptiveActionDescriptor } from './AdaptiveActionCluster'
@@ -12,17 +12,31 @@ export function AndroidWorkspaceDeliveryPanel() {
   const [workspace, setWorkspace] = useState<WorkspaceState>({ available: false })
   const [busy, setBusy] = useState<string | null>(null)
   const [message, setMessage] = useState('')
+  const busyRef = useRef<string | null>(null)
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   const refresh = useCallback(async () => {
     if (!platform.externalWorkspaceStatus) return
-    setWorkspace(await platform.externalWorkspaceStatus())
+    const next = await platform.externalWorkspaceStatus()
+    if (mountedRef.current) {
+      setWorkspace(next)
+    }
   }, [])
 
   useEffect(() => {
-    void refresh()
+    void refresh().catch(() => undefined)
   }, [refresh])
 
   const run = async (name: string, action: () => Promise<unknown>) => {
+    if (busyRef.current !== null) return
+    busyRef.current = name
     setBusy(name)
     setMessage('')
     try {
@@ -37,9 +51,14 @@ export function AndroidWorkspaceDeliveryPanel() {
       }
       await refresh()
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : String(error))
+      if (mountedRef.current) {
+        setMessage(error instanceof Error ? error.message : String(error))
+      }
     } finally {
-      setBusy(null)
+      busyRef.current = null
+      if (mountedRef.current) {
+        setBusy(null)
+      }
     }
   }
 
@@ -71,41 +90,45 @@ export function AndroidWorkspaceDeliveryPanel() {
     group: string
     busyKey: string
     onSelect: () => void
-  }): AdaptiveActionDescriptor => ({
-    id,
-    label,
-    icon: Icon,
-    priority,
-    group,
-    collapseStrategy: 'icon-then-overflow',
-    disabled: !workspace.available,
-    renderControl: ({ presentation }) =>
-      presentation === 'labelled' ? (
-        <Button
-          variant="light"
-          leftSection={<Icon size={16} />}
-          disabled={!workspace.available}
-          loading={busy === busyKey}
-          onClick={onSelect}
-        >
-          {label}
-        </Button>
-      ) : (
-        <Tooltip label={label}>
-          <ActionIcon
-            size={44}
+  }): AdaptiveActionDescriptor => {
+    const isThisBusy = busy === busyKey
+    const isDisabled = !workspace.available || (busy !== null && !isThisBusy)
+    return {
+      id,
+      label,
+      icon: Icon,
+      priority,
+      group,
+      collapseStrategy: 'icon-then-overflow',
+      disabled: isDisabled,
+      renderControl: ({ presentation }) =>
+        presentation === 'labelled' ? (
+          <Button
             variant="light"
-            disabled={!workspace.available}
-            loading={busy === busyKey}
-            aria-label={label}
+            leftSection={<Icon size={16} />}
+            disabled={isDisabled}
+            loading={isThisBusy}
             onClick={onSelect}
           >
-            <Icon size={18} />
-          </ActionIcon>
-        </Tooltip>
-      ),
-    menuAction: { disabled: !workspace.available, onSelect },
-  })
+            {label}
+          </Button>
+        ) : (
+          <Tooltip label={label}>
+            <ActionIcon
+              size={44}
+              variant="light"
+              disabled={isDisabled}
+              loading={isThisBusy}
+              aria-label={label}
+              onClick={onSelect}
+            >
+              <Icon size={18} />
+            </ActionIcon>
+          </Tooltip>
+        ),
+      menuAction: { disabled: isDisabled, onSelect },
+    }
+  }
 
   const actions: AdaptiveActionDescriptor[] = [
     {
@@ -115,10 +138,12 @@ export function AndroidWorkspaceDeliveryPanel() {
       priority: 100,
       group: 'primary',
       collapseStrategy: 'keep',
+      disabled: busy !== null && busy !== 'choose',
       renderControl: () => (
         <Button
           variant="light"
           leftSection={<IconFolderOpen size={16} />}
+          disabled={busy !== null && busy !== 'choose'}
           loading={busy === 'choose'}
           onClick={() => void choose()}
         >
@@ -160,19 +185,22 @@ export function AndroidWorkspaceDeliveryPanel() {
       priority: 10,
       group: 'utility',
       collapseStrategy: 'overflow',
+      disabled: busy !== null && busy !== 'refresh',
       renderControl: () => (
         <Tooltip label={t('刷新工作区状态')}>
           <ActionIcon
             size={44}
             variant="subtle"
+            disabled={busy !== null && busy !== 'refresh'}
+            loading={busy === 'refresh'}
             aria-label={String(t('刷新工作区状态'))}
-            onClick={() => void refresh()}
+            onClick={() => void run('refresh', refresh)}
           >
             <IconRefresh size={18} />
           </ActionIcon>
         </Tooltip>
       ),
-      menuAction: { onSelect: () => void refresh() },
+      menuAction: { disabled: busy !== null && busy !== 'refresh', onSelect: () => void run('refresh', refresh) },
     },
   ]
 

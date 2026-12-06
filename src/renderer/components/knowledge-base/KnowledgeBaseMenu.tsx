@@ -21,7 +21,9 @@ const KnowledgeBaseMenu: FC<Props> = (props) => {
 
   return (
     <Menu
-      trigger="hover"
+      trigger="click-hover"
+      opened={props.opened}
+      onChange={props.setOpened}
       openDelay={100}
       closeDelay={100}
       position="top"
@@ -34,23 +36,27 @@ const KnowledgeBaseMenu: FC<Props> = (props) => {
       }}
     >
       <Menu.Target>{props.children}</Menu.Target>
-      <Menu.Dropdown className="yachiyo-composer-popover yachiyo-composer-knowledge-menu min-w-40">
-        <Flex justify="space-between">
+      <Menu.Dropdown className="yachiyo-composer-popover yachiyo-composer-knowledge-menu min-w-44 max-w-[min(280px,82vw)]">
+        <Flex justify="space-between" align="center">
           <Menu.Label fw={600}>{t('Knowledge Base')}</Menu.Label>
           <Menu.Label>
-            <Link to="/settings/knowledge-base">
+            <Link to="/settings/knowledge-base" aria-label={String(t('Settings'))}>
               <IconSettings2 size={16} color="var(--chatbox-tint-tertiary)" />
             </Link>
           </Menu.Label>
         </Flex>
         {knowledgeBases?.map((kb) => (
           <Menu.Item key={kb.id} onClick={() => props.onSelect?.(kb)}>
-            <Flex justify="space-between" align="center" gap="xs">
-              <Flex gap="xs" align="center">
-                <IconFile size={14} />
-                <Text c={kb.id === props.currentKnowledgeBaseId ? 'chatbox-brand' : ''}>{kb.name}</Text>
+            <Flex justify="space-between" align="center" gap="xs" className="min-w-0">
+              <Flex gap="xs" align="center" className="min-w-0 flex-1">
+                <IconFile size={14} className="shrink-0" />
+                <Text truncate c={kb.id === props.currentKnowledgeBaseId ? 'chatbox-brand' : ''}>
+                  {kb.name}
+                </Text>
               </Flex>
-              {kb.id === props.currentKnowledgeBaseId && <IconCheck size={14} color="var(--chatbox-tint-brand)" />}
+              {kb.id === props.currentKnowledgeBaseId && (
+                <IconCheck size={14} color="var(--chatbox-tint-brand)" className="shrink-0" />
+              )}
             </Flex>
           </Menu.Item>
         ))}

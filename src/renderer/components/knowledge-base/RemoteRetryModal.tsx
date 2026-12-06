@@ -141,9 +141,14 @@ export function RemoteRetryModal({ opened, onClose, failedFiles, onSuccess }: Re
                   key={file.id}
                   justify="space-between"
                   align="center"
-                  p="xs"
-                  className="rounded"
-                  bg="var(--mantine-color-gray-0)"
+                  wrap="wrap"
+                  gap="xs"
+                  p="sm"
+                  style={{
+                    borderRadius: 'var(--yachiyo-r-control, 14px)',
+                    background: 'var(--chatbox-background-secondary)',
+                    border: '1px solid var(--chatbox-border-primary)',
+                  }}
                 >
                   <Flex gap="sm" align="center" style={{ flex: 1, minWidth: 0 }}>
                     <IconFile size={16} className="flex-shrink-0" />

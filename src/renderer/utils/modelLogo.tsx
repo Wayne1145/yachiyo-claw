@@ -101,8 +101,12 @@ const modelLogoConfigs: ModelLogoConfig[] = [
   { pattern: /perplexity|sonar/i, icon: PerplexityColor },
 ]
 
+const MAX_MODEL_LOGO_CACHE_SIZE = 256
+const modelLogoConfigCache = new Map<string, ModelLogoConfig | undefined>()
+
 /**
  * Get the model logo configuration for a model based on its ID.
+ * Uses a bounded LRU cache so model lists and message rows avoid repeated regex scans.
  *
  * @param modelId - The model ID to match against
  * @returns The config if found, undefined otherwise
@@ -110,13 +114,34 @@ const modelLogoConfigs: ModelLogoConfig[] = [
 export function getModelLogoConfig(modelId: string): ModelLogoConfig | undefined {
   if (!modelId) return undefined
 
+  if (modelLogoConfigCache.has(modelId)) {
+    const cached = modelLogoConfigCache.get(modelId)
+    modelLogoConfigCache.delete(modelId)
+    modelLogoConfigCache.set(modelId, cached)
+    return cached
+  }
+
+  let matched: ModelLogoConfig | undefined
   for (const config of modelLogoConfigs) {
     if (config.pattern.test(modelId)) {
-      return config
+      matched = config
+      break
     }
   }
 
-  return undefined
+  modelLogoConfigCache.set(modelId, matched)
+  if (modelLogoConfigCache.size > MAX_MODEL_LOGO_CACHE_SIZE) {
+    const oldestKey = modelLogoConfigCache.keys().next().value
+    if (oldestKey !== undefined) {
+      modelLogoConfigCache.delete(oldestKey)
+    }
+  }
+
+  return matched
+}
+
+export function getModelLogoCacheSizeForTest(): number {
+  return modelLogoConfigCache.size
 }
 
 /**

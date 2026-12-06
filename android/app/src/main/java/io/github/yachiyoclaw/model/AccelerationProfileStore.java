@@ -70,6 +70,8 @@ final class AccelerationProfileStore {
     private interface Operation<T> { T run(JSONObject root) throws Exception; }
 
     private <T> T locked(Operation<T> operation, boolean write) {
+        File parent = lockFile.getParentFile();
+        if (parent != null && !parent.isDirectory()) parent.mkdirs();
         try (RandomAccessFile lockHandle = new RandomAccessFile(lockFile, "rw");
              FileLock ignored = lockHandle.getChannel().lock()) {
             JSONObject root = readRoot();
@@ -83,7 +85,12 @@ final class AccelerationProfileStore {
 
     private JSONObject readRoot() throws Exception {
         if (!file.isFile() || file.length() == 0) return new JSONObject();
-        return new JSONObject(new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8));
+        try {
+            return new JSONObject(new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8));
+        } catch (org.json.JSONException ignored) {
+            // Self-heal a truncated or corrupted profile store rather than permanently blocking inference.
+            return new JSONObject();
+        }
     }
 
     private void writeRoot(JSONObject root) throws Exception {

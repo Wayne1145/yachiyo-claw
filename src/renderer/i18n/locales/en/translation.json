@@ -980,5 +980,21 @@
   "Your license has expired.": "Your license has expired.",
   "Your license has expired. Please check your subscription or purchase a new one.": "Your license has expired. Please check your subscription or purchase a new one.",
   "Your license has expired. You can continue using your expansion pack.": "Your license has expired. You can continue using your expansion pack.",
-  "Your rating on the App Store would help make Chatbox even better!": "Your rating on the App Store would help make Chatbox even better!"
+  "Your rating on the App Store would help make Chatbox even better!": "Your rating on the App Store would help make Chatbox even better!",
+  "Break down this topic step by step with a concrete example:\n": "Break down this topic step by step with a concrete example:\n",
+  "Clarify notes": "Clarify notes",
+  "Deep dive": "Deep dive",
+  "Expand all ({{count}} lines)": "Expand all ({{count}} lines)",
+  "Good afternoon": "Good afternoon",
+  "Good evening": "Good evening",
+  "Good morning": "Good morning",
+  "Help me implement this cleanly and explain the key design choices:\n": "Help me implement this cleanly and explain the key design choices:\n",
+  "Organize these rough thoughts into clear takeaways and next steps:\n": "Organize these rough thoughts into clear takeaways and next steps:\n",
+  "Polish writing": "Polish writing",
+  "Refine the following text so it reads clearly and concisely:\n": "Refine the following text so it reads clearly and concisely:\n",
+  "Show full output": "Show full output",
+  "Starter prompts": "Starter prompts",
+  "Wrap": "Wrap",
+  "Write code": "Write code",
+  "{{count}} lines": "{{count}} lines"
 }

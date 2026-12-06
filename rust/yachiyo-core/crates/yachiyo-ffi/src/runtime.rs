@@ -1,0 +1,741 @@
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use once_cell::sync::OnceCell;
+use parking_lot::{Mutex, RwLock};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use tokio::runtime::{Builder, Runtime};
+use yachiyo_agent::transport::CancellationToken as AgentCancelToken;
+use yachiyo_agent::AgentEngine;
+use yachiyo_net::{CancelToken as NetCancelToken, NetEngine};
+use yachiyo_storage::StorageEngine;
+use yachiyo_types::agent::{
+    HeadlessRunRequest, HeadlessRunResult, McpCallToolRequest, McpCallToolResult,
+    McpListToolsRequest, McpListToolsResult, ToolPolicyEvalRequest, ToolPolicyEvalResult,
+};
+use yachiyo_types::local_ipc::{
+    LocalFrame, LocalFrameKind, LocalPromptStabilizeRequest, LocalPromptStabilizeResult,
+    LocalToolRepairRequest, LocalToolRepairResult,
+};
+use yachiyo_types::net::{
+    CodexNormalizeRequest, CodexNormalizedRequest, HttpRequestSpec, HttpResponseData,
+    OAuthParseCallbackRequest, OAuthParsedCallback, OAuthPrepareRequest, OAuthPreparedAttempt,
+    OAuthRefreshRequest, OAuthTokenSet, SsrfCheckRequest, SsrfCheckResult,
+};
+use yachiyo_types::storage::{
+    DocumentExtractRequest, DocumentExtractResult, MemoryClearResult, MemoryDeleteRequest,
+    MemoryDeleteResult, MemoryGetRequest, MemoryGetResult, MemoryListRequest, MemoryMigrateRequest,
+    MemoryMigrateResult, MemoryRecord, MemorySearchHit, MemorySearchQuery, MemoryUpsertRequest,
+    RagDeleteDocumentRequest, RagDeleteDocumentResult, RagDocumentInput, RagDocumentSummary,
+    RagGetChunksRequest, RagSearchHit, RagSearchQuery, RagStoredChunk,
+    RagUpdateChunkEmbeddingsRequest, RagUpdateChunkEmbeddingsResult, TokenEstimateRequest,
+    TokenEstimateResult,
+};
+use yachiyo_types::{
+    CoreStatus, EngineReadiness, FfiEnvelope, PlatformHostBundle, YachiyoError, YachiyoResult,
+    CORE_ABI_VERSION,
+};
+
+static GLOBAL_RUNTIME: OnceCell<CoreRuntime> = OnceCell::new();
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InitRequest {
+    pub db_path: String,
+    #[serde(default)]
+    pub proxy_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetProxyRequest {
+    #[serde(default)]
+    pub proxy_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShutdownResult {
+    pub shutdown: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxyUpdateResult {
+    pub proxy_configured: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostBridgeUpdateResult {
+    pub attached: bool,
+}
+
+struct CoreState {
+    initialized: bool,
+    db_path: Option<String>,
+    storage: Option<Arc<StorageEngine>>,
+    net: Arc<NetEngine>,
+    agent: Arc<AgentEngine>,
+    hosts: PlatformHostBundle,
+}
+
+impl CoreState {
+    fn new() -> Self {
+        yachiyo_net::init_tls_provider();
+        let net = Arc::new(
+            NetEngine::new(None).unwrap_or_else(|_| {
+                NetEngine::new(None).expect("NetEngine::new(None) must be infallible")
+            }),
+        );
+        let hosts = PlatformHostBundle::default();
+        let agent = Arc::new(AgentEngine::new(net.clone(), None, hosts.clone()));
+        Self {
+            initialized: false,
+            db_path: None,
+            storage: None,
+            net,
+            agent,
+            hosts,
+        }
+    }
+
+    fn rebuild_agent(&mut self) {
+        self.agent = Arc::new(AgentEngine::new(
+            self.net.clone(),
+            self.storage.clone(),
+            self.hosts.clone(),
+        ));
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CancelRequestInput {
+    pub request_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CancelRequestResult {
+    pub cancelled: bool,
+    pub request_id: String,
+}
+
+#[derive(Clone)]
+enum ActiveCancelToken {
+    Net(NetCancelToken),
+    Agent(AgentCancelToken),
+}
+
+impl ActiveCancelToken {
+    fn cancel(&self) {
+        match self {
+            Self::Net(tok) => tok.cancel(),
+            Self::Agent(tok) => tok.cancel(),
+        }
+    }
+}
+
+#[derive(Default)]
+struct RequestCancelRegistry {
+    active: Mutex<HashMap<String, ActiveCancelToken>>,
+}
+
+impl RequestCancelRegistry {
+    fn register_net(&self, request_id: Option<&str>) -> (Option<NetCancelToken>, Option<String>) {
+        let Some(id) = request_id.map(str::trim).filter(|s| !s.is_empty()) else {
+            return (None, None);
+        };
+        let token = NetCancelToken::new();
+        self.active
+            .lock()
+            .insert(id.to_string(), ActiveCancelToken::Net(token.clone()));
+        (Some(token), Some(id.to_string()))
+    }
+
+    fn register_agent(
+        &self,
+        request_id: Option<&str>,
+    ) -> (Option<AgentCancelToken>, Option<String>) {
+        let Some(id) = request_id.map(str::trim).filter(|s| !s.is_empty()) else {
+            return (None, None);
+        };
+        let token = AgentCancelToken::new();
+        self.active
+            .lock()
+            .insert(id.to_string(), ActiveCancelToken::Agent(token.clone()));
+        (Some(token), Some(id.to_string()))
+    }
+
+    fn cancel(&self, request_id: &str) -> bool {
+        let trimmed = request_id.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        if let Some(tok) = self.active.lock().get(trimmed).cloned() {
+            tok.cancel();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn cancel_all(&self) {
+        let tokens: Vec<ActiveCancelToken> = self.active.lock().drain().map(|(_, v)| v).collect();
+        for tok in tokens {
+            tok.cancel();
+        }
+    }
+
+    fn remove(&self, request_id: &str) {
+        self.active.lock().remove(request_id);
+    }
+}
+
+struct CancelGuard<'a> {
+    registry: &'a RequestCancelRegistry,
+    key: Option<String>,
+}
+
+impl<'a> Drop for CancelGuard<'a> {
+    fn drop(&mut self) {
+        if let Some(ref key) = self.key {
+            self.registry.remove(key);
+        }
+    }
+}
+
+/// Process-wide singleton orchestrating all Yachiyo Rust Core engines and async runtime.
+pub struct CoreRuntime {
+    tokio_rt: Runtime,
+    state: RwLock<CoreState>,
+    cancels: RequestCancelRegistry,
+}
+
+impl CoreRuntime {
+    pub fn global() -> &'static Self {
+        GLOBAL_RUNTIME.get_or_init(Self::create)
+    }
+
+    pub fn create() -> Self {
+        let tokio_rt = Builder::new_multi_thread()
+            .worker_threads(4)
+            .thread_name("yachiyo-core-rt")
+            .enable_all()
+            .build()
+            .expect("failed to build yachiyo-core tokio runtime");
+        Self {
+            tokio_rt,
+            state: RwLock::new(CoreState::new()),
+            cancels: RequestCancelRegistry::default(),
+        }
+    }
+
+    pub fn init(&self, db_path: &str, proxy_url: Option<String>) -> YachiyoResult<CoreStatus> {
+        let trimmed = db_path.trim();
+        if trimmed.is_empty() {
+            return Err(YachiyoError::InvalidArgument("db_path_is_empty".into()));
+        }
+
+        let keystore = self.state.read().hosts.keystore.clone();
+        let storage = if let Some(ks) = keystore {
+            // Wire KeystoreHost genuinely into StorageEngine. If keystore fails (e.g. Direct Boot
+            // locked state), open storage without activating encryption so `keystoreHostAttached`
+            // honestly reports `false` and the frontend refuses plaintext migration.
+            match StorageEngine::open_with_keystore(trimmed, ks) {
+                Ok(engine) => Arc::new(engine),
+                Err(_) => Arc::new(StorageEngine::open(trimmed)?),
+            }
+        } else if trimmed == ":memory:" {
+            Arc::new(StorageEngine::open_in_memory()?)
+        } else {
+            Arc::new(StorageEngine::open(trimmed)?)
+        };
+
+        let mut guard = self.state.write();
+        let effective_proxy = guard.hosts.resolved_proxy_url(proxy_url.as_deref());
+        guard.net.set_default_proxy(effective_proxy);
+        guard.db_path = Some(trimmed.to_string());
+        guard.storage = Some(storage);
+        guard.initialized = true;
+        guard.rebuild_agent();
+        drop(guard);
+
+        Ok(self.status())
+    }
+
+    pub fn set_proxy(&self, proxy_url: Option<String>) -> ProxyUpdateResult {
+        let guard = self.state.read();
+        let effective = guard.hosts.resolved_proxy_url(proxy_url.as_deref());
+        guard.net.set_default_proxy(effective);
+        ProxyUpdateResult {
+            proxy_configured: guard.net.has_proxy(),
+        }
+    }
+
+    pub fn set_host_bundle(&self, hosts: PlatformHostBundle) -> HostBridgeUpdateResult {
+        let attached = hosts.keystore.is_some()
+            || hosts.network.is_some()
+            || hosts.device_tools.is_some()
+            || hosts.local_inference.is_some()
+            || hosts.stream_sink.is_some();
+
+        let existing_storage = self.state.read().storage.clone();
+        if let Some(ref storage) = existing_storage {
+            if let Some(ref ks) = hosts.keystore {
+                if storage.attach_keystore(ks.clone()).is_err() {
+                    storage.detach_keystore();
+                }
+            } else {
+                storage.detach_keystore();
+            }
+        }
+
+        let mut guard = self.state.write();
+        if let Some(ref network_host) = hosts.network {
+            if !guard.net.has_proxy() {
+                if let Some(sys_proxy) = network_host.system_proxy_url() {
+                    guard.net.set_default_proxy(Some(sys_proxy));
+                }
+            }
+        }
+        guard.hosts = hosts;
+        guard.rebuild_agent();
+        HostBridgeUpdateResult { attached }
+    }
+
+    pub fn shutdown(&self) -> ShutdownResult {
+        self.cancels.cancel_all();
+        let mut guard = self.state.write();
+        guard.initialized = false;
+        guard.db_path = None;
+        guard.storage = None;
+        guard.hosts = PlatformHostBundle::default();
+        guard.net.set_default_proxy(None);
+        guard.rebuild_agent();
+        ShutdownResult { shutdown: true }
+    }
+
+    pub fn cancel_request(&self, request_id: &str) -> CancelRequestResult {
+        let trimmed = request_id.trim().to_string();
+        let cancelled = self.cancels.cancel(&trimmed);
+        CancelRequestResult {
+            cancelled,
+            request_id: trimmed,
+        }
+    }
+
+    pub fn status(&self) -> CoreStatus {
+        let guard = self.state.read();
+        let storage_stats = guard.storage.as_ref().and_then(|s| s.stats().ok());
+        // Report `keystore_host_attached = true` ONLY when Keystore-backed memory encryption
+        // is genuinely initialized and active on the live StorageEngine!
+        let keystore_active = guard
+            .storage
+            .as_ref()
+            .map(|s| s.is_memory_encryption_active())
+            .unwrap_or(false);
+        CoreStatus {
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            abi_version: CORE_ABI_VERSION,
+            initialized: guard.initialized,
+            db_path: guard.db_path.clone(),
+            engines: EngineReadiness {
+                storage: guard.storage.is_some(),
+                net: true,
+                agent: true,
+                local_ipc: true,
+            },
+            proxy_configured: guard.net.has_proxy(),
+            keystore_host_attached: keystore_active,
+            device_host_attached: guard.hosts.device_tools.is_some(),
+            local_inference_host_attached: guard.hosts.local_inference.is_some(),
+            storage_stats,
+        }
+    }
+
+    fn require_storage(&self) -> YachiyoResult<Arc<StorageEngine>> {
+        self.state.read().storage.clone().ok_or_else(|| {
+            YachiyoError::Storage("storage_not_initialized: call nativeInit first".into())
+        })
+    }
+
+    fn net(&self) -> Arc<NetEngine> {
+        self.state.read().net.clone()
+    }
+
+    fn agent(&self) -> Arc<AgentEngine> {
+        self.state.read().agent.clone()
+    }
+
+    // ---- Phase 1A: Storage / Memory / RAG / Document / Tokenizer ----
+
+    pub fn memory_get(&self, req: MemoryGetRequest) -> YachiyoResult<MemoryGetResult> {
+        self.require_storage()?.memory_get(&req.id)
+    }
+
+    pub fn memory_clear(&self) -> YachiyoResult<MemoryClearResult> {
+        self.require_storage()?.memory_clear()
+    }
+
+    pub fn memory_upsert(&self, req: MemoryUpsertRequest) -> YachiyoResult<MemoryRecord> {
+        self.require_storage()?.memory_upsert(req)
+    }
+
+    pub fn memory_search(&self, query: MemorySearchQuery) -> YachiyoResult<Vec<MemorySearchHit>> {
+        self.require_storage()?.memory_search(query)
+    }
+
+    pub fn memory_delete(&self, req: MemoryDeleteRequest) -> YachiyoResult<MemoryDeleteResult> {
+        self.require_storage()?.memory_delete(&req.id)
+    }
+
+    pub fn memory_list(&self, req: MemoryListRequest) -> YachiyoResult<Vec<MemoryRecord>> {
+        self.require_storage()?.memory_list(req)
+    }
+
+    pub fn memory_migrate_json(
+        &self,
+        req: MemoryMigrateRequest,
+    ) -> YachiyoResult<MemoryMigrateResult> {
+        self.require_storage()?.memory_migrate_json(req)
+    }
+
+    pub fn rag_index_document(&self, input: RagDocumentInput) -> YachiyoResult<RagDocumentSummary> {
+        self.require_storage()?.rag_index_document(input)
+    }
+
+    pub fn rag_update_chunk_embeddings(
+        &self,
+        req: RagUpdateChunkEmbeddingsRequest,
+    ) -> YachiyoResult<RagUpdateChunkEmbeddingsResult> {
+        self.require_storage()?.rag_update_chunk_embeddings(req)
+    }
+
+    pub fn rag_get_chunks(&self, req: RagGetChunksRequest) -> YachiyoResult<Vec<RagStoredChunk>> {
+        self.require_storage()?.rag_get_chunks(req)
+    }
+
+    pub fn rag_search(&self, query: RagSearchQuery) -> YachiyoResult<Vec<RagSearchHit>> {
+        self.require_storage()?.rag_search(query)
+    }
+
+    pub fn rag_delete_document(
+        &self,
+        req: RagDeleteDocumentRequest,
+    ) -> YachiyoResult<RagDeleteDocumentResult> {
+        self.require_storage()?.rag_delete_document(&req.document_id)
+    }
+
+    pub fn extract_document_text(
+        &self,
+        req: &DocumentExtractRequest,
+    ) -> YachiyoResult<DocumentExtractResult> {
+        yachiyo_storage::extract_document_text(req)
+    }
+
+    pub fn extract_document_bytes(
+        &self,
+        file_name: &str,
+        mime_type: Option<&str>,
+        bytes: &[u8],
+        max_chars: Option<usize>,
+    ) -> YachiyoResult<DocumentExtractResult> {
+        yachiyo_storage::extract_document_bytes(file_name, mime_type, bytes, max_chars)
+    }
+
+    pub fn estimate_tokens(&self, req: &TokenEstimateRequest) -> TokenEstimateResult {
+        yachiyo_storage::estimate_tokens(req)
+    }
+
+    // ---- Phase 1B: Net / SSRF / OAuth / Codex / HTTP ----
+
+    pub fn validate_url_ssrf(&self, req: &SsrfCheckRequest) -> SsrfCheckResult {
+        yachiyo_net::validate_url_ssrf(&req.url, req.policy.as_ref())
+    }
+
+    pub fn oauth_prepare(&self, req: &OAuthPrepareRequest) -> YachiyoResult<OAuthPreparedAttempt> {
+        yachiyo_net::oauth_prepare(req)
+    }
+
+    pub fn oauth_parse_callback(
+        &self,
+        req: &OAuthParseCallbackRequest,
+    ) -> YachiyoResult<OAuthParsedCallback> {
+        yachiyo_net::oauth_parse_callback(req)
+    }
+
+    pub fn oauth_refresh(&self, req: OAuthRefreshRequest) -> YachiyoResult<OAuthTokenSet> {
+        let net = self.net();
+        self.tokio_rt
+            .block_on(async move { net.oauth_refresh_single_flight(req).await })
+    }
+
+    pub fn codex_normalize_request(
+        &self,
+        req: &CodexNormalizeRequest,
+    ) -> YachiyoResult<CodexNormalizedRequest> {
+        yachiyo_net::codex_normalize_request(req)
+    }
+
+    pub fn http_request(&self, mut spec: HttpRequestSpec) -> YachiyoResult<HttpResponseData> {
+        if spec.proxy_url.is_none() {
+            let guard = self.state.read();
+            spec.proxy_url = guard.hosts.resolved_proxy_url(None);
+        }
+        let (cancel, key) = self.cancels.register_net(spec.request_id.as_deref());
+        let _guard = CancelGuard {
+            registry: &self.cancels,
+            key,
+        };
+        let net = self.net();
+        self.tokio_rt
+            .block_on(async move { net.http_request_cancellable(spec, cancel).await })
+    }
+
+    // ---- Phase 2: Agent / Tool Broker / MCP / Headless ----
+
+    pub fn agent_evaluate_tool_policy(&self, req: &ToolPolicyEvalRequest) -> ToolPolicyEvalResult {
+        self.agent().evaluate_tool_policy(req)
+    }
+
+    pub fn agent_run_headless(&self, mut req: HeadlessRunRequest) -> YachiyoResult<HeadlessRunResult> {
+        if req.proxy_url.is_none() {
+            let guard = self.state.read();
+            req.proxy_url = guard.hosts.resolved_proxy_url(None);
+        }
+        let (cancel_opt, key) = self.cancels.register_agent(Some(&req.execution_id));
+        let _guard = CancelGuard {
+            registry: &self.cancels,
+            key,
+        };
+        let cancel = cancel_opt.unwrap_or_default();
+        let agent = self.agent();
+        self.tokio_rt
+            .block_on(async move { agent.run_headless_cancellable(req, cancel).await })
+    }
+
+    pub fn mcp_list_tools(&self, mut req: McpListToolsRequest) -> YachiyoResult<McpListToolsResult> {
+        if req.server.proxy_url.is_none() {
+            let guard = self.state.read();
+            req.server.proxy_url = guard.hosts.resolved_proxy_url(None);
+        }
+        let (cancel, key) = self.cancels.register_agent(req.request_id.as_deref());
+        let _guard = CancelGuard {
+            registry: &self.cancels,
+            key,
+        };
+        let agent = self.agent();
+        self.tokio_rt
+            .block_on(async move { agent.mcp_list_tools_cancellable(req, cancel).await })
+    }
+
+    pub fn mcp_call_tool(&self, mut req: McpCallToolRequest) -> YachiyoResult<McpCallToolResult> {
+        if req.server.proxy_url.is_none() {
+            let guard = self.state.read();
+            req.server.proxy_url = guard.hosts.resolved_proxy_url(None);
+        }
+        let (cancel, key) = self.cancels.register_agent(req.request_id.as_deref());
+        let _guard = CancelGuard {
+            registry: &self.cancels,
+            key,
+        };
+        let agent = self.agent();
+        self.tokio_rt
+            .block_on(async move { agent.mcp_call_tool_cancellable(req, cancel).await })
+    }
+
+    // ---- Phase 3: Local IPC / Prompt Stabilizer / Tool Repair ----
+
+    pub fn local_stabilize_prompt(
+        &self,
+        req: &LocalPromptStabilizeRequest,
+    ) -> YachiyoResult<LocalPromptStabilizeResult> {
+        yachiyo_local_ipc::stabilize_prompt(req)
+    }
+
+    pub fn local_repair_tool_calls(
+        &self,
+        req: &LocalToolRepairRequest,
+    ) -> YachiyoResult<LocalToolRepairResult> {
+        yachiyo_local_ipc::repair_tool_calls(req)
+    }
+
+    pub fn local_encode_frame(
+        &self,
+        version: u8,
+        request_id: u32,
+        seq: u32,
+        kind: u8,
+        payload: Vec<u8>,
+    ) -> YachiyoResult<Vec<u8>> {
+        let frame_kind = LocalFrameKind::from_u8(kind).ok_or_else(|| {
+            YachiyoError::InvalidArgument(format!("unknown_local_frame_kind:{kind}"))
+        })?;
+        let frame = LocalFrame {
+            version,
+            request_id,
+            seq,
+            kind: frame_kind,
+            payload,
+        };
+        yachiyo_local_ipc::encode_frame(&frame)
+    }
+
+    pub fn local_decode_frame(&self, bytes: &[u8]) -> YachiyoResult<LocalFrame> {
+        yachiyo_local_ipc::decode_frame(bytes)
+    }
+
+    // ---- Generic JSON Command Dispatcher (used by nativeInvoke & tests) ----
+
+    pub fn dispatch_command(&self, command: &str, payload_json: &str) -> String {
+        match command.trim() {
+            "init" => envelope_json(
+                parse_json::<InitRequest>(payload_json)
+                    .and_then(|req| self.init(&req.db_path, req.proxy_url)),
+            ),
+            "setProxy" => envelope_json(
+                parse_json_or_empty::<SetProxyRequest>(payload_json)
+                    .map(|req| self.set_proxy(req.proxy_url)),
+            ),
+            "shutdown" => FfiEnvelope::ok(self.shutdown()).to_json_string(),
+            "status" => FfiEnvelope::ok(self.status()).to_json_string(),
+            "cancelRequest" => envelope_json(
+                parse_json::<CancelRequestInput>(payload_json)
+                    .map(|req| self.cancel_request(&req.request_id)),
+            ),
+            "memoryGet" => envelope_json(
+                parse_json::<MemoryGetRequest>(payload_json).and_then(|req| self.memory_get(req)),
+            ),
+            "memoryClear" => envelope_json(self.memory_clear()),
+            "memoryUpsert" => envelope_json(
+                parse_json::<MemoryUpsertRequest>(payload_json)
+                    .and_then(|req| self.memory_upsert(req)),
+            ),
+            "memorySearch" => envelope_json(
+                parse_json::<MemorySearchQuery>(payload_json)
+                    .and_then(|req| self.memory_search(req)),
+            ),
+            "memoryDelete" => envelope_json(
+                parse_json::<MemoryDeleteRequest>(payload_json)
+                    .and_then(|req| self.memory_delete(req)),
+            ),
+            "memoryList" => envelope_json(
+                parse_json_or_default::<MemoryListRequest>(payload_json)
+                    .and_then(|req| self.memory_list(req)),
+            ),
+            "memoryMigrateJson" => envelope_json(
+                parse_json::<MemoryMigrateRequest>(payload_json)
+                    .and_then(|req| self.memory_migrate_json(req)),
+            ),
+            "ragIndexDocument" => envelope_json(
+                parse_json::<RagDocumentInput>(payload_json)
+                    .and_then(|req| self.rag_index_document(req)),
+            ),
+            "ragUpdateChunkEmbeddings" => envelope_json(
+                parse_json::<RagUpdateChunkEmbeddingsRequest>(payload_json)
+                    .and_then(|req| self.rag_update_chunk_embeddings(req)),
+            ),
+            "ragGetChunks" => envelope_json(
+                parse_json::<RagGetChunksRequest>(payload_json)
+                    .and_then(|req| self.rag_get_chunks(req)),
+            ),
+            "ragSearch" => envelope_json(
+                parse_json::<RagSearchQuery>(payload_json).and_then(|req| self.rag_search(req)),
+            ),
+            "ragDeleteDocument" => envelope_json(
+                parse_json::<RagDeleteDocumentRequest>(payload_json)
+                    .and_then(|req| self.rag_delete_document(req)),
+            ),
+            "extractDocumentText" => envelope_json(
+                parse_json::<DocumentExtractRequest>(payload_json)
+                    .and_then(|req| self.extract_document_text(&req)),
+            ),
+            "estimateTokens" => envelope_json(
+                parse_json::<TokenEstimateRequest>(payload_json)
+                    .map(|req| self.estimate_tokens(&req)),
+            ),
+            "validateUrlSsrf" => envelope_json(
+                parse_json::<SsrfCheckRequest>(payload_json)
+                    .map(|req| self.validate_url_ssrf(&req)),
+            ),
+            "oauthPrepare" | "oauthPrepareCodex" => envelope_json(
+                parse_json_or_default::<OAuthPrepareRequest>(payload_json)
+                    .and_then(|req| self.oauth_prepare(&req)),
+            ),
+            "oauthParseCallback" => envelope_json(
+                parse_json::<OAuthParseCallbackRequest>(payload_json)
+                    .and_then(|req| self.oauth_parse_callback(&req)),
+            ),
+            "oauthRefresh" => envelope_json(
+                parse_json::<OAuthRefreshRequest>(payload_json)
+                    .and_then(|req| self.oauth_refresh(req)),
+            ),
+            "codexNormalizeRequest" => envelope_json(
+                parse_json::<CodexNormalizeRequest>(payload_json)
+                    .and_then(|req| self.codex_normalize_request(&req)),
+            ),
+            "httpRequest" => envelope_json(
+                parse_json::<HttpRequestSpec>(payload_json)
+                    .and_then(|req| self.http_request(req)),
+            ),
+            "agentEvaluateToolPolicy" => envelope_json(
+                parse_json::<ToolPolicyEvalRequest>(payload_json)
+                    .map(|req| self.agent_evaluate_tool_policy(&req)),
+            ),
+            "agentRunHeadless" => envelope_json(
+                parse_json::<HeadlessRunRequest>(payload_json)
+                    .and_then(|req| self.agent_run_headless(req)),
+            ),
+            "mcpListTools" => envelope_json(
+                parse_json::<McpListToolsRequest>(payload_json)
+                    .and_then(|req| self.mcp_list_tools(req)),
+            ),
+            "mcpCallTool" => envelope_json(
+                parse_json::<McpCallToolRequest>(payload_json)
+                    .and_then(|req| self.mcp_call_tool(req)),
+            ),
+            "localStabilizePrompt" => envelope_json(
+                parse_json::<LocalPromptStabilizeRequest>(payload_json)
+                    .and_then(|req| self.local_stabilize_prompt(&req)),
+            ),
+            "localRepairToolCalls" => envelope_json(
+                parse_json::<LocalToolRepairRequest>(payload_json)
+                    .and_then(|req| self.local_repair_tool_calls(&req)),
+            ),
+            unknown => FfiEnvelope::<()>::err(&YachiyoError::InvalidArgument(format!(
+                "unknown_command:{unknown}"
+            )))
+            .to_json_string(),
+        }
+    }
+}
+
+pub fn parse_json<T: DeserializeOwned>(raw: &str) -> YachiyoResult<T> {
+    serde_json::from_str(raw)
+        .map_err(|e| YachiyoError::InvalidArgument(format!("invalid_json_payload: {e}")))
+}
+
+fn parse_json_or_empty<T: DeserializeOwned>(raw: &str) -> YachiyoResult<T> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        parse_json("{}")
+    } else {
+        parse_json(trimmed)
+    }
+}
+
+fn parse_json_or_default<T: DeserializeOwned + Default>(raw: &str) -> YachiyoResult<T> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "{}" {
+        Ok(T::default())
+    } else {
+        parse_json(trimmed)
+    }
+}
+
+pub fn envelope_json<T: Serialize>(result: YachiyoResult<T>) -> String {
+    FfiEnvelope::from_result(result).to_json_string()
+}

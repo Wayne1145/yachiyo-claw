@@ -61,6 +61,7 @@ public class AppearanceSystemBarPolicyTest {
                 AppearanceSystemBarPolicy.NavigationMode.UNKNOWN
             )
         );
+        assertFalse(AppearanceSystemBarPolicy.requiresStatusBarContrast());
     }
 
     @Test

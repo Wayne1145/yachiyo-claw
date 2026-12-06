@@ -47,4 +47,18 @@ describe('LongTermMemoryService', () => {
     expect(updated?.userEdited).toBe(true)
     await expect(service.remove(record!.id)).resolves.toBe(true)
   })
+
+  it('matches Chinese and Japanese queries without whitespace delimiters via CJK bigrams', async () => {
+    const service = new LongTermMemoryService(createMemoryStorage(), identityCrypto)
+    await service.saveCandidate({ content: '我喜欢在夜间使用暗色主题和紧凑布局' })
+    await service.saveCandidate({ content: '平时主要编写 TypeScript 代码' })
+
+    const exactPhrase = await service.search({ query: '暗色主题', limit: 5 })
+    expect(exactPhrase).toHaveLength(1)
+    expect(exactPhrase[0].item.content).toContain('暗色主题')
+
+    const conversational = await service.search({ query: '我喜欢什么主题', limit: 5 })
+    expect(conversational).toHaveLength(1)
+    expect(conversational[0].item.content).toContain('暗色主题')
+  })
 })

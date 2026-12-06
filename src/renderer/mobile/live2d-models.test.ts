@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   buildLive2DActionPrompt,
   extractLive2DActions,
+  getLive2DActionLabelKey,
   hideValidLive2DMarkers,
   parseLive2DActionMarkers,
   validateLive2DArchiveLimits,
@@ -38,6 +39,14 @@ describe('Live2D action protocol', () => {
     expect(() => validateLive2DArchiveLimits(1, 2_001, 1)).toThrow('L2D-IMP-003')
     expect(() => validateLive2DArchiveLimits(1, 1, 1024 * 1024 * 1024 + 1)).toThrow(
       'L2D-IMP-004'
+    )
+  })
+
+  it('maps built-in expression tokens to readable labels and formats custom tokens', () => {
+    expect(getLive2DActionLabelKey({ token: 'zhongxin', kind: 'expression', expressionName: 'zhongxin' })).toBe('默认')
+    expect(getLive2DActionLabelKey({ token: 'xiaomimi', kind: 'expression', expressionName: 'xiaomimi' })).toBe('微笑')
+    expect(getLive2DActionLabelKey({ token: 'happy_wave', kind: 'motion', motionGroup: 'Tap', motionIndex: 0 })).toBe(
+      'happy wave'
     )
   })
 })

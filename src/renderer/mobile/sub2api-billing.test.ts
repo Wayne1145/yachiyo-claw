@@ -1,5 +1,26 @@
-import { describe, expect, it } from 'vitest'
-import { parseSub2ApiBilling, sub2ApiEndpoints } from './sub2api-billing'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { fetchSub2ApiBilling, parseSub2ApiBilling, sub2ApiEndpoints } from './sub2api-billing'
+
+const { nativeHttp, rustCoreAvailable, validateUrlSsrf } = vi.hoisted(() => ({
+  nativeHttp: vi.fn(),
+  rustCoreAvailable: vi.fn(),
+  validateUrlSsrf: vi.fn(),
+}))
+vi.mock('@capacitor/core', () => ({
+  Capacitor: { isNativePlatform: () => true },
+  CapacitorHttp: { request: nativeHttp },
+}))
+vi.mock('@/platform/native/yachiyo_rust_core', () => ({
+  isRustCoreAvailable: rustCoreAvailable,
+  yachiyoRustCoreNative: { validateUrlSsrf },
+}))
+
+beforeEach(() => {
+  nativeHttp.mockReset()
+  rustCoreAvailable.mockReset()
+  validateUrlSsrf.mockReset()
+  rustCoreAvailable.mockResolvedValue(false)
+})
 
 describe('sub2api billing', () => {
   it('preserves v1 and reverse-proxy prefixes', () => {
@@ -82,5 +103,26 @@ describe('sub2api billing', () => {
       groupName: 'Premium',
       subscription: { daily: { limit: undefined, used: undefined }, remaining: undefined },
     })
+  })
+
+  it('parses stringified JSON responses returned by native CapacitorHttp', async () => {
+    nativeHttp
+      .mockResolvedValueOnce({
+        status: 200,
+        data: JSON.stringify({ object: 'sub2api.key_billing', group_name: 'Codex Pro', effective_rate_multiplier: 0.5 }),
+      })
+      .mockResolvedValueOnce({
+        status: 200,
+        data: JSON.stringify({ balance: 12.5 }),
+      })
+    const result = await fetchSub2ApiBilling('https://sub2.example', 'sk-test')
+    expect(result).toMatchObject({ groupName: 'Codex Pro', multiplier: 0.5, balance: 12.5 })
+  })
+
+  it('blocks billing requests denied by RustCore SSRF policy before sending credentials', async () => {
+    rustCoreAvailable.mockResolvedValue(true)
+    validateUrlSsrf.mockResolvedValueOnce({ allowed: false, code: 'ssrf_blocked' })
+    await expect(fetchSub2ApiBilling('https://169.254.169.254', 'sk-secret')).rejects.toThrow('Invalid API host')
+    expect(nativeHttp).not.toHaveBeenCalled()
   })
 })

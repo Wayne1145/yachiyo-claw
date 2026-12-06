@@ -1,7 +1,10 @@
 import type { SkillInfo } from '@shared/types/skills'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { translateTexts } from '@/packages/translation'
 import { settingsStore, useLanguage, useSettingsStore } from '@/stores/settingsStore'
+
+const MAX_SKILL_TRANSLATION_CACHE_ENTRIES = 500
+const EMPTY_TRANSLATED_NAME_MAP = new Map<string, string>()
 
 interface UseSkillTranslationResult {
   translatedSkills: SkillInfo[]
@@ -15,27 +18,40 @@ function getSkillTranslationKey(skill: SkillInfo): string {
   return skill.isBuiltin ? `builtin:${skill.name}` : `user:${skill.path}`
 }
 
+function setBoundedCacheEntry(cache: Map<string, string>, key: string, value: string): void {
+  if (cache.has(key)) {
+    cache.delete(key)
+  }
+  cache.set(key, value)
+  if (cache.size > MAX_SKILL_TRANSLATION_CACHE_ENTRIES) {
+    const oldestKey = cache.keys().next().value
+    if (oldestKey !== undefined) {
+      cache.delete(oldestKey)
+    }
+  }
+}
+
 export function useSkillTranslation(skills: SkillInfo[]): UseSkillTranslationResult {
   const language = useLanguage()
   const translationEnabled = useSettingsStore((state) => state.skills?.translationEnabled ?? true)
   const [translatedSkills, setTranslatedSkills] = useState<SkillInfo[]>(skills)
-  const [translatedNameMap, setTranslatedNameMap] = useState<Map<string, string>>(new Map())
+  const [translatedNameMap, setTranslatedNameMap] = useState<Map<string, string>>(EMPTY_TRANSLATED_NAME_MAP)
   const [isTranslating, setIsTranslating] = useState(false)
   const cacheRef = useRef<Map<string, string>>(new Map())
 
-  const toggleTranslation = () => {
+  const toggleTranslation = useCallback(() => {
     settingsStore.setState((state) => ({
       skills: {
         ...state.skills,
         translationEnabled: !state.skills?.translationEnabled,
       },
     }))
-  }
+  }, [])
 
   useEffect(() => {
     if (!translationEnabled || language === 'en') {
       setTranslatedSkills(skills)
-      setTranslatedNameMap(new Map())
+      setTranslatedNameMap(EMPTY_TRANSLATED_NAME_MAP)
       setIsTranslating(false)
       return
     }
@@ -67,23 +83,20 @@ export function useSkillTranslation(skills: SkillInfo[]): UseSkillTranslationRes
           }
         }
 
-        if (uncachedNames.length > 0) {
-          const translatedNames = await translateTexts(uncachedNames, language)
-          if (cancelled) return
-          for (let i = 0; i < uncachedNameKeys.length; i++) {
-            cacheRef.current.set(uncachedNameKeys[i], translatedNames[i] ?? uncachedNames[i])
-          }
-        }
-
-        if (uncachedDescriptions.length > 0) {
-          const translatedDescriptions = await translateTexts(uncachedDescriptions, language)
-          if (cancelled) return
-          for (let i = 0; i < uncachedKeys.length; i++) {
-            cacheRef.current.set(uncachedKeys[i], translatedDescriptions[i] ?? uncachedDescriptions[i])
-          }
-        }
-
+        const [translatedNames, translatedDescriptions] = await Promise.all([
+          uncachedNames.length > 0 ? translateTexts(uncachedNames, language) : Promise.resolve<string[]>([]),
+          uncachedDescriptions.length > 0
+            ? translateTexts(uncachedDescriptions, language)
+            : Promise.resolve<string[]>([]),
+        ])
         if (cancelled) return
+
+        for (let i = 0; i < uncachedNameKeys.length; i++) {
+          setBoundedCacheEntry(cacheRef.current, uncachedNameKeys[i], translatedNames[i] ?? uncachedNames[i])
+        }
+        for (let i = 0; i < uncachedKeys.length; i++) {
+          setBoundedCacheEntry(cacheRef.current, uncachedKeys[i], translatedDescriptions[i] ?? uncachedDescriptions[i])
+        }
 
         const nameMap = new Map<string, string>()
         const allTranslated = skills.map((skill) => {
@@ -107,7 +120,7 @@ export function useSkillTranslation(skills: SkillInfo[]): UseSkillTranslationRes
         setTranslatedSkills(allTranslated)
       } catch {
         if (!cancelled) {
-          setTranslatedNameMap(new Map())
+          setTranslatedNameMap(EMPTY_TRANSLATED_NAME_MAP)
           setTranslatedSkills(skills)
         }
       } finally {
@@ -131,11 +144,14 @@ export function useSkillTranslation(skills: SkillInfo[]): UseSkillTranslationRes
     [translatedNameMap]
   )
 
-  return {
-    translatedSkills,
-    getTranslatedName,
-    isTranslating,
-    translationEnabled,
-    toggleTranslation,
-  }
+  return useMemo(
+    () => ({
+      translatedSkills,
+      getTranslatedName,
+      isTranslating,
+      translationEnabled,
+      toggleTranslation,
+    }),
+    [translatedSkills, getTranslatedName, isTranslating, translationEnabled, toggleTranslation]
+  )
 }

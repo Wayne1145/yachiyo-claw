@@ -1,4 +1,4 @@
-import { Slider, Text } from '@mantine/core'
+import { Button, Slider, Text } from '@mantine/core'
 import { useState } from 'react'
 import { Theme } from '@shared/types'
 import { IconDeviceMobile, IconMoon, IconSun } from '@tabler/icons-react'
@@ -12,7 +12,7 @@ export function AppearanceSettings() {
   const fontSize = useSettingsStore((state) => state.fontSize)
   const setSettings = useSettingsStore((state) => state.setSettings)
   const [fontPreview, setFontPreview] = useState<number>()
-  const displayedFont = fontPreview ?? fontSize
+  const displayedFont = fontPreview ?? fontSize ?? 14
   return (
     <SettingsSection title={t('Display Settings')}>
       <div className="settings-appearance-options" role="group" aria-label={String(t('Theme'))}>
@@ -33,10 +33,28 @@ export function AppearanceSettings() {
           </button>
         ))}
       </div>
-      <div>
-        <Text size="sm" fw={600}>
-          {t('Font Size')} · {displayedFont}
-        </Text>
+      <div className="settings-font-control">
+        <div className="settings-font-header">
+          <Text size="sm" fw={600}>
+            {t('Font Size')}
+          </Text>
+          <div className="settings-font-header-actions">
+            {displayedFont !== 14 && (
+              <Button
+                variant="subtle"
+                size="compact-xs"
+                color="gray"
+                onClick={() => {
+                  setFontPreview(undefined)
+                  setSettings({ fontSize: 14 })
+                }}
+              >
+                {t('Reset to Default')}
+              </Button>
+            )}
+            <span className="settings-font-value">{displayedFont}px</span>
+          </div>
+        </div>
         <Slider
           min={10}
           max={22}

@@ -56,7 +56,7 @@ describe('AndroidBottomNavigation', () => {
     expect(screen.getByRole('button', { name: 'Settings' })).toBeTruthy()
   })
 
-  it('drives icon stroke and label weight from the shared transition progress', async () => {
+  it('drives item opacity and icon color from the shared transition progress without remounting the icon', async () => {
     const progress = motionValue(0.25)
     const items = [
       { id: 'chat', label: '聊天', icon: IconPuzzle, order: 100, route: '/' },
@@ -73,14 +73,15 @@ describe('AndroidBottomNavigation', () => {
 
     const target = screen.getByRole('button', { name: '设置' })
     const content = target.querySelector('.yachiyo-bottom-nav-item-content') as HTMLElement
-    const icon = target.querySelector('svg') as SVGElement
-    const initialWeight = Number(content.style.fontWeight)
-    const initialStroke = Number(icon.style.strokeWidth)
+    const iconWrapper = target.querySelector('.yachiyo-bottom-nav-icon') as HTMLElement
+    const initialSvg = target.querySelector('svg') as SVGElement
+    const initialOpacity = Number(content.style.opacity)
 
     act(() => progress.set(0.8))
 
-    await waitFor(() => expect(Number(content.style.fontWeight)).toBeGreaterThan(initialWeight))
-    await waitFor(() => expect(Number(icon.style.strokeWidth)).toBeGreaterThan(initialStroke))
+    await waitFor(() => expect(Number(content.style.opacity)).toBeGreaterThan(initialOpacity))
+    await waitFor(() => expect(iconWrapper.style.color).toContain('--yachiyo-tab-active-icon-color'))
+    expect(target.querySelector('svg')).toBe(initialSvg)
   })
 
   it('keeps the reduced-motion lens stationary and unstretched until commit', () => {
@@ -120,5 +121,27 @@ describe('AndroidBottomNavigation', () => {
     view.rerender(<AndroidBottomNavigation {...props} vertical />)
     expect(lens.style.transform).toBe('translate3d(0, 100%, 0)')
     expect(view.container.querySelector('[aria-current="page"]')).toBeTruthy()
+  })
+
+  it('applies subtle liquid swell on the inner capsule only during live non-reduced transitions', async () => {
+    const progress = motionValue(0.5)
+    const items = [
+      { id: 'chat', label: '聊天', icon: IconPuzzle, order: 100, route: '/' },
+      { id: 'settings', label: '设置', icon: IconPuzzle, order: 200, route: '/settings' },
+    ]
+    const { container } = render(
+      <AndroidBottomNavigation
+        activeTab="chat"
+        items={items}
+        onChange={vi.fn()}
+        reducedMotion={false}
+        transition={{ sourceIndex: 0, targetIndex: 1, progress }}
+      />
+    )
+    const inner = container.querySelector('.yachiyo-bottom-nav-lens-inner') as HTMLElement
+    expect(inner.style.transform).toBe('scale3d(1.0900, 1.0500, 1)')
+
+    act(() => progress.set(1))
+    await waitFor(() => expect(inner.style.transform).toBe('scale3d(1.0000, 1.0000, 1)'))
   })
 })

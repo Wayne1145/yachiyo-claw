@@ -42,8 +42,9 @@
 
 .yachiyo-adaptive-action-control > button,
 .yachiyo-adaptive-action-control > [role='button'],
-.yachiyo-adaptive-action-control > :where(button, [role='button']),
-.yachiyo-adaptive-action-control > :where(.mantine-ActionIcon-root, .mantine-Button-root, .mantine-UnstyledButton-root) {
+.yachiyo-adaptive-action-control > .mantine-ActionIcon-root,
+.yachiyo-adaptive-action-control > .mantine-Button-root,
+.yachiyo-adaptive-action-control > .mantine-UnstyledButton-root {
   min-width: 44px;
   min-height: 44px;
 }
@@ -53,7 +54,9 @@
   margin-inline-start: 4px;
 }
 
-.yachiyo-adaptive-action-cluster:is([data-density='compact'], [data-density='overflow'])
+.yachiyo-adaptive-action-cluster[data-density='compact']
+  .yachiyo-adaptive-action-control[data-group-start='true'],
+.yachiyo-adaptive-action-cluster[data-density='overflow']
   .yachiyo-adaptive-action-control[data-group-start='true'] {
   margin-inline-start: 6px;
 }
@@ -95,8 +98,7 @@
 }
 
 .yachiyo-adaptive-modal-action > button,
-.yachiyo-adaptive-modal-action > [role='button'],
-.yachiyo-adaptive-modal-action > :where(button, [role='button']) {
+.yachiyo-adaptive-modal-action > [role='button'] {
   min-width: 44px;
   min-height: 44px;
 }
@@ -131,7 +133,8 @@
 }
 
 @media (forced-colors: active) {
-  .yachiyo-adaptive-action-control > :where(button, [role='button']),
+  .yachiyo-adaptive-action-control > button,
+  .yachiyo-adaptive-action-control > [role='button'],
   .yachiyo-adaptive-action-overflow .mantine-ActionIcon-root {
     border: 1px solid ButtonText;
   }

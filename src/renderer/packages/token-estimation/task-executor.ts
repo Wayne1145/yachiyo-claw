@@ -10,7 +10,7 @@ import storage from '@/storage'
 import * as chatStore from '@/stores/chatStore'
 import { getTaskSession } from '@/stores/taskSessionStore'
 import { computationQueue } from './computation-queue'
-import { estimateTokens } from './tokenizer'
+import { estimateTokensAsync } from './tokenizer'
 import type { ComputationTask, TaskResult, TokenizerType } from './types'
 
 const log = getLogger('token-estimation:executor')
@@ -62,7 +62,7 @@ async function executeMessageTextTask(task: ComputationTask): Promise<TaskResult
   }
 
   const text = getMessageText(message, true, true)
-  const tokens = estimateTokens(text, getTokenModel(tokenizerType))
+  const tokens = await estimateTokensAsync(text, getTokenModel(tokenizerType))
 
   log.debug('Message text task completed', { taskId: task.id, tokens })
 
@@ -194,8 +194,8 @@ async function executeAttachmentTask(task: ComputationTask): Promise<TaskResult>
   })
 
   const model = getTokenModel(tokenizerType)
-  const wrapperTokens = estimateTokens(wrapperPrefix + wrapperSuffix, model)
-  const contentTokens = estimateTokens(tokenContent, model)
+  const wrapperTokens = await estimateTokensAsync(wrapperPrefix + wrapperSuffix, model)
+  const contentTokens = await estimateTokensAsync(tokenContent, model)
   const tokens = wrapperTokens + contentTokens
 
   log.debug('Attachment task completed', { taskId: task.id, tokens, lineCount, byteLength })

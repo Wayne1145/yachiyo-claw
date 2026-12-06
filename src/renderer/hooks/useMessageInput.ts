@@ -6,18 +6,18 @@ import { currentSessionIdAtom } from '@/stores/atoms/sessionAtoms'
 const DEFAULT_OPTIONS = { saveDraft: true, timeout: 300, isNewSession: false }
 type Options = typeof DEFAULT_OPTIONS
 export function useMessageInput(initialMessage = '', _options: Partial<Options> = {}) {
-  const options = {
-    ...DEFAULT_OPTIONS,
-    ..._options,
-  }
+  const saveDraft = _options.saveDraft ?? DEFAULT_OPTIONS.saveDraft
+  const timeout = _options.timeout ?? DEFAULT_OPTIONS.timeout
+  const isNewSession = _options.isNewSession ?? DEFAULT_OPTIONS.isNewSession
+
   const [messageInput, _setMessageInput] = useState<string>(initialMessage)
   const currentSessionId = useAtomValue(currentSessionIdAtom)
 
   const draftRef = useRef<string>(initialMessage)
 
   const draftStorageKey = useMemo(() => {
-    return options.isNewSession ? 'new-chat' : `draft-${currentSessionId}`
-  }, [currentSessionId, options.isNewSession])
+    return isNewSession ? 'new-chat' : `draft-${currentSessionId}`
+  }, [currentSessionId, isNewSession])
 
   const restoreDraft = useCallback(() => {
     const draft = localStorage.getItem(draftStorageKey)
@@ -30,9 +30,15 @@ export function useMessageInput(initialMessage = '', _options: Partial<Options> 
     () =>
       debounce((message: string) => {
         localStorage.setItem(draftStorageKey, message)
-      }, options.timeout),
-    [draftStorageKey, options.timeout]
+      }, timeout),
+    [draftStorageKey, timeout]
   )
+
+  useEffect(() => {
+    return () => {
+      _debouncedStoreDraft.flush()
+    }
+  }, [_debouncedStoreDraft])
 
   const storeDraft = useCallback(
     (newMessage: SetStateAction<string>) => {
@@ -67,16 +73,19 @@ export function useMessageInput(initialMessage = '', _options: Partial<Options> 
   }, [draftStorageKey, _debouncedStoreDraft])
 
   useEffect(() => {
-    if (options.saveDraft) {
+    if (saveDraft) {
       restoreDraft()
     }
-  }, [restoreDraft, options.saveDraft])
+  }, [restoreDraft, saveDraft])
 
-  return {
-    messageInput,
-    setMessageInput,
-    clearDraft,
-    storeDraft,
-    restoreDraft,
-  }
+  return useMemo(
+    () => ({
+      messageInput,
+      setMessageInput,
+      clearDraft,
+      storeDraft,
+      restoreDraft,
+    }),
+    [messageInput, setMessageInput, clearDraft, storeDraft, restoreDraft]
+  )
 }

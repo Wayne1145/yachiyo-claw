@@ -4,6 +4,8 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
 
+import java.net.InetSocketAddress;
+import java.net.Proxy;
 import java.net.URL;
 import org.junit.Test;
 
@@ -68,5 +70,19 @@ public class UpdateDownloadPolicyTest {
         assertEquals("0.0.6-beta.1", UpdateDownloadPolicy.safeVersion("0.0.6-beta.1"));
         assertThrows(IllegalArgumentException.class, () -> UpdateDownloadPolicy.safeVersion("../0.0.6"));
         assertThrows(IllegalArgumentException.class, () -> UpdateDownloadPolicy.safeVersion("v".repeat(65)));
+    }
+
+    @Test
+    public void resolvesDefaultPortsForHttpAndHttpsUpdateProxies() {
+        assertEquals(Proxy.NO_PROXY, YachiyoUpdateWorker.resolveProxy(""));
+        Proxy httpsProxy = YachiyoUpdateWorker.resolveProxy("https://proxy.example.com");
+        assertEquals(Proxy.Type.HTTP, httpsProxy.type());
+        assertEquals(443, ((InetSocketAddress) httpsProxy.address()).getPort());
+
+        Proxy httpProxy = YachiyoUpdateWorker.resolveProxy("http://proxy.example.com");
+        assertEquals(80, ((InetSocketAddress) httpProxy.address()).getPort());
+
+        Proxy customPort = YachiyoUpdateWorker.resolveProxy("https://proxy.example.com:8443");
+        assertEquals(8443, ((InetSocketAddress) customPort.address()).getPort());
     }
 }

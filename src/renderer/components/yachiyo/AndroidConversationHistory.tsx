@@ -1,7 +1,8 @@
 import { ActionIcon, Badge, Button, Flex, Loader, Menu, Modal, Stack, Text, TextInput } from '@mantine/core'
+import type { Session } from '@shared/types'
 import {
-  IconGitFork,
   IconDots,
+  IconGitFork,
   IconMessageCircle,
   IconPencil,
   IconPlus,
@@ -9,6 +10,7 @@ import {
   IconStar,
   IconStarFilled,
   IconTrash,
+  IconX,
 } from '@tabler/icons-react'
 import { animate, motion, useMotionValue, useReducedMotion } from 'framer-motion'
 import { type CSSProperties, type PointerEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -27,9 +29,11 @@ import {
   deleteSession,
   getSession,
   pruneAbandonedEmptySessions,
+  QueryKeys,
   updateSession,
   useSessionList,
 } from '@/stores/chatStore'
+import queryClient from '@/stores/queryClient'
 import { createEmpty, switchCurrentSession } from '@/stores/sessionActions'
 import { initEmptyChatSession } from '@/stores/sessionHelpers'
 import {
@@ -38,6 +42,12 @@ import {
   updateTaskSession,
   useTaskSessionHistory,
 } from '@/stores/taskSessionStore'
+import {
+  formatCompactModelLabel,
+  formatHistoryTimestamp,
+  groupHistoryRecords,
+  type HistoryRecordLike,
+} from './android-conversation-history-utils'
 import {
   appendAndroidHistorySwipeSample,
   estimateAndroidHistorySwipeVelocity,
@@ -48,6 +58,7 @@ import {
   type AndroidHistorySwipeAxis,
   type AndroidHistorySwipeSample,
 } from './android-conversation-swipe-physics'
+import './android-conversation-history.css'
 
 type ConversationMode = 'chat' | 'agent'
 
@@ -90,31 +101,63 @@ export function AndroidConversationHistory({
 
   const records = useMemo<HistoryRecord[]>(() => {
     const normalizedSearch = search.trim().toLocaleLowerCase()
-    const chatRecords = (chats.sessionMetaList || []).map((session) => ({
-      id: session.id,
-      kind: 'chat' as const,
-      name: session.name || String(t('新对话')),
-      timestamp: session.createdAt,
-      shared: taskItems.some((task) => task.linkedSessionId === session.id),
-      linkedTaskId: taskItems.find((task) => task.linkedSessionId === session.id)?.id,
-      starred: Boolean(session.starred),
-    }))
+    const tasksByLinkedSessionId = new Map(
+      taskItems
+        .filter((task): task is typeof task & { linkedSessionId: string } => Boolean(task.linkedSessionId))
+        .map((task) => [task.linkedSessionId, task] as const)
+    )
+    const chatRecords = (chats.sessionMetaList || []).map((session) => {
+      const linkedTask = tasksByLinkedSessionId.get(session.id)
+      const cachedSession = queryClient.getQueryData<Session>(QueryKeys.ChatSession(session.id))
+      const rawMessages = cachedSession?.messages ?? linkedTask?.messages
+      const visibleCount = rawMessages ? rawMessages.filter((message) => message.role !== 'system').length : 0
+      const modelLabel = formatCompactModelLabel(cachedSession?.settings?.modelId ?? linkedTask?.settings?.modelId)
+      return {
+        id: session.id,
+        kind: 'chat' as const,
+        name: session.name || String(t('新对话')),
+        timestamp: linkedTask?.updatedAt && linkedTask.updatedAt > session.createdAt ? linkedTask.updatedAt : session.createdAt,
+        shared: Boolean(linkedTask),
+        linkedTaskId: linkedTask?.id,
+        starred: Boolean(session.starred),
+        modelLabel,
+        messageCount: visibleCount > 0 ? visibleCount : undefined,
+      }
+    })
     const legacyTasks = taskItems
       .filter((task) => !task.linkedSessionId)
-      .map((task) => ({
-        id: task.id,
-        kind: 'task' as const,
-        name: task.name || String(t('Agent 对话')),
-        timestamp: task.updatedAt || task.createdAt,
-        shared: false,
-        starred: false,
-        linkedTaskId: undefined,
-      }))
+      .map((task) => {
+        const visibleCount = task.messages.filter((message) => message.role !== 'system').length
+        return {
+          id: task.id,
+          kind: 'task' as const,
+          name: task.name || String(t('Agent 对话')),
+          timestamp: task.updatedAt || task.createdAt,
+          shared: false,
+          starred: false,
+          linkedTaskId: undefined,
+          modelLabel: formatCompactModelLabel(task.settings?.modelId),
+          messageCount: visibleCount > 0 ? visibleCount : undefined,
+        }
+      })
 
     return [...chatRecords, ...legacyTasks]
-      .filter((record) => !normalizedSearch || record.name.toLocaleLowerCase().includes(normalizedSearch))
-      .sort((left, right) => right.timestamp - left.timestamp)
+      .filter(
+        (record) =>
+          !normalizedSearch ||
+          record.name.toLocaleLowerCase().includes(normalizedSearch) ||
+          (record.modelLabel?.toLocaleLowerCase().includes(normalizedSearch) ?? false)
+      )
+      .sort((left, right) => Number(right.starred) - Number(left.starred) || right.timestamp - left.timestamp)
   }, [chats.sessionMetaList, search, taskItems, t])
+
+  const { now, groupedRecords } = useMemo(() => {
+    const current = new Date()
+    return {
+      now: current,
+      groupedRecords: groupHistoryRecords(records, current),
+    }
+  }, [records])
 
   const openRecord = async (record: (typeof records)[number]) => {
     setOpeningId(record.id)
@@ -247,6 +290,7 @@ export function AndroidConversationHistory({
           <h2>{t('会话记录')}</h2>
           <ActionIcon
             variant="subtle"
+            size={44}
             aria-label={String(t('新建'))}
             title={String(t('新建'))}
             loading={openingId === 'new'}
@@ -256,17 +300,32 @@ export function AndroidConversationHistory({
           </ActionIcon>
         </div>
       )}
-      <Flex gap="sm">
+      <div className="yachiyo-history-toolbar">
         <TextInput
           value={search}
           onChange={(event) => setSearch(event.currentTarget.value)}
           leftSection={<IconSearch size={17} />}
+          rightSectionWidth={44}
+          rightSection={
+            search ? (
+              <ActionIcon
+                variant="subtle"
+                color="gray"
+                size={44}
+                aria-label={String(t('清除搜索'))}
+                onClick={() => setSearch('')}
+              >
+                <IconX size={16} />
+              </ActionIcon>
+            ) : null
+          }
           placeholder={String(t('搜索会话'))}
           aria-label={String(t('搜索会话'))}
           className="yachiyo-history-search"
         />
         {!dock && (
           <Button
+            className="yachiyo-primary-button yachiyo-history-new-btn"
             leftSection={<IconPlus size={17} />}
             loading={openingId === 'new'}
             onClick={() => void createConversation()}
@@ -274,36 +333,69 @@ export function AndroidConversationHistory({
             {t('新建')}
           </Button>
         )}
-      </Flex>
+      </div>
 
       {!chats.sessionMetaList && !tasks.data ? (
         <Flex justify="center" py="xl">
           <Loader size="sm" />
         </Flex>
       ) : records.length === 0 ? (
-        <Text c="dimmed" ta="center" py="xl">
-          {t('暂无会话')}
-        </Text>
+        <div className="yachiyo-history-empty">
+          <span className="yachiyo-history-empty-icon" aria-hidden="true">
+            {search.trim() ? <IconSearch size={24} /> : <IconMessageCircle size={24} />}
+          </span>
+          <p className="yachiyo-history-empty-title">{search.trim() ? t('未找到匹配的会话') : t('暂无会话')}</p>
+          <p className="yachiyo-history-empty-copy">
+            {search.trim()
+              ? t('换个关键词试试，或清除搜索查看全部会话。')
+              : t('所有聊天与 Agent 会话都会按时间归档在这里。')}
+          </p>
+          {search.trim() ? (
+            <Button size="sm" radius="xl" variant="light" onClick={() => setSearch('')}>
+              {t('清除搜索')}
+            </Button>
+          ) : (
+            <Button
+              size="sm"
+              radius="xl"
+              className="yachiyo-primary-button"
+              leftSection={<IconPlus size={16} />}
+              loading={openingId === 'new'}
+              onClick={() => void createConversation()}
+            >
+              {t('开启新对话')}
+            </Button>
+          )}
+        </div>
       ) : (
-        <Stack gap={6} className="yachiyo-history-list">
-          {records.map((record) => (
-            <SwipeHistoryItem
-              key={`${record.kind}:${record.id}`}
-              record={record}
-              opened={opened}
-              docked={Boolean(dock)}
-              active={record.id === currentId || record.linkedTaskId === currentId}
-              loading={openingId === record.id}
-              disabled={Boolean(openingId)}
-              onOpen={() => void openRecord(record)}
-              onFavorite={() => void favoriteRecord(record)}
-              onRename={() => openRename(record)}
-              onFork={() => void forkRecord(record)}
-              onDelete={() => setDeleteTarget(record)}
-              locale={i18n.resolvedLanguage || i18n.language}
-            />
+        <div className="yachiyo-history-list">
+          {groupedRecords.map((group) => (
+            <section key={group.key} className="yachiyo-history-group" aria-label={String(t(group.labelKey))}>
+              <div className="yachiyo-history-group-header">
+                <span>{t(group.labelKey)}</span>
+                <span className="yachiyo-history-group-count">{group.items.length}</span>
+              </div>
+              {group.items.map((record) => (
+                <SwipeHistoryItem
+                  key={`${record.kind}:${record.id}`}
+                  record={record}
+                  now={now}
+                  opened={opened}
+                  docked={Boolean(dock)}
+                  active={record.id === currentId || record.linkedTaskId === currentId}
+                  loading={openingId === record.id}
+                  disabled={Boolean(openingId)}
+                  onOpen={() => void openRecord(record)}
+                  onFavorite={() => void favoriteRecord(record)}
+                  onRename={() => openRename(record)}
+                  onFork={() => void forkRecord(record)}
+                  onDelete={() => setDeleteTarget(record)}
+                  locale={i18n.resolvedLanguage || i18n.language}
+                />
+              ))}
+            </section>
           ))}
-        </Stack>
+        </div>
       )}
 
       {(chats.hasNextPage || tasks.hasNextPage) && (
@@ -362,10 +454,23 @@ export function AndroidConversationHistory({
           </Flex>
         </Stack>
       </Modal>
-      <Modal opened={Boolean(deleteTarget)} onClose={() => setDeleteTarget(null)} title={t('Confirm Delete?')} centered>
-        <Stack>
-          <Text>{deleteTarget?.name}</Text>
-          <Flex justify="flex-end" gap="sm">
+      <Modal
+        opened={Boolean(deleteTarget)}
+        onClose={() => setDeleteTarget(null)}
+        title={t('确认删除')}
+        centered
+        radius="lg"
+      >
+        <Stack gap="sm">
+          <Text fw={500} style={{ overflowWrap: 'anywhere' }}>
+            {deleteTarget?.name}
+          </Text>
+          <Text size="sm" c="dimmed">
+            {deleteTarget?.shared
+              ? t('该会话已关联 Agent 任务，删除后会一并清除，且无法恢复。')
+              : t('删除后无法恢复。')}
+          </Text>
+          <Flex justify="flex-end" gap="sm" mt="xs">
             <Button variant="default" onClick={() => setDeleteTarget(null)}>
               {t('取消')}
             </Button>
@@ -385,15 +490,7 @@ export function AndroidConversationHistory({
   )
 }
 
-type HistoryRecord = {
-  id: string
-  kind: 'chat' | 'task'
-  name: string
-  timestamp: number
-  shared: boolean
-  starred: boolean
-  linkedTaskId?: string
-}
+type HistoryRecord = HistoryRecordLike
 
 type HistorySwipeDrag = {
   pointerId: number
@@ -410,6 +507,7 @@ type HistorySwipePhase = 'idle' | 'tracking' | 'settling'
 
 function SwipeHistoryItem({
   record,
+  now,
   opened,
   docked,
   active,
@@ -423,6 +521,7 @@ function SwipeHistoryItem({
   locale,
 }: {
   record: HistoryRecord
+  now: Date
   opened: boolean
   docked: boolean
   active: boolean
@@ -523,7 +622,7 @@ function SwipeHistoryItem({
   )
 
   const pointerDown = (event: PointerEvent<HTMLButtonElement>) => {
-    if (!event.isPrimary || event.button !== 0) return
+    if (docked || !event.isPrimary || event.button !== 0) return
     stopAnimation()
     const currentOffset = offset.get()
     drag.current = {
@@ -646,8 +745,37 @@ function SwipeHistoryItem({
       >
         <span className="yachiyo-history-icon">{loading ? <Loader size={17} /> : <IconMessageCircle size={19} />}</span>
         <span className="yachiyo-history-copy">
-          <strong>{record.name}</strong>
-          <small>{new Date(record.timestamp).toLocaleString(locale)}</small>
+          <strong style={{ display: 'inline-flex', alignItems: 'center', maxWidth: '100%' }}>
+            {record.starred && (
+              <IconStarFilled
+                size={13}
+                aria-label={String(t('已收藏'))}
+                style={{ color: 'var(--chatbox-tint-warning)', flexShrink: 0, marginRight: 5 }}
+              />
+            )}
+            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{record.name}</span>
+          </strong>
+          <span className="yachiyo-history-meta-line">
+            <span className="yachiyo-history-meta-time">{formatHistoryTimestamp(record.timestamp, now, locale)}</span>
+            {typeof record.messageCount === 'number' && record.messageCount > 0 && (
+              <>
+                <span className="yachiyo-history-meta-sep" aria-hidden="true">
+                  ·
+                </span>
+                <span className="yachiyo-history-meta-count">
+                  {t('{{count}} 条消息', { count: record.messageCount })}
+                </span>
+              </>
+            )}
+            {record.modelLabel && (
+              <>
+                <span className="yachiyo-history-meta-sep" aria-hidden="true">
+                  ·
+                </span>
+                <span className="yachiyo-history-meta-model">{record.modelLabel}</span>
+              </>
+            )}
+          </span>
         </span>
         <Badge variant="light" color={record.shared ? 'chatbox-brand' : 'gray'}>
           {record.shared ? t('Agent 可用') : t('聊天')}
@@ -659,10 +787,11 @@ function SwipeHistoryItem({
             <ActionIcon
               className="yachiyo-history-overflow"
               variant="subtle"
+              size={44}
               aria-label={`${t('More')} · ${record.name}`}
               disabled={disabled}
             >
-              <IconDots size={17} />
+              <IconDots size={18} />
             </ActionIcon>
           </Menu.Target>
           <Menu.Dropdown>

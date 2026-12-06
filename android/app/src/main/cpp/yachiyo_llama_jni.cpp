@@ -7,7 +7,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
-#include <cstdio>
+#include <cstring>
 #include <fstream>
 #include <memory>
 #include <mutex>
@@ -23,6 +23,10 @@ std::mutex g_request_mutex;
 std::atomic<bool> g_cancelled{false};
 std::atomic<float> g_load_progress{0.0F};
 llama_model * g_model = nullptr;
+llama_context * g_context = nullptr;
+uint32_t g_context_n_ctx = 0;
+int32_t g_context_threads = 0;
+std::vector<llama_token> g_cached_tokens;
 std::string g_model_path;
 std::string g_active_backend;
 std::string g_fallback_reason;
@@ -34,21 +38,29 @@ int32_t g_cpu_threads = 0;
 double g_first_token_ms = 0.0;
 double g_prefill_tokens_per_second = 0.0;
 double g_decode_tokens_per_second = 0.0;
+int32_t g_last_input_tokens = 0;
+int32_t g_last_output_tokens = 0;
+bool g_reused_conversation = false;
 size_t g_gpu_free_bytes = 0;
 size_t g_gpu_total_bytes = 0;
 std::string g_request_id;
 std::once_flag g_backend_once;
 
-struct ContextDeleter {
-    void operator()(llama_context * value) const { llama_free(value); }
-};
-
 struct SamplerDeleter {
     void operator()(llama_sampler * value) const { llama_sampler_free(value); }
 };
 
-using ContextPtr = std::unique_ptr<llama_context, ContextDeleter>;
 using SamplerPtr = std::unique_ptr<llama_sampler, SamplerDeleter>;
+
+void free_context_locked() {
+    if (g_context != nullptr) {
+        llama_free(g_context);
+        g_context = nullptr;
+    }
+    g_context_n_ctx = 0;
+    g_context_threads = 0;
+    g_cached_tokens.clear();
+}
 
 std::string from_jstring(JNIEnv * env, jstring value) {
     if (value == nullptr) return {};
@@ -86,16 +98,60 @@ std::string from_jstring(JNIEnv * env, jstring value) {
     return result;
 }
 
-jstring to_jstring(JNIEnv * env, const std::string & value) {
-    jbyteArray bytes = env->NewByteArray(static_cast<jsize>(value.size()));
+size_t utf8_complete_prefix_length(const std::string & data) {
+    const size_t len = data.size();
+    if (len == 0) return 0;
+    const size_t scan_limit = std::min<size_t>(len, 4);
+    size_t back = 0;
+    while (back < scan_limit) {
+        const unsigned char byte = static_cast<unsigned char>(data[len - 1 - back]);
+        if ((byte & 0xC0U) != 0x80U) {
+            size_t expected = 1;
+            if ((byte & 0x80U) == 0x00U) expected = 1;
+            else if ((byte & 0xE0U) == 0xC0U) expected = 2;
+            else if ((byte & 0xF0U) == 0xE0U) expected = 3;
+            else if ((byte & 0xF8U) == 0xF0U) expected = 4;
+            else return len;
+            const size_t start = len - 1 - back;
+            return (start + expected > len) ? start : len;
+        }
+        ++back;
+    }
+    return len;
+}
+
+jstring to_jstring_with_cache(
+    JNIEnv * env,
+    jclass string_class,
+    jmethodID constructor,
+    jstring charset,
+    const char * data,
+    size_t size
+) {
+    jbyteArray bytes = env->NewByteArray(static_cast<jsize>(size));
     if (bytes == nullptr) return nullptr;
-    env->SetByteArrayRegion(bytes, 0, static_cast<jsize>(value.size()), reinterpret_cast<const jbyte *>(value.data()));
+    if (size > 0) {
+        env->SetByteArrayRegion(bytes, 0, static_cast<jsize>(size), reinterpret_cast<const jbyte *>(data));
+    }
+    auto result = static_cast<jstring>(env->NewObject(string_class, constructor, bytes, charset));
+    env->DeleteLocalRef(bytes);
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        if (result != nullptr) env->DeleteLocalRef(result);
+        return nullptr;
+    }
+    return result;
+}
+
+jstring to_jstring(JNIEnv * env, const std::string & value) {
     jclass string_class = env->FindClass("java/lang/String");
+    if (string_class == nullptr) return nullptr;
     jmethodID constructor = env->GetMethodID(string_class, "<init>", "([BLjava/lang/String;)V");
     jstring charset = env->NewStringUTF("UTF-8");
-    auto result = static_cast<jstring>(env->NewObject(string_class, constructor, bytes, charset));
-    env->DeleteLocalRef(charset);
-    env->DeleteLocalRef(bytes);
+    jstring result = (constructor != nullptr && charset != nullptr)
+        ? to_jstring_with_cache(env, string_class, constructor, charset, value.data(), value.size())
+        : nullptr;
+    if (charset != nullptr) env->DeleteLocalRef(charset);
     env->DeleteLocalRef(string_class);
     return result;
 }
@@ -196,6 +252,7 @@ void ensure_model(const std::string & path, bool eager, int32_t requested_gpu_la
         return;
     }
     g_load_progress.store(0.0F, std::memory_order_relaxed);
+    free_context_locked();
     if (g_model != nullptr) {
         llama_model_free(g_model);
         g_model = nullptr;
@@ -205,6 +262,7 @@ void ensure_model(const std::string & path, bool eager, int32_t requested_gpu_la
         g_model_eager = false;
     }
     int32_t gpu_layers = requested_gpu_layers;
+    g_fallback_reason.clear();
     if (gpu_layers > 0) {
         refresh_gpu_info();
         if (!llama_supports_gpu_offload() || g_gpu_device.empty()) {
@@ -226,6 +284,18 @@ void ensure_model(const std::string & path, bool eager, int32_t requested_gpu_la
     params.use_mlock = false;
     params.progress_callback = continue_loading;
     g_model = llama_model_load_from_file(path.c_str(), params);
+    if (g_model == nullptr && gpu_layers > 16 && !g_cancelled.load(std::memory_order_relaxed)) {
+        // Full GPU offload can exceed VRAM on mid-RAM devices; retry partial offload before dropping to CPU.
+        const int32_t reduced_layers = std::max(1, std::min(16, gpu_layers / 2));
+        params.n_gpu_layers = reduced_layers;
+        params.devices = nullptr;
+        g_load_progress.store(0.0F, std::memory_order_relaxed);
+        g_model = llama_model_load_from_file(path.c_str(), params);
+        if (g_model != nullptr) {
+            gpu_layers = reduced_layers;
+            g_fallback_reason = "gpu_layers_reduced";
+        }
+    }
     if (g_model == nullptr && gpu_layers > 0 && !g_cancelled.load(std::memory_order_relaxed)) {
         params.n_gpu_layers = 0;
         params.devices = no_offload_devices;
@@ -242,9 +312,12 @@ void ensure_model(const std::string & path, bool eager, int32_t requested_gpu_la
     }
     g_model_path = path;
     g_configured_gpu_layers = requested_gpu_layers;
-    g_offloaded_layers = gpu_layers > 0 ? std::min(gpu_layers, llama_model_n_layer(g_model)) : 0;
+    const int32_t model_layers = llama_model_n_layer(g_model);
+    g_offloaded_layers = gpu_layers > 0 ? std::min(gpu_layers, model_layers) : 0;
     g_cpu_threads = std::max(1, cpu_threads);
-    g_active_backend = g_offloaded_layers > 0 ? "GPU+CPU" : "CPU";
+    g_active_backend = g_offloaded_layers > 0
+        ? (g_offloaded_layers >= model_layers ? "GPU" : "GPU+CPU")
+        : "CPU";
     g_model_eager = eager;
     g_load_progress.store(1.0F, std::memory_order_relaxed);
 }
@@ -259,50 +332,158 @@ std::string model_metadata(const char * key) {
     return written > 0 ? std::string(buffer.data(), static_cast<size_t>(written)) : std::string();
 }
 
+bool is_gemma4_template(const std::string & architecture, const char * raw_template) {
+    if (architecture.rfind("gemma4", 0) == 0) return true;
+    if (raw_template != nullptr) {
+        if (std::strstr(raw_template, "<|turn>") != nullptr || std::strstr(raw_template, "<turn|>") != nullptr) {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::string format_gemma4_chat_template(
+    const std::vector<std::string> & roles,
+    const std::vector<std::string> & contents,
+    bool enable_thinking
+) {
+    std::string system_text;
+    for (size_t index = 0; index < roles.size(); ++index) {
+        if (roles[index] != "system" || contents[index].empty()) continue;
+        if (!system_text.empty()) system_text += "\n\n";
+        system_text += contents[index];
+    }
+
+    std::string result;
+    result.reserve(512);
+    if (!system_text.empty()) {
+        result += "<|turn>system\n";
+        result += system_text;
+        result += "<turn|>\n";
+    }
+    for (size_t index = 0; index < roles.size(); ++index) {
+        if (roles[index] == "system") continue;
+        const char * mapped_role = (roles[index] == "assistant" || roles[index] == "model") ? "model" : "user";
+        result += "<|turn>";
+        result += mapped_role;
+        result += "\n";
+        result += contents[index];
+        result += "<turn|>\n";
+    }
+    result += "<|turn>model\n";
+    if (!enable_thinking) {
+        result += "<|thought>\n<thought|>\n";
+    }
+    return result;
+}
+
+bool is_stop_control_piece(const std::string & piece) {
+    return piece == "<turn|>"
+        || piece == "<end_of_turn>"
+        || piece == "<|im_end|>"
+        || piece == "<|eot_id|>"
+        || piece == "<|end_of_text|>"
+        || piece == "<eos>"
+        || piece == "</s>";
+}
+
+bool is_allowed_control_piece(const std::string & piece) {
+    return piece == "<think>"
+        || piece == "</think>"
+        || piece == "<|thought>"
+        || piece == "<thought|>"
+        || piece == "<|thought|>"
+        || piece == "</|thought|>"
+        || piece == "<tool_call>"
+        || piece == "</tool_call>"
+        || piece == "<start_function_call>"
+        || piece == "<end_function_call>"
+        || piece == "<escape>"
+        || piece == "</escape>";
+}
+
 std::string apply_chat_template(
     const std::vector<std::string> & roles,
-    const std::vector<std::string> & contents
+    const std::vector<std::string> & contents,
+    bool enable_thinking
 ) {
+    const char * raw_template = llama_model_chat_template(g_model, nullptr);
+    const std::string architecture = model_metadata("general.architecture");
+    if (is_gemma4_template(architecture, raw_template)) {
+        return format_gemma4_chat_template(roles, contents, enable_thinking);
+    }
+
     std::vector<llama_chat_message> messages;
     messages.reserve(roles.size());
     for (size_t index = 0; index < roles.size(); ++index) {
         messages.push_back({roles[index].c_str(), contents[index].c_str()});
     }
-    const char * chat_template = llama_model_chat_template(g_model, nullptr);
+    const char * chat_template = raw_template;
     int32_t required = chat_template == nullptr
         ? 0
         : llama_chat_apply_template(chat_template, messages.data(), messages.size(), true, nullptr, 0);
     if (required <= 0) {
-        const std::string architecture = model_metadata("general.architecture");
         // llama_chat_apply_template intentionally supports a bounded template set. Newer GGUFs can
         // carry valid Jinja that is not recognized yet, so select a conservative built-in family.
         chat_template = architecture.find("gemma") != std::string::npos ? "gemma" : "chatml";
         required = llama_chat_apply_template(chat_template, messages.data(), messages.size(), true, nullptr, 0);
     }
+    std::string result;
     if (required <= 0) {
-        std::string plain;
         for (size_t index = 0; index < roles.size(); ++index) {
-            plain += roles[index];
-            plain += ": ";
-            plain += contents[index];
-            plain += "\n";
+            result += roles[index];
+            result += ": ";
+            result += contents[index];
+            result += "\n";
         }
-        plain += "assistant: ";
-        return plain;
+        result += "assistant: ";
+    } else {
+        std::vector<char> formatted(static_cast<size_t>(required) + 1);
+        int32_t written = llama_chat_apply_template(
+            chat_template,
+            messages.data(),
+            messages.size(),
+            true,
+            formatted.data(),
+            static_cast<int32_t>(formatted.size())
+        );
+        if (written < 0 || written > static_cast<int32_t>(formatted.size())) {
+            throw std::runtime_error("local_model_chat_template_failed");
+        }
+        result.assign(formatted.data(), static_cast<size_t>(written));
     }
-    std::vector<char> formatted(static_cast<size_t>(required) + 1);
-    int32_t written = llama_chat_apply_template(
-        chat_template,
-        messages.data(),
-        messages.size(),
-        true,
-        formatted.data(),
-        static_cast<int32_t>(formatted.size())
-    );
-    if (written < 0 || written > static_cast<int32_t>(formatted.size())) {
-        throw std::runtime_error("local_model_chat_template_failed");
+
+    // Suppress hidden <think> reasoning loops for Qwen3/Qwen3.5/DeepSeek thinking GGUFs when
+    // enable_thinking is false so TTFT and token budgets go directly into the visible answer.
+    if (!enable_thinking && raw_template != nullptr) {
+        const bool template_uses_think = std::strstr(raw_template, "enable_thinking") != nullptr
+            || std::strstr(raw_template, "<think>") != nullptr;
+        if (template_uses_think) {
+            size_t trimmed_end = result.size();
+            while (trimmed_end > 0) {
+                const char ch = result[trimmed_end - 1];
+                if (ch == ' ' || ch == '\n' || ch == '\r' || ch == '\t') {
+                    --trimmed_end;
+                } else {
+                    break;
+                }
+            }
+            const std::string close_marker = "</think>";
+            const std::string open_marker = "<think>";
+            const bool ends_with_close = trimmed_end >= close_marker.size()
+                && result.compare(trimmed_end - close_marker.size(), close_marker.size(), close_marker) == 0;
+            const bool ends_with_open = trimmed_end >= open_marker.size()
+                && result.compare(trimmed_end - open_marker.size(), open_marker.size(), open_marker) == 0;
+            if (ends_with_close) {
+                // Already closed by template; leave prompt untouched.
+            } else if (ends_with_open) {
+                result += (!result.empty() && result.back() == '\n') ? "</think>\n\n" : "\n</think>\n\n";
+            } else {
+                result += "<think>\n\n</think>\n\n";
+            }
+        }
     }
-    return {formatted.data(), static_cast<size_t>(written)};
+    return result;
 }
 
 std::vector<llama_token> tokenize(const llama_vocab * vocab, const std::string & prompt) {
@@ -334,95 +515,271 @@ std::string token_piece(const llama_vocab * vocab, llama_token token) {
     return {buffer.data(), static_cast<size_t>(written)};
 }
 
+uint32_t bucket_context_size(uint64_t required_context, uint32_t context_limit) {
+    uint32_t bucket = context_limit;
+    if (required_context <= 2048U) bucket = 2048U;
+    else if (required_context <= 4096U) bucket = 4096U;
+    else if (required_context <= 8192U) bucket = 8192U;
+    return std::min(context_limit, std::max<uint32_t>(512U, bucket));
+}
+
+void ensure_context_locked(uint32_t target_n_ctx, int32_t threads, uint32_t hardware_threads) {
+    if (g_context != nullptr && g_context_n_ctx >= target_n_ctx && g_context_threads == threads) {
+        return;
+    }
+    free_context_locked();
+    llama_context_params context_params = llama_context_default_params();
+    context_params.n_ctx = target_n_ctx;
+    context_params.n_batch = std::min<uint32_t>(target_n_ctx, 1024U);
+    context_params.n_ubatch = std::min<uint32_t>(context_params.n_batch, 512U);
+    context_params.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_AUTO;
+    context_params.type_k = GGML_TYPE_Q8_0;
+    context_params.type_v = GGML_TYPE_Q8_0;
+    context_params.n_threads = threads;
+    context_params.n_threads_batch = std::max(threads, std::min<int32_t>(static_cast<int32_t>(hardware_threads), 8));
+    context_params.abort_callback = abort_requested;
+    context_params.abort_callback_data = nullptr;
+    context_params.no_perf = false;
+
+    g_context = llama_init_from_model(g_model, context_params);
+    if (g_context == nullptr) {
+        // Architectures that disable Flash Attention reject quantized V cache; fall back cleanly to F16 KV.
+        context_params.type_k = GGML_TYPE_F16;
+        context_params.type_v = GGML_TYPE_F16;
+        g_context = llama_init_from_model(g_model, context_params);
+    }
+    if (g_context == nullptr) throw std::runtime_error("local_model_context_init_failed");
+    g_context_n_ctx = target_n_ctx;
+    g_context_threads = threads;
+}
+
 std::string generate(
+    JNIEnv * env,
     const std::string & path,
     const std::vector<std::string> & roles,
     const std::vector<std::string> & contents,
     int32_t max_tokens,
+    int32_t max_context_tokens,
     int32_t gpu_layers,
     int32_t cpu_threads,
-    const std::string & stream_path
+    const std::string & stream_path,
+    bool enable_thinking,
+    bool ephemeral,
+    jobject token_callback
 ) {
     std::lock_guard<std::mutex> model_lock(g_model_mutex);
     ensure_backend();
     ensure_model(path, false, gpu_layers, cpu_threads);
     const double inference_started_ms = static_cast<double>(llama_time_us()) / 1000.0;
 
-    // Token-level streaming channel: the UI process tails this file so the
-    // first token is visible immediately instead of after the whole reply.
+    jmethodID on_token_method = nullptr;
+    jclass string_class = nullptr;
+    jmethodID string_ctor = nullptr;
+    jstring utf8_charset = nullptr;
+    if (token_callback != nullptr && env != nullptr) {
+        jclass callback_class = env->GetObjectClass(token_callback);
+        if (callback_class != nullptr) {
+            on_token_method = env->GetMethodID(callback_class, "onToken", "(Ljava/lang/String;)V");
+            env->DeleteLocalRef(callback_class);
+            if (env->ExceptionCheck()) {
+                env->ExceptionClear();
+                on_token_method = nullptr;
+            }
+        }
+        if (on_token_method != nullptr) {
+            string_class = env->FindClass("java/lang/String");
+            if (string_class != nullptr) {
+                string_ctor = env->GetMethodID(string_class, "<init>", "([BLjava/lang/String;)V");
+                utf8_charset = env->NewStringUTF("UTF-8");
+            }
+            if (string_class == nullptr || string_ctor == nullptr || utf8_charset == nullptr || env->ExceptionCheck()) {
+                if (env->ExceptionCheck()) env->ExceptionClear();
+                if (utf8_charset != nullptr) { env->DeleteLocalRef(utf8_charset); utf8_charset = nullptr; }
+                if (string_class != nullptr) { env->DeleteLocalRef(string_class); string_class = nullptr; }
+                string_ctor = nullptr;
+                on_token_method = nullptr;
+            }
+        }
+    }
+    struct LocalJniGuard {
+        JNIEnv * env;
+        jclass string_class;
+        jstring utf8_charset;
+        ~LocalJniGuard() {
+            if (env == nullptr) return;
+            if (utf8_charset != nullptr) env->DeleteLocalRef(utf8_charset);
+            if (string_class != nullptr) env->DeleteLocalRef(string_class);
+        }
+    } jni_guard{env, string_class, utf8_charset};
+
+    // File fallback streaming channel when direct Binder callback is absent.
     std::ofstream stream;
-    if (!stream_path.empty()) {
+    if (on_token_method == nullptr && !stream_path.empty()) {
         stream.open(stream_path, std::ios::binary | std::ios::trunc);
     }
 
     const llama_vocab * vocab = llama_model_get_vocab(g_model);
-    std::vector<llama_token> prompt_tokens = tokenize(vocab, apply_chat_template(roles, contents));
+    std::vector<llama_token> prompt_tokens = tokenize(vocab, apply_chat_template(roles, contents, enable_thinking));
     if (prompt_tokens.empty()) throw std::runtime_error("local_model_prompt_empty");
 
     const uint32_t trained_context = static_cast<uint32_t>(std::max(0, llama_model_n_ctx_train(g_model)));
-    const uint32_t context_limit = trained_context == 0 ? 4096U : std::min(trained_context, 16384U);
-    const uint64_t required_context = static_cast<uint64_t>(prompt_tokens.size()) + static_cast<uint64_t>(max_tokens);
-    if (required_context > context_limit) throw std::runtime_error("local_model_context_exceeded");
+    const uint32_t requested_limit = max_context_tokens > 0
+        ? static_cast<uint32_t>(std::max(512, std::min(max_context_tokens, 16384)))
+        : 4096U;
+    const uint32_t context_limit = trained_context == 0
+        ? requested_limit
+        : std::min(trained_context, requested_limit);
+    constexpr uint64_t kMinOutputHeadroom = 64U;
+    if (static_cast<uint64_t>(prompt_tokens.size()) + kMinOutputHeadroom > context_limit) {
+        throw std::runtime_error("local_model_context_exceeded");
+    }
+    const int32_t remaining_tokens = static_cast<int32_t>(context_limit - static_cast<uint32_t>(prompt_tokens.size()));
+    const int32_t effective_max_tokens = std::max(1, std::min(max_tokens, remaining_tokens));
+    const uint64_t required_context = static_cast<uint64_t>(prompt_tokens.size()) + static_cast<uint64_t>(effective_max_tokens);
 
-    llama_context_params context_params = llama_context_default_params();
-    context_params.n_ctx = std::min(context_limit, std::max<uint32_t>(512U, static_cast<uint32_t>(required_context)));
-    context_params.n_batch = std::min<uint32_t>(context_params.n_ctx, 512U);
-    context_params.n_ubatch = context_params.n_batch;
     const uint32_t hardware_threads = std::max(1U, std::thread::hardware_concurrency());
     const int32_t threads = std::max(1, std::min(cpu_threads, static_cast<int32_t>(hardware_threads)));
-    context_params.n_threads = threads;
-    context_params.n_threads_batch = threads;
-    context_params.abort_callback = abort_requested;
-    context_params.abort_callback_data = nullptr;
-    context_params.no_perf = false;
+    const uint32_t target_n_ctx = bucket_context_size(required_context, context_limit);
+    ensure_context_locked(target_n_ctx, threads, hardware_threads);
 
-    ContextPtr context(llama_init_from_model(g_model, context_params));
-    if (!context) throw std::runtime_error("local_model_context_init_failed");
-
-    size_t offset = 0;
-    while (offset < prompt_tokens.size()) {
-        if (g_cancelled.load(std::memory_order_relaxed)) throw std::runtime_error("local_inference_cancelled");
-        const size_t count = std::min<size_t>(context_params.n_batch, prompt_tokens.size() - offset);
-        llama_batch batch = llama_batch_get_one(prompt_tokens.data() + offset, static_cast<int32_t>(count));
-        if (llama_decode(context.get(), batch) != 0) {
-            if (g_cancelled.load(std::memory_order_relaxed)) throw std::runtime_error("local_inference_cancelled");
-            throw std::runtime_error("local_model_decode_failed");
+    // Reuse the longest matching KV cache prefix from the previous turn when supported by the
+    // model's memory implementation (handles transformer, SWA, and hybrid/Mamba architectures safely).
+    size_t common_prefix = 0;
+    if (!ephemeral) {
+        const size_t max_common = std::min(g_cached_tokens.size(), prompt_tokens.size());
+        while (common_prefix < max_common && g_cached_tokens[common_prefix] == prompt_tokens[common_prefix]) {
+            ++common_prefix;
         }
-        offset += count;
+        if (common_prefix == prompt_tokens.size() && common_prefix > 0) {
+            --common_prefix;
+        }
     }
 
-    SamplerPtr sampler(llama_sampler_chain_init(llama_sampler_chain_default_params()));
-    if (!sampler) throw std::runtime_error("local_model_sampler_init_failed");
-    llama_sampler_chain_add(sampler.get(), llama_sampler_init_top_k(40));
-    llama_sampler_chain_add(sampler.get(), llama_sampler_init_top_p(0.95F, 1));
-    llama_sampler_chain_add(sampler.get(), llama_sampler_init_temp(0.7F));
-    llama_sampler_chain_add(sampler.get(), llama_sampler_init_dist(LLAMA_DEFAULT_SEED));
+    llama_memory_t memory = llama_get_memory(g_context);
+    if (common_prefix > 0 && memory != nullptr) {
+        bool trimmed = true;
+        if (common_prefix < g_cached_tokens.size()) {
+            trimmed = llama_memory_seq_rm(memory, 0, static_cast<llama_pos>(common_prefix), -1);
+        }
+        if (!trimmed || llama_memory_seq_pos_max(memory, 0) != static_cast<llama_pos>(common_prefix) - 1) {
+            llama_memory_clear(memory, true);
+            common_prefix = 0;
+        }
+    } else if (memory != nullptr) {
+        llama_memory_clear(memory, true);
+        common_prefix = 0;
+    }
+    g_reused_conversation = common_prefix > 0;
+    g_last_input_tokens = static_cast<int32_t>(prompt_tokens.size() - common_prefix);
+    g_last_output_tokens = 0;
+    llama_perf_context_reset(g_context);
 
-    std::string response;
-    g_first_token_ms = 0.0;
-    for (int32_t generated = 0; generated < max_tokens; ++generated) {
-        if (g_cancelled.load(std::memory_order_relaxed)) throw std::runtime_error("local_inference_cancelled");
-        llama_token token = llama_sampler_sample(sampler.get(), context.get(), -1);
-        if (llama_vocab_is_eog(vocab, token)) break;
-        if (g_first_token_ms == 0.0) g_first_token_ms = static_cast<double>(llama_time_us()) / 1000.0 - inference_started_ms;
-        const std::string piece = token_piece(vocab, token);
-        response += piece;
-        if (stream.is_open()) {
-            stream << piece;
+    std::vector<llama_token> decoded_tokens(prompt_tokens.begin(), prompt_tokens.begin() + static_cast<std::ptrdiff_t>(common_prefix));
+    decoded_tokens.reserve(prompt_tokens.size() + static_cast<size_t>(effective_max_tokens));
+
+    const uint32_t n_batch = std::min<uint32_t>(g_context_n_ctx, 1024U);
+    size_t offset = common_prefix;
+    try {
+        while (offset < prompt_tokens.size()) {
+            if (g_cancelled.load(std::memory_order_relaxed)) throw std::runtime_error("local_inference_cancelled");
+            const size_t count = std::min<size_t>(n_batch, prompt_tokens.size() - offset);
+            llama_batch batch = llama_batch_get_one(prompt_tokens.data() + offset, static_cast<int32_t>(count));
+            if (llama_decode(g_context, batch) != 0) {
+                if (g_cancelled.load(std::memory_order_relaxed)) throw std::runtime_error("local_inference_cancelled");
+                throw std::runtime_error("local_model_decode_failed");
+            }
+            decoded_tokens.insert(
+                decoded_tokens.end(),
+                prompt_tokens.begin() + static_cast<std::ptrdiff_t>(offset),
+                prompt_tokens.begin() + static_cast<std::ptrdiff_t>(offset + count)
+            );
+            offset += count;
+        }
+
+        SamplerPtr sampler(llama_sampler_chain_init(llama_sampler_chain_default_params()));
+        if (!sampler) throw std::runtime_error("local_model_sampler_init_failed");
+        llama_sampler_chain_add(sampler.get(), llama_sampler_init_top_k(40));
+        llama_sampler_chain_add(sampler.get(), llama_sampler_init_top_p(0.95F, 1));
+        llama_sampler_chain_add(sampler.get(), llama_sampler_init_temp(0.7F));
+        llama_sampler_chain_add(sampler.get(), llama_sampler_init_dist(LLAMA_DEFAULT_SEED));
+
+        std::string response;
+        std::string pending_utf8;
+        g_first_token_ms = 0.0;
+        int64_t last_flush_us = 0;
+        size_t pending_stream_bytes = 0;
+        auto emit_callback_utf8 = [&](const char * data, size_t size) {
+            if (on_token_method == nullptr || size == 0) return;
+            jstring jpiece = to_jstring_with_cache(env, string_class, string_ctor, utf8_charset, data, size);
+            if (jpiece != nullptr) {
+                env->CallVoidMethod(token_callback, on_token_method, jpiece);
+                if (env->ExceptionCheck()) env->ExceptionClear();
+                env->DeleteLocalRef(jpiece);
+            }
+        };
+        for (int32_t generated = 0; generated < effective_max_tokens; ++generated) {
+            if (g_cancelled.load(std::memory_order_relaxed)) throw std::runtime_error("local_inference_cancelled");
+            llama_token token = llama_sampler_sample(sampler.get(), g_context, -1);
+            if (llama_vocab_is_eog(vocab, token)) break;
+            const std::string raw_piece = token_piece(vocab, token);
+            const bool is_control = llama_vocab_is_control(vocab, token);
+            if (is_control && is_stop_control_piece(raw_piece)) break;
+            const std::string piece = (is_control && !is_allowed_control_piece(raw_piece)) ? std::string() : raw_piece;
+            const int64_t now_us = llama_time_us();
+            if (g_first_token_ms == 0.0) g_first_token_ms = static_cast<double>(now_us) / 1000.0 - inference_started_ms;
+            ++g_last_output_tokens;
+            response += piece;
+            if (!piece.empty()) {
+                if (on_token_method != nullptr) {
+                    // Hold incomplete trailing UTF-8 bytes across BPE token boundaries so CJK/emoji never split.
+                    pending_utf8 += piece;
+                    const size_t valid_len = utf8_complete_prefix_length(pending_utf8);
+                    if (valid_len > 0) {
+                        emit_callback_utf8(pending_utf8.data(), valid_len);
+                        pending_utf8.erase(0, valid_len);
+                    }
+                } else if (stream.is_open()) {
+                    stream.write(piece.data(), static_cast<std::streamsize>(piece.size()));
+                    pending_stream_bytes += piece.size();
+                    if (generated == 0 || pending_stream_bytes >= 64 || (now_us - last_flush_us) >= 16000) {
+                        stream.flush();
+                        last_flush_us = now_us;
+                        pending_stream_bytes = 0;
+                    }
+                }
+            }
+            if (generated + 1 >= effective_max_tokens) break;
+            llama_batch batch = llama_batch_get_one(&token, 1);
+            if (llama_decode(g_context, batch) != 0) {
+                if (g_cancelled.load(std::memory_order_relaxed)) throw std::runtime_error("local_inference_cancelled");
+                throw std::runtime_error("local_model_decode_failed");
+            }
+            decoded_tokens.push_back(token);
+        }
+        if (on_token_method != nullptr && !pending_utf8.empty()) {
+            emit_callback_utf8(pending_utf8.data(), pending_utf8.size());
+            pending_utf8.clear();
+        }
+        if (stream.is_open() && pending_stream_bytes > 0) {
             stream.flush();
         }
-        llama_batch batch = llama_batch_get_one(&token, 1);
-        if (llama_decode(context.get(), batch) != 0) {
-            if (g_cancelled.load(std::memory_order_relaxed)) throw std::runtime_error("local_inference_cancelled");
-            throw std::runtime_error("local_model_decode_failed");
+        const llama_perf_context_data performance = llama_perf_context(g_context);
+        g_prefill_tokens_per_second = performance.t_p_eval_ms > 0
+            ? performance.n_p_eval * 1000.0 / performance.t_p_eval_ms : 0.0;
+        g_decode_tokens_per_second = performance.t_eval_ms > 0
+            ? performance.n_eval * 1000.0 / performance.t_eval_ms : 0.0;
+        if (ephemeral) {
+            g_cached_tokens.clear();
+            if (memory != nullptr) llama_memory_clear(memory, true);
+        } else {
+            g_cached_tokens = std::move(decoded_tokens);
         }
+        return response;
+    } catch (...) {
+        g_cached_tokens.clear();
+        if (memory != nullptr) llama_memory_clear(memory, true);
+        throw;
     }
-    const llama_perf_context_data performance = llama_perf_context(context.get());
-    g_prefill_tokens_per_second = performance.t_p_eval_ms > 0
-        ? performance.n_p_eval * 1000.0 / performance.t_p_eval_ms : 0.0;
-    g_decode_tokens_per_second = performance.t_eval_ms > 0
-        ? performance.n_eval * 1000.0 / performance.t_eval_ms : 0.0;
-    return response;
 }
 
 std::string json_escape(const std::string & value) {
@@ -442,8 +799,13 @@ std::string runtime_metrics_json() {
         + "\",\"offloadedLayers\":" + std::to_string(g_offloaded_layers)
         + ",\"cpuThreads\":" + std::to_string(g_cpu_threads)
         + ",\"firstTokenMs\":" + std::to_string(g_first_token_ms)
+        + ",\"firstTextMs\":" + std::to_string(g_first_token_ms)
         + ",\"prefillTokensPerSecond\":" + std::to_string(g_prefill_tokens_per_second)
         + ",\"decodeTokensPerSecond\":" + std::to_string(g_decode_tokens_per_second)
+        + ",\"inputTokens\":" + std::to_string(g_last_input_tokens)
+        + ",\"outputTokens\":" + std::to_string(g_last_output_tokens)
+        + ",\"reusedConversation\":" + (g_reused_conversation ? "true" : "false")
+        + ",\"gpuMemoryBytes\":" + std::to_string(g_gpu_free_bytes)
         + ",\"gpuFreeBytes\":" + std::to_string(g_gpu_free_bytes)
         + ",\"gpuTotalBytes\":" + std::to_string(g_gpu_total_bytes) + "}";
 }
@@ -498,6 +860,7 @@ Java_io_github_yachiyoclaw_model_GgufRunner_nativeLayerCount(JNIEnv * env, jclas
 
 extern "C" JNIEXPORT jboolean JNICALL
 Java_io_github_yachiyoclaw_model_GgufRunner_nativeGpuAvailable(JNIEnv *, jclass) {
+    std::lock_guard<std::mutex> model_lock(g_model_mutex);
     ensure_backend();
     refresh_gpu_info();
     return llama_supports_gpu_offload() && !g_gpu_device.empty() ? JNI_TRUE : JNI_FALSE;
@@ -506,7 +869,7 @@ Java_io_github_yachiyoclaw_model_GgufRunner_nativeGpuAvailable(JNIEnv *, jclass)
 extern "C" JNIEXPORT jstring JNICALL
 Java_io_github_yachiyoclaw_model_GgufRunner_nativeRuntimeMetrics(JNIEnv * env, jclass) {
     std::lock_guard<std::mutex> model_lock(g_model_mutex);
-    return env->NewStringUTF(runtime_metrics_json().c_str());
+    return to_jstring(env, runtime_metrics_json());
 }
 
 extern "C" JNIEXPORT jstring JNICALL
@@ -517,10 +880,14 @@ Java_io_github_yachiyoclaw_model_GgufRunner_nativeInfer(
     jobjectArray roles,
     jobjectArray contents,
     jint max_tokens,
+    jint max_context_tokens,
     jstring request_id,
     jint gpu_layers,
     jint cpu_threads,
-    jstring stream_path
+    jstring stream_path,
+    jboolean enable_thinking,
+    jboolean ephemeral,
+    jobject token_callback
 ) {
     try {
         std::string path = from_jstring(env, model_path);
@@ -533,11 +900,15 @@ Java_io_github_yachiyoclaw_model_GgufRunner_nativeInfer(
         }
         begin_request(request);
         try {
-            std::string result = generate(path, role_values, content_values,
+            std::string result = generate(env, path, role_values, content_values,
                 std::max(1, static_cast<int32_t>(max_tokens)),
+                static_cast<int32_t>(max_context_tokens),
                 std::max(0, static_cast<int32_t>(gpu_layers)),
                 std::max(1, static_cast<int32_t>(cpu_threads)),
-                stream_file);
+                stream_file,
+                enable_thinking == JNI_TRUE,
+                ephemeral == JNI_TRUE,
+                token_callback);
             end_request();
             return to_jstring(env, result);
         } catch (...) {
@@ -567,6 +938,7 @@ Java_io_github_yachiyoclaw_model_GgufRunner_nativeCancel(JNIEnv * env, jclass, j
 extern "C" JNIEXPORT void JNICALL
 Java_io_github_yachiyoclaw_model_GgufRunner_nativeUnload(JNIEnv *, jclass) {
     std::lock_guard<std::mutex> lock(g_model_mutex);
+    free_context_locked();
     if (g_model != nullptr) llama_model_free(g_model);
     g_model = nullptr;
     g_model_path.clear();
@@ -580,5 +952,8 @@ Java_io_github_yachiyoclaw_model_GgufRunner_nativeUnload(JNIEnv *, jclass) {
     g_first_token_ms = 0.0;
     g_prefill_tokens_per_second = 0.0;
     g_decode_tokens_per_second = 0.0;
+    g_last_input_tokens = 0;
+    g_last_output_tokens = 0;
+    g_reused_conversation = false;
     g_load_progress.store(0.0F, std::memory_order_relaxed);
 }

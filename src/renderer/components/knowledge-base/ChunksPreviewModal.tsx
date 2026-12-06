@@ -69,8 +69,10 @@ const ChunksPreviewModal: React.FC<ChunksPreviewModalProps> = ({
     <Modal opened={opened} onClose={onClose} title={t('File Chunks Preview')} size="lg" centered>
       {file && (
         <Stack gap="md">
-          <Group gap="xs">
-            <Text fw={500}>{file.filename}</Text>
+          <Group gap="xs" wrap="wrap">
+            <Text fw={500} style={{ overflowWrap: 'anywhere' }}>
+              {file.filename}
+            </Text>
             <Text size="sm" c="dimmed">
               ({t('Showing first {{count}} chunks', { count: maxChunks })})
             </Text>
@@ -130,6 +132,7 @@ const ChunkCard: React.FC<ChunkCardProps> = ({ chunk }) => {
           block
           style={{
             whiteSpace: 'pre-wrap',
+            overflowWrap: 'anywhere',
             fontSize: '12px',
             maxHeight: '150px',
             overflow: 'auto',

@@ -16,9 +16,10 @@ export function SettingsPage({
   className?: string
 }) {
   const id = useId()
+  const hasVisibleDetailHeader = Boolean(description || actions)
   return (
     <main className={`settings-page settings-surface ${className}`} aria-labelledby={id}>
-      <header className="settings-page-heading">
+      <header className="settings-page-heading" data-has-detail-content={hasVisibleDetailHeader || undefined}>
         <div>
           <h1 id={id}>{title}</h1>
           {description && <p>{description}</p>}
@@ -33,21 +34,27 @@ export function SettingsPage({
 export function SettingsSection({
   title,
   description,
+  action,
   children,
   className = '',
 }: {
   title?: ReactNode
   description?: ReactNode
+  action?: ReactNode
   children: ReactNode
   className?: string
 }) {
   const id = useId()
+  const hasHeading = Boolean(title || description || action)
   return (
     <section className={`settings-section ${className}`} aria-labelledby={title ? id : undefined}>
-      {title && (
+      {hasHeading && (
         <header className="settings-section-heading">
-          <h2 id={id}>{title}</h2>
-          {description && <p>{description}</p>}
+          <div className="settings-section-heading-copy">
+            {title && <h2 id={id}>{title}</h2>}
+            {description && <p>{description}</p>}
+          </div>
+          {action && <div className="settings-section-heading-action">{action}</div>}
         </header>
       )}
       <div className="settings-section-body">{children}</div>

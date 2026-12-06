@@ -8,8 +8,9 @@ import { ModelProviderEnum, type Settings, SettingsSchema } from '@shared/types'
 import type { DocumentParserConfig } from '@shared/types/settings'
 import deepmerge from 'deepmerge'
 import type { WritableDraft } from 'immer'
+import { useCallback, useMemo } from 'react'
 import { createStore, useStore } from 'zustand'
-import { createJSONStorage, persist, subscribeWithSelector } from 'zustand/middleware'
+import { type PersistStorage, persist, type StorageValue, subscribeWithSelector } from 'zustand/middleware'
 import { immer } from 'zustand/middleware/immer'
 import { getLogger } from '@/lib/utils'
 import platform from '@/platform'
@@ -18,6 +19,43 @@ import { mergeProviderSettings, type ProviderSettingsUpdate } from './providerSe
 
 const log = getLogger('settings-store')
 const SETTINGS_STORAGE_VERSION = 8
+
+let _preloadedSettingsSnapshot: (Settings & { __version?: number }) | null | undefined
+
+/**
+ * Prime a one-shot raw settings snapshot already fetched during mobile startup
+ * so Zustand hydration avoids a duplicate SQLite read of the exact same row.
+ */
+export function primeSettingsStoreHydrationSnapshot(snapshot: unknown): void {
+  if (snapshot && typeof snapshot === 'object' && !Array.isArray(snapshot)) {
+    _preloadedSettingsSnapshot = snapshot as Settings & { __version?: number }
+  }
+}
+
+const settingsPersistStorage: PersistStorage<Settings> = {
+  getItem: async (key): Promise<StorageValue<Settings> | null> => {
+    let res: (Settings & { __version?: number }) | null
+    if (_preloadedSettingsSnapshot !== undefined && key === StorageKey.Settings) {
+      res = _preloadedSettingsSnapshot
+      _preloadedSettingsSnapshot = undefined
+    } else {
+      res = await storage.getItem<(Settings & { __version?: number }) | null>(key, null)
+    }
+    if (res) {
+      const { __version = 0, ...state } = res
+      return {
+        state: state as Settings,
+        version: __version,
+      }
+    }
+
+    return null
+  },
+  setItem: async (name, value) => {
+    await storage.setItem(name, { ...value.state, __version: value.version || 0 })
+  },
+  removeItem: async (name) => await storage.removeItem(name),
+}
 
 /** Default document parser: basic text support only, until the user configures a parser. */
 export function getPlatformDefaultDocumentParser(): DocumentParserConfig {
@@ -42,25 +80,7 @@ export const settingsStore = createStore<Settings & Action>()(
       })),
       {
         name: 'settings',
-        storage: createJSONStorage(() => ({
-          getItem: async (key) => {
-            const res = await storage.getItem<(Settings & { __version?: number }) | null>(key, null)
-            if (res) {
-              const { __version = 0, ...state } = res
-              return JSON.stringify({
-                state,
-                version: __version,
-              })
-            }
-
-            return null
-          },
-          setItem: async (name, value) => {
-            const { state, version } = JSON.parse(value) as { state: Settings; version?: number }
-            await storage.setItem(name, { ...state, __version: version || 0 })
-          },
-          removeItem: async (name) => await storage.removeItem(name),
-        })),
+        storage: settingsPersistStorage,
         version: SETTINGS_STORAGE_VERSION,
         partialize: (state) => {
           try {
@@ -95,6 +115,7 @@ export const settingsStore = createStore<Settings & Action>()(
               } else if (settings.skills.translationEnabled === undefined) {
                 settings.skills.translationEnabled = true
               }
+            case 3:
             case 4:
               if (!settings.defaultPrompt || settings.defaultPrompt === 'You are a helpful assistant.') {
                 settings.defaultPrompt = YACHIYO_SOUL
@@ -139,19 +160,23 @@ export const settingsStore = createStore<Settings & Action>()(
 let _initSettingsStorePromise: Promise<Settings> | undefined
 export const initSettingsStore = async () => {
   if (!_initSettingsStorePromise) {
-    _initSettingsStorePromise = new Promise<Settings>((resolve) => {
-      const unsub = settingsStore.persist.onFinishHydration((val) => {
-        const providers = val?.providers
-        const providersCount =
-          providers && typeof providers === 'object' && !Array.isArray(providers) ? Object.keys(providers).length : 0
-        if (providersCount === 0) {
-          log.info(`[CONFIG_DEBUG] onFinishHydration: providersCount=0`)
-        }
-        unsub()
-        resolve(val)
+    if (settingsStore.persist.hasHydrated()) {
+      _initSettingsStorePromise = Promise.resolve(settingsStore.getState())
+    } else {
+      _initSettingsStorePromise = new Promise<Settings>((resolve) => {
+        const unsub = settingsStore.persist.onFinishHydration((val) => {
+          const providers = val?.providers
+          const providersCount =
+            providers && typeof providers === 'object' && !Array.isArray(providers) ? Object.keys(providers).length : 0
+          if (providersCount === 0) {
+            log.info(`[CONFIG_DEBUG] onFinishHydration: providersCount=0`)
+          }
+          unsub()
+          resolve(val)
+        })
+        settingsStore.persist.rehydrate()
       })
-      settingsStore.persist.rehydrate()
-    })
+    }
   }
 
   return await _initSettingsStorePromise
@@ -194,18 +219,22 @@ export const useTheme = () => useSettingsStore((state) => state.theme)
 export const useMcpSettings = () => useSettingsStore((state) => state.mcp)
 
 export const useProviderSettings = (providerId: string) => {
-  const providers = useSettingsStore((state) => state.providers)
+  const providerSettings = useSettingsStore((state) => state.providers?.[providerId])
 
-  const providerSettings = providers?.[providerId]
+  const setProviderSettings = useCallback(
+    (val: ProviderSettingsUpdate) => {
+      settingsStore.setState((currentSettings) => {
+        return mergeProviderSettings(currentSettings, providerId, val)
+      })
+    },
+    [providerId]
+  )
 
-  const setProviderSettings = (val: ProviderSettingsUpdate) => {
-    settingsStore.setState((currentSettings) => {
-      return mergeProviderSettings(currentSettings, providerId, val)
-    })
-  }
-
-  return {
-    providerSettings,
-    setProviderSettings,
-  }
+  return useMemo(
+    () => ({
+      providerSettings,
+      setProviderSettings,
+    }),
+    [providerSettings, setProviderSettings]
+  )
 }

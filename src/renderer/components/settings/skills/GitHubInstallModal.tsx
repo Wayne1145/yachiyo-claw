@@ -1,7 +1,8 @@
-import { Badge, Button, Checkbox, Flex, Modal, Paper, Stack, Text } from '@mantine/core'
+import { Badge, Button, Checkbox, Flex, Stack, Text } from '@mantine/core'
 import { IconCheck, IconX } from '@tabler/icons-react'
 import { type FC, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { AdaptiveModal } from '@/components/common/AdaptiveModal'
 import { ScalableIcon } from '@/components/common/ScalableIcon'
 import { skillsController } from '@/packages/skills/controller'
 import { settingsStore } from '@/stores/settingsStore'
@@ -119,13 +120,13 @@ export const GitHubInstallModal: FC<GitHubInstallModalProps> = ({
   }
 
   return (
-    <Modal
+    <AdaptiveModal
       opened={opened}
       onClose={onClose}
       title={t('Install Skills from {{owner}}/{{repo}}', { owner: repoOwner, repo: repoName })}
       centered
       size="lg"
-      overlayProps={{ backgroundOpacity: 0.35, blur: 7 }}
+      className="settings-surface"
     >
       <Stack gap="sm">
         {skills.map((skill) => {
@@ -133,7 +134,7 @@ export const GitHubInstallModal: FC<GitHubInstallModalProps> = ({
           const statusError = installStatuses[skill.path]?.error
 
           return (
-            <Paper key={skill.path} withBorder radius="md" p="sm">
+            <div key={skill.path} className="settings-subcard">
               <Flex align="flex-start" justify="space-between" gap="sm">
                 <Checkbox
                   checked={selectedPaths.includes(skill.path)}
@@ -173,20 +174,20 @@ export const GitHubInstallModal: FC<GitHubInstallModalProps> = ({
                   {statusError}
                 </Text>
               )}
-            </Paper>
+            </div>
           )
         })}
 
-        <Flex justify="flex-end" gap="xs" mt="xs">
+        <AdaptiveModal.Actions>
           <Button variant="default" onClick={onClose} disabled={installing}>
             {t('Cancel')}
           </Button>
           <Button loading={installing} onClick={handleInstallSelected} disabled={!selectedPaths.length}>
             {t('Install Selected')}
           </Button>
-        </Flex>
+        </AdaptiveModal.Actions>
       </Stack>
-    </Modal>
+    </AdaptiveModal>
   )
 }
 

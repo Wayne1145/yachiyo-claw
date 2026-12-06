@@ -78,10 +78,19 @@ describe('HuggingFaceModelCatalogAdapter', () => {
     const fetch = createFetch([
       jsonResponse([
         {
+          type: 'directory',
+          path: 'assets',
+          oid: '1111111111111111111111111111111111111111',
+        },
+        {
           type: 'file',
-          path: 'model.litertlm',
-          size: 1234,
-          lfs: { oid: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef' },
+          path: 'gemma-4-E4B-it.litertlm',
+          oid: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+          size: 135,
+          lfs: {
+            oid: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+            size: 3_930_000_000,
+          },
         },
       ]),
     ])
@@ -89,7 +98,13 @@ describe('HuggingFaceModelCatalogAdapter', () => {
 
     const artifacts = await adapter.listArtifacts('owner/model', '0123456789abcdef0123456789abcdef01234567')
 
-    expect(artifacts[0]).toMatchObject({ format: 'litertlm', runtime: 'litert-lm', sizeBytes: 1234 })
+    expect(artifacts).toHaveLength(1)
+    expect(artifacts[0]).toMatchObject({
+      format: 'litertlm',
+      runtime: 'litert-lm',
+      sizeBytes: 3_930_000_000,
+      sha256: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+    })
     expect(fetch).toHaveBeenCalledWith(
       'https://hf.test/api/models/owner/model/tree/0123456789abcdef0123456789abcdef01234567?recursive=true&expand=true',
       expect.objectContaining({ method: 'GET' }),
@@ -246,6 +261,52 @@ describe('ModelScopeModelCatalogAdapter', () => {
       }),
     )
   })
+
+  it('falls back to ModelScope repo files when ModelInfos omits LiteRT-LM artifacts', async () => {
+    const fetch = createFetch([
+      jsonResponse({
+        Code: 200,
+        Success: true,
+        Data: {
+          Path: 'google',
+          Name: 'gemma-4-E4B-it-litert-lm',
+          Revision: 'master',
+          ModelInfos: {},
+        },
+      }),
+      jsonResponse({
+        Code: 200,
+        Success: true,
+        Data: {
+          Files: [
+            { Name: 'subdir', Path: 'subdir', Type: 'tree' },
+            {
+              Name: 'gemma-4-E4B-it.litertlm',
+              Path: 'gemma-4-E4B-it.litertlm',
+              Type: 'blob',
+              Size: 3_930_000_000,
+              Sha256: 'fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210',
+            },
+          ],
+        },
+      }),
+    ])
+    const adapter = new ModelScopeModelCatalogAdapter({ fetch, baseUrl: 'https://ms.test' })
+
+    const model = await adapter.getModel('google/gemma-4-E4B-it-litert-lm')
+
+    expect(model.revisionPinned).toBe(true)
+    expect(model.formats).toContain('litertlm')
+    expect(model.runtimeCandidates).toContain('litert-lm')
+    expect(model.artifacts).toHaveLength(1)
+    expect(model.artifacts[0]).toMatchObject({
+      filename: 'gemma-4-E4B-it.litertlm',
+      format: 'litertlm',
+      runtime: 'litert-lm',
+      sizeBytes: 3_930_000_000,
+      sha256: 'fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210',
+    })
+  })
 })
 
 function createCompatibilityModel(overrides: Partial<RemoteModel> = {}): RemoteModel {
@@ -352,6 +413,26 @@ describe('ModelCompatibilityEngine', () => {
     expect(report.issues.map((issue) => issue.message)).toContain(
       'Current free RAM is low; Android may close background apps while loading this model',
     )
+  })
+
+  it('rejects .task artifacts for litert-lm because bundled LiteRT-LM supports .litertlm only', () => {
+    const base = createCompatibilityModel()
+    const model = createCompatibilityModel({
+      formats: ['task'],
+      runtimeCandidates: ['litert-lm'],
+      artifacts: [{ ...base.artifacts[0], format: 'task', runtime: 'litert-lm', filename: 'model.task', path: 'model.task' }],
+    })
+    const report = new ModelCompatibilityEngine().check(model, {
+      androidApi: 35,
+      abi: 'arm64-v8a',
+      ramBytes: 12_000_000_000,
+      availableRamBytes: 8_000_000_000,
+      availableStorageBytes: 10_000_000_000,
+      supportedRuntimes: ['litert-lm'],
+    })
+
+    expect(report.status).toBe('unsupported')
+    expect(report.checks.format).toBe('fail')
   })
 })
 
@@ -473,6 +554,57 @@ describe('ModelCatalogController', () => {
     expect(job.artifacts.map((artifact) => artifact.id)).toEqual(['generic'])
   })
 
+  it('matches Qualcomm SoC bin suffixes like SM8650-AB and SM8750P for NPU selection', async () => {
+    const base = createCompatibilityModel().artifacts[0]
+    const generic = {
+      ...base,
+      id: 'generic',
+      path: 'gemma-generic.litertlm',
+      filename: 'gemma-generic.litertlm',
+      format: 'litertlm' as const,
+      runtime: 'litert-lm' as const,
+      backendTargets: ['cpu', 'gpu'] as Array<'cpu' | 'gpu'>,
+    }
+    const sm8650 = {
+      ...generic,
+      id: 'sm8650',
+      path: 'gemma-sm8650.litertlm',
+      filename: 'gemma-sm8650.litertlm',
+      backendTargets: ['npu'] as Array<'npu'>,
+      socModels: ['SM8650'],
+      vendorRuntime: { vendor: 'qualcomm' as const },
+    }
+    const sm8750 = {
+      ...generic,
+      id: 'sm8750',
+      path: 'gemma-sm8750.litertlm',
+      filename: 'gemma-sm8750.litertlm',
+      backendTargets: ['npu'] as Array<'npu'>,
+      socModels: ['SM8750'],
+      vendorRuntime: { vendor: 'qualcomm' as const },
+    }
+    const model = createCompatibilityModel({
+      formats: ['litertlm'],
+      runtimeCandidates: ['litert-lm'],
+      artifacts: [generic, sm8650, sm8750],
+    })
+    const controller = new ModelCatalogController({ createId: () => 'job-suffix' })
+
+    const xiaomi14 = await controller.createDownloadJob({
+      model,
+      runtime: 'litert-lm',
+      device: { soc: 'Qualcomm SM8650-AB', npu: 'present', supportedRuntimes: ['litert-lm'], supportedFormats: ['litertlm'] },
+    })
+    expect(xiaomi14.artifacts.map((artifact) => artifact.id)).toEqual(['generic', 'sm8650'])
+
+    const xiaomi15 = await controller.createDownloadJob({
+      model,
+      runtime: 'litert-lm',
+      device: { soc: 'Qualcomm SM8750P', npu: 'present', supportedRuntimes: ['litert-lm'], supportedFormats: ['litertlm'] },
+    })
+    expect(xiaomi15.artifacts.map((artifact) => artifact.id)).toEqual(['generic', 'sm8750'])
+  })
+
   it('does not queue an unpinned or incomplete artifact by default', async () => {
     const model = createCompatibilityModel({ revisionPinned: false })
     const controller = new ModelCatalogController({ createId: () => 'job-1' })
@@ -483,5 +615,56 @@ describe('ModelCatalogController', () => {
         model: createCompatibilityModel({ artifacts: [{ ...model.artifacts[0], sha256: undefined, hash: undefined }] }),
       }),
     ).rejects.toBeInstanceOf(ModelCatalogError)
+  })
+
+  it('expands flagship marketing SoC aliases to canonical silicon IDs for NPU artifact matching', async () => {
+    const sha = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
+    const fetch = createFetch([
+      jsonResponse([
+        { type: 'file', path: 'gemma-4-E4B-snapdragon_8_gen_3-npu.litertlm', lfs: { oid: sha, size: 3_000_000_000 } },
+        { type: 'file', path: 'gemma-4-E4B-snapdragon_8_elite-npu.litertlm', lfs: { oid: sha, size: 3_000_000_000 } },
+        { type: 'file', path: 'gemma-4-E4B-8_elite_gen_5-npu.litertlm', lfs: { oid: sha, size: 3_000_000_000 } },
+        { type: 'file', path: 'gemma-4-E4B-dimensity_9400-npu.litertlm', lfs: { oid: sha, size: 3_000_000_000 } },
+        { type: 'file', path: 'gemma-4-E4B-dimensity_9500-npu.litertlm', lfs: { oid: sha, size: 3_000_000_000 } },
+      ]),
+    ])
+    const adapter = new HuggingFaceModelCatalogAdapter({ fetch, baseUrl: 'https://hf.test' })
+    const artifacts = await adapter.listArtifacts('google/gemma-4-E4B-it-litert-lm', '0123456789abcdef0123456789abcdef01234567')
+
+    expect(artifacts[0].socModels).toContain('sm8650')
+    expect(artifacts[0].vendorRuntime).toEqual({ vendor: 'qualcomm' })
+    expect(artifacts[1].socModels).toContain('sm8750')
+    expect(artifacts[2].socModels).toContain('sm8850')
+    expect(artifacts[3].socModels).toContain('mt6991')
+    expect(artifacts[3].vendorRuntime).toEqual({ vendor: 'mediatek' })
+    expect(artifacts[4].socModels).toContain('mt6993')
+  })
+
+  it('rolls back download jobs and preserves state when native sink operations throw', async () => {
+    const model = createCompatibilityModel()
+    const failingEnqueue = new ModelCatalogController({
+      sink: {
+        enqueue: vi.fn(async () => {
+          throw new Error('workmanager_enqueue_failed')
+        }),
+      },
+      createId: () => 'job-rollback',
+    })
+
+    await expect(failingEnqueue.createDownloadJob({ model })).rejects.toThrow('workmanager_enqueue_failed')
+    expect(await failingEnqueue.listDownloadJobs()).toHaveLength(0)
+
+    const failingPause = new ModelCatalogController({
+      sink: {
+        enqueue: vi.fn(async () => undefined),
+        pause: vi.fn(async () => {
+          throw new Error('native_pause_failed')
+        }),
+      },
+      createId: () => 'job-keep-state',
+    })
+    await failingPause.createDownloadJob({ model })
+    await expect(failingPause.pauseDownload('job-keep-state')).rejects.toThrow('native_pause_failed')
+    expect((await failingPause.listDownloadJobs())[0]?.status).toBe('queued')
   })
 })

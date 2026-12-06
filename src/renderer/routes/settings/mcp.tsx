@@ -1,15 +1,21 @@
 import { SettingsPage, SettingsSection } from '@/components/settings/SettingsPage'
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { zodValidator } from '@tanstack/zod-adapter'
-import { useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { z } from 'zod'
-import { BuiltinServersSection } from '@/components/settings/mcp/BuiltinServersSection'
 import CustomServersSection from '@/components/settings/mcp/CustomServersSection'
 import { parseServerFromJson } from '@/components/settings/mcp/utils'
 import { useInAndroidAppShell } from '@/components/yachiyo/AndroidAppShellContext'
 import type { MCPServerConfig } from '@/packages/mcp/types'
+import { add as addToast } from '@/stores/toastActions'
 import { decodeBase64 } from '@/utils/base64'
+
+const BuiltinServersSection = lazy(() =>
+  import('@/components/settings/mcp/BuiltinServersSection').then((module) => ({
+    default: module.BuiltinServersSection,
+  }))
+)
 
 const searchSchema = z.object({
   install: z.string().optional(), // b64 encoded config
@@ -20,7 +26,7 @@ export const Route = createFileRoute('/settings/mcp')({
   validateSearch: zodValidator(searchSchema),
 })
 
-export function RouteComponent() {
+function RouteComponent() {
   const { t } = useTranslation()
   const inAndroidAppShell = useInAndroidAppShell()
   const navigate = useNavigate()
@@ -35,6 +41,7 @@ export function RouteComponent() {
         setInstallConfig(config)
       } catch (err) {
         console.error(err)
+        addToast(t('Invalid deep link config format'))
       }
       // Clear search params immediately after reading
       navigate({
@@ -43,13 +50,15 @@ export function RouteComponent() {
         replace: true,
       })
     }
-  }, [searchParams.install, navigate])
+  }, [searchParams.install, navigate, t])
 
   return (
     <SettingsPage title={t('MCP Settings')} description={t('连接 HTTP 与 SSE 服务')}>
       {!inAndroidAppShell && (
         <SettingsSection>
-          <BuiltinServersSection />
+          <Suspense fallback={null}>
+            <BuiltinServersSection />
+          </Suspense>
         </SettingsSection>
       )}
       <SettingsSection>

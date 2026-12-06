@@ -2,6 +2,10 @@ package io.github.yachiyoclaw.scheduler;
 
 import android.content.Context;
 import android.os.Build;
+import io.github.yachiyoclaw.rustcore.DeviceToolDelegate;
+import io.github.yachiyoclaw.rustcore.RustCallResult;
+import io.github.yachiyoclaw.rustcore.RustCoreRuntime;
+import io.github.yachiyoclaw.rustcore.StreamEventListener;
 import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -18,8 +22,9 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.time.Instant;
-import java.util.HashSet;
-import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -36,6 +41,25 @@ final class HeadlessAgentRuntime {
             return new JSONObject().put("text", text).put("steps", steps).put("messages", messages);
         }
     }
+
+    record CheckpointEvent(
+        int step,
+        String stage,
+        int messageCount,
+        int stepsCompleted,
+        int toolCallsExecuted,
+        long timestampMs,
+        String result
+    ) {}
+
+    private static final Pattern STREAM_EVENT_TYPE = Pattern.compile("\"eventType\"\\s*:\\s*\"([^\"]+)\"");
+    private static final Pattern CHECKPOINT_PHASE = Pattern.compile("\"phase\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"");
+    private static final Pattern CHECKPOINT_STEP = Pattern.compile("\"step\"\\s*:\\s*(-?\\d+)");
+    private static final Pattern CHECKPOINT_MESSAGE_COUNT = Pattern.compile("\"messageCount\"\\s*:\\s*(-?\\d+)");
+    private static final Pattern CHECKPOINT_STEPS_COMPLETED = Pattern.compile("\"stepsCompleted\"\\s*:\\s*(-?\\d+)");
+    private static final Pattern CHECKPOINT_TOOL_CALLS = Pattern.compile("\"toolCallsExecuted\"\\s*:\\s*(-?\\d+)");
+    private static final Pattern CHECKPOINT_TIMESTAMP = Pattern.compile("\"timestampMs\"\\s*:\\s*(\\d+)");
+    private static final Pattern CHECKPOINT_RESULT = Pattern.compile("\"result\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"");
 
     private static final int MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
     private static final int MAX_TOOL_RESULT_BYTES = 256 * 1024;
@@ -72,6 +96,10 @@ final class HeadlessAgentRuntime {
     }
 
     Result execute(String prompt) throws Exception {
+        Result rustResult = tryExecuteViaRustCore(prompt);
+        if (rustResult != null) {
+            return rustResult;
+        }
         JSONArray messages = new JSONArray();
         messages.put(new JSONObject().put("role", "system").put(
             "content",
@@ -118,6 +146,244 @@ final class HeadlessAgentRuntime {
         throw new ForegroundRequiredException("headless_step_limit_reached");
     }
 
+    private Result tryExecuteViaRustCore(String prompt) throws Exception {
+        if (!RustCoreRuntime.isNativeLibraryAvailable()) {
+            return null;
+        }
+        RustCoreRuntime rustRuntime = RustCoreRuntime.getInstance(context);
+        if (!rustRuntime.isAvailable()) {
+            return null;
+        }
+        String providerKind = resolveRustProviderKind(
+            runtime.optString("provider", ""),
+            runtime.optString("apiHost", "")
+        );
+        JSONObject request = buildRustHeadlessRequest(prompt, providerKind, rustRuntime.getDbPath());
+        AtomicReference<Exception> checkpointFailure = new AtomicReference<>();
+        DeviceToolDelegate scopedDelegate = requestJson -> {
+            try {
+                JSONObject call = new JSONObject(requestJson);
+                String name = call.optString("toolName", "");
+                JSONObject arguments = call.optJSONObject("arguments");
+                if (arguments == null) arguments = new JSONObject();
+                JSONObject output = broker.execute(executionId, name, arguments, this::dispatchTool);
+                return new JSONObject().put("ok", true).put("output", output).toString();
+            } catch (ForegroundRequiredException foreground) {
+                try {
+                    return new JSONObject()
+                        .put("ok", false)
+                        .put("error", "foreground_required:" + safeToolError(foreground))
+                        .toString();
+                } catch (Exception ignored) {
+                    return "{\"ok\":false,\"error\":\"foreground_required\"}";
+                }
+            } catch (Exception toolError) {
+                try {
+                    return new JSONObject()
+                        .put("ok", false)
+                        .put("error", safeToolError(toolError))
+                        .toString();
+                } catch (Exception ignored) {
+                    return "{\"ok\":false,\"error\":\"headless_tool_failed\"}";
+                }
+            }
+        };
+        StreamEventListener scopedStreamListener = eventJson -> {
+            CheckpointEvent cp = parseCheckpointStreamEvent(eventJson);
+            if (cp == null) return;
+            try {
+                JSONObject checkpoint = new JSONObject()
+                    .put("version", 1)
+                    .put("step", cp.step())
+                    .put("stage", cp.stage())
+                    .put("messageCount", cp.messageCount())
+                    .put("stepsCompleted", cp.stepsCompleted())
+                    .put("toolCallsExecuted", cp.toolCallsExecuted())
+                    .put("updatedAt", cp.timestampMs() > 0L ? cp.timestampMs() : System.currentTimeMillis());
+                if (cp.result() != null && !cp.result().isEmpty()) {
+                    checkpoint.put("result", clamp(cp.result(), 8 * 1024));
+                }
+                checkpoints.save(checkpoint);
+            } catch (Exception checkpointError) {
+                checkpointFailure.compareAndSet(null, checkpointError);
+                rustRuntime.cancelRequest(executionId);
+            }
+        };
+        rustRuntime.registerDeviceToolDelegate(executionId, scopedDelegate);
+        rustRuntime.registerStreamEventListener(executionId, scopedStreamListener);
+        try {
+            save(0, "rust_core_headless_start", new JSONArray(), null);
+            RustCallResult callResult = rustRuntime.agentRunHeadless(request.toString());
+            Exception persistedError = checkpointFailure.get();
+            if (persistedError != null) {
+                throw persistedError;
+            }
+            if (!callResult.getOk()) {
+                String code = callResult.getErrorCode() == null ? "" : callResult.getErrorCode();
+                if ("foreground_required".equals(code) || "auth_error".equals(code)) {
+                    throw new ForegroundRequiredException(callResult.sanitizedErrorMessage());
+                }
+                if ("ssrf_blocked".equals(code) || "policy_denied".equals(code)) {
+                    throw new IOException("headless_" + code);
+                }
+                if ("unavailable".equals(code) || ("openaiChat".equals(providerKind) && "internal_error".equals(code))) {
+                    return null;
+                }
+                throw new IOException("headless_rust_" + (code.isEmpty() ? "failed" : code));
+            }
+            String dataJson = callResult.getDataJson();
+            if (dataJson == null || dataJson.isBlank()) {
+                return null;
+            }
+            JSONObject data = new JSONObject(dataJson);
+            String stopReason = data.optString("stopReason", "");
+            String text = data.optString("text", "").trim();
+            if ("foreground_required".equals(stopReason)) {
+                throw new ForegroundRequiredException(text.isEmpty() ? "foreground_required" : clamp(text, 500));
+            }
+            JSONArray messages = data.optJSONArray("messages");
+            if (messages == null) messages = new JSONArray();
+            int steps = Math.max(1, data.optInt("steps", 1));
+            int toolCallsExecuted = Math.max(0, data.optInt("toolCallsExecuted", 0));
+            JSONObject usage = data.optJSONObject("usage");
+            if (usage != null) {
+                JSONObject normalizedUsage = new JSONObject()
+                    .put("prompt_tokens", usage.optInt("inputTokens", 0))
+                    .put("completion_tokens", usage.optInt("outputTokens", 0))
+                    .put("total_tokens", usage.optInt("totalTokens", 0));
+                io.github.yachiyoclaw.media.YachiyoUsagePlugin.record(
+                    context,
+                    "headless-rust:" + executionId,
+                    runtime.optString("provider", providerKind),
+                    runtime.optString("model", ""),
+                    normalizedUsage,
+                    toolCallsExecuted
+                );
+            }
+            if (text.isEmpty()) {
+                throw new IOException("headless_empty_model_response");
+            }
+            save(steps - 1, "completed", messages, text);
+            return new Result(text, messages, steps);
+        } finally {
+            rustRuntime.unregisterDeviceToolDelegate(executionId, scopedDelegate);
+            rustRuntime.unregisterStreamEventListener(executionId, scopedStreamListener);
+        }
+    }
+
+    private JSONObject buildRustHeadlessRequest(String prompt, String providerKind, String dbPath) throws Exception {
+        JSONObject budget = new JSONObject()
+            .put("maxSteps", runtime.optInt("maxSteps", 10))
+            .put("maxToolCalls", runtime.optInt("maxToolCalls", 24))
+            .put("timeoutMs", runtime.optInt("timeoutMs", 5 * 60_000))
+            .put("loopRepeatThreshold", runtime.optInt("loopRepeatThreshold", 3));
+        JSONObject request = new JSONObject()
+            .put("executionId", executionId)
+            .put("conversationId", runtime.optString("conversationId", "headless:" + executionId))
+            .put("workspaceDir", workspace.getAbsolutePath())
+            .put("prompt", prompt)
+            .put("systemPrompt", runtime.optString("systemPrompt", "") + "\n\n" + BUILTIN_INSTRUCTIONS)
+            .put("provider", providerKind)
+            .put("apiHost", runtime.optString("apiHost", ""))
+            .put("apiKey", runtime.optString("apiKey", ""))
+            .put("model", runtime.optString("model", ""))
+            .put("reasoningStrength", runtime.optString("reasoningStrength", "medium"))
+            .put("budget", budget)
+            .put("internalTools", runtime.optBoolean("internalTools", true))
+            .put("memoryEnabled", runtime.optBoolean("memoryEnabled", true))
+            .put("memoryDbPath", dbPath);
+        JSONObject headers = runtime.optJSONObject("headers");
+        if (headers != null) {
+            request.put("headers", headers);
+        }
+        String proxyUrl = runtime.optString("proxyUrl", "").trim();
+        if (!proxyUrl.isEmpty()) {
+            request.put("proxyUrl", proxyUrl);
+        }
+        JSONArray mcpServers = runtime.optJSONArray("mcpServers");
+        if (mcpServers != null) {
+            request.put("mcpServers", mcpServers);
+        }
+        JSONObject resumeFrom = runtime.optJSONObject("resumeFrom");
+        if (resumeFrom != null) {
+            request.put("resumeFrom", resumeFrom);
+        }
+        return request;
+    }
+
+    /**
+     * Parses a Rust `StreamSinkEvent` JSON string emitted during headless execution into a
+     * structured per-step checkpoint update (pure Java, no Android `org.json` dependency).
+     */
+    static CheckpointEvent parseCheckpointStreamEvent(String eventJson) {
+        if (eventJson == null || eventJson.isEmpty() || !eventJson.contains("\"checkpoint\"")) {
+            return null;
+        }
+        Matcher typeMatcher = STREAM_EVENT_TYPE.matcher(eventJson);
+        if (!typeMatcher.find() || !"checkpoint".equals(typeMatcher.group(1))) {
+            return null;
+        }
+        String stage = matchJsonString(CHECKPOINT_PHASE, eventJson, "step_checkpoint");
+        int step = matchInt(CHECKPOINT_STEP, eventJson, 0);
+        int messageCount = Math.max(0, matchInt(CHECKPOINT_MESSAGE_COUNT, eventJson, 0));
+        int stepsCompleted = Math.max(0, matchInt(CHECKPOINT_STEPS_COMPLETED, eventJson, step));
+        int toolCallsExecuted = Math.max(0, matchInt(CHECKPOINT_TOOL_CALLS, eventJson, 0));
+        long timestampMs = Math.max(0L, matchLong(CHECKPOINT_TIMESTAMP, eventJson, 0L));
+        String result = matchJsonString(CHECKPOINT_RESULT, eventJson, null);
+        return new CheckpointEvent(step, stage, messageCount, stepsCompleted, toolCallsExecuted, timestampMs, result);
+    }
+
+    private static int matchInt(Pattern pattern, String input, int fallback) {
+        Matcher matcher = pattern.matcher(input);
+        if (!matcher.find()) return fallback;
+        try {
+            return Integer.parseInt(matcher.group(1));
+        } catch (NumberFormatException ignored) {
+            return fallback;
+        }
+    }
+
+    private static long matchLong(Pattern pattern, String input, long fallback) {
+        Matcher matcher = pattern.matcher(input);
+        if (!matcher.find()) return fallback;
+        try {
+            return Long.parseLong(matcher.group(1));
+        } catch (NumberFormatException ignored) {
+            return fallback;
+        }
+    }
+
+    private static String matchJsonString(Pattern pattern, String input, String fallback) {
+        Matcher matcher = pattern.matcher(input);
+        if (!matcher.find()) return fallback;
+        String raw = matcher.group(1);
+        return raw.replace("\\\"", "\"").replace("\\\\", "\\").replace("\\n", "\n");
+    }
+
+    static String resolveRustProviderKind(String provider, String apiHost) {
+        String normalizedProvider = provider == null ? "" : provider.trim().toLowerCase(java.util.Locale.ROOT);
+        String normalizedHost = apiHost == null ? "" : apiHost.trim().toLowerCase(java.util.Locale.ROOT);
+        if (normalizedProvider.contains("chatgpt-account") || normalizedProvider.contains("codex")
+            || normalizedHost.contains("chatgpt.com/backend-api/codex")) {
+            return "codexResponses";
+        }
+        if (normalizedProvider.contains("anthropic") || normalizedProvider.contains("claude")
+            || normalizedHost.contains("api.anthropic.com")) {
+            return "anthropic";
+        }
+        if (normalizedProvider.contains("gemini") || normalizedProvider.contains("google")
+            || normalizedHost.contains("generativelanguage.googleapis.com")) {
+            return "gemini";
+        }
+        if ("local".equals(normalizedProvider) || normalizedProvider.contains("local-native")) {
+            return "local";
+        }
+        if (normalizedProvider.contains("responses") || normalizedHost.endsWith("/responses")) {
+            return "openaiResponses";
+        }
+        return "openaiChat";
+    }
+
     private JSONObject request(JSONArray messages) throws Exception {
         URL url = endpoint(runtime.getString("apiHost"));
         HttpURLConnection connection = openPublicHttps(url);
@@ -150,14 +416,19 @@ final class HeadlessAgentRuntime {
             if (choices == null || choices.length() == 0) throw new IOException("headless_provider_response_invalid");
             JSONObject raw = choices.getJSONObject(0).getJSONObject("message");
             io.github.yachiyoclaw.media.YachiyoUsagePlugin.record(context, "headless:" + executionId + ":" + json.optString("id", java.util.UUID.randomUUID().toString()), runtime.optString("provider", "headless"), runtime.getString("model"), json.optJSONObject("usage"), raw.optJSONArray("tool_calls") == null ? 0 : raw.optJSONArray("tool_calls").length());
-            JSONObject message = new JSONObject().put("role", "assistant");
-            if (raw.has("content") && !raw.isNull("content")) message.put("content", raw.get("content"));
-            else message.put("content", "");
-            if (raw.has("tool_calls")) message.put("tool_calls", raw.getJSONArray("tool_calls"));
-            return message;
+            return normalizeAssistantMessage(raw);
         } finally {
             connection.disconnect();
         }
+    }
+
+    static JSONObject normalizeAssistantMessage(JSONObject raw) throws Exception {
+        JSONObject message = new JSONObject().put("role", "assistant");
+        if (raw.has("content") && !raw.isNull("content")) message.put("content", raw.get("content"));
+        else message.put("content", "");
+        JSONArray toolCalls = raw.optJSONArray("tool_calls");
+        if (toolCalls != null && toolCalls.length() > 0) message.put("tool_calls", toolCalls);
+        return message;
     }
 
     private JSONObject dispatchTool(String name, JSONObject args) throws Exception {

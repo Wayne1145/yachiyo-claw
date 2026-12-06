@@ -3,6 +3,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const listeners = vi.hoisted(() => new Map<string, (event: never) => void>())
 const native = vi.hoisted(() => ({
   getRecognitionStatus: vi.fn(),
+  getOfflineAsrStatus: vi.fn(),
+  installOfflineAsrModel: vi.fn(),
   startListening: vi.fn(),
   stopListening: vi.fn(),
   speak: vi.fn(),
@@ -29,11 +31,15 @@ vi.mock('./speech-settings', () => ({
 }))
 vi.mock('./speech-credentials', () => ({ getSpeechCredentials: vi.fn() }))
 
+import { getSpeechCredentials } from './speech-credentials'
 import {
+  getAndroidOfflineAsrStatus,
   getSpeechRecognitionErrorMessage,
+  installAndroidOfflineAsrModel,
   recognizeAndroidSpeech,
   stopAndroidSpeechRecognition,
 } from './speech-runtime'
+import { getSpeechSettings } from './speech-settings'
 
 describe('Android speech runtime', () => {
   beforeEach(() => {
@@ -112,6 +118,110 @@ describe('Android speech runtime', () => {
     ).toBe('语音识别被系统中断，请重试。')
     expect(getSpeechRecognitionErrorMessage(new Error('speech_asr_http_401'))).toBe(
       '语音识别 API 请求失败（HTTP 401）。'
+    )
+  })
+
+  it('releases MediaStream tracks when MediaRecorder construction fails', async () => {
+    const trackStop = vi.fn()
+    const fakeStream = { getTracks: () => [{ stop: trackStop }] }
+    const originalNavigator = globalThis.navigator
+    const originalMediaRecorder = globalThis.MediaRecorder
+
+    vi.mocked(getSpeechSettings).mockReturnValue({
+      asrProvider: 'openai-compatible',
+      language: 'zh-CN',
+      asrBaseUrl: 'https://api.example.com/v1',
+      asrModel: 'whisper-1',
+      asrHeaders: '',
+    } as never)
+    vi.mocked(getSpeechCredentials).mockResolvedValue({ asrApiKey: 'sk-test', asrHeaders: '' } as never)
+
+    vi.stubGlobal('navigator', {
+      mediaDevices: {
+        getUserMedia: vi.fn(async () => fakeStream),
+      },
+    })
+    const FailingMediaRecorder = vi.fn(() => {
+      throw new Error('unsupported_mime')
+    }) as unknown as typeof MediaRecorder
+    FailingMediaRecorder.isTypeSupported = vi.fn(() => false)
+    vi.stubGlobal('MediaRecorder', FailingMediaRecorder)
+
+    try {
+      await expect(recognizeAndroidSpeech()).rejects.toThrow('unsupported_mime')
+      expect(trackStop).toHaveBeenCalledOnce()
+    } finally {
+      vi.stubGlobal('navigator', originalNavigator)
+      vi.stubGlobal('MediaRecorder', originalMediaRecorder)
+      vi.mocked(getSpeechSettings).mockReturnValue({
+        asrProvider: 'yachiyo-offline',
+        language: 'zh-CN',
+      } as never)
+    }
+  })
+
+  it('reads structured on-demand offline ASR status and falls back when native method rejects', async () => {
+    native.getOfflineAsrStatus.mockResolvedValueOnce({
+      available: false,
+      source: 'missing',
+      directory: '/data/user/0/io.github.yachiyoclaw/files/asr',
+      missingFiles: ['encoder-epoch-99-avg-1.int8.onnx', 'tokens.txt'],
+    })
+
+    await expect(getAndroidOfflineAsrStatus()).resolves.toEqual({
+      available: false,
+      source: 'missing',
+      directory: '/data/user/0/io.github.yachiyoclaw/files/asr',
+      missingFiles: ['encoder-epoch-99-avg-1.int8.onnx', 'tokens.txt'],
+    })
+
+    native.getOfflineAsrStatus.mockRejectedValueOnce(new Error('UNIMPLEMENTED'))
+    native.getRecognitionStatus.mockResolvedValueOnce({
+      recognitionAvailable: true,
+      offlineAvailable: true,
+      offlineSource: 'downloaded',
+      offlineDirectory: '/data/user/0/io.github.yachiyoclaw/files/asr',
+      offlineMissingFiles: [],
+      systemRecognitionAvailable: false,
+      onDeviceAvailable: false,
+      serviceCount: 0,
+      listening: false,
+    })
+
+    await expect(getAndroidOfflineAsrStatus()).resolves.toEqual({
+      available: true,
+      source: 'downloaded',
+      directory: '/data/user/0/io.github.yachiyoclaw/files/asr',
+      missingFiles: [],
+    })
+  })
+
+  it('installs on-demand offline ASR models and maps native install error codes', async () => {
+    native.installOfflineAsrModel.mockResolvedValueOnce({
+      available: true,
+      source: 'downloaded',
+      directory: '/data/user/0/io.github.yachiyoclaw/files/asr',
+      missingFiles: [],
+    })
+
+    await expect(installAndroidOfflineAsrModel('  /data/user/0/io.github.yachiyoclaw/cache/asr  ')).resolves.toEqual({
+      available: true,
+      source: 'downloaded',
+      directory: '/data/user/0/io.github.yachiyoclaw/files/asr',
+      missingFiles: [],
+    })
+    expect(native.installOfflineAsrModel).toHaveBeenCalledWith({
+      sourceDir: '/data/user/0/io.github.yachiyoclaw/cache/asr',
+    })
+
+    await expect(installAndroidOfflineAsrModel('   ')).rejects.toThrow('离线语音模型目录路径无效。')
+
+    native.installOfflineAsrModel.mockRejectedValueOnce({
+      code: 'offline_asr_install_missing_files',
+      message: 'missing',
+    })
+    await expect(installAndroidOfflineAsrModel('/data/user/0/io.github.yachiyoclaw/cache/broken')).rejects.toThrow(
+      '离线语音模型文件不完整'
     )
   })
 })

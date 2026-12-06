@@ -29,9 +29,16 @@ public final class YachiyoScheduleWorker extends Worker {
         YachiyoSchedulerRuntime scheduler = YachiyoSchedulerRuntime.get(getApplicationContext());
         YachiyoSchedulerStore store = scheduler.store();
         try {
-            setForegroundAsync(
-                YachiyoSchedulerNotification.foregroundInfo(getApplicationContext(), executionId)
-            ).get(10, TimeUnit.SECONDS);
+            try {
+                setForegroundAsync(
+                    YachiyoSchedulerNotification.foregroundInfo(getApplicationContext(), executionId)
+                ).get(10, TimeUnit.SECONDS);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw interrupted;
+            } catch (Exception ignored) {
+                // Android 12+ OEM background FGS restrictions must not trap the worker in an infinite retry loop.
+            }
             // A unique WorkRequest can still race with a reconcile or a package restore. CAS claim
             // makes duplicate workers harmless and increments the durable attempt counter.
             if (!store.claim(scheduleId, executionId, now)) return Result.success();
@@ -57,7 +64,7 @@ public final class YachiyoScheduleWorker extends Worker {
         } catch (HeadlessAgentRuntime.ForegroundRequiredException foreground) {
             return handoff(store, scheduleId, executionId, System.currentTimeMillis());
         } catch (Exception error) {
-            store.markRetryableFailure(scheduleId, executionId, error.getClass().getSimpleName(), now);
+            store.markRetryableFailure(scheduleId, executionId, error.getClass().getSimpleName(), System.currentTimeMillis());
             return Result.retry();
         }
     }

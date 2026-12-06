@@ -1,0 +1,73 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/yachiyo-types",
+    "crates/yachiyo-storage",
+    "crates/yachiyo-net",
+    "crates/yachiyo-agent",
+    "crates/yachiyo-local-ipc",
+    "crates/yachiyo-ffi",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.82"
+license = "Apache-2.0"
+
+[workspace.dependencies]
+# Internal workspace crates
+yachiyo-types = { path = "crates/yachiyo-types" }
+yachiyo-storage = { path = "crates/yachiyo-storage" }
+yachiyo-net = { path = "crates/yachiyo-net" }
+yachiyo-agent = { path = "crates/yachiyo-agent" }
+yachiyo-local-ipc = { path = "crates/yachiyo-local-ipc" }
+
+# Core serialization, errors, async runtime
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+async-trait = "0.1"
+bytes = "1.10"
+futures-util = "0.3"
+parking_lot = "0.12"
+once_cell = "1.20"
+tokio = { version = "1.43", features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "net"] }
+
+# Pure-Rust TLS + HTTP (NO OpenSSL!)
+rustls = { version = "0.23", default-features = false, features = ["ring", "logging", "std", "tls12"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots", "http2", "charset", "json", "stream", "gzip", "deflate"] }
+url = "2.5"
+http = "1.2"
+
+# Embedded SQLite + FTS5 (bundled C source, no system SQLite or OpenSSL)
+rusqlite = { version = "0.32", features = ["bundled", "modern_sqlite"] }
+
+# Document parsing (pure Rust, no C decompression dependencies)
+flate2 = "1.0"
+zip = { version = "2.2", default-features = false, features = ["deflate"] }
+quick-xml = "0.37"
+
+# Crypto, encoding, text & IDs (pure Rust)
+ring = "0.17"
+sha2 = "0.10"
+base64 = "0.22"
+hex = "0.4"
+rand = "0.8"
+subtle = "2.6"
+regex = "1.11"
+uuid = { version = "1.12", features = ["v4", "serde"] }
+
+# Logging & JNI
+log = "0.4"
+jni = "0.21"
+
+[profile.dev]
+opt-level = 1
+
+[profile.release]
+opt-level = "z"
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

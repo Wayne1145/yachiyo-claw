@@ -1,6 +1,6 @@
 import { AppLauncher } from '@capacitor/app-launcher'
 import { Capacitor } from '@capacitor/core'
-import { Button, Group, Stack, Text, TextInput } from '@mantine/core'
+import { Box, Button, Group, Stack, Text, Textarea, TextInput } from '@mantine/core'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import platform from '@/platform'
@@ -9,7 +9,13 @@ import { chatGptAccountNative } from '@/platform/native/yachiyo_chatgpt_account'
 export function OAuthCallbackForm({
   authorizationUrl,
   busy,
+  submitting,
+  regenerating = false,
+  canceling = false,
   acceptsClaudeCode = false,
+  hint,
+  hintTone = 'info',
+  placeholder,
   submitLabel,
   submitDisabled = false,
   onSubmit,
@@ -18,7 +24,13 @@ export function OAuthCallbackForm({
 }: {
   authorizationUrl: string
   busy: boolean
+  submitting?: boolean
+  regenerating?: boolean
+  canceling?: boolean
   acceptsClaudeCode?: boolean
+  hint?: string
+  hintTone?: 'info' | 'warning'
+  placeholder?: string
   submitLabel?: string
   submitDisabled?: boolean
   onSubmit: (callbackUrl: string) => Promise<void>
@@ -28,6 +40,8 @@ export function OAuthCallbackForm({
   const { t } = useTranslation()
   const [callback, setCallback] = useState('')
   const [feedback, setFeedback] = useState('')
+  const isSubmitting = submitting ?? (busy && !regenerating && !canceling)
+  const isBusy = busy || isSubmitting || regenerating || canceling
 
   async function openBrowser() {
     try {
@@ -56,6 +70,30 @@ export function OAuthCallbackForm({
     }
   }
 
+  function submitCallback() {
+    if (isBusy || submitDisabled || !callback.trim()) return
+    void onSubmit(callback.trim())
+      .then(() => setCallback(''))
+      .catch(() => undefined)
+  }
+
+  const hintStyle =
+    hintTone === 'warning'
+      ? {
+          padding: '10px 12px',
+          borderRadius: 'var(--yachiyo-r-control, 14px)',
+          border: '1px solid rgba(232, 134, 28, 0.34)',
+          background: 'rgba(232, 134, 28, 0.09)',
+          overflowWrap: 'anywhere' as const,
+        }
+      : {
+          padding: '10px 12px',
+          borderRadius: 'var(--yachiyo-r-control, 14px)',
+          border: '1px solid var(--settings-line)',
+          background: 'var(--settings-field)',
+          overflowWrap: 'anywhere' as const,
+        }
+
   return (
     <Stack gap="sm" className="settings-oauth-exchange">
       <TextInput
@@ -66,57 +104,93 @@ export function OAuthCallbackForm({
         onFocus={(event) => event.currentTarget.select()}
       />
       <Group gap="xs" wrap="wrap">
-        <Button type="button" variant="light" disabled={busy} onClick={() => void copyLink()}>
+        <Button type="button" variant="light" disabled={isBusy} onClick={() => void copyLink()}>
           {t('复制登录链接')}
         </Button>
-        <Button type="button" variant="light" disabled={busy} onClick={() => void openBrowser()}>
+        <Button type="button" variant="light" disabled={isBusy} onClick={() => void openBrowser()}>
           {t('在系统浏览器打开')}
         </Button>
         {onRegenerate && (
-          <Button type="button" variant="subtle" disabled={busy} onClick={onRegenerate}>
+          <Button
+            type="button"
+            variant="subtle"
+            loading={regenerating}
+            disabled={isBusy && !regenerating}
+            onClick={onRegenerate}
+          >
             {t('重新生成链接')}
           </Button>
         )}
       </Group>
-      <Text size="sm" c="dimmed">
-        {t(
-          acceptsClaudeCode
-            ? '可以在另一台设备登录。授权完成后，复制页面给出的完整授权码，或复制地址栏中的完整回调地址。'
-            : '可以在另一台设备登录。若浏览器停在 localhost，请复制地址栏中的完整地址，回到这里粘贴。'
-        )}
-      </Text>
-      <TextInput
+      <Box style={hintStyle}>
+        <Text size="sm" c={hintTone === 'warning' ? 'orange' : 'dimmed'}>
+          {hint ??
+            t(
+              acceptsClaudeCode
+                ? '可以在另一台设备登录。授权完成后，复制页面给出的完整授权码，或复制地址栏中的完整回调地址。'
+                : '可以在另一台设备登录。若浏览器停在 localhost，请复制地址栏中的完整地址，回到这里粘贴。'
+            )}
+        </Text>
+      </Box>
+      <Textarea
         label={t(acceptsClaudeCode ? '2. 粘贴回调地址或授权码' : '2. 粘贴回调地址')}
-        placeholder={acceptsClaudeCode ? String(t('完整地址或授权码')) : 'http://localhost/…'}
-        type="password"
+        placeholder={placeholder ?? (acceptsClaudeCode ? String(t('完整地址或授权码')) : 'http://localhost/…')}
+        classNames={{ input: 'settings-oauth-url' }}
+        autosize
+        minRows={2}
+        maxRows={4}
         autoCapitalize="none"
         autoComplete="off"
         autoCorrect="off"
         spellCheck={false}
         value={callback}
-        onChange={(event) => setCallback(event.currentTarget.value)}
+        onChange={(event) => {
+          setCallback(event.currentTarget.value)
+          if (feedback) setFeedback('')
+        }}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' && !event.shiftKey) {
+            event.preventDefault()
+            submitCallback()
+          }
+        }}
         maxLength={16_384}
-        disabled={busy}
+        disabled={isBusy}
       />
-      <Group gap="xs">
+      <Group gap="xs" wrap="wrap">
         <Button
           type="button"
-          loading={busy}
-          disabled={busy || submitDisabled || !callback.trim()}
-          onClick={() => {
-            void onSubmit(callback.trim())
-              .then(() => setCallback(''))
-              .catch(() => undefined)
-          }}
+          loading={isSubmitting}
+          disabled={(isBusy && !isSubmitting) || submitDisabled || !callback.trim()}
+          onClick={submitCallback}
         >
           {submitLabel ?? t('完成登录')}
         </Button>
-        <Button type="button" variant="subtle" disabled={busy} onClick={onCancel}>
+        {callback && (
+          <Button
+            type="button"
+            variant="subtle"
+            disabled={isBusy}
+            onClick={() => {
+              setCallback('')
+              if (feedback) setFeedback('')
+            }}
+          >
+            {t('清空')}
+          </Button>
+        )}
+        <Button
+          type="button"
+          variant="subtle"
+          loading={canceling}
+          disabled={isBusy && !canceling}
+          onClick={onCancel}
+        >
           {t('取消')}
         </Button>
       </Group>
       {feedback && (
-        <Text size="sm" c="dimmed" role="status">
+        <Text size="sm" c="dimmed" role="status" aria-live="polite">
           {t(feedback)}
         </Text>
       )}

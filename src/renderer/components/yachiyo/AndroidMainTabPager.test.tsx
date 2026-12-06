@@ -34,10 +34,12 @@ class PointerEventMock extends MouseEvent {
 
 function PagerHarness({
   onChange = vi.fn(),
+  onReselectTab,
   touchExplorationEnabled = false,
   initialActiveTab = 'chat',
 }: {
   onChange?: (tab: AndroidShellTab) => void
+  onReselectTab?: (tab: AndroidShellTab) => void
   touchExplorationEnabled?: boolean
   initialActiveTab?: AndroidShellTab
 }) {
@@ -51,6 +53,7 @@ function PagerHarness({
           onChange(tab)
           setActiveTab(tab)
         }}
+        onReselectTab={onReselectTab}
         interactionState={{
           systemGestureInsetsCssPx: { left: 0, right: 0 },
           touchExplorationEnabled,
@@ -396,6 +399,24 @@ describe('AndroidMainTabPager', () => {
     })
 
     expect(screen.queryByTestId('preview-tasks')).toBeNull()
+    expect(onChange).not.toHaveBeenCalled()
+  })
+
+  it('invokes onReselectTab when tapping the active tab at rest and keeps idle source free of transform/opacity', () => {
+    const onChange = vi.fn()
+    const onReselectTab = vi.fn()
+    const { container } = render(
+      <PagerHarness onChange={onChange} onReselectTab={onReselectTab} initialActiveTab="settings" />
+    )
+    const track = container.querySelector('.yachiyo-main-tab-pager') as HTMLElement
+    const sourcePage = container.querySelector('.yachiyo-main-tab-page-source') as HTMLElement
+
+    expect(track.getAttribute('data-phase')).toBe('idle')
+    expect(sourcePage.style.transform).toBe('')
+    expect(sourcePage.style.opacity).toBe('')
+
+    fireEvent.click(screen.getByRole('button', { name: '设置' }))
+    expect(onReselectTab).toHaveBeenCalledWith('settings')
     expect(onChange).not.toHaveBeenCalled()
   })
 })

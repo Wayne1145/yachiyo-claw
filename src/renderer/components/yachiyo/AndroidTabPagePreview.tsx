@@ -1,22 +1,23 @@
 import { Loader, Text, Title } from '@mantine/core'
 import { getMessageText } from '@shared/utils/message'
-import type { ReactNode } from 'react'
+import { lazy, type ReactNode, Suspense } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { AndroidShellTab } from '@/mobile/android-app-shell'
-import { PluginPageHost } from '@/plugins/PluginPageHost'
 import { useSession } from '@/stores/chatStore'
 import { useTaskSessionRecord } from '@/stores/taskSessionStore'
-import { DownloadsCenter } from './DownloadsCenter'
-import { FeatureManager } from './FeatureManager'
-import { LocalModelCenter } from './LocalModelCenter'
-import { AndroidInteractive } from './AndroidInteractive'
-import { PluginCenter } from './PluginCenter'
-import { PluginRuntimeTest } from './PluginRuntimeTest'
 import { AndroidSettingsHome } from './AndroidSettingsHome'
 import { AndroidSettingsStackSurface } from './AndroidSettingsStackSurface'
-import { ThemeCenter } from './ThemeCenter'
-import { AndroidAboutWorkspace, AndroidTasksWorkspace } from './AndroidWorkspaceHome'
 import { YachiyoChatLanding } from './YachiyoChatLanding'
+
+const LazyAndroidInteractive = lazy(() =>
+  import('./AndroidInteractive').then((module) => ({ default: module.AndroidInteractive }))
+)
+const LazyAndroidTasksWorkspace = lazy(() =>
+  import('./AndroidWorkspaceHome').then((module) => ({ default: module.AndroidTasksWorkspace }))
+)
+const LazyPluginPageHost = lazy(() =>
+  import('@/plugins/PluginPageHost').then((module) => ({ default: module.PluginPageHost }))
+)
 
 export interface AndroidSavedTabLocation {
   pathname: string
@@ -136,13 +137,23 @@ function AndroidConversationPreview({ id, kind }: { id: string; kind: 'chat' | '
   )
 }
 
-function SavedDestinationPreview({ pathname, title }: { pathname: string; title: string }) {
+function SavedDestinationPreview({
+  title,
+  subtitle,
+  previewId,
+}: {
+  title: string
+  subtitle?: string
+  previewId?: string
+}) {
   return (
-    <main className="yachiyo-saved-destination-preview">
+    <main className="yachiyo-saved-destination-preview" data-testid={previewId}>
       <Title order={2}>{title}</Title>
-      <Text c="dimmed" size="sm">
-        {pathname}
-      </Text>
+      {subtitle ? (
+        <Text c="dimmed" size="sm">
+          {subtitle}
+        </Text>
+      ) : null}
       <div className="yachiyo-saved-destination-preview-lines" aria-hidden="true">
         <span />
         <span />
@@ -153,16 +164,46 @@ function SavedDestinationPreview({ pathname, title }: { pathname: string; title:
 }
 
 function DevelopTabPreview() {
+  const { t } = useTranslation()
   return (
     <main className="coding-tab-preview">
       <div>
-        <h2>手机开发</h2>
-        <p>创建、审查并运行本机项目</p>
+        <h2>{t('手机开发')}</h2>
+        <p>{t('在本机创建、审查、运行并交付 Web 与 Android 项目。')}</p>
       </div>
       <div className="coding-tab-preview-actions" aria-hidden="true"><span /><span /></div>
       <div className="coding-tab-preview-status" aria-hidden="true"><span /><span /><span /></div>
     </main>
   )
+}
+
+function resolveSettingsPreviewTitleKey(pathname: string): string {
+  const segment = pathname.split('/').filter(Boolean)[1]
+  const titleBySegment: Record<string, string> = {
+    themes: '主题外观',
+    plugins: '插件',
+    'local-models': '本地模型',
+    downloads: '下载管理',
+    features: '功能模块',
+    'plugin-runtime-test': '插件运行时',
+    provider: 'Model Provider',
+    'platform-accounts': '平台账号',
+    'default-models': 'Default Models',
+    general: 'General',
+    chat: 'Conversation Settings',
+    usage: 'Usage',
+    mcp: 'MCP',
+    skills: 'Skills',
+    characters: '角色设定',
+    'user-memory': '用户画像与记忆',
+    speech: '语音服务',
+    'web-search': 'Web Search',
+    'document-parser': 'Document Parser',
+    'developer-environment': '本地开发环境',
+    realtime: '实时通话',
+    hotkeys: 'Keyboard Shortcuts',
+  }
+  return (segment && titleBySegment[segment]) || 'Settings'
 }
 
 function SettingsDetailPreview({ pathname, children }: { pathname: string; children: ReactNode }) {
@@ -194,10 +235,14 @@ export function AndroidTabPagePreview({
       content = <AndroidConversationPreview id={resolution.resourceId || ''} kind="task" />
       break
     case 'task-new':
-      content = <SavedDestinationPreview pathname={resolution.pathname} title={String(t('New Task'))} />
+      content = <SavedDestinationPreview title={String(t('New Task'))} />
       break
     case 'tasks':
-      content = <AndroidTasksWorkspace />
+      content = (
+        <Suspense fallback={<SavedDestinationPreview title={String(t('Tasks'))} />}>
+          <LazyAndroidTasksWorkspace />
+        </Suspense>
+      )
       break
     case 'develop':
       content = <DevelopTabPreview />
@@ -205,11 +250,13 @@ export function AndroidTabPagePreview({
     case 'interactive': {
       const sessionId = resolution.search.sessionId
       content = (
-        <AndroidInteractive
-          sessionId={typeof sessionId === 'string' ? sessionId : undefined}
-          onSessionChange={() => undefined}
-          activity="preview"
-        />
+        <Suspense fallback={<SavedDestinationPreview title={String(t('交互式对话'))} />}>
+          <LazyAndroidInteractive
+            sessionId={typeof sessionId === 'string' ? sessionId : undefined}
+            onSessionChange={() => undefined}
+            activity="preview"
+          />
+        </Suspense>
       )
       break
     }
@@ -219,60 +266,68 @@ export function AndroidTabPagePreview({
     case 'settings-themes':
       content = (
         <SettingsDetailPreview pathname={resolution.pathname}>
-          <ThemeCenter />
+          <SavedDestinationPreview title={String(t('主题外观'))} previewId="preview-settings-themes" />
         </SettingsDetailPreview>
       )
       break
     case 'settings-plugins':
       content = (
         <SettingsDetailPreview pathname={resolution.pathname}>
-          <PluginCenter />
+          <SavedDestinationPreview title={String(t('插件'))} previewId="preview-settings-plugins" />
         </SettingsDetailPreview>
       )
       break
     case 'settings-local-models':
       content = (
         <SettingsDetailPreview pathname={resolution.pathname}>
-          <LocalModelCenter />
+          <SavedDestinationPreview title={String(t('本地模型'))} previewId="preview-settings-local-models" />
         </SettingsDetailPreview>
       )
       break
     case 'settings-downloads':
       content = (
         <SettingsDetailPreview pathname={resolution.pathname}>
-          <DownloadsCenter />
+          <SavedDestinationPreview title={String(t('下载管理'))} previewId="preview-settings-downloads" />
         </SettingsDetailPreview>
       )
       break
     case 'settings-features':
       content = (
         <SettingsDetailPreview pathname={resolution.pathname}>
-          <FeatureManager />
+          <SavedDestinationPreview title={String(t('功能模块'))} previewId="preview-settings-features" />
         </SettingsDetailPreview>
       )
       break
     case 'settings-plugin-runtime':
       content = (
         <SettingsDetailPreview pathname={resolution.pathname}>
-          <PluginRuntimeTest />
+          <SavedDestinationPreview title={String(t('插件运行时'))} previewId="preview-settings-plugin-runtime" />
         </SettingsDetailPreview>
       )
       break
     case 'settings-about':
-      content = <AndroidAboutWorkspace />
+      content = (
+        <SettingsDetailPreview pathname={resolution.pathname}>
+          <SavedDestinationPreview title={String(t('About'))} previewId="preview-settings-about" />
+        </SettingsDetailPreview>
+      )
       break
     case 'settings-detail':
       content = (
         <SettingsDetailPreview pathname={resolution.pathname}>
-          <SavedDestinationPreview pathname={resolution.pathname} title={String(t('Settings'))} />
+          <SavedDestinationPreview title={String(t(resolveSettingsPreviewTitleKey(resolution.pathname)))} />
         </SettingsDetailPreview>
       )
       break
     case 'plugin-page':
-      content = <PluginPageHost pluginId={resolution.resourceId || ''} activity="preview" />
+      content = (
+        <Suspense fallback={<SavedDestinationPreview title={String(t('插件'))} />}>
+          <LazyPluginPageHost pluginId={resolution.resourceId || ''} activity="preview" />
+        </Suspense>
+      )
       break
     case 'saved-destination':
-      content = <SavedDestinationPreview pathname={resolution.pathname} title={String(t('Loading...'))} />
+      content = <SavedDestinationPreview title={String(t('Settings'))} />
       break
     default:
       content = <YachiyoChatLanding />

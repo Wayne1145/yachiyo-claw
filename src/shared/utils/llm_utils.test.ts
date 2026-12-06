@@ -93,6 +93,11 @@ describe('normalizeClaudeHost', () => {
     const result = normalizeClaudeHost('https://my-proxy.com/v1')
     expect(result.apiHost).toBe('https://my-proxy.com/v1')
   })
+
+  it('appends /v1 to default Anthropic host even with trailing slash', () => {
+    const result = normalizeClaudeHost('https://api.anthropic.com/')
+    expect(result.apiHost).toBe('https://api.anthropic.com/v1')
+  })
 })
 
 describe('normalizeGeminiHost', () => {
@@ -105,5 +110,10 @@ describe('normalizeGeminiHost', () => {
   it('strips trailing slash before appending', () => {
     const result = normalizeGeminiHost('https://generativelanguage.googleapis.com/')
     expect(result.apiHost).toBe('https://generativelanguage.googleapis.com/v1beta')
+  })
+
+  it('does not duplicate /v1beta when already present', () => {
+    expect(normalizeGeminiHost('https://relay.example.com/v1beta').apiHost).toBe('https://relay.example.com/v1beta')
+    expect(normalizeGeminiHost('https://relay.example.com/v1beta/').apiHost).toBe('https://relay.example.com/v1beta')
   })
 })

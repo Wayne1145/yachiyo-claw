@@ -16,8 +16,9 @@ export interface AdaptiveModalProps extends Omit<MantineModalProps, 'opened' | '
   onClose: () => void
 }
 
-export function AdaptiveModal({ opened, onClose, children, title, className, ...props }: AdaptiveModalProps) {
+export function AdaptiveModal({ opened, onClose, children, title, className, classNames, ...props }: AdaptiveModalProps) {
   const isSmallScreen = useIsSmallScreen()
+  const inAndroidAppShell = useInAndroidAppShell()
   useAndroidPagerGestureLock(opened)
 
   if (isSmallScreen) {
@@ -51,8 +52,26 @@ export function AdaptiveModal({ opened, onClose, children, title, className, ...
     )
   }
 
+  const androidContentClass =
+    'max-h-[calc(100dvh-24px-var(--mobile-safe-area-inset-top,0px)-var(--mobile-safe-area-inset-bottom,0px))] flex flex-col overflow-hidden'
+  const androidBodyClass = 'yachiyo-adaptive-scroll overflow-y-auto pb-[calc(16px+var(--mobile-safe-area-inset-bottom,0px))]'
+  const modalClassNames: MantineModalProps['classNames'] = inAndroidAppShell
+    ? {
+        ...classNames,
+        content: `${classNames?.content ?? ''} ${androidContentClass}`.trim(),
+        body: `${classNames?.body ?? ''} ${androidBodyClass}`.trim(),
+      }
+    : classNames
+
   return (
-    <Modal opened={opened} onClose={onClose} title={title} className={className} {...props}>
+    <Modal
+      opened={opened}
+      onClose={onClose}
+      title={title}
+      className={className}
+      classNames={modalClassNames}
+      {...props}
+    >
       {children}
     </Modal>
   )
@@ -142,11 +161,7 @@ function AndroidAdaptiveModalActions({ children }: { children: ReactNode }) {
 AdaptiveModal.Actions = AdaptiveModalActions
 
 function AdaptiveModalCloseButton(props: ButtonProps & HTMLAttributes<HTMLButtonElement>) {
-  const isSmallScreen = useIsSmallScreen()
   const { t } = useTranslation()
-  if (isSmallScreen) {
-    return null
-  }
 
   return (
     <Button color="chatbox-gray" variant="light" {...props}>

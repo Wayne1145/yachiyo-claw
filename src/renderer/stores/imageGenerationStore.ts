@@ -32,6 +32,7 @@ export const imageGenerationStore = createStore<ImageGenerationUIState & ImageGe
 }))
 
 let storage: ImageGenerationStorage | null = null
+let initStoragePromise: Promise<void> | null = null
 
 function getStorage(): ImageGenerationStorage {
   if (!storage) {
@@ -43,15 +44,20 @@ function getStorage(): ImageGenerationStorage {
 async function initializeStore(): Promise<void> {
   const store = imageGenerationStore.getState()
   if (store.initialized) return
-
-  try {
-    await getStorage().initialize()
-    store.setInitialized(true)
-    log.debug('Image generation storage initialized')
-  } catch (error) {
-    log.error('Failed to initialize image generation storage:', error)
-    throw error
+  if (!initStoragePromise) {
+    initStoragePromise = getStorage()
+      .initialize()
+      .then(() => {
+        imageGenerationStore.getState().setInitialized(true)
+        log.debug('Image generation storage initialized')
+      })
+      .catch((error) => {
+        initStoragePromise = null
+        log.error('Failed to initialize image generation storage:', error)
+        throw error
+      })
   }
+  await initStoragePromise
 }
 
 export const IMAGE_GEN_QUERY_KEY = 'image-generation'

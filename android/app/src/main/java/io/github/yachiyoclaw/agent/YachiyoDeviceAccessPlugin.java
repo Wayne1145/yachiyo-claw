@@ -12,13 +12,16 @@ import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Insets;
 import android.graphics.Paint;
 import android.graphics.PixelFormat;
 import android.graphics.RectF;
+import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Environment;
 import android.os.Handler;
+import android.os.LocaleList;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.os.PowerManager;
@@ -26,12 +29,16 @@ import android.os.Build;
 import android.provider.Settings;
 import android.text.TextUtils;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
+import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.view.animation.DecelerateInterpolator;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import androidx.core.content.ContextCompat;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
@@ -78,15 +85,19 @@ public class YachiyoDeviceAccessPlugin extends Plugin {
     private static final int SHIZUKU_REQUEST_CODE = 8_000;
     private static final int MAX_OUTPUT_BYTES = 2 * 1024 * 1024;
     private final ExecutorService executor = Executors.newCachedThreadPool();
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private Shizuku.OnRequestPermissionResultListener permissionListener;
     private WindowManager windowManager;
     private View edgeGlowView;
     private LinearLayout capsuleRoot;
+    private LinearLayout sideStopPill;
     private TextView streamText;
     private LinearLayout approvalRoot;
     private PluginCall pendingApprovalCall;
     private String pendingSkillApprovalDigest;
     private BroadcastReceiver packageChangeReceiver;
+    private BroadcastReceiver deviceControlStopReceiver;
+    private DeviceControlIslandBridge deviceControlIslandBridge;
     private final ConcurrentHashMap<String, Object> activeShizukuProcesses = new ConcurrentHashMap<>();
     private final Set<String> cancelledShizukuExecutions = ConcurrentHashMap.newKeySet();
 
@@ -809,20 +820,26 @@ public class YachiyoDeviceAccessPlugin extends Plugin {
             call.reject("overlay_permission_required");
             return;
         }
-        getActivity().runOnUiThread(() -> {
+        String rawText = call.getString("text", "");
+        String safeText = rawText == null ? "" : rawText;
+        runOnMainThread(() -> {
             hideOverlayInternal();
-            showOverlayInternal(call.getString("text", ""));
+            showOverlayInternal(safeText);
             call.resolve();
         });
     }
 
     @PluginMethod
     public void updateOperationOverlay(PluginCall call) {
-        String text = call.getString("text", "");
-        getActivity().runOnUiThread(() -> {
+        String rawText = call.getString("text", "");
+        String safeText = rawText == null ? "" : rawText;
+        runOnMainThread(() -> {
             if (streamText != null) {
-                streamText.setText(limitText(text));
-                streamText.setVisibility(text.trim().isEmpty() ? View.GONE : View.VISIBLE);
+                streamText.setText(limitText(safeText));
+                streamText.setVisibility(safeText.trim().isEmpty() ? View.GONE : View.VISIBLE);
+            }
+            if (deviceControlIslandBridge != null) {
+                deviceControlIslandBridge.update(safeText);
             }
             call.resolve();
         });
@@ -830,7 +847,7 @@ public class YachiyoDeviceAccessPlugin extends Plugin {
 
     @PluginMethod
     public void hideOperationOverlay(PluginCall call) {
-        getActivity().runOnUiThread(() -> {
+        runOnMainThread(() -> {
             hideOverlayInternal();
             call.resolve();
         });
@@ -892,52 +909,64 @@ public class YachiyoDeviceAccessPlugin extends Plugin {
         IShizukuService service = IShizukuService.Stub.asInterface(Shizuku.getBinder());
         Object process = service.newProcess(command, null, directory);
         if (executionId != null) activeShizukuProcesses.put(executionId, process);
-        Class<?> processClass = process.getClass();
-        if (stdin != null) {
-            ParcelFileDescriptor stdinDescriptor = (ParcelFileDescriptor) processClass.getMethod("getOutputStream").invoke(process);
-            if (stdinDescriptor == null) throw new IOException("shizuku_stdin_unavailable");
-            try (FileOutputStream output = new FileOutputStream(stdinDescriptor.getFileDescriptor()); stdinDescriptor) {
-                output.write(stdin);
-                output.flush();
-            }
-        }
-        ParcelFileDescriptor stdoutDescriptor = (ParcelFileDescriptor) processClass.getMethod("getInputStream").invoke(process);
-        ParcelFileDescriptor stderrDescriptor = (ParcelFileDescriptor) processClass.getMethod("getErrorStream").invoke(process);
-        Future<String> stdout = collectDescriptor(stdoutDescriptor);
-        Future<String> stderr = collectDescriptor(stderrDescriptor);
-        Callable<Integer> waiter = () -> (Integer) processClass.getMethod("waitFor").invoke(process);
-        Future<Integer> exit = executor.submit(waiter);
-        boolean timedOut = false;
-        int exitCode;
         try {
-            exitCode = exit.get(timeoutMs, TimeUnit.MILLISECONDS);
-        } catch (TimeoutException timeout) {
-            timedOut = true;
-            processClass.getMethod("destroy").invoke(process);
-            exitCode = 124;
+            Class<?> processClass = process.getClass();
+            if (stdin != null) {
+                ParcelFileDescriptor stdinDescriptor = (ParcelFileDescriptor) processClass.getMethod("getOutputStream").invoke(process);
+                if (stdinDescriptor == null) throw new IOException("shizuku_stdin_unavailable");
+                try (FileOutputStream output = new FileOutputStream(stdinDescriptor.getFileDescriptor()); stdinDescriptor) {
+                    output.write(stdin);
+                    output.flush();
+                }
+            }
+            ParcelFileDescriptor stdoutDescriptor = (ParcelFileDescriptor) processClass.getMethod("getInputStream").invoke(process);
+            ParcelFileDescriptor stderrDescriptor = (ParcelFileDescriptor) processClass.getMethod("getErrorStream").invoke(process);
+            Future<String> stdout = collectDescriptor(stdoutDescriptor);
+            Future<String> stderr = collectDescriptor(stderrDescriptor);
+            Callable<Integer> waiter = () -> (Integer) processClass.getMethod("waitFor").invoke(process);
+            Future<Integer> exit = executor.submit(waiter);
+            boolean timedOut = false;
+            int exitCode;
+            try {
+                exitCode = exit.get(timeoutMs, TimeUnit.MILLISECONDS);
+            } catch (TimeoutException timeout) {
+                timedOut = true;
+                processClass.getMethod("destroy").invoke(process);
+                exitCode = 124;
+            }
+            JSObject result = new JSObject();
+            result.put("stdout", stdout.get(2, TimeUnit.SECONDS));
+            result.put("stderr", stderr.get(2, TimeUnit.SECONDS));
+            result.put("exitCode", exitCode);
+            result.put("timedOut", timedOut);
+            return result;
+        } finally {
+            if (executionId != null) activeShizukuProcesses.remove(executionId, process);
         }
-        JSObject result = new JSObject();
-        result.put("stdout", stdout.get(2, TimeUnit.SECONDS));
-        result.put("stderr", stderr.get(2, TimeUnit.SECONDS));
-        result.put("exitCode", exitCode);
-        result.put("timedOut", timedOut);
-        if (executionId != null) activeShizukuProcesses.remove(executionId, process);
-        return result;
     }
 
     private Future<String> collectDescriptor(ParcelFileDescriptor descriptor) {
         return executor.submit(() -> {
             if (descriptor == null) return "";
             try (InputStream input = new FileInputStream(descriptor.getFileDescriptor()); descriptor) {
-                ByteArrayOutputStream output = new ByteArrayOutputStream();
-                byte[] buffer = new byte[8_192];
-                int read;
-                while ((read = input.read(buffer)) != -1 && output.size() < MAX_OUTPUT_BYTES) {
-                    output.write(buffer, 0, Math.min(read, MAX_OUTPUT_BYTES - output.size()));
-                }
-                return output.toString(StandardCharsets.UTF_8.name());
+                return drainBoundedUtf8(input, MAX_OUTPUT_BYTES);
             }
         });
+    }
+
+    static String drainBoundedUtf8(InputStream input, int maxOutputBytes) throws IOException {
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        byte[] buffer = new byte[8_192];
+        int cap = Math.max(0, maxOutputBytes);
+        int read;
+        // Keep draining until EOF even after reaching cap so child writers never deadlock.
+        while ((read = input.read(buffer)) != -1) {
+            int remaining = cap - output.size();
+            if (remaining > 0) {
+                output.write(buffer, 0, Math.min(read, remaining));
+            }
+        }
+        return output.toString(StandardCharsets.UTF_8.name());
     }
 
     private boolean isAccessibilityEnabled() {
@@ -976,8 +1005,22 @@ public class YachiyoDeviceAccessPlugin extends Plugin {
     }
 
     private void showOverlayInternal(String initialText) {
-        windowManager = (WindowManager) getContext().getSystemService(Context.WINDOW_SERVICE);
-        edgeGlowView = new EdgeGlowView(getContext());
+        String safeInitialText = initialText == null ? "" : initialText;
+        Context context = getContext();
+        if (context == null) return;
+        Context appContext = resolveAppContext();
+        windowManager = (WindowManager) context.getSystemService(Context.WINDOW_SERVICE);
+        if (windowManager == null) return;
+
+        registerDeviceControlStopReceiver(appContext);
+
+        boolean useMinimalIslandMode = appContext != null &&
+            DeviceControlIslandBridge.shouldUseMinimalIslandMode(appContext, true);
+        if (appContext != null) {
+            ensureDeviceControlIslandBridge(appContext).show(safeInitialText);
+        }
+
+        edgeGlowView = new EdgeGlowView(context);
         WindowManager.LayoutParams edgeParams = new WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
@@ -990,22 +1033,155 @@ public class YachiyoDeviceAccessPlugin extends Plugin {
         );
         windowManager.addView(edgeGlowView, edgeParams);
 
-        capsuleRoot = new LinearLayout(getContext());
+        DeviceControlCopy copy = DeviceControlIslandBridge.resolveCopy(resolveCurrentLocale());
+        if (useMinimalIslandMode) {
+            showSideStopPill(context, copy);
+        } else {
+            showFallbackTopCapsule(context, copy, safeInitialText);
+        }
+    }
+
+    private void showSideStopPill(Context context, DeviceControlCopy copy) {
+        sideStopPill = new LinearLayout(context);
+        sideStopPill.setOrientation(LinearLayout.VERTICAL);
+        sideStopPill.setGravity(Gravity.CENTER);
+        sideStopPill.setMinimumWidth(dp(48));
+        sideStopPill.setMinimumHeight(dp(52));
+        sideStopPill.setPadding(dp(8), dp(8), dp(8), dp(8));
+        sideStopPill.setBackground(sideStopPillBackground());
+        sideStopPill.setElevation(dp(6));
+        sideStopPill.setClickable(true);
+        sideStopPill.setFocusable(false);
+        sideStopPill.setContentDescription(copy.getSidePillContentDescription());
+
+        View stopGlyph = new View(context);
+        GradientDrawable glyphBackground = new GradientDrawable();
+        glyphBackground.setColor(DeviceControlIslandBridge.ALERT_ACCENT_ARGB);
+        glyphBackground.setCornerRadius(dp(3));
+        stopGlyph.setBackground(glyphBackground);
+        LinearLayout.LayoutParams glyphParams = new LinearLayout.LayoutParams(dp(12), dp(12));
+        sideStopPill.addView(stopGlyph, glyphParams);
+
+        TextView label = new TextView(context);
+        label.setText(copy.getSidePillStopLabel());
+        label.setTextColor(Color.WHITE);
+        label.setTextSize(copy.isChinese() ? 12f : 10.5f);
+        label.setTypeface(Typeface.DEFAULT_BOLD);
+        label.setSingleLine(true);
+        label.setIncludeFontPadding(false);
+        LinearLayout.LayoutParams labelParams = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        );
+        labelParams.topMargin = dp(4);
+        sideStopPill.addView(label, labelParams);
+
+        sideStopPill.setOnClickListener(view -> handleEmergencyStopRequested());
+
+        int screenHeight = context.getResources().getDisplayMetrics().heightPixels;
+        int statusBarHeight = resolveStatusBarHeightPx();
+        int minY = statusBarHeight + dp(16);
+        int maxY = Math.max(minY, screenHeight - dp(52) - dp(32));
+        int initialY = Math.max(minY, Math.min(maxY, Math.round(screenHeight * 0.42f)));
+
+        WindowManager.LayoutParams pillParams = new WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE |
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL |
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        );
+        pillParams.gravity = Gravity.TOP | Gravity.END;
+        pillParams.x = dp(6);
+        pillParams.y = initialY;
+
+        final int touchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
+        sideStopPill.setOnTouchListener(new View.OnTouchListener() {
+            private float downRawX;
+            private float downRawY;
+            private int startY;
+            private boolean dragging;
+
+            @Override
+            public boolean onTouch(View view, MotionEvent event) {
+                switch (event.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN:
+                        downRawX = event.getRawX();
+                        downRawY = event.getRawY();
+                        startY = pillParams.y;
+                        dragging = false;
+                        view.animate().scaleX(0.94f).scaleY(0.94f).setDuration(90).start();
+                        return true;
+                    case MotionEvent.ACTION_MOVE: {
+                        float dx = event.getRawX() - downRawX;
+                        float dy = event.getRawY() - downRawY;
+                        if (!dragging && (Math.abs(dx) > touchSlop || Math.abs(dy) > touchSlop)) {
+                            dragging = true;
+                        }
+                        if (dragging && windowManager != null) {
+                            int currentScreenHeight = view.getResources().getDisplayMetrics().heightPixels;
+                            int pillHeight = Math.max(view.getHeight(), dp(52));
+                            int topBound = resolveStatusBarHeightPx() + dp(16);
+                            int bottomBound = Math.max(topBound, currentScreenHeight - pillHeight - dp(32));
+                            int nextY = Math.max(topBound, Math.min(bottomBound, Math.round(startY + dy)));
+                            if (nextY != pillParams.y) {
+                                pillParams.y = nextY;
+                                try {
+                                    windowManager.updateViewLayout(view, pillParams);
+                                } catch (RuntimeException ignored) {}
+                            }
+                        }
+                        return true;
+                    }
+                    case MotionEvent.ACTION_UP:
+                        view.animate().scaleX(1f).scaleY(1f).setDuration(110).start();
+                        if (!dragging) {
+                            view.performClick();
+                        }
+                        dragging = false;
+                        return true;
+                    case MotionEvent.ACTION_CANCEL:
+                        view.animate().scaleX(1f).scaleY(1f).setDuration(110).start();
+                        dragging = false;
+                        return true;
+                    default:
+                        return false;
+                }
+            }
+        });
+
+        windowManager.addView(sideStopPill, pillParams);
+        sideStopPill.setAlpha(0f);
+        sideStopPill.setScaleX(0.84f);
+        sideStopPill.setScaleY(0.84f);
+        sideStopPill.animate()
+            .alpha(1f)
+            .scaleX(1f)
+            .scaleY(1f)
+            .setDuration(220)
+            .setInterpolator(new DecelerateInterpolator())
+            .start();
+    }
+
+    private void showFallbackTopCapsule(Context context, DeviceControlCopy copy, String initialText) {
+        capsuleRoot = new LinearLayout(context);
         capsuleRoot.setOrientation(LinearLayout.VERTICAL);
         capsuleRoot.setGravity(Gravity.CENTER_HORIZONTAL);
         capsuleRoot.setPadding(dp(8), dp(6), dp(8), dp(6));
 
-        LinearLayout statusCapsule = new LinearLayout(getContext());
+        LinearLayout statusCapsule = new LinearLayout(context);
         statusCapsule.setGravity(Gravity.CENTER_VERTICAL);
         statusCapsule.setPadding(dp(14), dp(8), dp(8), dp(8));
         statusCapsule.setBackground(capsuleBackground());
-        TextView status = new TextView(getContext());
-        status.setText("Yachiyo Claw is operating your device");
+        TextView status = new TextView(context);
+        status.setText(copy.getCapsuleTitle());
         status.setTextColor(Color.WHITE);
         status.setTextSize(13);
         statusCapsule.addView(status);
-        Button stop = new Button(getContext());
-        stop.setText("Stop");
+        Button stop = new Button(context);
+        stop.setText(copy.getCapsuleStopLabel());
         stop.setTextColor(Color.rgb(255, 205, 221));
         stop.setTextSize(12);
         stop.setAllCaps(false);
@@ -1013,15 +1189,11 @@ public class YachiyoDeviceAccessPlugin extends Plugin {
         stop.setMinWidth(0);
         stop.setMinimumWidth(0);
         stop.setPadding(dp(10), 0, dp(6), 0);
-        stop.setOnClickListener(view -> {
-            finishApprovalInternal("deny");
-            notifyListeners("overlayStopRequested", new JSObject());
-            hideOverlayInternal();
-        });
+        stop.setOnClickListener(view -> handleEmergencyStopRequested());
         statusCapsule.addView(stop);
         capsuleRoot.addView(statusCapsule);
 
-        streamText = new TextView(getContext());
+        streamText = new TextView(context);
         streamText.setText(limitText(initialText));
         streamText.setTextColor(Color.WHITE);
         streamText.setTextSize(12);
@@ -1043,7 +1215,7 @@ public class YachiyoDeviceAccessPlugin extends Plugin {
             PixelFormat.TRANSLUCENT
         );
         capsuleParams.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
-        capsuleParams.y = dp(28);
+        capsuleParams.y = resolveStatusBarHeightPx() + dp(8);
         windowManager.addView(capsuleRoot, capsuleParams);
         capsuleRoot.setAlpha(0f);
         capsuleRoot.setScaleX(0.82f);
@@ -1097,8 +1269,7 @@ public class YachiyoDeviceAccessPlugin extends Plugin {
             WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         );
-        params.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
-        params.y = dp(106);
+        params.gravity = Gravity.CENTER;
         windowManager.addView(approvalRoot, params);
         approvalRoot.setAlpha(0f);
         approvalRoot.setScaleX(0.88f);
@@ -1157,7 +1328,65 @@ public class YachiyoDeviceAccessPlugin extends Plugin {
         return background;
     }
 
+    private GradientDrawable sideStopPillBackground() {
+        GradientDrawable background = new GradientDrawable();
+        background.setColor(Color.argb(236, 30, 18, 22));
+        background.setCornerRadius(dp(22));
+        int strokeWidth = Math.max(1, Math.round(1.5f * getContext().getResources().getDisplayMetrics().density));
+        background.setStroke(strokeWidth, DeviceControlIslandBridge.ALERT_ACCENT_ARGB);
+        return background;
+    }
+
+    private void registerDeviceControlStopReceiver(Context appContext) {
+        unregisterDeviceControlStopReceiver();
+        if (appContext == null) return;
+        BroadcastReceiver receiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                if (intent == null || !DeviceControlIslandBridge.ACTION_STOP_DEVICE_CONTROL.equals(intent.getAction())) {
+                    return;
+                }
+                runOnMainThread(YachiyoDeviceAccessPlugin.this::handleEmergencyStopRequested);
+            }
+        };
+        IntentFilter filter = new IntentFilter(DeviceControlIslandBridge.ACTION_STOP_DEVICE_CONTROL);
+        try {
+            ContextCompat.registerReceiver(appContext, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED);
+            deviceControlStopReceiver = receiver;
+        } catch (RuntimeException ignored) {
+            deviceControlStopReceiver = null;
+        }
+    }
+
+    private void unregisterDeviceControlStopReceiver() {
+        BroadcastReceiver receiver = deviceControlStopReceiver;
+        deviceControlStopReceiver = null;
+        if (receiver == null) return;
+        Context appContext = resolveAppContext();
+        if (appContext == null) return;
+        try {
+            appContext.unregisterReceiver(receiver);
+        } catch (RuntimeException ignored) {}
+    }
+
+    private DeviceControlIslandBridge ensureDeviceControlIslandBridge(Context appContext) {
+        if (deviceControlIslandBridge == null) {
+            deviceControlIslandBridge = new DeviceControlIslandBridge(appContext);
+        }
+        return deviceControlIslandBridge;
+    }
+
+    private void handleEmergencyStopRequested() {
+        finishApprovalInternal("deny");
+        notifyListeners("overlayStopRequested", new JSObject());
+        hideOverlayInternal();
+    }
+
     private void hideOverlayInternal() {
+        unregisterDeviceControlStopReceiver();
+        if (deviceControlIslandBridge != null) {
+            deviceControlIslandBridge.hide();
+        }
         if (windowManager != null) {
             if (edgeGlowView != null) {
                 try {
@@ -1165,14 +1394,75 @@ public class YachiyoDeviceAccessPlugin extends Plugin {
                 } catch (IllegalArgumentException ignored) {}
             }
             if (capsuleRoot != null) {
+                capsuleRoot.animate().cancel();
                 try {
                     windowManager.removeView(capsuleRoot);
+                } catch (IllegalArgumentException ignored) {}
+            }
+            if (sideStopPill != null) {
+                sideStopPill.animate().cancel();
+                try {
+                    windowManager.removeView(sideStopPill);
                 } catch (IllegalArgumentException ignored) {}
             }
         }
         edgeGlowView = null;
         capsuleRoot = null;
+        sideStopPill = null;
         streamText = null;
+    }
+
+    private int resolveStatusBarHeightPx() {
+        int insetTop = 0;
+        try {
+            WindowManager wm = windowManager != null
+                ? windowManager
+                : (WindowManager) getContext().getSystemService(Context.WINDOW_SERVICE);
+            if (wm != null) {
+                WindowInsets insets = wm.getCurrentWindowMetrics().getWindowInsets();
+                Insets topBars = insets.getInsetsIgnoringVisibility(
+                    WindowInsets.Type.statusBars() | WindowInsets.Type.displayCutout()
+                );
+                insetTop = Math.max(insetTop, topBars.top);
+            }
+        } catch (RuntimeException ignored) {
+            // Fall back to system status_bar_height dimen resource below.
+        }
+        if (insetTop <= 0) {
+            int resId = getContext().getResources().getIdentifier("status_bar_height", "dimen", "android");
+            if (resId > 0) {
+                insetTop = getContext().getResources().getDimensionPixelSize(resId);
+            }
+        }
+        return insetTop > 0 ? insetTop : dp(28);
+    }
+
+    private Context resolveAppContext() {
+        Context context = getContext();
+        if (context == null) return null;
+        Context appContext = context.getApplicationContext();
+        return appContext != null ? appContext : context;
+    }
+
+    private Locale resolveCurrentLocale() {
+        try {
+            Context context = getContext();
+            if (context != null && context.getResources() != null && context.getResources().getConfiguration() != null) {
+                LocaleList locales = context.getResources().getConfiguration().getLocales();
+                if (locales != null && !locales.isEmpty() && locales.get(0) != null) {
+                    return locales.get(0);
+                }
+            }
+        } catch (RuntimeException ignored) {}
+        return Locale.getDefault();
+    }
+
+    private void runOnMainThread(Runnable action) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            action.run();
+        } else {
+            mainHandler.post(action);
+        }
     }
 
     private int dp(int value) {
@@ -1204,6 +1494,10 @@ public class YachiyoDeviceAccessPlugin extends Plugin {
             } catch (IllegalArgumentException ignored) {}
             packageChangeReceiver = null;
         }
+        unregisterDeviceControlStopReceiver();
+        if (deviceControlIslandBridge != null) {
+            deviceControlIslandBridge.hide();
+        }
         Runnable removeWindows = () -> {
             finishApprovalInternal("deny");
             hideOverlayInternal();
@@ -1211,7 +1505,7 @@ public class YachiyoDeviceAccessPlugin extends Plugin {
         if (Looper.myLooper() == Looper.getMainLooper()) {
             removeWindows.run();
         } else {
-            new Handler(Looper.getMainLooper()).post(removeWindows);
+            mainHandler.post(removeWindows);
         }
         executor.shutdownNow();
         super.handleOnDestroy();

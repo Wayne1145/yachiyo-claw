@@ -1,11 +1,11 @@
 import NiceModal from '@ebay/nice-modal-react'
-import { ActionIcon, type ActionIconProps, Flex, Image as Img, Loader, Text, Tooltip as Tooltip1 } from '@mantine/core'
+import { ActionIcon, type ActionIconProps, Flex, Image as Img, Text, Tooltip as Tooltip1 } from '@mantine/core'
 import { Box, Grid, useTheme } from '@mui/material'
 import type { Message, MessagePicture, MessageToolCallPart, SessionType } from '@shared/types'
 import { getMessageText } from '@shared/utils/message'
 import {
   IconArrowDown,
-  IconBug,
+  IconCheck,
   IconCode,
   IconCopy,
   IconDotsVertical,
@@ -19,12 +19,23 @@ import {
   IconTrash,
 } from '@tabler/icons-react'
 import { useQuery } from '@tanstack/react-query'
+import { useShallow } from 'zustand/react/shallow'
 import clsx from 'clsx'
 import * as dateFns from 'date-fns'
 import { concat } from 'lodash'
 import type { UIElementData } from 'photoswipe'
 import type React from 'react'
-import { type FC, forwardRef, type MouseEventHandler, memo, useCallback, useMemo, useRef, useState } from 'react'
+import {
+  type FC,
+  forwardRef,
+  type MouseEventHandler,
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 import { useTranslation } from 'react-i18next'
 import { Gallery, Item as GalleryItem } from 'react-photoswipe-gallery'
 import { trackJkClickEvent } from '@/analytics/jk'
@@ -46,11 +57,10 @@ import '../../static/Block.css'
 import { generateMore, modifyMessage, regenerateInNewFork, removeMessage } from '@/stores/sessionActions'
 import * as toastActions from '@/stores/toastActions'
 import ActionMenu, { type ActionMenuItemProps } from '../ActionMenu'
-import { isContainRenderableCode, MessageArtifact } from '../Artifact'
 import { AssistantAvatar, SystemAvatar, UserAvatar } from '../common/Avatar'
 import { ScalableIcon } from '../common/ScalableIcon'
 import Loading from '../icons/Loading'
-import { ReasoningContentUI, ToolCallPartUI, WebSearchGroupUI } from '../message-parts/ToolCallPartUI'
+import { ReasoningContentUI, ToolCallPartUI, WebSearchGroupUI } from './ChatMessageParts'
 import { MessageAttachmentGrid } from './MessageAttachmentGrid'
 import MessageErrTips from './MessageErrTips'
 import MessageStatuses from './MessageLoading'
@@ -63,7 +73,7 @@ interface Props {
   msg: Message
   className?: string
   collapseThreshold?: number // 文本长度阀值, 超过这个长度则会被折叠
-  buttonGroup?: 'auto' | 'always' | 'none' // 按钮组显示策略, auto: 只在 hover 时显示; always: 总是显示; none: 不显示
+  buttonGroup?: 'auto' | 'always' | 'none' | 'copy-only' // 按钮组显示策略, auto: 只在 hover 时显示; always: 总是显示; copy-only: 仅复制; none: 不显示
   small?: boolean
   assistantAvatarKey?: string
   sessionPicUrl?: string
@@ -93,23 +103,33 @@ const _Message: FC<Props> = (props) => {
     userAvatarKey,
     showMessageTimestamp,
     showModelName,
-    showTokenCount,
     showWordCount,
     showTokenUsed,
     showFirstTokenLatency,
     enableMarkdownRendering,
     enableLaTeXRendering,
     enableMermaidRendering,
-    autoPreviewArtifacts,
-    autoCollapseCodeBlock,
     showAvatar,
     messageLayout,
-  } = useSettingsStore((state) => state)
+  } = useSettingsStore(
+    useShallow((state) => ({
+      userAvatarKey: state.userAvatarKey,
+      showMessageTimestamp: state.showMessageTimestamp,
+      showModelName: state.showModelName,
+      showWordCount: state.showWordCount,
+      showTokenUsed: state.showTokenUsed,
+      showFirstTokenLatency: state.showFirstTokenLatency,
+      enableMarkdownRendering: state.enableMarkdownRendering,
+      enableLaTeXRendering: state.enableLaTeXRendering,
+      enableMermaidRendering: state.enableMermaidRendering,
+      showAvatar: state.showAvatar,
+      messageLayout: state.messageLayout,
+    }))
+  )
 
   const isBubbleLayout = messageLayout === 'bubble'
   const usesBubblePresentation = isBubbleLayout || (inAndroidAppShell && msg.role === 'user')
 
-  const [previewArtifact, setPreviewArtifact] = useState(autoPreviewArtifacts)
   const [shouldThrowError, setShouldThrowError] = useState(false)
 
   const contentLength = useMemo(() => {
@@ -136,34 +156,67 @@ const _Message: FC<Props> = (props) => {
     setQuote(input)
   }, [msg, setQuote])
 
-  const handleStop = useCallback(() => {
-    modifyMessage(sessionId, { ...msg, generating: false }, true)
+  const regeneratingRef = useRef(false)
+
+  const handleStop = useCallback(async () => {
+    msg.cancel?.()
+    if (msg.generating) {
+      await modifyMessage(sessionId, { ...msg, generating: false, cancel: undefined, status: [] }, true)
+    }
   }, [sessionId, msg])
 
-  const handleRefresh = useCallback(() => {
-    handleStop()
-    regenerateInNewFork(sessionId, msg)
+  const handleRefresh = useCallback(async () => {
+    if (regeneratingRef.current) return
+    regeneratingRef.current = true
+    try {
+      if (msg.generating) {
+        await handleStop()
+      }
+      await regenerateInNewFork(sessionId, msg)
+    } finally {
+      regeneratingRef.current = false
+    }
   }, [handleStop, sessionId, msg])
 
   const onGenerateMore = useCallback(() => {
     generateMore(sessionId, msg.id)
   }, [sessionId, msg.id])
 
+  const [copiedMsg, setCopiedMsg] = useState(false)
+  const copyFeedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  useEffect(
+    () => () => {
+      if (copyFeedbackTimerRef.current) {
+        clearTimeout(copyFeedbackTimerRef.current)
+      }
+    },
+    []
+  )
+
   const onCopyMsg = useCallback(() => {
     copyToClipboard(getMessageText(msg, true, false))
     toastActions.add(t('copied to clipboard'), 2000)
+    setCopiedMsg(true)
+    if (copyFeedbackTimerRef.current) clearTimeout(copyFeedbackTimerRef.current)
+    copyFeedbackTimerRef.current = setTimeout(() => {
+      copyFeedbackTimerRef.current = null
+      setCopiedMsg(false)
+    }, 1600)
   }, [msg, t])
 
   // 复制特定 reasoning 内容
-  const onCopyReasoningContent =
+  const onCopyReasoningContent = useCallback(
     (content: string): MouseEventHandler<HTMLButtonElement> =>
-    (e) => {
-      e.stopPropagation()
-      if (content) {
-        copyToClipboard(content)
-        toastActions.add(t('copied to clipboard'))
-      }
-    }
+      (e) => {
+        e.stopPropagation()
+        if (content) {
+          copyToClipboard(content)
+          toastActions.add(t('copied to clipboard'))
+        }
+      },
+    [t]
+  )
 
   const onReport = useCallback(async () => {
     await NiceModal.show('report-content', { contentId: getMessageText(msg) || msg.id })
@@ -239,14 +292,6 @@ const _Message: FC<Props> = (props) => {
     tips.push({ label: messageTimestamp })
   }
 
-  // 是否需要渲染 Aritfact 组件
-  const needArtifact = useMemo(() => {
-    if (msg.role !== 'assistant') {
-      return false
-    }
-    return isContainRenderableCode(getMessageText(msg))
-  }, [msg.contentParts, msg.role, msg])
-
   const trackWithSessionName = useCallback(
     async (event: string) => {
       const session = await getSession(sessionId).catch(() => null)
@@ -304,12 +349,6 @@ const _Message: FC<Props> = (props) => {
     () => [
       ...(isSmallScreen
         ? [
-            !msg.generating &&
-              msg.role === 'assistant' && {
-                text: t('Reply Again'),
-                icon: IconReload,
-                onClick: handleRefresh,
-              },
             msg.role !== 'assistant' && {
               text: t('Reply Again Below'),
               icon: IconArrowDown,
@@ -320,18 +359,6 @@ const _Message: FC<Props> = (props) => {
                 text: t('Edit'),
                 icon: IconPencil,
                 onClick: onEditClick,
-              },
-            !(props.sessionType === 'picture' && msg.role === 'assistant') && {
-              text: t('copy'),
-              icon: IconCopy,
-              onClick: onCopyMsg,
-            },
-            !msg.generating &&
-              props.sessionType === 'picture' &&
-              msg.role === 'assistant' && {
-                text: t('Generate More Images Below'),
-                icon: IconPhotoPlus,
-                onClick: onGenerateMore,
               },
           ].filter((i) => !!i)
         : []),
@@ -380,11 +407,8 @@ const _Message: FC<Props> = (props) => {
       onDelMsg,
       onViewMessageJson,
       isSmallScreen,
-      handleRefresh,
-      msg.generating,
       onGenerateMore,
       onEditClick,
-      onCopyMsg,
       msg.model,
       props.sessionType,
     ]
@@ -392,6 +416,24 @@ const _Message: FC<Props> = (props) => {
   const [actionMenuOpened, setActionMenuOpened] = useState(false)
 
   const isUserBubble = usesBubblePresentation && msg.role === 'user'
+  const hasActiveStatus = Boolean(msg.status && msg.status.length > 0)
+  const hasActiveToolCall = contentParts.some((part) => part.type === 'tool-call' && part.state === 'call')
+  const hasActiveReasoning = Boolean(
+    msg.generating &&
+      (msg.reasoningContent || (contentParts.length > 0 && contentParts[contentParts.length - 1]?.type === 'reasoning'))
+  )
+  const hasNonEmptyText = contentParts.some((part) => part.type === 'text' && part.text.trim().length > 0)
+  const hasImagePart = contentParts.some((part) => part.type === 'image')
+  // Keep at most one loading indicator per assistant message: show typing dots only when generating
+  // and no status bubble, active tool-call spinner, reasoning indicator, text stream, or image is visible.
+  const showWaitingIndicator = Boolean(
+    msg.generating &&
+      !hasActiveStatus &&
+      !hasActiveToolCall &&
+      !hasActiveReasoning &&
+      !hasNonEmptyText &&
+      !hasImagePart
+  )
   const statusElements = <MessageStatuses statuses={msg.status} />
 
   const messageContent = (
@@ -491,13 +533,15 @@ const _Message: FC<Props> = (props) => {
                         >
                           {isUserBubble ? (
                             <>
-                              <span className="block mb-1 text-xs text-white/80">
+                              <span className="block mb-1 text-xs text-current opacity-80">
                                 {t('OCR Text')} ({item.ocrResult.length} {t('characters')})
                               </span>
-                              <span className="block text-sm text-white line-clamp-2" title={item.ocrResult}>
+                              <span className="block text-sm text-current line-clamp-2" title={item.ocrResult}>
                                 {item.ocrResult}
                               </span>
-                              <span className="block mt-1 text-xs text-white/60">{t('Click to view full text')}</span>
+                              <span className="block mt-1 text-xs text-current opacity-70">
+                                {t('Click to view full text')}
+                              </span>
                             </>
                           ) : (
                             <>
@@ -507,7 +551,7 @@ const _Message: FC<Props> = (props) => {
                               <Text size="sm" className="line-clamp-2" c="chatbox-secondary" title={item.ocrResult}>
                                 {item.ocrResult}
                               </Text>
-                              <Text size="xs" className="mt-1 inline-block" c="blue">
+                              <Text size="xs" className="mt-1 inline-block" c="chatbox-brand">
                                 {t('Click to view full text')}
                               </Text>
                             </>
@@ -536,7 +580,7 @@ const _Message: FC<Props> = (props) => {
           isBubbleLayout={usesBubblePresentation}
         />
         {needCollapse && !isCollapsed && CollapseButton}
-        {msg.generating && contentParts.length === 0 && (
+        {showWaitingIndicator && (
           <div
             className={cn(
               'inline-flex items-center gap-1.5 py-3',
@@ -568,49 +612,88 @@ const _Message: FC<Props> = (props) => {
       )
     })
 
-  const actionButtons = !readOnly && buttonGroup !== 'none' && !msg.generating && (
-    <Flex
-      gap={0}
-      m="4px -4px -4px -4px"
-      className={clsx(
-        'group-hover/message:opacity-100 opacity-0 transition-opacity',
-        actionMenuOpened || buttonGroup === 'always' ? 'opacity-100' : '',
-        isSmallScreen ? 'sticky bottom-4' : ''
-      )}
-      align="center"
-    >
+  const showReadOnlyCopy =
+    readOnly &&
+    buttonGroup === 'copy-only' &&
+    !msg.generating &&
+    !(props.sessionType === 'picture' && msg.role === 'assistant')
+
+  const actionButtons = showReadOnlyCopy ? (
+    <Flex gap={0} m="4px -4px -4px -4px" align="center" className="opacity-85">
       <Flex
         gap={0}
         className={
           isSmallScreen
-            ? 'p-xxs bg-chatbox-background-primary rounded-md border-[0.5px] border-solid border-chatbox-border-primary shadow-sm'
+            ? 'yachiyo-message-action-bar p-xxs bg-chatbox-background-primary rounded-md border-[0.5px] border-solid border-chatbox-border-primary shadow-sm'
             : ''
         }
       >
-        {!msg.generating && msg.role === 'assistant' && (
-          <MessageActionIcon icon={IconReload} tooltip={t('Reply Again')} onClick={handleRefresh} />
-        )}
-        {msg.role !== 'assistant' && (
-          <MessageActionIcon icon={IconArrowDown} tooltip={t('Reply Again Below')} onClick={onGenerateMore} />
-        )}
-        {!msg.model?.startsWith('Chatbox-AI') && !(msg.role === 'assistant' && props.sessionType === 'picture') && (
-          <MessageActionIcon icon={IconPencil} tooltip={t('Edit')} onClick={onEditClick} />
-        )}
-        {!(props.sessionType === 'picture' && msg.role === 'assistant') && (
-          <MessageActionIcon icon={IconCopy} tooltip={t('Copy')} onClick={onCopyMsg} />
-        )}
-        {!msg.generating && props.sessionType === 'picture' && msg.role === 'assistant' && (
-          <MessageActionIcon icon={IconPhotoPlus} tooltip={t('Generate More Images Below')} onClick={onGenerateMore} />
-        )}
-        <ActionMenu
-          items={actionMenuItems}
-          opened={actionMenuOpened}
-          onChange={(opened) => setActionMenuOpened(opened)}
-        >
-          <MessageActionIcon icon={IconDotsVertical} tooltip={t('More')} />
-        </ActionMenu>
+        <MessageActionIcon
+          icon={copiedMsg ? IconCheck : IconCopy}
+          tooltip={copiedMsg ? t('Copied') : t('Copy')}
+          color={copiedMsg ? 'chatbox-success' : 'chatbox-secondary'}
+          onClick={onCopyMsg}
+        />
       </Flex>
     </Flex>
+  ) : (
+    !readOnly && buttonGroup !== 'none' && !msg.generating && (
+      <Flex
+        gap={0}
+        m="4px -4px -4px -4px"
+        className={clsx(
+          'transition-opacity',
+          isSmallScreen
+            ? actionMenuOpened || buttonGroup === 'always'
+              ? 'opacity-100'
+              : 'opacity-80 active:opacity-100'
+            : clsx(
+                'group-hover/message:opacity-100 opacity-0',
+                actionMenuOpened || buttonGroup === 'always' ? 'opacity-100' : ''
+              )
+        )}
+        align="center"
+      >
+        <Flex
+          gap={0}
+          className={
+            isSmallScreen
+              ? 'yachiyo-message-action-bar p-xxs bg-chatbox-background-primary rounded-md border-[0.5px] border-solid border-chatbox-border-primary shadow-sm'
+              : ''
+          }
+        >
+          {!(props.sessionType === 'picture' && msg.role === 'assistant') && (
+            <MessageActionIcon
+          icon={copiedMsg ? IconCheck : IconCopy}
+          tooltip={copiedMsg ? t('Copied') : t('Copy')}
+          color={copiedMsg ? 'chatbox-success' : 'chatbox-secondary'}
+          onClick={onCopyMsg}
+        />
+          )}
+          {!msg.generating && msg.role === 'assistant' && (
+            <MessageActionIcon icon={IconReload} tooltip={t('Reply Again')} onClick={handleRefresh} />
+          )}
+          {!isSmallScreen && msg.role !== 'assistant' && (
+            <MessageActionIcon icon={IconArrowDown} tooltip={t('Reply Again Below')} onClick={onGenerateMore} />
+          )}
+          {!isSmallScreen &&
+            !msg.model?.startsWith('Chatbox-AI') &&
+            !(msg.role === 'assistant' && props.sessionType === 'picture') && (
+              <MessageActionIcon icon={IconPencil} tooltip={t('Edit')} onClick={onEditClick} />
+            )}
+          {!msg.generating && props.sessionType === 'picture' && msg.role === 'assistant' && (
+            <MessageActionIcon icon={IconPhotoPlus} tooltip={t('Generate More Images Below')} onClick={onGenerateMore} />
+          )}
+          <ActionMenu
+            items={actionMenuItems}
+            opened={actionMenuOpened}
+            onChange={(opened) => setActionMenuOpened(opened)}
+          >
+            <MessageActionIcon icon={IconDotsVertical} tooltip={t('More')} />
+          </ActionMenu>
+        </Flex>
+      </Flex>
+    )
   )
 
   const meta = (
@@ -729,11 +812,6 @@ const _Message: FC<Props> = (props) => {
                   tool: null,
                 }[msg.role]
               }
-              {msg.role === 'assistant' && msg.generating && (
-                <Flex className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2">
-                  <Loader size={32} className=" " classNames={{ root: "after:content-[''] after:border-[2px]" }} />
-                </Flex>
-              )}
             </Box>
           </Grid>
         )}
@@ -805,6 +883,7 @@ const PictureGallery = memo(({ pictures, compact, onReport }: PictureGalleryProp
         appendTo: 'bar',
         onClick: async (_e: MouseEvent, _el: HTMLElement, pswp: import('photoswipe').default) => {
           const picture = pictures[pswp.currIndex]
+          if (!picture) return
           if (picture.storageKey) {
             const base64 = await fetchBlob(picture.storageKey)
             if (!base64) {
@@ -838,6 +917,7 @@ const PictureGallery = memo(({ pictures, compact, onReport }: PictureGalleryProp
             appendTo: 'bar',
             onClick: (_e, _el, pswp) => {
               const picture = pictures[pswp.currIndex]
+              if (!picture) return
               pswp.close()
               onReport(picture)
             },
@@ -860,6 +940,8 @@ const PictureGallery = memo(({ pictures, compact, onReport }: PictureGalleryProp
                   w="auto"
                   fit="contain"
                   radius="md"
+                  decoding="async"
+                  loading="lazy"
                   ref={ref}
                   onClick={open}
                   className="cursor-pointer"
@@ -905,6 +987,8 @@ const ImageInStorageGalleryItem = ({ storageKey, height }: { storageKey: string;
           w="auto"
           fit="contain"
           radius="md"
+          decoding="async"
+          loading="lazy"
           ref={ref}
           onClick={open}
           className="cursor-pointer"

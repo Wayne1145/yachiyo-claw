@@ -26,11 +26,11 @@ export function useImageModelGroups(): ImageModelGroup[] {
   const { providers } = useProviders()
   const providerSettingsMap = useSettingsStore((state) => state.providers)
 
-  const openAIProvider = providers.find((p) => p.id === ModelProviderEnum.OpenAI)
-  const geminiProvider = providers.find((p) => p.id === ModelProviderEnum.Gemini)
-  const customGeminiProviders = providers.filter((p) => p.isCustom && p.type === ModelProviderType.Gemini)
-
   return useMemo(() => {
+    const openAIProvider = providers.find((p) => p.id === ModelProviderEnum.OpenAI)
+    const geminiProvider = providers.find((p) => p.id === ModelProviderEnum.Gemini)
+    const customGeminiProviders = providers.filter((p) => p.isCustom && p.type === ModelProviderType.Gemini)
+
     const groups: ImageModelGroup[] = []
     const candidates = [geminiProvider, ...customGeminiProviders, openAIProvider].filter(
       (provider): provider is NonNullable<typeof provider> => !!provider,
@@ -57,5 +57,5 @@ export function useImageModelGroups(): ImageModelGroup[] {
       }
     }
     return groups
-  }, [openAIProvider, geminiProvider, customGeminiProviders, providerSettingsMap])
+  }, [providers, providerSettingsMap])
 }

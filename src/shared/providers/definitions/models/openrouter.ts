@@ -2,6 +2,7 @@ import { createOpenRouter } from '@openrouter/ai-sdk-provider'
 import { extractReasoningMiddleware, wrapLanguageModel } from 'ai'
 import AbstractAISDKModel from '../../../models/abstract-ai-sdk'
 import { fetchRemoteModels } from '../../../models/openai-compatible'
+import { createFetchWithProxy } from '../../../models/utils/fetch-proxy'
 import type { ProviderModelInfo } from '../../../types'
 import type { ModelDependencies } from '../../../types/adapters'
 
@@ -38,6 +39,7 @@ export default class OpenRouter extends AbstractAISDKModel {
   protected getProvider() {
     return createOpenRouter({
       apiKey: this.options.apiKey,
+      fetch: createFetchWithProxy(false, this.dependencies) as typeof fetch,
       headers: {
         'HTTP-Referer': 'https://chatboxai.app',
         'X-Title': 'Chatbox AI',

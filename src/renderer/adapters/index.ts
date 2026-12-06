@@ -55,19 +55,29 @@ export async function createModelDependencies(): Promise<ModelDependencies> {
         return afetch(url, init, options || {})
       },
       async apiRequest(options: ApiRequestOptions): Promise<Response> {
-        if (options.method === 'POST') {
+        const method = (options.method || 'GET').toUpperCase()
+        if (method === 'POST') {
           return apiRequest.post(options.url, options.headers || {}, options.body, {
             signal: options.signal,
             retry: options.retry,
             useProxy: options.useProxy,
           })
-        } else {
+        }
+        if (method === 'GET') {
           return apiRequest.get(options.url, options.headers || {}, {
             signal: options.signal,
             retry: options.retry,
             useProxy: options.useProxy,
           })
         }
+        return apiRequest.request(options.url, {
+          method,
+          headers: options.headers || {},
+          body: options.body,
+          signal: options.signal,
+          retry: options.retry,
+          useProxy: options.useProxy,
+        })
       },
     },
     sentry: new RendererSentryAdapter(),

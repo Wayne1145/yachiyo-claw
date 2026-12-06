@@ -29,13 +29,17 @@ export const recentDirectoriesStore = createStore(
 let initPromise: Promise<State> | undefined
 export const initRecentDirectoriesStore = async () => {
   if (!initPromise) {
-    initPromise = new Promise<State>((resolve) => {
-      const unsub = recentDirectoriesStore.persist.onFinishHydration((val) => {
-        unsub()
-        resolve(val)
+    if (recentDirectoriesStore.persist.hasHydrated()) {
+      initPromise = Promise.resolve(recentDirectoriesStore.getState())
+    } else {
+      initPromise = new Promise<State>((resolve) => {
+        const unsub = recentDirectoriesStore.persist.onFinishHydration((val) => {
+          unsub()
+          resolve(val)
+        })
+        recentDirectoriesStore.persist.rehydrate()
       })
-      recentDirectoriesStore.persist.rehydrate()
-    })
+    }
   }
   return initPromise
 }
