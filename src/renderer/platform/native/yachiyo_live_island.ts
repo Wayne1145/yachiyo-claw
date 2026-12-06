@@ -233,10 +233,16 @@ function normalizeSupportTier(
   if (typeof value === 'string' && VALID_SUPPORT_TIERS.has(value as LiveIslandSupportTier)) {
     return value as LiveIslandSupportTier
   }
-  if (protocol === 'XIAOMI_HYPER_ISLAND' || protocol === 'HUAWEI_LIVE_VIEW') return 'native_protocol'
+  if (protocol === 'XIAOMI_HYPER_ISLAND') return 'native_protocol'
   if (supportsAndroidLiveUpdates || protocol === 'ANDROID_LIVE_UPDATES') return 'android16_live_updates'
-  if (protocol === 'VIVO_ATOMIC_ISLAND' || protocol === 'MEIZU_FLYME_LIVE') return 'native_protocol'
-  if (protocol === 'OPPO_FLUID_CLOUD' || protocol === 'HONOR_MAGIC_CAPSULE' || protocol === 'SAMSUNG_NOW_BAR') {
+  if (
+    protocol === 'VIVO_ATOMIC_ISLAND' ||
+    protocol === 'HUAWEI_LIVE_VIEW' ||
+    protocol === 'MEIZU_FLYME_LIVE' ||
+    protocol === 'OPPO_FLUID_CLOUD' ||
+    protocol === 'HONOR_MAGIC_CAPSULE' ||
+    protocol === 'SAMSUNG_NOW_BAR'
+  ) {
     return 'oem_best_effort'
   }
   return 'standard_ongoing'

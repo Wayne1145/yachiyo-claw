@@ -119,7 +119,7 @@ describe('Round 3 Layout, Typography & Android 11 CSS Contracts', () => {
 
     // Chromium 83 vh fallback before every dvh in owned stylesheets & zero inline 100dvh in PictureDialog
     const scheduleCss = readRenderer('components/yachiyo/schedule-agenda.css')
-    expect(scheduleCss).toContain('max-block-size: clamp(14rem, 43vh, 31rem);')
+    expect(scheduleCss).toContain('max-height: clamp(14rem, 44vh, 32rem);')
     const modelSheetCss = readRenderer('components/ModelSelector/mobile-model-selector.css')
     expect(modelSheetCss).toContain('height: min(64vh, 680px);')
     expect(modelSheetCss).toContain('height: min(88vh, 780px);')
@@ -132,7 +132,7 @@ describe('Round 3 Layout, Typography & Android 11 CSS Contracts', () => {
 
     // Core anti-human UX guards
     const interactiveCss = readRenderer('components/yachiyo/interactive-layout.css')
-    expect(interactiveCss).toContain('min-width: 44px; min-height: 44px;')
+    expect(interactiveCss).toMatch(/min-width:\s*44px;\s*min-height:\s*44px;/)
     for (const css of [scheduleCss, interactiveCss]) {
       expect(css).not.toMatch(/:is\(/)
       expect(css).not.toMatch(/(?:^|[;\s])inset:/m)

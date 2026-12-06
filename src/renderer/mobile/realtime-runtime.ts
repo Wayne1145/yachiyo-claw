@@ -18,7 +18,8 @@ export interface RealtimeCallbacks {
   onState(state: 'connecting' | 'connected' | 'disconnected'): void
   onSpeaking(speaking: boolean): void
   onInputLevel?(level: number): void
-  onText(text: string): void
+  onOutputLevel?(level: number): void
+  onText(text: string, turnId?: string): void
   onTranscript(id: string, role: 'user' | 'assistant', text: string, timestamp?: number): Promise<void>
   onTool?(id: string, name: string, args: unknown, result: unknown, failed: boolean): Promise<void>
   onError(message: string): void
@@ -70,11 +71,18 @@ export class RealtimeCall {
         })
       )
       this.listeners.push(
+        await this.native.addListener('realtimeOutputLevel', (event) => {
+          if (!this.closed && event.connectionId === this.id)
+            this.callbacks.onOutputLevel?.(Math.max(0, Math.min(1, event.level)))
+        })
+      )
+      this.listeners.push(
         await this.native.addListener('realtimeState', (event) => {
           if (this.closed || event.connectionId !== this.id) return
-          if (event.state === 'speaking' || event.state === 'silent')
+          if (event.state === 'speaking' || event.state === 'silent') {
+            if (event.state === 'silent') this.callbacks.onOutputLevel?.(0)
             this.callbacks.onSpeaking(event.state === 'speaking')
-          else {
+          } else {
             if (event.error) this.callbacks.onError(this.upstreamError || event.error)
             void this.close()
           }
@@ -149,12 +157,12 @@ export class RealtimeCall {
       const key = String(event.item_id || event.response_id || 'latest')
       const text = (this.transcripts.get(key) || '') + String(event.delta || '')
       this.transcripts.set(key, text)
-      this.callbacks.onText(text)
+      this.callbacks.onText(text, `${this.id}:${key}`)
     } else if (/^response\.(?:output_)?(?:audio_transcript|text)\.done$/.test(type)) {
       const key = String(event.item_id || event.response_id || 'latest')
       const text = String(event.transcript || event.text || this.transcripts.get(key) || '')
       this.transcripts.delete(key)
-      this.callbacks.onText(text)
+      this.callbacks.onText(text, `${this.id}:${key}`)
       await this.callbacks.onTranscript(`${this.id}:${key}`, 'assistant', text, this.itemTimes.get(key))
     } else if (type === 'response.function_call_arguments.done') {
       this.queueTool(event, tools)
@@ -302,6 +310,7 @@ export class RealtimeCall {
     )
     await Promise.all(this.listeners.map((listener) => listener.remove().catch(() => undefined)))
     this.listeners = []
+    this.callbacks.onOutputLevel?.(0)
     this.callbacks.onSpeaking(false)
     this.callbacks.onState('disconnected')
   }

@@ -1,7 +1,8 @@
-import { Button, PasswordInput, Select, Switch, Text, TextInput } from '@mantine/core'
+import { Button, PasswordInput, Switch, Text, TextInput } from '@mantine/core'
 import { createFileRoute } from '@tanstack/react-router'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { AdaptiveSelect } from '@/components/AdaptiveSelect'
 import { SettingsActions, SettingsPage, SettingsSection } from '@/components/settings/SettingsPage'
 import { realtimeEndpoint } from '@/mobile/realtime-protocol'
 import {
@@ -41,7 +42,7 @@ function RealtimeSettingsPage() {
       .catch(() => {
         if (!mountedRef.current || loadSeqRef.current !== seq) return
         setLoadState('error')
-        setFeedback({ text: String(tRef.current('无法读取语音配置')), tone: 'error' })
+        setFeedback({ text: String(tRef.current('无法读取实时通话配置')), tone: 'error' })
       })
   }, [])
 
@@ -67,7 +68,7 @@ function RealtimeSettingsPage() {
       description={t('直接向模型发送音频并接收音频，不经过 ASR → 聊天 → TTS。')}
     >
       <SettingsSection title={t('Realtime API')}>
-        <Select
+        <AdaptiveSelect
           label={t('协议')}
           value={value.protocol}
           allowDeselect={false}
@@ -94,7 +95,7 @@ function RealtimeSettingsPage() {
           }}
         />
         <PasswordInput
-          label="API Key"
+          label={t('API Key')}
           placeholder="sk-..."
           value={key}
           disabled={loadState !== 'ready' || saving}

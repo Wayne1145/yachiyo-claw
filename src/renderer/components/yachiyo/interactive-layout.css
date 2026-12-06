@@ -1,59 +1,189 @@
-/* One toolbar, one character stage, one reachable composer. No glass within glass. */
-.yachiyo-interactive-page .yachiyo-interactive-controls { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
-.yachiyo-interactive-composer-toolbar .yachiyo-interactive-mode-control { width: 100%; min-width: 0; }
+/* Clean-room Interactive (Live2D + Realtime Voice) layout & Liquid Glass / Moonlit Paper styling.
+ * Strict Android 11 / Cr83 compatibility: physical box properties, explicit fallbacks before
+ * color-mix()/dvh, standard selectors only, concentric 22/14/999px radii, >=44px touch targets. */
+
+.yachiyo-interactive-page,
+.yachiyo-interactive-page button,
+.yachiyo-interactive-page input,
+.yachiyo-interactive-page textarea,
+.yachiyo-interactive-header button,
+.yachiyo-interactive-settings button,
+.yachiyo-live2d-picker button {
+  -webkit-tap-highlight-color: transparent;
+}
+
+.yachiyo-interactive-page button:focus,
+.yachiyo-interactive-header button:focus,
+.yachiyo-interactive-settings button:focus,
+.yachiyo-live2d-picker button:focus {
+  outline: none;
+}
+
+.yachiyo-interactive-page button:focus-visible,
+.yachiyo-interactive-header button:focus-visible,
+.yachiyo-interactive-settings button:focus-visible,
+.yachiyo-live2d-picker button:focus-visible {
+  outline: 2px solid var(--flow-blue, var(--yachiyo-accent, #007aff));
+  outline-offset: 2px;
+}
+
+.yachiyo-interactive-page {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.yachiyo-interactive-scene {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  overflow: hidden;
+}
+
+.yachiyo-interactive-backdrop {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 0;
+  background-position: center;
+  background-size: cover;
+  background-repeat: no-repeat;
+}
+
+.yachiyo-interactive-loading {
+  flex: 1 1 auto;
+  display: grid;
+  place-items: center;
+  min-height: 240px;
+}
+
+/* Hide bottom navigation when the soft keyboard opens on interactive tab. */
 html[data-yachiyo-keyboard="open"] .yachiyo-mobile-shell[data-active-tab="interactive"] .yachiyo-bottom-nav {
   display: none;
 }
 
-html[data-yachiyo-appearance="flow-glass"][data-yachiyo-keyboard="open"]
-  .yachiyo-interactive-page
-  .yachiyo-interactive-controls {
-  bottom: 10px;
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-shared-interactive-chrome-host > .yachiyo-interactive-header {
+/* Top floating Liquid Glass header capsule (aligned identically across flow-glass and moon-paper). */
+.yachiyo-shared-interactive-chrome-host > .yachiyo-interactive-header {
   display: grid;
   grid-template-columns: 44px minmax(0, 1fr) 44px;
-  gap: 12px;
+  gap: 10px;
   align-items: center;
+  min-height: 44px;
 }
 
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-header > .mantine-ActionIcon-root {
+.yachiyo-interactive-header .yachiyo-interactive-chrome-icon {
   flex: 0 0 44px;
-  border-radius: var(--yachiyo-r-pill);
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  min-height: 44px;
+  border-radius: var(--yachiyo-r-pill, 999px);
+  border: 1px solid var(--flow-divider, var(--yachiyo-border));
+  background: var(--flow-control-fill, var(--yachiyo-surface));
+  color: var(--flow-text, var(--yachiyo-text));
+  box-shadow: var(--flow-shadow-control, 0 4px 12px rgba(15, 28, 46, 0.08));
+  transition: transform 140ms ease, background-color 140ms ease;
+}
+
+.yachiyo-interactive-header .yachiyo-interactive-chrome-icon:active {
+  transform: scale(0.94);
+}
+
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-header .yachiyo-interactive-chrome-icon {
+  border: 0;
+  background: var(--flow-control-fill);
+  background-image: var(--flow-glass-sheen, none);
+  box-shadow: var(--flow-glass-ring-control), var(--flow-shadow-control);
+  backdrop-filter: var(--flow-glass-backdrop);
+  -webkit-backdrop-filter: var(--flow-glass-backdrop);
+}
+
+.yachiyo-interactive-header .yachiyo-interactive-title {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  justify-self: center;
+  max-width: min(260px, 100%);
+  min-width: 0;
+  min-height: 44px;
+  padding: 5px 16px;
+  border: 1px solid var(--flow-divider, var(--yachiyo-border));
+  border-radius: var(--yachiyo-r-pill, 999px);
+  background: var(--flow-control-fill, var(--yachiyo-surface));
+  color: var(--flow-text, var(--yachiyo-text));
+  box-shadow: var(--flow-shadow-control, 0 4px 12px rgba(15, 28, 46, 0.08));
+  text-align: center;
+  cursor: pointer;
+  transition: transform 140ms ease, background-color 140ms ease;
+}
+
+.yachiyo-interactive-header .yachiyo-interactive-title:active {
+  transform: scale(0.98);
 }
 
 html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-header .yachiyo-interactive-title {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  flex: 1;
-  min-width: 0;
-  padding: 4px 0;
-  text-align: center;
   border: 0;
-  background: transparent;
-  box-shadow: none;
+  background: var(--flow-control-fill);
+  background-image: var(--flow-glass-sheen, none);
+  box-shadow: var(--flow-glass-ring-control), var(--flow-shadow-control);
+  backdrop-filter: var(--flow-glass-backdrop);
+  -webkit-backdrop-filter: var(--flow-glass-backdrop);
 }
 
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-header .yachiyo-interactive-title strong {
+.yachiyo-interactive-header .yachiyo-interactive-title strong {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  font-size: 17px;
+  gap: 5px;
+  max-width: 100%;
+  font-size: 15px;
   font-weight: 650;
-  line-height: 1.4;
+  line-height: 1.25;
 }
 
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-header .yachiyo-interactive-title span {
+.yachiyo-interactive-title-name {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.yachiyo-interactive-title-sub {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   font-size: 11px;
-  line-height: 1.5;
-  color: var(--flow-text-secondary);
+  line-height: 1.3;
+  color: var(--flow-text-secondary, var(--yachiyo-text-muted));
 }
 
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-page .yachiyo-interactive-controls {
+.yachiyo-interactive-title-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--flow-text-secondary, var(--yachiyo-text-muted));
+  opacity: 0.5;
+}
+
+.yachiyo-interactive-title[data-live="true"] .yachiyo-interactive-title-dot {
+  background: var(--flow-blue, var(--yachiyo-accent, #007aff));
+  opacity: 1;
+  animation: yachiyo-live2d-pulse 1.5s ease-in-out infinite;
+}
+
+/* Bottom unified Liquid Glass composer / voice dock (shared geometry for both themes). */
+.yachiyo-interactive-page .yachiyo-interactive-controls {
   position: absolute;
+  z-index: 10;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   align-items: stretch;
@@ -61,19 +191,40 @@ html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-page .yachiyo-in
   gap: 8px;
   left: calc(12px + var(--mobile-safe-area-inset-left, 0px));
   right: calc(12px + var(--mobile-safe-area-inset-right, 0px));
-  bottom: calc(var(--flow-nav-height) + 12px);
+  bottom: calc(var(--yachiyo-dock-height, var(--flow-nav-height, calc(74px + var(--mobile-safe-area-inset-bottom, 0px)))) + 10px);
   max-width: 720px;
   margin: 0 auto;
   padding: 10px;
   overflow: hidden;
+  border: 1px solid var(--flow-divider, var(--yachiyo-border));
+  border-radius: var(--yachiyo-r-shell, 26px);
+  background: var(--flow-chrome-fill, var(--yachiyo-surface));
+  color: var(--flow-text, var(--yachiyo-text));
+  box-shadow: var(--flow-shadow-chrome, 0 8px 24px -6px rgba(15, 28, 46, 0.12));
+  contain: layout style;
+}
+
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-page .yachiyo-interactive-controls {
   border: 0;
-  border-radius: var(--yachiyo-r-shell);
   background: var(--flow-chrome-fill);
   background-image: var(--flow-glass-sheen, none);
   box-shadow: var(--flow-glass-ring-chrome), var(--flow-shadow-chrome);
   backdrop-filter: var(--flow-glass-backdrop);
   -webkit-backdrop-filter: var(--flow-glass-backdrop);
-  contain: layout style;
+}
+
+html[data-yachiyo-appearance="moon-paper"] .yachiyo-interactive-page .yachiyo-interactive-controls {
+  border: 1px solid var(--moon-line, var(--yachiyo-border));
+  background: var(--moon-field, var(--yachiyo-surface));
+  box-shadow: 0 6px 22px -6px rgba(66, 49, 29, 0.14);
+}
+
+html[data-yachiyo-appearance="moon-paper"][data-theme="dark"] .yachiyo-interactive-page .yachiyo-interactive-controls {
+  box-shadow: 0 8px 26px -6px rgba(0, 0, 0, 0.44);
+}
+
+html[data-yachiyo-keyboard="open"] .yachiyo-interactive-page .yachiyo-interactive-controls {
+  bottom: 10px;
 }
 
 .yachiyo-interactive-composer-toolbar,
@@ -85,88 +236,96 @@ html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-page .yachiyo-in
 }
 
 .yachiyo-interactive-composer-toolbar {
-  grid-template-columns: minmax(140px, 1.15fr) minmax(0, 1fr);
+  grid-template-columns: minmax(156px, 1.25fr) minmax(0, 1fr);
 }
 
 .yachiyo-interactive-composer-row {
   grid-template-columns: 44px minmax(0, 1fr) 44px;
 }
 
-html[data-yachiyo-appearance="flow-glass"]
-  .yachiyo-interactive-page
-  .yachiyo-interactive-controls
-  .yachiyo-interactive-mode-control {
-  flex: 0 0 auto;
+/* Continuous spring ("一镜到底") mode switcher with 44px touch height and concentric pill radius. */
+.yachiyo-interactive-mode-control {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: center;
   width: 100%;
-  min-height: 36px;
+  min-width: 0;
   padding: 3px;
+  border-radius: var(--yachiyo-r-pill, 999px);
+  background: var(--flow-field-fill, var(--chatbox-background-tertiary, rgba(22, 31, 41, 0.06)));
+}
+
+.yachiyo-interactive-mode-option {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  min-height: 38px;
+  padding: 0 8px;
   border: 0;
-  border-radius: var(--yachiyo-r-pill);
-  background: var(--flow-field-fill);
-  box-shadow: none;
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
+  border-radius: var(--yachiyo-r-pill, 999px);
+  background: transparent;
+  color: var(--flow-text-secondary, var(--yachiyo-text-muted));
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  transition: color 150ms ease;
 }
 
-html[data-yachiyo-appearance="flow-glass"]
-  .yachiyo-interactive-page
-  .yachiyo-interactive-controls
-  .mantine-SegmentedControl-label {
-  min-height: 32px;
-  padding: 4px 8px;
-  font-size: 12px;
+/* Expand vertical touch hit area cleanly to >=44px without bloating visual density. */
+.yachiyo-interactive-mode-option::after {
+  content: '';
+  position: absolute;
+  top: -3px;
+  right: 0;
+  bottom: -3px;
+  left: 0;
 }
 
-.yachiyo-realtime-console { display: grid; gap: 9px; min-width: 0; }
-.yachiyo-realtime-status { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--flow-text-secondary, var(--yachiyo-text-muted)); font-size: 12px; padding-left: 8px; }
-.yachiyo-realtime-fold { display: grid; place-items: center; min-width: 44px; min-height: 44px; width: 44px; height: 44px; border: 0; border-radius: 999px; color: inherit; background: transparent; cursor: pointer; }
-.yachiyo-camera-preview-close { position: absolute; top: 6px; right: 6px; z-index: 2; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border: 1px solid rgba(255, 255, 255, 0.28); border-radius: 999px; background: rgba(18, 22, 30, 0.56); color: #fff; cursor: pointer; padding: 0; }
-.yachiyo-camera-preview-close::after { content: ''; position: absolute; top: -8px; right: -8px; bottom: -8px; left: -8px; }
-.yachiyo-camera-preview-hint { position: absolute; right: 6px; bottom: 6px; z-index: 2; display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border-radius: 999px; background: rgba(18, 22, 30, 0.52); color: rgba(255, 255, 255, 0.92); pointer-events: none; }
-.yachiyo-realtime-volume { position: relative; height: 8px; overflow: hidden; border-radius: 999px; background: var(--flow-field-fill, var(--chatbox-background-tertiary)); }
-.yachiyo-realtime-volume > span { display: block; height: 100%; border-radius: inherit; background: var(--flow-blue, var(--chatbox-tint-brand)); transition: width 90ms linear; }
-.yachiyo-realtime-actions { display: flex; align-items: center; justify-content: center; gap: 8px; }
-.yachiyo-realtime-actions > button { display: flex; align-items: center; justify-content: center; flex: 0 0 44px; min-width: 44px; height: 44px; padding: 0; border: 1px solid var(--flow-divider, var(--yachiyo-border)); border-radius: 999px; color: var(--flow-text, var(--yachiyo-text)); background: var(--flow-field-fill, var(--yachiyo-surface)); cursor: pointer; }
-.yachiyo-realtime-actions > .yachiyo-realtime-call { flex: 1 1 auto; gap: 8px; max-width: 240px; padding: 0 12px; font-size: 13px; font-weight: 650; color: #fff; background: var(--flow-blue, var(--chatbox-tint-brand)); border-color: transparent; box-shadow: inset 0 1px 0.5px rgba(255, 255, 255, 0.34), 0 4px 14px rgba(0, 122, 255, 0.32); box-shadow: inset 0 1px 0.5px rgba(255, 255, 255, 0.34), 0 4px 14px color-mix(in srgb, var(--flow-blue, var(--chatbox-tint-brand)) 32%, transparent); }
-.yachiyo-realtime-call[data-active="true"] { background: var(--flow-red, #d70015); box-shadow: inset 0 1px 0.5px rgba(255, 255, 255, 0.3), 0 4px 14px rgba(215, 0, 21, 0.34); box-shadow: inset 0 1px 0.5px rgba(255, 255, 255, 0.3), 0 4px 14px color-mix(in srgb, var(--flow-red, #d70015) 34%, transparent); }
-.yachiyo-realtime-call > svg { flex-shrink: 0; }
-.yachiyo-realtime-call > span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-@media (orientation: landscape) and (max-height: 500px) { .yachiyo-realtime-call > span { display: none; } }
-.yachiyo-realtime-actions > button[aria-pressed="false"] { color: var(--flow-red, #d70015); border-color: rgba(215, 0, 21, 0.28); border-color: color-mix(in srgb, var(--flow-red, #d70015) 28%, transparent); background: rgba(215, 0, 21, 0.12); background: color-mix(in srgb, var(--flow-red, #d70015) 12%, transparent); }
-html[data-theme="dark"] .yachiyo-realtime-actions > button[aria-pressed="false"] { color: #ff6961; border-color: rgba(255, 69, 58, 0.36); background: rgba(255, 69, 58, 0.18); }
-.yachiyo-realtime-config-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
-.yachiyo-vad-control { display: grid; gap: 12px; padding: 12px 16px 16px; }
-.yachiyo-vad-control label { display: flex; justify-content: space-between; gap: 10px; font-size: 13px; }
-.yachiyo-vad-control small { color: var(--flow-text-secondary, var(--yachiyo-text-muted)); font-size: 12px; line-height: 1.6; }
-.yachiyo-vad-track { display: grid; align-items: center; height: 36px; position: relative; }
-.yachiyo-vad-track .yachiyo-realtime-volume { position: absolute; left: 0; right: 0; height: 10px; }
-.yachiyo-vad-track input { appearance: none; -webkit-appearance: none; position: relative; margin: 0; width: 100%; height: 36px; background: transparent; accent-color: var(--flow-blue, var(--chatbox-tint-brand)); cursor: pointer; }
-.yachiyo-vad-track input::-webkit-slider-runnable-track { height: 10px; background: transparent; }
-.yachiyo-vad-track input::-webkit-slider-thumb { appearance: none; width: 22px; height: 22px; margin-top: -6px; border: 3px solid #fff; border-radius: 50%; background: var(--flow-blue, var(--chatbox-tint-brand)); box-shadow: 0 2px 6px rgba(15, 28, 46, 0.24); }
-.yachiyo-vad-track input::-moz-range-track { background: transparent; }
-.yachiyo-vad-track input::-moz-range-thumb { background: var(--flow-blue, var(--chatbox-tint-brand)); border: 3px solid #fff; border-radius: 50%; }
-.yachiyo-realtime-test-mic { justify-self: start; min-height: 44px; padding: 8px 14px; border: 1px solid var(--flow-divider, var(--yachiyo-border)); border-radius: 999px; background: transparent; color: var(--flow-text, var(--yachiyo-text)); }
-@media (prefers-reduced-motion: reduce) { .yachiyo-realtime-volume > span { transition: none; } }
+.yachiyo-interactive-mode-option[data-active="true"] {
+  color: var(--flow-text, var(--yachiyo-text));
+}
 
-html[data-yachiyo-appearance="flow-glass"]
-  .yachiyo-interactive-page
-  .yachiyo-interactive-controls
-  .mantine-SegmentedControl-indicator {
-  border-radius: var(--yachiyo-r-pill);
-  background: rgba(255, 255, 255, 0.82);
+.yachiyo-interactive-mode-pill {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 0;
+  border-radius: var(--yachiyo-r-pill, 999px);
+  background: rgba(255, 255, 255, 0.88);
   box-shadow:
     inset 0 1px 0.5px rgba(255, 255, 255, 0.96),
-    0 2px 6px rgba(15, 28, 46, 0.1);
+    0 2px 8px rgba(15, 28, 46, 0.1);
 }
 
-html[data-yachiyo-appearance="flow-glass"][data-theme="dark"]
-  .yachiyo-interactive-page
-  .yachiyo-interactive-controls
-  .mantine-SegmentedControl-indicator {
-  background: rgba(255, 255, 255, 0.14);
+html[data-theme="dark"] .yachiyo-interactive-mode-pill {
+  background: rgba(255, 255, 255, 0.16);
   box-shadow:
     inset 0 1px 0.5px rgba(255, 255, 255, 0.24),
-    0 2px 8px rgba(0, 0, 0, 0.32);
+    0 2px 8px rgba(0, 0, 0, 0.34);
+}
+
+html[data-yachiyo-appearance="moon-paper"] .yachiyo-interactive-mode-pill {
+  background: var(--chatbox-background-brand-secondary, rgba(171, 54, 60, 0.12));
+  box-shadow: inset 0 0 0 1px rgba(171, 54, 60, 0.24);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--moon-cinnabar, #ab363c) 24%, transparent);
+}
+
+html[data-yachiyo-appearance="moon-paper"] .yachiyo-interactive-mode-option[data-active="true"] {
+  color: var(--moon-cinnabar, var(--yachiyo-accent));
+}
+
+.yachiyo-interactive-mode-label {
+  position: relative;
+  z-index: 1;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 .yachiyo-interactive-model-shortcut {
@@ -176,12 +335,21 @@ html[data-yachiyo-appearance="flow-glass"][data-theme="dark"]
   gap: 4px;
   min-width: 0;
   min-height: 44px;
-  padding: 0 8px;
+  padding: 0 10px;
   border: 0;
-  border-radius: var(--yachiyo-r-control);
+  border-radius: var(--yachiyo-r-pill, 999px);
   background: transparent;
-  color: var(--flow-text-secondary);
-  font-size: 12px;
+  color: var(--flow-text-secondary, var(--yachiyo-text-muted));
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.yachiyo-interactive-model-shortcut:active {
+  background: rgba(128, 136, 148, 0.12);
+  background: color-mix(in srgb, var(--flow-text, var(--yachiyo-text)) 7%, transparent);
 }
 
 .yachiyo-interactive-model-shortcut span {
@@ -190,72 +358,339 @@ html[data-yachiyo-appearance="flow-glass"][data-theme="dark"]
   text-overflow: ellipsis;
 }
 
-html[data-yachiyo-appearance="flow-glass"]
-  .yachiyo-interactive-page
-  .yachiyo-interactive-controls
-  .yachiyo-interactive-round-button {
+.yachiyo-interactive-page .yachiyo-interactive-controls .yachiyo-interactive-round-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   flex: 0 0 44px;
   width: 44px;
   min-width: 44px;
   height: 44px;
   min-height: 44px;
+  padding: 0;
   border: 0;
-  border-radius: var(--yachiyo-r-pill);
+  border-radius: var(--yachiyo-r-pill, 999px);
   background: transparent;
-  color: var(--flow-text-secondary);
+  color: var(--flow-text-secondary, var(--yachiyo-text-muted));
   box-shadow: none;
-  backdrop-filter: none !important;
-  -webkit-backdrop-filter: none !important;
+  cursor: pointer;
+  transition: transform 140ms ease, background-color 140ms ease, color 140ms ease;
 }
 
-html[data-yachiyo-appearance="flow-glass"]
-  .yachiyo-interactive-page
-  .yachiyo-interactive-controls
-  .yachiyo-interactive-send:not(:disabled),
-html[data-yachiyo-appearance="flow-glass"]
-  .yachiyo-interactive-controls
-  .yachiyo-interactive-mic[data-recording="true"] {
-  color: white;
-  background: var(--flow-blue);
+.yachiyo-interactive-page .yachiyo-interactive-controls .yachiyo-interactive-round-button:active:not(:disabled) {
+  transform: scale(0.93);
 }
 
-html[data-yachiyo-appearance="flow-glass"]
-  .yachiyo-interactive-page
-  .yachiyo-interactive-controls
-  .yachiyo-interactive-keyboard-input {
+.yachiyo-interactive-page .yachiyo-interactive-controls .yachiyo-interactive-send:not(:disabled),
+.yachiyo-interactive-page .yachiyo-interactive-controls .yachiyo-interactive-mic[data-recording="true"] {
+  color: #fff;
+  background: var(--flow-blue, var(--yachiyo-accent, #007aff));
+}
+
+.yachiyo-interactive-page .yachiyo-interactive-controls .yachiyo-interactive-send:disabled {
+  opacity: 0.42;
+  cursor: default;
+}
+
+.yachiyo-interactive-page .yachiyo-interactive-controls .yachiyo-interactive-mic[data-recording="true"] {
+  box-shadow: 0 0 0 4px rgba(0, 122, 255, 0.24);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--flow-blue, var(--yachiyo-accent, #007aff)) 24%, transparent);
+}
+
+.yachiyo-interactive-page .yachiyo-interactive-controls .yachiyo-interactive-keyboard-input {
   flex: 1;
   min-width: 0;
 }
 
-html[data-yachiyo-appearance="flow-glass"]
-  .yachiyo-interactive-page
-  .yachiyo-interactive-controls
-  .mantine-Textarea-input {
+.yachiyo-interactive-page .yachiyo-interactive-controls .mantine-Textarea-input {
   min-height: 44px;
-  padding: 11px 4px;
+  padding: 11px 6px;
   border: 0;
-  border-radius: var(--yachiyo-r-control);
-  color: var(--flow-text);
-  background: transparent !important;
+  border-radius: var(--yachiyo-r-control, 14px);
+  color: var(--flow-text, var(--yachiyo-text));
+  background: transparent;
   box-shadow: none;
   font-size: 16px;
   line-height: 1.4;
-  backdrop-filter: none !important;
-  -webkit-backdrop-filter: none !important;
+}
+
+.yachiyo-interactive-page .yachiyo-interactive-controls .mantine-Textarea-input:focus {
+  outline: none;
+  border-color: transparent;
+  box-shadow: none;
 }
 
 .yachiyo-interactive-composer-hint {
   padding: 0 8px 2px;
-  color: var(--flow-text-secondary);
+  color: var(--flow-text-secondary, var(--yachiyo-text-muted));
   font-size: 11px;
   line-height: 1.4;
   text-align: center;
 }
 
+/* Realtime voice console inside the unified bottom glass capsule. */
+.yachiyo-realtime-console {
+  display: grid;
+  gap: 9px;
+  min-width: 0;
+}
+
+.yachiyo-realtime-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--flow-text-secondary, var(--yachiyo-text-muted));
+  font-size: 12px;
+  padding-left: 8px;
+}
+
+.yachiyo-realtime-fold {
+  display: grid;
+  place-items: center;
+  min-width: 44px;
+  min-height: 44px;
+  width: 44px;
+  height: 44px;
+  border: 0;
+  border-radius: var(--yachiyo-r-pill, 999px);
+  color: inherit;
+  background: transparent;
+  cursor: pointer;
+}
+
+.yachiyo-realtime-volume {
+  position: relative;
+  height: 8px;
+  overflow: hidden;
+  border-radius: var(--yachiyo-r-pill, 999px);
+  background: var(--flow-field-fill, var(--chatbox-background-tertiary));
+}
+
+.yachiyo-realtime-volume > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--flow-blue, var(--chatbox-tint-brand));
+  transition: width 90ms linear;
+}
+
+.yachiyo-realtime-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.yachiyo-realtime-actions > button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 44px;
+  min-width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 1px solid var(--flow-divider, var(--yachiyo-border));
+  border-radius: var(--yachiyo-r-pill, 999px);
+  color: var(--flow-text, var(--yachiyo-text));
+  background: var(--flow-field-fill, var(--yachiyo-surface));
+  cursor: pointer;
+  transition: transform 140ms ease, background-color 140ms ease;
+}
+
+.yachiyo-realtime-actions > button:active {
+  transform: scale(0.95);
+}
+
+.yachiyo-realtime-actions > .yachiyo-realtime-call {
+  flex: 1 1 auto;
+  gap: 8px;
+  max-width: 240px;
+  padding: 0 14px;
+  font-size: 13px;
+  font-weight: 650;
+  color: #fff;
+  background: var(--flow-blue, var(--chatbox-tint-brand));
+  border-color: transparent;
+  box-shadow: inset 0 1px 0.5px rgba(255, 255, 255, 0.34), 0 4px 14px rgba(0, 122, 255, 0.3);
+  box-shadow: inset 0 1px 0.5px rgba(255, 255, 255, 0.34), 0 4px 14px color-mix(in srgb, var(--flow-blue, var(--chatbox-tint-brand)) 30%, transparent);
+}
+
+.yachiyo-realtime-call[data-active="true"] {
+  background: var(--flow-red, #d70015);
+  box-shadow: inset 0 1px 0.5px rgba(255, 255, 255, 0.3), 0 4px 14px rgba(215, 0, 21, 0.32);
+  box-shadow: inset 0 1px 0.5px rgba(255, 255, 255, 0.3), 0 4px 14px color-mix(in srgb, var(--flow-red, #d70015) 32%, transparent);
+}
+
+.yachiyo-realtime-call > svg {
+  flex-shrink: 0;
+}
+
+.yachiyo-realtime-call > span {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+@media (orientation: landscape) and (max-height: 500px) {
+  .yachiyo-realtime-call > span {
+    display: none;
+  }
+}
+
+.yachiyo-realtime-actions > button[aria-pressed="false"] {
+  color: var(--flow-red, #d70015);
+  border-color: rgba(215, 0, 21, 0.28);
+  border-color: color-mix(in srgb, var(--flow-red, #d70015) 28%, transparent);
+  background: rgba(215, 0, 21, 0.12);
+  background: color-mix(in srgb, var(--flow-red, #d70015) 12%, transparent);
+}
+
+html[data-theme="dark"] .yachiyo-realtime-actions > button[aria-pressed="false"] {
+  color: #ff6961;
+  border-color: rgba(255, 69, 58, 0.36);
+  background: rgba(255, 69, 58, 0.18);
+}
+
+.yachiyo-realtime-config-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 20px;
+}
+
+.yachiyo-vad-control {
+  display: grid;
+  gap: 12px;
+  padding: 12px 16px 16px;
+}
+
+.yachiyo-vad-control label {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13px;
+}
+
+.yachiyo-vad-control small {
+  color: var(--flow-text-secondary, var(--yachiyo-text-muted));
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.yachiyo-vad-track {
+  display: grid;
+  align-items: center;
+  height: 36px;
+  position: relative;
+}
+
+.yachiyo-vad-track .yachiyo-realtime-volume {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 10px;
+}
+
+.yachiyo-vad-track input {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  margin: 0;
+  width: 100%;
+  height: 36px;
+  background: transparent;
+  accent-color: var(--flow-blue, var(--chatbox-tint-brand));
+  cursor: pointer;
+}
+
+.yachiyo-vad-track input::-webkit-slider-runnable-track {
+  height: 10px;
+  background: transparent;
+}
+
+.yachiyo-vad-track input::-webkit-slider-thumb {
+  appearance: none;
+  width: 22px;
+  height: 22px;
+  margin-top: -6px;
+  border: 3px solid #fff;
+  border-radius: 50%;
+  background: var(--flow-blue, var(--chatbox-tint-brand));
+  box-shadow: 0 2px 6px rgba(15, 28, 46, 0.24);
+}
+
+.yachiyo-vad-track input::-moz-range-track {
+  background: transparent;
+}
+
+.yachiyo-vad-track input::-moz-range-thumb {
+  background: var(--flow-blue, var(--chatbox-tint-brand));
+  border: 3px solid #fff;
+  border-radius: 50%;
+}
+
+.yachiyo-realtime-test-mic {
+  justify-self: start;
+  min-height: 44px;
+  padding: 8px 14px;
+  border: 1px solid var(--flow-divider, var(--yachiyo-border));
+  border-radius: var(--yachiyo-r-pill, 999px);
+  background: transparent;
+  color: var(--flow-text, var(--yachiyo-text));
+  cursor: pointer;
+}
+
+/* Camera picture-in-picture controls. */
+.yachiyo-camera-preview-close {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  border-radius: var(--yachiyo-r-pill, 999px);
+  background: rgba(18, 22, 30, 0.56);
+  color: #fff;
+  cursor: pointer;
+  padding: 0;
+}
+
+.yachiyo-camera-preview-close::after {
+  content: '';
+  position: absolute;
+  top: -8px;
+  right: -8px;
+  bottom: -8px;
+  left: -8px;
+}
+
+.yachiyo-camera-preview-hint {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: var(--yachiyo-r-pill, 999px);
+  background: rgba(18, 22, 30, 0.52);
+  color: rgba(255, 255, 255, 0.92);
+  pointer-events: none;
+}
+
+/* Flattened interactive settings sheet — peer 22px glass groups, zero nested cards. */
 .yachiyo-interactive-settings {
   display: grid;
-  gap: 20px;
-  padding-bottom: 8px;
+  gap: 14px;
+  padding-bottom: 10px;
 }
 
 .yachiyo-interactive-sheet-heading {
@@ -267,18 +702,27 @@ html[data-yachiyo-appearance="flow-glass"]
 
 .yachiyo-interactive-settings-group {
   overflow: hidden;
-  border: 1px solid var(--flow-divider);
-  border-radius: var(--yachiyo-r-surface);
-  background: var(--flow-group-fill);
+  border: 1px solid var(--flow-divider, var(--yachiyo-border));
+  border-radius: var(--yachiyo-r-surface, 22px);
+  background: var(--flow-group-fill, var(--yachiyo-surface));
 }
 
 .yachiyo-interactive-settings-group h3 {
   padding: 14px 16px 6px;
   margin: 0;
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 650;
   letter-spacing: 0.02em;
-  color: var(--flow-text-secondary);
+  color: var(--flow-text-secondary, var(--yachiyo-text-muted));
+}
+
+.yachiyo-interactive-settings-workspace > .yachiyo-agent-workspace-selector {
+  margin: 0;
+  padding: 14px 16px 16px;
+  border: 1px solid var(--flow-divider, var(--yachiyo-border));
+  border-radius: var(--yachiyo-r-surface, 22px);
+  background: var(--flow-group-fill, var(--yachiyo-surface));
+  box-shadow: none;
 }
 
 .yachiyo-interactive-setting-row {
@@ -290,14 +734,15 @@ html[data-yachiyo-appearance="flow-glass"]
   padding: 10px 16px;
   border: 0;
   background: transparent;
-  color: var(--flow-text);
+  color: var(--flow-text, var(--yachiyo-text));
+  font: inherit;
   font-size: 14px;
   text-align: left;
   transition: background-color 140ms ease;
 }
 
 .yachiyo-interactive-setting-row + .yachiyo-interactive-setting-row {
-  border-top: 1px solid var(--flow-divider);
+  border-top: 1px solid var(--flow-divider, var(--yachiyo-border));
 }
 
 button.yachiyo-interactive-setting-row {
@@ -306,7 +751,7 @@ button.yachiyo-interactive-setting-row {
 
 button.yachiyo-interactive-setting-row:active {
   background: rgba(128, 136, 148, 0.1);
-  background: color-mix(in srgb, var(--flow-text) 6%, transparent);
+  background: color-mix(in srgb, var(--flow-text, var(--yachiyo-text)) 6%, transparent);
 }
 
 .yachiyo-interactive-setting-row > span {
@@ -315,48 +760,122 @@ button.yachiyo-interactive-setting-row:active {
 }
 
 .yachiyo-interactive-setting-row small {
-  color: var(--flow-text-secondary);
+  color: var(--flow-text-secondary, var(--yachiyo-text-muted));
 }
 
 .yachiyo-interactive-setting-row[aria-pressed="true"] small {
-  color: var(--flow-blue);
+  color: var(--flow-blue, var(--yachiyo-accent));
 }
 
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-settings .yachiyo-interactive-llm-selector {
+.yachiyo-interactive-settings .yachiyo-interactive-llm-selector {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   width: auto;
   min-width: 44px;
+  min-height: 38px;
   max-width: 65%;
-  height: auto;
-  padding: 8px;
-  border-radius: var(--yachiyo-r-control);
-  background: var(--flow-field-fill);
-  box-shadow: none;
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
+  padding: 6px 12px;
+  border-radius: var(--yachiyo-r-pill, 999px);
+  background: var(--flow-field-fill, var(--chatbox-background-tertiary));
+  color: var(--flow-text, var(--yachiyo-text));
+  font-size: 13px;
+  font-weight: 550;
 }
 
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-settings .yachiyo-interactive-llm-selector span,
-html[data-yachiyo-appearance="flow-glass"]
-  .yachiyo-interactive-settings
-  .yachiyo-interactive-llm-selector
-  > svg:last-child {
-  display: block;
+.yachiyo-interactive-settings .yachiyo-interactive-llm-selector span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
+/* Model picker grouped list */
+.yachiyo-live2d-model-list {
+  overflow: hidden;
+  border: 1px solid var(--flow-divider, var(--yachiyo-border));
+  border-radius: var(--yachiyo-r-surface, 22px);
+  background: var(--flow-group-fill, var(--yachiyo-surface));
+}
+
+.yachiyo-live2d-model-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 60px;
+  padding: 8px 12px;
+  transition: background-color 140ms ease;
+}
+
+.yachiyo-live2d-model-row + .yachiyo-live2d-model-row {
+  border-top: 1px solid var(--flow-divider, var(--yachiyo-border));
+}
+
+.yachiyo-live2d-model-row[data-selected="true"] {
+  background: rgba(0, 122, 255, 0.08);
+  background: color-mix(in srgb, var(--flow-blue, var(--yachiyo-accent)) 9%, transparent);
+}
+
+.yachiyo-live2d-model-select {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.yachiyo-live2d-model-select img,
+.yachiyo-live2d-model-placeholder {
+  flex: 0 0 40px;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  object-fit: cover;
+  background: var(--flow-field-fill, var(--chatbox-background-tertiary));
+}
+
+.yachiyo-live2d-model-copy {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.yachiyo-live2d-model-copy strong {
+  font-size: 14.5px;
+  font-weight: 600;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.yachiyo-live2d-model-copy small {
+  font-size: 12px;
+  color: var(--flow-text-secondary, var(--yachiyo-text-muted));
+}
+
+/* Soft frosted real-time subtitle card. */
 .yachiyo-interactive-response {
   position: absolute;
   z-index: 8;
-  left: 16px;
-  right: 16px;
-  bottom: var(--interactive-stage-bottom, calc(var(--flow-nav-height) + 170px));
+  left: 14px;
+  right: 14px;
+  bottom: var(--interactive-stage-bottom, calc(var(--yachiyo-dock-height, var(--flow-nav-height, 74px)) + 166px));
   max-width: 560px;
   margin: 0 auto;
   overflow: hidden;
-  border: 1px solid var(--flow-edge-mid, var(--yachiyo-border));
-  border-radius: var(--yachiyo-r-surface);
-  background: var(--flow-content-fill, var(--yachiyo-surface));
+  border: 1px solid var(--flow-divider, var(--yachiyo-border));
+  border-radius: var(--yachiyo-r-surface, 22px);
+  background: var(--flow-control-fill, var(--yachiyo-surface));
   color: var(--flow-text, var(--yachiyo-text));
-  box-shadow: var(--flow-shadow-control);
+  box-shadow: var(--flow-shadow-control, 0 6px 20px rgba(15, 28, 46, 0.1));
   contain: layout style;
 }
 
@@ -367,6 +886,11 @@ html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-response {
   box-shadow: var(--flow-glass-ring-control), var(--flow-shadow-control);
   backdrop-filter: var(--flow-glass-backdrop);
   -webkit-backdrop-filter: var(--flow-glass-backdrop);
+}
+
+html[data-yachiyo-appearance="moon-paper"] .yachiyo-interactive-response {
+  border: 1px solid var(--moon-line, var(--yachiyo-border));
+  background: var(--moon-field, var(--yachiyo-surface));
 }
 
 .yachiyo-interactive-response-header {
@@ -389,6 +913,7 @@ html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-response {
   border: 0;
   background: transparent;
   color: var(--flow-text-secondary, var(--yachiyo-text-muted));
+  font: inherit;
   font-size: 12px;
   font-weight: 600;
   text-align: left;
@@ -414,10 +939,7 @@ html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-response {
   display: flex;
   align-items: center;
   flex: 0 0 auto;
-}
-
-.yachiyo-interactive-response-actions > * + * {
-  margin-left: 2px;
+  gap: 4px;
 }
 
 .yachiyo-interactive-response-action {
@@ -425,27 +947,28 @@ html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-response {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 34px;
-  height: 34px;
+  width: 36px;
+  height: 36px;
   padding: 0;
   border: 0;
-  border-radius: var(--yachiyo-r-pill);
+  border-radius: var(--yachiyo-r-pill, 999px);
   background: transparent;
   color: var(--flow-text-secondary, var(--yachiyo-text-muted));
   cursor: pointer;
-  transition: background-color 140ms ease, color 140ms ease;
+  transition: background-color 140ms ease, color 140ms ease, transform 140ms ease;
 }
 
 .yachiyo-interactive-response-action::after {
   content: '';
   position: absolute;
-  top: -5px;
-  right: -5px;
-  bottom: -5px;
-  left: -5px;
+  top: -4px;
+  right: -4px;
+  bottom: -4px;
+  left: -4px;
 }
 
 .yachiyo-interactive-response-action:active {
+  transform: scale(0.92);
   background: rgba(128, 136, 148, 0.14);
   background: color-mix(in srgb, var(--flow-text, var(--yachiyo-text)) 10%, transparent);
 }
@@ -458,6 +981,7 @@ html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-response {
 
 .yachiyo-interactive-response-text {
   max-height: 24vh;
+  max-height: 24dvh;
   padding: 10px 16px 14px;
   border-top: 1px solid var(--flow-divider, var(--yachiyo-border));
   overflow: auto;
@@ -466,14 +990,16 @@ html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-response {
   font-size: 14.5px;
   line-height: 1.65;
   letter-spacing: 0.005em;
+  user-select: text;
+  -webkit-user-select: text;
   -webkit-overflow-scrolling: touch;
 }
 
-/* Quick Expression & Motion collapsible HUD pill */
+/* Quick Expression & Motion collapsible HUD pill (identical top alignment across both themes). */
 .yachiyo-live2d-action-hud {
   position: absolute;
   z-index: 12;
-  top: calc(var(--interactive-stage-top, var(--flow-header-height, 0px)) + 8px);
+  top: calc(var(--interactive-stage-top, var(--yachiyo-header-height, var(--flow-header-height, 64px))) + 4px);
   right: calc(14px + var(--mobile-safe-area-inset-right, 0px));
   display: flex;
   flex-direction: column;
@@ -482,36 +1008,28 @@ html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-response {
   pointer-events: none;
 }
 
-html[data-yachiyo-appearance="moon-paper"] .yachiyo-live2d-action-hud {
-  top: 12px;
-}
-
 .yachiyo-live2d-action-toggle {
   position: relative;
   pointer-events: auto;
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  min-height: 36px;
-  padding: 0 12px;
+  min-height: 44px;
+  padding: 0 14px;
   border: 1px solid var(--flow-divider, var(--yachiyo-border));
-  border-radius: var(--yachiyo-r-pill);
+  border-radius: var(--yachiyo-r-pill, 999px);
   background: var(--flow-control-fill, var(--yachiyo-surface));
   color: var(--flow-text, var(--yachiyo-text));
+  font: inherit;
   font-size: 12.5px;
   font-weight: 600;
   cursor: pointer;
-  box-shadow: var(--flow-shadow-control);
-  transition: background-color 140ms ease, border-color 140ms ease;
+  box-shadow: var(--flow-shadow-control, 0 4px 14px rgba(15, 28, 46, 0.08));
+  transition: transform 140ms ease, background-color 140ms ease;
 }
 
-.yachiyo-live2d-action-toggle::after {
-  content: '';
-  position: absolute;
-  top: -4px;
-  right: -4px;
-  bottom: -4px;
-  left: -4px;
+.yachiyo-live2d-action-toggle:active {
+  transform: scale(0.96);
 }
 
 html[data-yachiyo-appearance="flow-glass"] .yachiyo-live2d-action-toggle {
@@ -526,18 +1044,18 @@ html[data-yachiyo-appearance="flow-glass"] .yachiyo-live2d-action-toggle {
 .yachiyo-live2d-action-tray {
   pointer-events: auto;
   margin-top: 8px;
-  padding: 10px 12px;
+  padding: 12px;
   border: 1px solid var(--flow-divider, var(--yachiyo-border));
-  border-radius: var(--yachiyo-r-surface);
+  border-radius: var(--yachiyo-r-surface, 22px);
   background: var(--flow-content-fill, var(--yachiyo-surface));
   color: var(--flow-text, var(--yachiyo-text));
-  box-shadow: var(--flow-shadow-control);
+  box-shadow: var(--flow-shadow-control, 0 8px 24px rgba(15, 28, 46, 0.12));
   display: grid;
-  gap: 8px;
+  gap: 10px;
   max-height: 34vh;
+  max-height: 34dvh;
   overflow-y: auto;
   contain: layout style;
-  animation: yachiyo-live2d-tray-in 160ms ease-out;
 }
 
 html[data-yachiyo-appearance="flow-glass"] .yachiyo-live2d-action-tray {
@@ -559,7 +1077,7 @@ html[data-yachiyo-appearance="flow-glass"] .yachiyo-live2d-action-tray {
   font-weight: 600;
   letter-spacing: 0.02em;
   color: var(--flow-text-secondary, var(--yachiyo-text-muted));
-  padding-left: 2px;
+  padding-left: 4px;
 }
 
 .yachiyo-live2d-action-chips {
@@ -573,37 +1091,55 @@ html[data-yachiyo-appearance="flow-glass"] .yachiyo-live2d-action-tray {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  min-height: 34px;
-  padding: 0 11px;
+  min-height: 38px;
+  padding: 0 12px;
   border: 1px solid var(--flow-divider, var(--yachiyo-border));
-  border-radius: var(--yachiyo-r-pill);
+  border-radius: var(--yachiyo-r-pill, 999px);
   background: var(--flow-field-fill, var(--yachiyo-surface-soft));
   color: var(--flow-text, var(--yachiyo-text));
+  font: inherit;
   font-size: 12.5px;
-  font-weight: 500;
+  font-weight: 550;
   cursor: pointer;
-  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+  transition: color 140ms ease, border-color 140ms ease;
 }
 
 .yachiyo-live2d-action-chip::after {
   content: '';
   position: absolute;
-  top: -5px;
+  top: -3px;
   right: -2px;
-  bottom: -5px;
+  bottom: -3px;
   left: -2px;
 }
 
 .yachiyo-live2d-action-chip[data-active="true"] {
-  border-color: var(--chatbox-border-brand, rgba(0, 122, 255, 0.42));
-  border-color: color-mix(in srgb, var(--flow-blue, var(--chatbox-tint-brand)) 42%, transparent);
-  background: var(--chatbox-background-brand-secondary, rgba(0, 122, 255, 0.14));
-  background: color-mix(in srgb, var(--flow-blue, var(--chatbox-tint-brand)) 14%, transparent);
+  border-color: transparent;
   color: var(--flow-blue, var(--chatbox-tint-brand));
-  font-weight: 600;
+  font-weight: 650;
 }
 
-/* Flagship Move & Framing Mode Studio Panel */
+.yachiyo-live2d-action-chip-pill {
+  position: absolute;
+  top: -1px;
+  right: -1px;
+  bottom: -1px;
+  left: -1px;
+  z-index: 0;
+  border-radius: var(--yachiyo-r-pill, 999px);
+  border: 1px solid rgba(0, 122, 255, 0.36);
+  border-color: rgba(0, 122, 255, 0.36);
+  border-color: color-mix(in srgb, var(--flow-blue, var(--chatbox-tint-brand)) 36%, transparent);
+  background: var(--chatbox-background-brand-secondary, rgba(0, 122, 255, 0.14));
+  background: color-mix(in srgb, var(--flow-blue, var(--chatbox-tint-brand)) 14%, transparent);
+}
+
+.yachiyo-live2d-action-chip-label {
+  position: relative;
+  z-index: 1;
+}
+
+/* Flagship Move & Framing Mode Studio Panel. */
 .yachiyo-live2d-framing-guides {
   position: absolute;
   top: 12px;
@@ -613,7 +1149,7 @@ html[data-yachiyo-appearance="flow-glass"] .yachiyo-live2d-action-tray {
   border: 1px dashed rgba(128, 138, 152, 0.42);
   border-color: rgba(128, 138, 152, 0.42);
   border-color: color-mix(in srgb, var(--flow-blue, var(--chatbox-tint-brand)) 34%, transparent);
-  border-radius: var(--yachiyo-r-surface);
+  border-radius: var(--yachiyo-r-surface, 22px);
   pointer-events: none;
 }
 
@@ -638,21 +1174,37 @@ html[data-yachiyo-appearance="flow-glass"] .yachiyo-live2d-action-tray {
 }
 
 .yachiyo-interactive-page .yachiyo-live2d-move-panel {
+  position: absolute;
+  z-index: 11;
+  left: 14px;
+  right: 14px;
+  bottom: var(--interactive-stage-bottom, calc(var(--yachiyo-dock-height, var(--flow-nav-height, 74px)) + 166px));
+  max-width: 560px;
+  margin: 0 auto;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   align-items: stretch;
   gap: 10px;
-  padding: 12px 14px;
-  bottom: var(--interactive-stage-bottom, calc(var(--flow-nav-height) + 170px));
+  padding: 14px;
+  border: 1px solid var(--flow-divider, var(--yachiyo-border));
+  border-radius: var(--yachiyo-r-surface, 22px);
+  background: var(--flow-chrome-fill, var(--yachiyo-surface));
+  box-shadow: var(--flow-shadow-chrome, 0 8px 24px rgba(15, 28, 46, 0.12));
+}
+
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-page .yachiyo-live2d-move-panel {
+  border: 0;
+  background: var(--flow-chrome-fill);
+  background-image: var(--flow-glass-sheen, none);
+  box-shadow: var(--flow-glass-ring-chrome), var(--flow-shadow-chrome);
+  backdrop-filter: var(--flow-glass-backdrop);
+  -webkit-backdrop-filter: var(--flow-glass-backdrop);
 }
 
 html[data-yachiyo-appearance="moon-paper"] .yachiyo-interactive-page .yachiyo-live2d-move-panel {
-  bottom: 14px;
-  border: 1px solid var(--moon-line);
-  background: var(--moon-field);
-  box-shadow: var(--flow-shadow-sheet);
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
+  border: 1px solid var(--moon-line, var(--yachiyo-border));
+  background: var(--moon-field, var(--yachiyo-surface));
+  box-shadow: var(--flow-shadow-sheet, 0 6px 22px rgba(66, 49, 29, 0.12));
 }
 
 .yachiyo-live2d-move-header {
@@ -676,7 +1228,7 @@ html[data-yachiyo-appearance="moon-paper"] .yachiyo-interactive-page .yachiyo-li
   min-width: 54px;
   height: 28px;
   padding: 0 10px;
-  border-radius: var(--yachiyo-r-pill);
+  border-radius: var(--yachiyo-r-pill, 999px);
   border: 1px solid var(--flow-divider, var(--yachiyo-border));
   background: var(--flow-field-fill, var(--yachiyo-surface-soft));
   color: var(--flow-text, var(--yachiyo-text));
@@ -688,38 +1240,65 @@ html[data-yachiyo-appearance="moon-paper"] .yachiyo-interactive-page .yachiyo-li
 .yachiyo-live2d-preset-row {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 6px;
+  gap: 4px;
+  padding: 3px;
+  border-radius: var(--yachiyo-r-pill, 999px);
+  background: var(--flow-field-fill, var(--chatbox-background-tertiary));
 }
 
 .yachiyo-live2d-preset-pill {
   position: relative;
-  min-height: 36px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 38px;
   padding: 0 10px;
-  border: 1px solid var(--flow-divider, var(--yachiyo-border));
-  border-radius: var(--yachiyo-r-pill);
-  background: var(--flow-field-fill, var(--yachiyo-surface-soft));
-  color: var(--flow-text, var(--yachiyo-text));
+  border: 0;
+  border-radius: var(--yachiyo-r-pill, 999px);
+  background: transparent;
+  color: var(--flow-text-secondary, var(--yachiyo-text-muted));
+  font: inherit;
   font-size: 12.5px;
   font-weight: 600;
   cursor: pointer;
-  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+  transition: color 140ms ease;
 }
 
 .yachiyo-live2d-preset-pill::after {
   content: '';
   position: absolute;
-  top: -4px;
-  right: -2px;
-  bottom: -4px;
-  left: -2px;
+  top: -3px;
+  right: 0;
+  bottom: -3px;
+  left: 0;
 }
 
 .yachiyo-live2d-preset-pill[data-active="true"] {
-  border-color: var(--chatbox-border-brand, rgba(0, 122, 255, 0.44));
-  border-color: color-mix(in srgb, var(--flow-blue, var(--chatbox-tint-brand)) 44%, transparent);
-  background: var(--chatbox-background-brand-secondary, rgba(0, 122, 255, 0.14));
-  background: color-mix(in srgb, var(--flow-blue, var(--chatbox-tint-brand)) 14%, transparent);
   color: var(--flow-blue, var(--chatbox-tint-brand));
+}
+
+.yachiyo-live2d-preset-indicator {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 0;
+  border-radius: var(--yachiyo-r-pill, 999px);
+  background: rgba(255, 255, 255, 0.9);
+  box-shadow:
+    inset 0 1px 0.5px rgba(255, 255, 255, 0.96),
+    0 2px 6px rgba(15, 28, 46, 0.08);
+}
+
+html[data-theme="dark"] .yachiyo-live2d-preset-indicator {
+  background: rgba(255, 255, 255, 0.16);
+  box-shadow: inset 0 1px 0.5px rgba(255, 255, 255, 0.22);
+}
+
+.yachiyo-live2d-preset-label {
+  position: relative;
+  z-index: 1;
 }
 
 .yachiyo-interactive-page .yachiyo-live2d-move-actions {
@@ -729,6 +1308,89 @@ html[data-yachiyo-appearance="moon-paper"] .yachiyo-interactive-page .yachiyo-li
   width: 100%;
 }
 
+.yachiyo-interactive-page .yachiyo-live2d-move-actions button {
+  min-height: 44px;
+  border-radius: var(--yachiyo-r-pill, 999px);
+}
+
+/* ErrorBoundary recoverable fallback card. */
+.yachiyo-interactive-fallback-host {
+  display: grid;
+  place-items: center;
+  padding: calc(var(--yachiyo-header-height, 64px) + 16px) 20px
+    calc(var(--yachiyo-dock-height, 84px) + 16px);
+}
+
+.yachiyo-interactive-error-fallback {
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+  width: 100%;
+  max-width: 360px;
+  padding: 24px 20px;
+  border: 1px solid var(--flow-divider, var(--yachiyo-border));
+  border-radius: var(--yachiyo-r-surface, 22px);
+  background: var(--flow-group-fill, var(--yachiyo-surface));
+  color: var(--flow-text, var(--yachiyo-text));
+  text-align: center;
+  box-shadow: var(--flow-shadow-card, 0 6px 22px rgba(15, 28, 46, 0.08));
+}
+
+.yachiyo-interactive-error-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  background: rgba(215, 0, 21, 0.12);
+  color: var(--flow-red, #d70015);
+}
+
+.yachiyo-interactive-error-fallback h2,
+.yachiyo-interactive-error-fallback p {
+  margin: 0;
+}
+
+.yachiyo-interactive-error-fallback h2 {
+  font-size: 16.5px;
+  font-weight: 650;
+}
+
+.yachiyo-interactive-error-fallback p {
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--flow-text-secondary, var(--yachiyo-text-muted));
+}
+
+.yachiyo-interactive-error-detail {
+  max-width: 100%;
+  padding: 6px 10px;
+  border-radius: var(--yachiyo-r-control, 14px);
+  background: var(--flow-field-fill, var(--chatbox-background-tertiary));
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+
+.yachiyo-interactive-error-retry {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 0 20px;
+  margin-top: 4px;
+  border: 0;
+  border-radius: var(--yachiyo-r-pill, 999px);
+  background: var(--flow-blue, var(--yachiyo-accent, #007aff));
+  color: #fff;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+/* Live2D error panel buttons */
 .yachiyo-live2d-error-button-row {
   display: flex;
   flex-wrap: wrap;
@@ -741,11 +1403,6 @@ html[data-yachiyo-appearance="moon-paper"] .yachiyo-interactive-page .yachiyo-li
   color: #fff;
 }
 
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-controls .yachiyo-interactive-mic[data-recording="true"] {
-  box-shadow: 0 0 0 4px rgba(0, 122, 255, 0.24);
-  box-shadow: 0 0 0 4px color-mix(in srgb, var(--flow-blue, var(--chatbox-tint-brand)) 24%, transparent);
-}
-
 @keyframes yachiyo-live2d-pulse {
   0%, 100% {
     opacity: 0.45;
@@ -754,17 +1411,6 @@ html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-controls .yachiy
   50% {
     opacity: 1;
     transform: scale(1.1);
-  }
-}
-
-@keyframes yachiyo-live2d-tray-in {
-  from {
-    opacity: 0;
-    transform: translateY(-6px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
   }
 }
 
@@ -781,17 +1427,17 @@ html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-controls .yachiy
 
 /* High-density phones can be only ~550 CSS px wide in landscape. */
 @media (orientation: landscape) and (min-width: 480px) {
-  html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-page .yachiyo-live2d-stage {
+  .yachiyo-interactive-page .yachiyo-live2d-stage {
     right: 52%;
-    bottom: calc(var(--flow-nav-height) + 8px);
+    bottom: calc(var(--yachiyo-dock-height, var(--flow-nav-height, 0px)) + 8px);
   }
 
-  html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-page .yachiyo-interactive-controls {
+  .yachiyo-interactive-page .yachiyo-interactive-controls {
     left: 48%;
-    bottom: calc(var(--flow-nav-height) + 12px);
+    bottom: calc(var(--yachiyo-dock-height, var(--flow-nav-height, 0px)) + 12px);
   }
 
-  html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-page .yachiyo-live2d-action-hud {
+  .yachiyo-interactive-page .yachiyo-live2d-action-hud {
     right: calc(52% + 12px);
   }
 
@@ -806,20 +1452,34 @@ html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-controls .yachiy
   }
 }
 
+/* Reduced glass quality & thermal throttle crisp solid fallbacks with hairline border. */
 html[data-yachiyo-liquid-glass-quality="reduced"] .yachiyo-interactive-page .yachiyo-interactive-controls,
 html[data-yachiyo-liquid-glass-quality="reduced"] .yachiyo-interactive-response,
 html[data-yachiyo-liquid-glass-quality="reduced"] .yachiyo-live2d-action-toggle,
-html[data-yachiyo-liquid-glass-quality="reduced"] .yachiyo-live2d-action-tray {
-  background: var(--flow-chrome-fill);
-  backdrop-filter: none !important;
-  -webkit-backdrop-filter: none !important;
+html[data-yachiyo-liquid-glass-quality="reduced"] .yachiyo-live2d-action-tray,
+html[data-yachiyo-liquid-glass-quality="reduced"] .yachiyo-interactive-header .yachiyo-interactive-title,
+html[data-yachiyo-liquid-glass-quality="reduced"] .yachiyo-interactive-header .yachiyo-interactive-chrome-icon,
+html[data-yachiyo-liquid-glass-thermal="throttled"] .yachiyo-interactive-page .yachiyo-interactive-controls,
+html[data-yachiyo-liquid-glass-thermal="throttled"] .yachiyo-interactive-response,
+html[data-yachiyo-liquid-glass-thermal="throttled"] .yachiyo-live2d-action-toggle,
+html[data-yachiyo-liquid-glass-thermal="throttled"] .yachiyo-live2d-action-tray,
+html[data-yachiyo-liquid-glass-thermal="throttled"] .yachiyo-interactive-header .yachiyo-interactive-title,
+html[data-yachiyo-liquid-glass-thermal="throttled"] .yachiyo-interactive-header .yachiyo-interactive-chrome-icon {
+  border: 1px solid var(--flow-divider, var(--yachiyo-border));
+  background: var(--flow-group-fill, var(--yachiyo-surface));
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .yachiyo-interactive-response-status[data-active="true"],
-  .yachiyo-live2d-action-tray,
+  .yachiyo-interactive-title[data-live="true"] .yachiyo-interactive-title-dot,
   .yachiyo-live2d-tap-ripple {
     animation: none;
+  }
+
+  .yachiyo-realtime-volume > span {
+    transition: none;
   }
 
   .yachiyo-live2d-tap-ripple {
@@ -832,10 +1492,13 @@ html[data-yachiyo-liquid-glass-quality="reduced"] .yachiyo-live2d-action-tray {
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-response,
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-live2d-action-toggle,
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-live2d-action-tray,
+  html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-header .yachiyo-interactive-title,
+  html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-header .yachiyo-interactive-chrome-icon,
   .yachiyo-interactive-response,
   .yachiyo-live2d-action-toggle,
   .yachiyo-live2d-action-tray,
   .yachiyo-interactive-settings-group {
+    border: 1px solid var(--flow-divider, var(--yachiyo-border));
     background: var(--chatbox-background-primary);
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
@@ -847,12 +1510,15 @@ html[data-yachiyo-liquid-glass-quality="reduced"] .yachiyo-live2d-action-tray {
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-response,
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-live2d-action-toggle,
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-live2d-action-tray,
+  html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-header .yachiyo-interactive-title,
+  html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-header .yachiyo-interactive-chrome-icon,
   .yachiyo-interactive-response,
   .yachiyo-live2d-action-toggle,
   .yachiyo-live2d-action-tray,
   .yachiyo-live2d-preset-pill,
   .yachiyo-live2d-action-chip,
-  .yachiyo-interactive-settings-group {
+  .yachiyo-interactive-settings-group,
+  .yachiyo-interactive-error-fallback {
     background: Canvas;
     color: CanvasText;
     border: 1px solid CanvasText;

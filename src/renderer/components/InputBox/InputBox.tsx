@@ -7,6 +7,7 @@ import {
   Loader,
   Menu,
   Stack,
+  Switch,
   Text,
   Textarea,
   Tooltip,
@@ -45,7 +46,6 @@ import {
   IconWorldWww,
 } from '@tabler/icons-react'
 import { useQuery } from '@tanstack/react-query'
-import { useNavigate } from '@tanstack/react-router'
 import { useAtom, useAtomValue } from 'jotai'
 import _, { pick } from 'lodash'
 import { useShallow } from 'zustand/react/shallow'
@@ -91,16 +91,15 @@ import { useUIStore } from '@/stores/uiStore'
 import { delay } from '@/utils'
 import { getEnabledFeatureIds } from '@/features/feature-runtime'
 import { trackEvent } from '@/utils/track'
-import {
-  type KnowledgeBase,
-  type Message,
-  ModelProviderEnum,
-  type ReasoningStrength,
-  type SessionAttachment,
-  type SessionAttachmentIndexingStage,
-  type SessionSettings,
-  type SessionType,
-  type ShortcutSendValue,
+import type {
+  KnowledgeBase,
+  Message,
+  ReasoningStrength,
+  SessionAttachment,
+  SessionAttachmentIndexingStage,
+  SessionSettings,
+  SessionType,
+  ShortcutSendValue,
 } from '../../../shared/types'
 import * as dom from '../../hooks/dom'
 import { startPreparedSessionAttachmentIndexing } from '../../stores/sessionAttachmentRagIndexing'
@@ -122,6 +121,7 @@ import { useAndroidRetainedState } from '../yachiyo/android-retained-state'
 import { resolveMobileComposerPrimaryMode } from './mobile-primary-action'
 import { FileMiniCard, ImageMiniCard, LinkMiniCard } from './Attachments'
 import { ImageUploadInput } from './ImageUploadInput'
+import { MobileCharacterSection, MobileMcpSection, MobileTokenUsageSection } from './MobileToolsSheetSections'
 import {
   cleanupFile,
   cleanupLink,
@@ -141,7 +141,6 @@ export type InputBoxPayload = {
 }
 
 export type InputBoxRef = {
-  setQuote: (quote: string) => void
   setInput: (value: string) => void
 }
 
@@ -256,11 +255,10 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
     const modelRegistryVersion = useModelRegistryVersion()
 
     const { t } = useTranslation()
-    const navigate = useNavigate()
     const smallViewport = useIsSmallScreen()
     const inAndroidAppShell = useInAndroidAppShell()
     const isSmallScreen = smallViewport || inAndroidAppShell
-    const toolbarIconSize = isSmallScreen ? 22 : 18
+    const toolbarIconSize = 18
     const { height: viewportHeight } = useViewportSize()
     const pasteLongTextAsAFile = useSettingsStore((state) => state.pasteLongTextAsAFile)
     const shortcuts = useSettingsStore((state) => state.shortcuts)
@@ -276,15 +274,10 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
     const sessionWebBrowsingMap = useUIStore((s) => s.sessionWebBrowsingMap)
     const setSessionWebBrowsing = useUIStore((s) => s.setSessionWebBrowsing)
     const updateCurrentWebBrowsingDisplay = useUIStore((s) => s.updateCurrentWebBrowsingDisplay)
-    // Get session-specific value, or use default based on provider (ChatboxAI defaults to true)
+    // Get session-specific web browsing state (default: off)
     const webBrowsingMode = useMemo(() => {
-      const sessionValue = sessionWebBrowsingMap[currentSessionId || 'new']
-      if (sessionValue !== undefined) {
-        return sessionValue
-      }
-      // Default: true for ChatboxAI, false for others
-      return model?.provider === ModelProviderEnum.ChatboxAI
-    }, [sessionWebBrowsingMap, currentSessionId, model?.provider])
+      return sessionWebBrowsingMap[currentSessionId || 'new'] ?? false
+    }, [sessionWebBrowsingMap, currentSessionId])
 
     // this is used for keyboard shortcut. if we don't provide this, kbd wont know what to set when it's a new session(it doesnt have provider info)
     useEffect(() => {
@@ -786,12 +779,6 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
     useImperativeHandle(
       ref,
       () => ({
-        // 暂时并没有用到，还是使用了之前atom的方案
-        setQuote: (data) => {
-          messageInputFieldRef.current?.setValue((prev) => `${prev}\n\n${data}`)
-          dom.focusMessageInput()
-          dom.setMessageInputCursorToEnd()
-        },
         setInput: (data) => {
           messageInputFieldRef.current?.setValue(data)
           dom.focusMessageInput()
@@ -1371,7 +1358,6 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
     // 引用消息
     const quote = useUIStore((state) => state.quote)
     const setQuote = useUIStore((state) => state.setQuote)
-    // const [quote, setQuote] = useUIStore(state => [state]) useAtom(atoms.quoteAtom)
     // biome-ignore lint/correctness/useExhaustiveDependencies: todo
     useEffect(() => {
       if (quote !== '') {
@@ -1384,7 +1370,6 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
             : val + '\n'.repeat(Math.max(0, 2 - (val.match(/(\n)+$/)?.[0].length || 0))) + quote
           return newValue
         })
-        // setPreviousMessageQuickInputMark('')
         dom.focusMessageInput()
         dom.setMessageInputCursorToEnd()
       }
@@ -1403,33 +1388,6 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
       [knowledgeBase, setKnowledgeBase]
     )
 
-    // Show deprecated notice for legacy picture sessions
-    if (sessionType === 'picture') {
-      return (
-        <Box
-          className="yachiyo-mobile-input-box-root shrink-0"
-          pt={0}
-          pb={isSmallScreen ? 'md' : 'sm'}
-          px="sm"
-          id={dom.InputBoxID}
-        >
-          <Stack
-            className={cn('rounded-2xl bg-chatbox-background-secondary', widthFull ? 'w-full' : 'max-w-4xl mx-auto')}
-            gap="xs"
-            p="md"
-            align="center"
-          >
-            <Text size="sm" c="chatbox-tertiary" ta="center">
-              {t('This image session is no longer active. Please use the new Image Creator for image generation.')}
-            </Text>
-            <Button variant="light" size="xs" onClick={() => navigate({ to: '/image-creator' })}>
-              {t('Go to Image Creator')}
-            </Button>
-          </Stack>
-        </Box>
-      )
-    }
-
     return (
       <Box
         className="yachiyo-mobile-input-box-root shrink-0"
@@ -1444,11 +1402,10 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
           {currentSessionId && <CompactionStatus sessionId={currentSessionId} />}
           <Stack
             className={cn(
-              'yachiyo-chat-composer-surface rounded-md bg-chatbox-background-secondary justify-between px-3 py-2',
+              'yachiyo-chat-composer-surface rounded-md border border-solid border-chatbox-border-primary bg-chatbox-background-secondary justify-between px-3 py-2',
               isSmallScreen && 'yachiyo-mobile-chat-composer',
               !isSmallScreen && 'min-h-[92px]'
             )}
-            style={{ border: '1px solid var(--chatbox-border-primary)' }}
             gap="xs"
           >
             <ImageUploadInput ref={pictureInputRef} onChange={onFileInputChange} />
@@ -1463,118 +1420,15 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
 
             {isSmallScreen ? (
               <Flex className="yachiyo-mobile-composer-row" align="flex-end" gap={2}>
-                <Menu
-                  trigger="click"
-                  position="top-start"
-                  shadow="md"
-                  keepMounted
-                  opened={mobileToolsOpened}
-                  onChange={setMobileToolsOpened}
-                  closeOnItemClick={false}
-                  transitionProps={{ transition: 'pop', duration: 160 }}
+                <ActionIcon
+                  className="yachiyo-composer-add"
+                  variant="subtle"
+                  aria-label={t('更多工具')}
+                  aria-expanded={mobileToolsOpened}
+                  onClick={() => setMobileToolsOpened(true)}
                 >
-                  <Menu.Target>
-                    <ActionIcon className="yachiyo-composer-add" variant="subtle" aria-label={t('更多工具')}>
-                      <IconPlus size={24} stroke={1.8} />
-                    </ActionIcon>
-                  </Menu.Target>
-                  <Menu.Dropdown className="yachiyo-composer-menu yachiyo-composer-popover">
-                    <Menu.Item closeMenuOnClick leftSection={<IconPhoto size={18} />} onClick={onImageUploadClick}>
-                      {t('Attach Image')}
-                    </Menu.Item>
-                    <Menu.Item closeMenuOnClick leftSection={<IconFolder size={18} />} onClick={onFileUploadClick}>
-                      {t('Select File')}
-                    </Menu.Item>
-                    <Menu.Item closeMenuOnClick leftSection={<IconLink size={18} />} onClick={handleAttachLink}>
-                      {t('Attach Link')}
-                    </Menu.Item>
-                    <Menu.Divider />
-                    {enabledFeatureIds.has('web-search') && (
-                      <Menu.Item
-                        closeMenuOnClick
-                        leftSection={<IconWorldWww size={18} />}
-                        rightSection={webBrowsingMode ? t('已开启') : undefined}
-                        onClick={() => {
-                          setWebBrowsingMode(!webBrowsingMode)
-                          dom.focusMessageInput()
-                        }}
-                      >
-                        {t('Web Search')}
-                      </Menu.Item>
-                    )}
-                    {enabledFeatureIds.has('mcp') && (
-                      <MCPMenu>
-                        {(enabledTools) => (
-                          <Menu.Item
-                            leftSection={<IconHammer size={18} />}
-                            rightSection={enabledTools || undefined}
-                            onClick={() => setMobileToolsOpened(false)}
-                          >
-                            MCP
-                          </Menu.Item>
-                        )}
-                      </MCPMenu>
-                    )}
-                    {platform.type === 'mobile' && (
-                      <>
-                        <Menu.Divider />
-                        <CharacterSelector sessionId={sessionId} onOpen={() => setMobileToolsOpened(false)} />
-                      </>
-                    )}
-                    <Menu.Divider />
-                    <Menu.Item
-                      closeMenuOnClick
-                      leftSection={autoSpeak ? <IconVolume size={18} /> : <IconVolumeOff size={18} />}
-                      rightSection={autoSpeak ? t('已开启') : undefined}
-                      onClick={() =>
-                        setAutoSpeak((current) => {
-                          localStorage.setItem('yachiyo.chat.auto-speak', String(!current))
-                          return !current
-                        })
-                      }
-                    >
-                      {t('自动播放回答')}
-                    </Menu.Item>
-                    <TokenCountMenu
-                      currentInputTokens={currentInputTokens}
-                      contextTokens={contextTokens}
-                      totalTokens={totalTokens}
-                      isCalculating={isCalculating}
-                      pendingTasks={pendingTasks}
-                      totalContextMessages={messageCount}
-                      contextWindow={effectiveContextWindow ?? undefined}
-                      currentMessageCount={currentContextMessageIds?.length ?? 0}
-                      maxContextMessageCount={currentSessionMergedSettings?.maxContextMessageCount}
-                      onCompressClick={
-                        sessionId && !isNewSession
-                          ? () => {
-                              setMobileToolsOpened(false)
-                              setShowCompressionModal(true)
-                            }
-                          : undefined
-                      }
-                      autoCompactionEnabled={autoCompactionEnabled}
-                      isCompacting={isCompacting}
-                      contextWindowKnown={contextWindowKnown}
-                      onAutoCompactionChange={sessionId && !isNewSession ? handleAutoCompactionChange : undefined}
-                    >
-                      <Menu.Item
-                        closeMenuOnClick={false}
-                        leftSection={<ScalableIcon icon={IconArrowUp} size={16} />}
-                      >
-                        {t('Estimated Token Usage')} · {isCalculating ? '~' : ''}
-                        {formatNumber(totalTokens)}
-                      </Menu.Item>
-                    </TokenCountMenu>
-                    <Menu.Item
-                      closeMenuOnClick
-                      leftSection={<IconSettings size={18} />}
-                      onClick={onClickSessionSettings}
-                    >
-                      {t('Conversation Settings')}
-                    </Menu.Item>
-                  </Menu.Dropdown>
-                </Menu>
+                  <IconPlus size={24} stroke={1.8} />
+                </ActionIcon>
 
                 <MessageInputField
                   ref={messageInputFieldRef}
@@ -1958,7 +1812,7 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
                     </MCPMenu>
                   )}
 
-                  {enabledFeatureIds.has('knowledge-base') && !isSmallScreen && (
+                  {enabledFeatureIds.has('knowledge-base') && (
                     <KnowledgeBaseMenu currentKnowledgeBaseId={knowledgeBase?.id} onSelect={handleKnowledgeBaseSelect}>
                       <UnstyledButton className="flex items-center gap-1 px-2 py-1 rounded-lg hover:bg-[var(--chatbox-background-tertiary)] transition-colors">
                         <IconVocabulary
@@ -1973,7 +1827,7 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
                   )}
 
                   {enabledFeatureIds.has('web-search') && (
-                    <Tooltip label={t('Web Search')} position="top" withArrow disabled={isSmallScreen}>
+                    <Tooltip label={t('Web Search')} position="top" withArrow>
                       <UnstyledButton
                         onClick={() => {
                           setWebBrowsingMode(!webBrowsingMode)
@@ -1993,44 +1847,27 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
                       </UnstyledButton>
                     </Tooltip>
                   )}
-                  {!isSmallScreen &&
-                    (showRollbackThreadButton ? (
-                      <Tooltip label={t('Rollback Thread')} position="top" withArrow>
-                        <UnstyledButton
-                          onClick={rollbackThread}
-                          className="flex items-center gap-1 px-2 py-1 rounded-lg hover:bg-[var(--chatbox-background-tertiary)] transition-colors"
-                        >
-                          <IconArrowBackUp
-                            size={toolbarIconSize}
-                            strokeWidth={1.8}
-                            className="text-[var(--chatbox-tint-secondary)]"
-                          />
-                        </UnstyledButton>
-                      </Tooltip>
-                    ) : (
-                      <Tooltip label={t('New Thread')} position="top" withArrow>
-                        <UnstyledButton
-                          onClick={startNewThread}
-                          disabled={!onStartNewThread}
-                          className="flex items-center gap-1 px-2 py-1 rounded-lg hover:bg-[var(--chatbox-background-tertiary)] transition-colors disabled:opacity-50"
-                        >
-                          <IconFilePencil
-                            size={toolbarIconSize}
-                            strokeWidth={1.8}
-                            className="text-[var(--chatbox-tint-secondary)]"
-                          />
-                        </UnstyledButton>
-                      </Tooltip>
-                    ))}
-
-                  {!isSmallScreen && (
-                    <Tooltip label={t('Conversation Settings')} position="top" withArrow>
+                  {showRollbackThreadButton ? (
+                    <Tooltip label={t('Rollback Thread')} position="top" withArrow>
                       <UnstyledButton
-                        onClick={onClickSessionSettings}
-                        disabled={!onClickSessionSettings}
+                        onClick={rollbackThread}
+                        className="flex items-center gap-1 px-2 py-1 rounded-lg hover:bg-[var(--chatbox-background-tertiary)] transition-colors"
+                      >
+                        <IconArrowBackUp
+                          size={toolbarIconSize}
+                          strokeWidth={1.8}
+                          className="text-[var(--chatbox-tint-secondary)]"
+                        />
+                      </UnstyledButton>
+                    </Tooltip>
+                  ) : (
+                    <Tooltip label={t('New Thread')} position="top" withArrow>
+                      <UnstyledButton
+                        onClick={startNewThread}
+                        disabled={!onStartNewThread}
                         className="flex items-center gap-1 px-2 py-1 rounded-lg hover:bg-[var(--chatbox-background-tertiary)] transition-colors disabled:opacity-50"
                       >
-                        <IconAdjustmentsHorizontal
+                        <IconFilePencil
                           size={toolbarIconSize}
                           strokeWidth={1.8}
                           className="text-[var(--chatbox-tint-secondary)]"
@@ -2038,14 +1875,24 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
                       </UnstyledButton>
                     </Tooltip>
                   )}
+
+                  <Tooltip label={t('Conversation Settings')} position="top" withArrow>
+                    <UnstyledButton
+                      onClick={onClickSessionSettings}
+                      disabled={!onClickSessionSettings}
+                      className="flex items-center gap-1 px-2 py-1 rounded-lg hover:bg-[var(--chatbox-background-tertiary)] transition-colors disabled:opacity-50"
+                    >
+                      <IconAdjustmentsHorizontal
+                        size={toolbarIconSize}
+                        strokeWidth={1.8}
+                        className="text-[var(--chatbox-tint-secondary)]"
+                      />
+                    </UnstyledButton>
+                  </Tooltip>
                 </Flex>
 
                 {/* Right Group: Token Count + Model Selector */}
-                <Flex
-                  align="center"
-                  gap={0}
-                  className={isSmallScreen ? 'order-1 w-full min-w-0 justify-end' : 'min-w-0 ml-auto'}
-                >
+                <Flex align="center" gap={0} className="min-w-0 ml-auto">
                   {platform.type === 'mobile' && <CharacterSelector sessionId={sessionId} />}
                   <TokenCountMenu
                     currentInputTokens={currentInputTokens}
@@ -2114,10 +1961,7 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
                           {!!model && <ProviderImageIcon size={18} provider={model.provider} />}
                           <Text
                             size="sm"
-                            className={cn(
-                              'min-w-0 flex-1 truncate text-[var(--chatbox-tint-secondary)]',
-                              isSmallScreen ? 'max-w-[100px]' : 'max-w-[160px]'
-                            )}
+                            className="min-w-0 flex-1 max-w-[160px] truncate text-[var(--chatbox-tint-secondary)]"
                           >
                             {modelSelectorDisplayText}
                           </Text>
@@ -2134,8 +1978,161 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
             )}
           </Stack>
 
-          <Disclaimer />
+          {(!isSmallScreen || isNewSession) && <Disclaimer />}
         </Stack>
+        {isSmallScreen && (
+          <AdaptiveModal
+            opened={mobileToolsOpened}
+            onClose={() => setMobileToolsOpened(false)}
+            title={t('更多工具')}
+            size="sm"
+          >
+            <Stack className="yachiyo-composer-tools-sheet" gap="sm">
+              <div className="grid grid-cols-3 gap-2">
+                <button
+                  type="button"
+                  className="flex min-h-[56px] cursor-pointer flex-col items-center justify-center rounded-2xl border border-solid border-chatbox-border-primary bg-chatbox-background-secondary/60 px-2 py-2.5 text-chatbox-tint-primary outline-none transition-colors active:bg-chatbox-background-secondary [-webkit-tap-highlight-color:transparent]"
+                  onClick={() => {
+                    setMobileToolsOpened(false)
+                    onImageUploadClick()
+                  }}
+                >
+                  <IconPhoto size={20} stroke={1.8} className="mb-1" />
+                  <Text size="xs" fw={500} className="truncate">
+                    {t('Attach Image')}
+                  </Text>
+                </button>
+                <button
+                  type="button"
+                  className="flex min-h-[56px] cursor-pointer flex-col items-center justify-center rounded-2xl border border-solid border-chatbox-border-primary bg-chatbox-background-secondary/60 px-2 py-2.5 text-chatbox-tint-primary outline-none transition-colors active:bg-chatbox-background-secondary [-webkit-tap-highlight-color:transparent]"
+                  onClick={() => {
+                    setMobileToolsOpened(false)
+                    onFileUploadClick()
+                  }}
+                >
+                  <IconFolder size={20} stroke={1.8} className="mb-1" />
+                  <Text size="xs" fw={500} className="truncate">
+                    {t('Select File')}
+                  </Text>
+                </button>
+                <button
+                  type="button"
+                  className="flex min-h-[56px] cursor-pointer flex-col items-center justify-center rounded-2xl border border-solid border-chatbox-border-primary bg-chatbox-background-secondary/60 px-2 py-2.5 text-chatbox-tint-primary outline-none transition-colors active:bg-chatbox-background-secondary [-webkit-tap-highlight-color:transparent]"
+                  onClick={() => {
+                    setMobileToolsOpened(false)
+                    void handleAttachLink()
+                  }}
+                >
+                  <IconLink size={20} stroke={1.8} className="mb-1" />
+                  <Text size="xs" fw={500} className="truncate">
+                    {t('Attach Link')}
+                  </Text>
+                </button>
+              </div>
+
+              <Stack
+                gap={0}
+                className="overflow-hidden rounded-2xl border border-solid border-chatbox-border-primary bg-chatbox-background-secondary/60"
+              >
+                {enabledFeatureIds.has('web-search') && (
+                  <label className="flex min-h-[48px] w-full cursor-pointer items-center justify-between px-3.5 py-2.5">
+                    <div className="flex min-w-0 items-center mr-3">
+                      <IconWorldWww
+                        size={18}
+                        stroke={1.8}
+                        className={cn(
+                          'mr-2.5 shrink-0',
+                          webBrowsingMode ? 'text-chatbox-tint-brand' : 'text-chatbox-tint-secondary'
+                        )}
+                      />
+                      <Text size="sm" fw={500} c="chatbox-primary">
+                        {t('Web Search')}
+                      </Text>
+                    </div>
+                    <Switch
+                      size="sm"
+                      checked={webBrowsingMode}
+                      onChange={(event) => {
+                        setWebBrowsingMode(event.currentTarget.checked)
+                      }}
+                    />
+                  </label>
+                )}
+
+                <label className="flex min-h-[48px] w-full cursor-pointer items-center justify-between border-0 border-t border-solid border-chatbox-border-primary px-3.5 py-2.5">
+                  <div className="flex min-w-0 items-center mr-3">
+                    {autoSpeak ? (
+                      <IconVolume size={18} stroke={1.8} className="mr-2.5 shrink-0 text-chatbox-tint-brand" />
+                    ) : (
+                      <IconVolumeOff size={18} stroke={1.8} className="mr-2.5 shrink-0 text-chatbox-tint-secondary" />
+                    )}
+                    <Text size="sm" fw={500} c="chatbox-primary">
+                      {t('自动播放回答')}
+                    </Text>
+                  </div>
+                  <Switch
+                    size="sm"
+                    checked={autoSpeak}
+                    onChange={(event) => {
+                      const next = event.currentTarget.checked
+                      localStorage.setItem('yachiyo.chat.auto-speak', String(next))
+                      setAutoSpeak(next)
+                    }}
+                  />
+                </label>
+
+                {onClickSessionSettings && (
+                  <button
+                    type="button"
+                    className="flex min-h-[48px] w-full cursor-pointer items-center justify-between border-0 border-t border-solid border-chatbox-border-primary bg-transparent px-3.5 py-2.5 text-left outline-none transition-colors active:bg-chatbox-background-secondary [-webkit-tap-highlight-color:transparent]"
+                    onClick={() => {
+                      setMobileToolsOpened(false)
+                      void onClickSessionSettings()
+                    }}
+                  >
+                    <div className="flex min-w-0 items-center mr-3">
+                      <IconSettings size={18} stroke={1.8} className="mr-2.5 shrink-0 text-chatbox-tint-secondary" />
+                      <Text size="sm" fw={500} c="chatbox-primary">
+                        {t('Conversation Settings')}
+                      </Text>
+                    </div>
+                    <IconChevronRight size={16} className="shrink-0 text-chatbox-tint-tertiary" />
+                  </button>
+                )}
+              </Stack>
+
+              {enabledFeatureIds.has('mcp') && <MobileMcpSection onCloseSheet={() => setMobileToolsOpened(false)} />}
+
+              {platform.type === 'mobile' && (
+                <MobileCharacterSection sessionId={sessionId} onCloseSheet={() => setMobileToolsOpened(false)} />
+              )}
+
+              <MobileTokenUsageSection
+                currentInputTokens={currentInputTokens}
+                contextTokens={contextTokens}
+                totalTokens={totalTokens}
+                isCalculating={isCalculating}
+                pendingTasks={pendingTasks}
+                totalContextMessages={messageCount}
+                contextWindow={effectiveContextWindow ?? undefined}
+                currentMessageCount={currentContextMessageIds?.length ?? 0}
+                maxContextMessageCount={currentSessionMergedSettings?.maxContextMessageCount}
+                onCompressClick={
+                  sessionId && !isNewSession
+                    ? () => {
+                        setMobileToolsOpened(false)
+                        setShowCompressionModal(true)
+                      }
+                    : undefined
+                }
+                autoCompactionEnabled={autoCompactionEnabled}
+                isCompacting={isCompacting}
+                contextWindowKnown={contextWindowKnown}
+                onAutoCompactionChange={sessionId && !isNewSession ? handleAutoCompactionChange : undefined}
+              />
+            </Stack>
+          </AdaptiveModal>
+        )}
         {currentSession && (
           <CompressionModal
             opened={showCompressionModal}
@@ -2180,19 +2177,17 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
   }
 )
 
-// Reusable attachment menu component with lightweight style
+// Reusable desktop attachment menu component with lightweight style
 const AttachmentMenu: React.FC<{
   onImageUploadClick: () => void
   onFileUploadClick: () => void
   handleAttachLink: () => void
   t: (key: string) => string
 }> = ({ onImageUploadClick, onFileUploadClick, handleAttachLink, t }) => {
-  const isSmallScreen = useIsSmallScreen()
-  const toolbarIconSize = isSmallScreen ? 22 : 18
   return (
     <Menu
       shadow="md"
-      trigger={isSmallScreen ? 'click' : 'hover'}
+      trigger="hover"
       position="top-start"
       openDelay={100}
       closeDelay={100}
@@ -2204,7 +2199,7 @@ const AttachmentMenu: React.FC<{
     >
       <Menu.Target>
         <UnstyledButton className="flex items-center gap-1 px-2 py-1 rounded-lg hover:bg-[var(--chatbox-background-tertiary)] transition-colors">
-          <IconCirclePlus size={toolbarIconSize} strokeWidth={1.8} className="text-[var(--chatbox-tint-secondary)]" />
+          <IconCirclePlus size={18} strokeWidth={1.8} className="text-[var(--chatbox-tint-secondary)]" />
         </UnstyledButton>
       </Menu.Target>
       <Menu.Dropdown className="yachiyo-composer-popover yachiyo-composer-attachment-menu">

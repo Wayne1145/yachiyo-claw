@@ -23,7 +23,7 @@ import { v4 as uuidv4 } from 'uuid'
 import { ScalableIcon } from '@/components/common/ScalableIcon'
 import { estimateTokensFromMessages } from '@/packages/token'
 import { createSession } from '@/stores/chatStore'
-import { switchCurrentSession } from '@/stores/sessionActions'
+import { switchCurrentSession } from '@/stores/session/crud'
 
 export const Route = createFileRoute('/dev/context-generator')({
   component: ContextGeneratorPage,

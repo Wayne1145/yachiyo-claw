@@ -134,8 +134,22 @@ public final class DownloadTransfer {
         File parent = target.getParentFile();
         if (parent != null) parent.mkdirs();
         if (target.isFile() && target.length() == expectedSize && verify(target, expectedSha256)) {
+            deleteRecursively(new File(target.getPath() + ".part"));
+            deleteRecursively(new File(target.getPath() + ".segments"));
             progress.onProgress(expectedSize, expectedSize, 0);
             return;
+        }
+        File stalePart = new File(target.getPath() + ".part");
+        if (stalePart.isFile()) {
+            // If a previous merge completed right before process death, finish atomically;
+            // otherwise delete the stale partial file BEFORE downloading segments so disk stays <= 1x.
+            if (stalePart.length() == expectedSize && verify(stalePart, expectedSha256)) {
+                Files.move(stalePart.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING);
+                deleteRecursively(new File(target.getPath() + ".segments"));
+                reportProgress(progress, expectedSize, expectedSize, 0);
+                return;
+            }
+            stalePart.delete();
         }
         int segments = planSegments(expectedSize, maxThreads, minSegment);
         if (segments > 1) {
@@ -406,12 +420,19 @@ public final class DownloadTransfer {
 
     /** Best-effort byte count for displaying progress after a worker was stopped or restarted. */
     public static long resumableBytes(File target, long expectedSize) {
+        if (target.isFile() && target.length() == expectedSize) return expectedSize;
         File directory = new File(target.getPath() + ".segments");
         SegmentPlan plan = readSegmentPlan(directory);
         if (plan == null || plan.expectedSize != expectedSize || !validFragmentLayout(directory, plan.segments, expectedSize)) {
             return target.isFile() ? clamp(target.length(), 0, expectedSize) : 0;
         }
         return clamp(sum(existingSegmentLengths(directory, plan.segments, expectedSize)), 0, expectedSize);
+    }
+
+    /** Remaining bytes on disk that still need to be transferred for {@code target}. */
+    public static long remainingBytes(File target, long expectedSize) {
+        if (expectedSize <= 0) return 0;
+        return Math.max(0L, expectedSize - resumableBytes(target, expectedSize));
     }
 
     /** Removes a published file and every resumable fragment for an explicit user cancellation. */

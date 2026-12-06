@@ -1,12 +1,15 @@
-import { Capacitor } from '@capacitor/core'
+import { Capacitor, type PluginListenerHandle } from '@capacitor/core'
 import type { LiquidGlassQuality } from '@shared/types/settings'
 import {
   clearNativeLiquidGlassRegions,
   MAX_NATIVE_LIQUID_GLASS_REGIONS,
   type NativeLiquidGlassCapabilities,
   type NativeLiquidGlassRegion,
+  type NativeLiquidGlassRegionsResult,
   type NativeLiquidGlassRole,
   type NativeLiquidGlassShape,
+  type NativeLiquidGlassStateEvent,
+  onNativeLiquidGlassStateChanged,
   setNativeLiquidGlassRegions,
 } from '@/platform/native/yachiyo_liquid_glass'
 import { hasOpenAndroidPagerBlockingLayer } from './android-pager-gesture-lock'
@@ -28,8 +31,11 @@ export interface NativeLiquidGlassRegionTrackerOptions {
   transitioning?: boolean
   /** Delay (ms) before restoring native rims after viewport/IME resize settles. Default: 160ms. */
   viewportSettleMs?: number
+  /** Delay (ms) before restoring scroll-coupled focus card rims after page scroll settles. Default: 140ms. */
+  scrollSettleMs?: number
   setRegions?: (regions: readonly NativeLiquidGlassRegion[]) => Promise<unknown>
   clearRegions?: () => Promise<unknown>
+  onStateChanged?: (listener: (event: NativeLiquidGlassStateEvent) => void) => Promise<PluginListenerHandle>
 }
 
 export interface NativeLiquidGlassRegionTracker {
@@ -41,8 +47,15 @@ export interface NativeLiquidGlassRegionTracker {
 }
 
 const NATIVE_GLASS_REGIONS_ATTR = 'yachiyoNativeGlassRegions'
+const NATIVE_GLASS_THERMAL_ATTR = 'yachiyoLiquidGlassThermal'
 const DEFAULT_VIEWPORT_SETTLE_MS = 160
+const DEFAULT_SCROLL_SETTLE_MS = 140
 const MAX_UNSCALED_VIEWPORT_SCALE = 1.01
+const VIEWPORT_MOTION_EPSILON_PX = 1.0
+const VIEWPORT_SCALE_EPSILON = 0.01
+const CONTENT_SCROLL_EPSILON_PX = 1.0
+const MAX_SCROLL_COUPLED_FOCUS_REGIONS = 6
+const MIN_FOCUS_CARD_SIZE_PX = 24
 
 const EXTRA_BLOCKING_OVERLAY_SELECTOR = [
   '.yachiyo-adaptive-overlay',
@@ -67,19 +80,73 @@ const PORTAL_OVERLAY_SELECTOR = [
 ].join(',')
 
 const TRACKED_CHROME_SELECTOR = [
+  '[data-yachiyo-glass-surface]',
+  '[data-glass="chrome"]',
   '.yachiyo-bottom-nav-grid',
   '.yachiyo-mobile-header-drawer',
   '.yachiyo-mobile-conversation-tools',
   '.yachiyo-agent-disclosure',
+  '.yachiyo-agent-header-controls',
+  '.yachiyo-connection-status',
   '.yachiyo-mobile-header .mantine-ActionIcon-root',
   '.yachiyo-interactive-header',
   '.yachiyo-interactive-header .mantine-ActionIcon-root',
+  '.yachiyo-interactive-header .yachiyo-interactive-title',
   '.yachiyo-interactive-header .yachiyo-character-selector',
   '.yachiyo-interactive-header .yachiyo-interactive-llm-selector',
   '.yachiyo-interactive-header .yachiyo-interactive-mode-control',
+  '.yachiyo-interactive-controls',
+  '.yachiyo-interactive-mode-control',
+  '.yachiyo-interactive-model-shortcut',
+  '.yachiyo-interactive-round-button',
+  '.yachiyo-interactive-keyboard-input',
+  '.yachiyo-realtime-console',
+  '.yachiyo-live2d-action-hud',
+  '.yachiyo-live2d-action-toggle',
+  '.yachiyo-live2d-action-tray',
+  '.yachiyo-live2d-move-panel',
+  '.yachiyo-interactive-response',
+  '.yachiyo-live-transcript',
+  '.yachiyo-interactive-notice',
   '.yachiyo-chat-composer-surface',
+  '.mobile-input-box',
   '.yachiyo-task-composer-panel',
+  '.yachiyo-scroll-to-bottom',
+  '.yachiyo-scroll-jump-pill',
+  '.coding-project-header',
+  '.coding-symbol-bar',
+  '.coding-preview-toolbar',
+  '.coding-editor-toolbar',
+  '.coding-composer-row',
+  '.coding-stream-status',
+  '.yachiyo-task-toolbar',
   '.yachiyo-shared-standard-chrome',
+].join(',')
+
+const CHROME_SUBTREE_CONTAINER_SELECTOR = [
+  '.yachiyo-mobile-header-drawer',
+  '.yachiyo-bottom-nav',
+  '.yachiyo-chat-composer-wrapper',
+  '.yachiyo-task-composer',
+  '.yachiyo-interactive-controls',
+  '.yachiyo-live2d-action-hud',
+  '.coding-project-header',
+  '.coding-symbol-bar',
+  '.coding-preview-toolbar',
+  '.yachiyo-task-toolbar',
+].join(',')
+
+const STATIONARY_CHROME_ANCESTOR_SELECTOR = [
+  '.yachiyo-bottom-nav',
+  '.yachiyo-mobile-header-drawer',
+  '.yachiyo-chat-composer-wrapper',
+  '.yachiyo-task-composer',
+  '.yachiyo-interactive-controls',
+  '.yachiyo-live2d-action-hud',
+  '.yachiyo-live2d-move-panel',
+  '.yachiyo-scroll-to-bottom',
+  '.yachiyo-scroll-jump-pill',
+  '.coding-symbol-bar',
 ].join(',')
 
 const WATCHED_SHELL_ATTRIBUTES = [
@@ -99,8 +166,12 @@ const WATCHED_CHROME_ATTRIBUTES = [
   'data-active',
   'data-collapsed',
   'data-hidden',
+  'data-open',
+  'data-expanded',
   'data-state',
   'data-phase',
+  'data-glass',
+  'data-yachiyo-glass-surface',
 ]
 
 function isNativeAndroidRuntime(): boolean {
@@ -137,6 +208,13 @@ interface VisualViewportMetrics {
   offsetLeft: number
   offsetTop: number
   scale: number
+}
+
+interface RectBox {
+  left: number
+  top: number
+  right: number
+  bottom: number
 }
 
 function readVisualViewportMetrics(windowRef: Window | undefined): VisualViewportMetrics {
@@ -233,7 +311,8 @@ interface VisibleElementMeasurement {
 function isElementVisibleInViewport(
   element: Element,
   windowRef: Window | undefined,
-  viewport: VisualViewportMetrics
+  viewport: VisualViewportMetrics,
+  minDimensionPx = 2
 ): VisibleElementMeasurement | null {
   if (!element.isConnected) return null
   if (hasHiddenOrInertAncestor(element)) return null
@@ -256,8 +335,8 @@ function isElementVisibleInViewport(
     !Number.isFinite(rect.top) ||
     !Number.isFinite(rect.width) ||
     !Number.isFinite(rect.height) ||
-    rect.width < 2 ||
-    rect.height < 2
+    rect.width < minDimensionPx ||
+    rect.height < minDimensionPx
   ) {
     return null
   }
@@ -276,6 +355,145 @@ function isElementVisibleInViewport(
   }
 
   return { left, top, width: rect.width, height: rect.height, style }
+}
+
+/**
+ * Full-width edge-to-edge fixed frosted top bars (border-radius <= 2px, flush to top/left/right)
+ * are rendered cleanly by the WebView's full-bleed header glass; never wrap them in a floating pill rim.
+ */
+function isFullWidthFlushTopBar(
+  measured: VisibleElementMeasurement,
+  viewport: VisualViewportMetrics
+): boolean {
+  if (viewport.width <= 0) return false
+  const parsedRadius = parseComputedCornerRadiusPx(measured.style)
+  const isFlushWidth = measured.left <= 2 && measured.width >= viewport.width - 4
+  const isFlushTop = measured.top <= 2
+  const hasRoundedCorners = parsedRadius !== undefined && parsedRadius > 2
+  return isFlushWidth && isFlushTop && !hasRoundedCorners
+}
+
+function isOversizedViewportContainer(
+  measured: VisibleElementMeasurement,
+  viewport: VisualViewportMetrics
+): boolean {
+  if (viewport.width <= 0 || viewport.height <= 0) return false
+  return measured.width >= viewport.width * 0.95 && measured.height >= viewport.height * 0.86
+}
+
+function rectsOverlap(a: RectBox, b: RectBox, margin = 0): boolean {
+  return (
+    a.left < b.right + margin &&
+    a.right > b.left - margin &&
+    a.top < b.bottom + margin &&
+    a.bottom > b.top - margin
+  )
+}
+
+function isInsideClippedViewport(
+  element: Element,
+  measured: VisibleElementMeasurement,
+  viewport: VisualViewportMetrics,
+  windowRef: Window | undefined
+): boolean {
+  const right = measured.left + measured.width
+  const bottom = measured.top + measured.height
+  if (viewport.width > 0 && viewport.height > 0) {
+    if (measured.left < -1 || measured.top < -1 || right > viewport.width + 1 || bottom > viewport.height + 1) {
+      return false
+    }
+  }
+
+  if (!windowRef || typeof windowRef.getComputedStyle !== 'function') return true
+
+  let ancestor = element.parentElement
+  while (ancestor && ancestor !== element.ownerDocument?.documentElement) {
+    const ancestorStyle = windowRef.getComputedStyle(ancestor)
+    const clipsX =
+      ancestorStyle.overflowX === 'hidden' ||
+      ancestorStyle.overflowX === 'clip' ||
+      ancestorStyle.overflowX === 'auto' ||
+      ancestorStyle.overflowX === 'scroll'
+    const clipsY =
+      ancestorStyle.overflowY === 'hidden' ||
+      ancestorStyle.overflowY === 'clip' ||
+      ancestorStyle.overflowY === 'auto' ||
+      ancestorStyle.overflowY === 'scroll'
+    if (clipsX || clipsY) {
+      const aRect = ancestor.getBoundingClientRect()
+      if (aRect.width > 0 && aRect.height > 0) {
+        const aLeft = aRect.left - viewport.offsetLeft
+        const aTop = aRect.top - viewport.offsetTop
+        const aRight = aLeft + aRect.width
+        const aBottom = aTop + aRect.height
+        if (clipsX && (measured.left < aLeft - 1 || right > aRight + 1)) return false
+        if (clipsY && (measured.top < aTop - 1 || bottom > aBottom + 1)) return false
+      }
+    }
+    ancestor = ancestor.parentElement
+  }
+  return true
+}
+
+function isElementInScrollableFlow(element: Element, windowRef: Window | undefined): boolean {
+  if (element.closest(STATIONARY_CHROME_ANCESTOR_SELECTOR)) return false
+  if (!windowRef || typeof windowRef.getComputedStyle !== 'function') return false
+  const ownStyle = windowRef.getComputedStyle(element)
+  if (ownStyle.position === 'fixed') return false
+
+  let ancestor = element.parentElement
+  while (ancestor && !ancestor.classList.contains('yachiyo-mobile-shell')) {
+    const style = windowRef.getComputedStyle(ancestor)
+    if (style.position === 'fixed') return false
+    const scrollableY = style.overflowY === 'auto' || style.overflowY === 'scroll'
+    const scrollableX = style.overflowX === 'auto' || style.overflowX === 'scroll'
+    if (
+      (scrollableY && ancestor.scrollHeight > ancestor.clientHeight + 1) ||
+      (scrollableX && ancestor.scrollWidth > ancestor.clientWidth + 1)
+    ) {
+      return true
+    }
+    ancestor = ancestor.parentElement
+  }
+  return false
+}
+
+function parseDeclarativeRole(raw: string | null): NativeLiquidGlassRole | null {
+  if (raw === null) return null
+  const normalized = raw.trim().toLowerCase()
+  if (normalized === 'false' || normalized === 'none' || normalized === 'off') return null
+  switch (normalized) {
+    case 'nav':
+      return 'nav'
+    case 'header':
+    case 'chrome':
+      return 'header'
+    case 'composer':
+      return 'composer'
+    case 'control':
+      return 'control'
+    case 'popover':
+      return 'popover'
+    case 'sheet':
+      return 'sheet'
+    case 'card':
+      return 'card'
+    default:
+      return 'control'
+  }
+}
+
+function parseDeclarativeShape(
+  raw: string | null,
+  role: NativeLiquidGlassRole
+): NativeLiquidGlassShape {
+  const normalized = raw?.trim().toLowerCase()
+  if (normalized === 'capsule' || normalized === 'circle' || normalized === 'rounded-rect') {
+    return normalized
+  }
+  if (role === 'nav' || role === 'header' || role === 'composer') return 'capsule'
+  if (role === 'card' || role === 'sheet' || role === 'popover') return 'rounded-rect'
+  return 'capsule'
 }
 
 function resolveRegionGeometry(
@@ -322,28 +540,34 @@ export function hasBlockingLiquidGlassOverlay(root?: ParentNode | null, windowRe
 export interface MeasuredLiquidGlassChrome {
   regions: NativeLiquidGlassRegion[]
   observedElements: Element[]
+  hasScrollCoupledRegions: boolean
 }
 
 export function measureNativeLiquidGlassChrome(options?: {
   root?: ParentNode | null
   windowRef?: Window
   transitioning?: boolean
+  scrolling?: boolean
 }): MeasuredLiquidGlassChrome {
   const root = options?.root ?? (typeof document === 'undefined' ? undefined : document)
   const windowRef = options?.windowRef ?? (typeof window === 'undefined' ? undefined : window)
   const transitioning = Boolean(options?.transitioning)
-  if (!root) return { regions: [], observedElements: [] }
+  const scrolling = Boolean(options?.scrolling)
+  if (!root) return { regions: [], observedElements: [], hasScrollCoupledRegions: false }
 
   const viewport = readVisualViewportMetrics(windowRef)
   // Suspend native unscaled overlay while the user is pinch-zoomed so rims never decouple.
   if (viewport.scale > MAX_UNSCALED_VIEWPORT_SCALE) {
-    return { regions: [], observedElements: [] }
+    return { regions: [], observedElements: [], hasScrollCoupledRegions: false }
   }
 
   const regions: NativeLiquidGlassRegion[] = []
   const observedElements: Element[] = []
   const seenElements = new Set<Element>()
+  const acceptedElements: Element[] = []
   const usedIds = new Set<string>()
+  const stationaryExclusionRects: RectBox[] = []
+  let scrollCoupledCount = 0
 
   const trackElement = (element: Element | null | undefined) => {
     if (!element || seenElements.has(element)) return
@@ -351,19 +575,83 @@ export function measureNativeLiquidGlassChrome(options?: {
     observedElements.push(element)
   }
 
+  const recordStationaryExclusion = (element: Element | null | undefined) => {
+    if (!element) return
+    const measured = isElementVisibleInViewport(element, windowRef, viewport)
+    if (!measured) return
+    stationaryExclusionRects.push({
+      left: measured.left,
+      top: measured.top,
+      right: measured.left + measured.width,
+      bottom: measured.top + measured.height,
+    })
+  }
+
+  const isInsideAcceptedRegion = (element: Element): boolean => {
+    for (const parent of acceptedElements) {
+      if (parent === element || parent.contains(element)) return true
+    }
+    return false
+  }
+
   const pushRegion = (
     element: Element,
     id: string,
     role: NativeLiquidGlassRole,
     defaultShape: NativeLiquidGlassShape,
-    fallbackCornerRadiusPx?: number
+    fallbackCornerRadiusPx?: number,
+    optionsArg?: {
+      scrollCoupled?: boolean
+      recordAsStationaryChrome?: boolean
+      rejectFullWidthTopBar?: boolean
+      minDimensionPx?: number
+    }
   ): boolean => {
     trackElement(element)
     if (regions.length >= MAX_NATIVE_LIQUID_GLASS_REGIONS || usedIds.has(id)) return false
-    const measured = isElementVisibleInViewport(element, windowRef, viewport)
+    if (isInsideAcceptedRegion(element)) return false
+
+    const autoScrollCoupled =
+      optionsArg?.scrollCoupled ?? isElementInScrollableFlow(element, windowRef)
+    if (autoScrollCoupled) {
+      if (scrolling || scrollCoupledCount >= MAX_SCROLL_COUPLED_FOCUS_REGIONS) return false
+    }
+
+    const minDim = optionsArg?.minDimensionPx ?? (role === 'card' ? MIN_FOCUS_CARD_SIZE_PX : 2)
+    const measured = isElementVisibleInViewport(element, windowRef, viewport, minDim)
     if (!measured) return false
+    if (isOversizedViewportContainer(measured, viewport)) return false
+    if (optionsArg?.rejectFullWidthTopBar && isFullWidthFlushTopBar(measured, viewport)) {
+      return false
+    }
+
+    if (autoScrollCoupled) {
+      if (!isInsideClippedViewport(element, measured, viewport, windowRef)) return false
+      const box: RectBox = {
+        left: measured.left,
+        top: measured.top,
+        right: measured.left + measured.width,
+        bottom: measured.top + measured.height,
+      }
+      for (const chromeBox of stationaryExclusionRects) {
+        if (rectsOverlap(box, chromeBox, 2)) return false
+      }
+    }
+
     const { shape, cornerRadius } = resolveRegionGeometry(measured, defaultShape, fallbackCornerRadiusPx)
     usedIds.add(id)
+    acceptedElements.push(element)
+    if (autoScrollCoupled) {
+      scrollCoupledCount += 1
+    } else if (optionsArg?.recordAsStationaryChrome) {
+      stationaryExclusionRects.push({
+        left: measured.left,
+        top: measured.top,
+        right: measured.left + measured.width,
+        bottom: measured.top + measured.height,
+      })
+    }
+
     regions.push({
       id,
       x: quantizeHalfPx(measured.left),
@@ -380,31 +668,50 @@ export function measureNativeLiquidGlassChrome(options?: {
   // 1. Floating bottom navigation capsule (or landscape vertical rail) stays stationary during tab swipes.
   const navGrid = root.querySelector('.yachiyo-bottom-nav-grid')
   if (navGrid) {
-    pushRegion(navGrid, 'nav', 'nav', 'capsule')
+    pushRegion(navGrid, 'nav', 'nav', 'capsule', undefined, {
+      scrollCoupled: false,
+      recordAsStationaryChrome: true,
+    })
   }
 
   // During an active horizontal pager drag/settle, omit moving page-interior and cross-fading header regions
   // so native AGSL rims never lag behind GPU-translated tab content.
   if (transitioning) {
-    return { regions, observedElements }
+    return { regions, observedElements, hasScrollCoupledRegions: false }
   }
 
   // 2. Floating header glass capsules inside .yachiyo-mobile-header-drawer.
-  // In Flow Glass the drawer wrapper itself is transparent; measure the real floating glass pills inside it
-  // and only treat .yachiyo-mobile-header-drawer itself as a capsule when explicitly styled as a glass surface.
+  // Non-interactive full-width fixed frosted top bars are rendered by WebView CSS directly;
+  // native AGSL rims track the real floating pills/orbs inside the header (and fallback only when
+  // the drawer itself is explicitly styled as a floating rounded glass capsule).
   const headerDrawer = root.querySelector('.yachiyo-mobile-header-drawer')
-  if (headerDrawer) trackElement(headerDrawer)
+  if (headerDrawer) {
+    trackElement(headerDrawer)
+    recordStationaryExclusion(headerDrawer)
+  }
   const headerScope: ParentNode = headerDrawer ?? root
 
   let measuredInnerHeaderSurface = false
 
   const headerTools = headerScope.querySelector('.yachiyo-mobile-conversation-tools')
-  if (headerTools && pushRegion(headerTools, 'header-tools', 'header', 'capsule')) {
+  if (
+    headerTools &&
+    pushRegion(headerTools, 'header-tools', 'header', 'capsule', undefined, {
+      scrollCoupled: false,
+      recordAsStationaryChrome: true,
+    })
+  ) {
     measuredInnerHeaderSurface = true
   }
 
   const agentDisclosure = headerScope.querySelector('.yachiyo-agent-disclosure')
-  if (agentDisclosure && pushRegion(agentDisclosure, 'header-agent', 'header', 'rounded-rect', 22)) {
+  if (
+    agentDisclosure &&
+    pushRegion(agentDisclosure, 'header-agent', 'header', 'rounded-rect', 22, {
+      scrollCoupled: false,
+      recordAsStationaryChrome: true,
+    })
+  ) {
     measuredInnerHeaderSurface = true
   }
 
@@ -414,15 +721,37 @@ export function measureNativeLiquidGlassChrome(options?: {
   let headerActionIndex = 0
   for (const button of standaloneHeaderButtons) {
     if (button.closest('.yachiyo-mobile-conversation-tools, .yachiyo-agent-disclosure')) continue
-    if (pushRegion(button, `header-action-${headerActionIndex}`, 'control', 'circle')) {
+    if (
+      pushRegion(button, `header-action-${headerActionIndex}`, 'control', 'circle', undefined, {
+        scrollCoupled: false,
+        recordAsStationaryChrome: true,
+      })
+    ) {
       headerActionIndex += 1
       measuredInnerHeaderSurface = true
     }
   }
 
+  const connectionStatus = headerScope.querySelector('.yachiyo-mobile-header .yachiyo-connection-status')
+  if (
+    connectionStatus &&
+    pushRegion(connectionStatus, 'header-status', 'control', 'capsule', undefined, {
+      scrollCoupled: false,
+      recordAsStationaryChrome: true,
+    })
+  ) {
+    measuredInnerHeaderSurface = true
+  }
+
   const interactiveHeaderControls = Array.from(
     headerScope.querySelectorAll(
-      '.yachiyo-interactive-header .mantine-ActionIcon-root, .yachiyo-interactive-header .yachiyo-character-selector, .yachiyo-interactive-header .yachiyo-interactive-llm-selector, .yachiyo-interactive-header .yachiyo-interactive-mode-control'
+      [
+        '.yachiyo-interactive-header .mantine-ActionIcon-root',
+        '.yachiyo-interactive-header .yachiyo-interactive-title',
+        '.yachiyo-interactive-header .yachiyo-character-selector',
+        '.yachiyo-interactive-header .yachiyo-interactive-llm-selector',
+        '.yachiyo-interactive-header .yachiyo-interactive-mode-control',
+      ].join(',')
     )
   )
   let interactiveControlIndex = 0
@@ -432,32 +761,464 @@ export function measureNativeLiquidGlassChrome(options?: {
       control.getAttribute('data-compact') === 'true'
     const role: NativeLiquidGlassRole = isCircle ? 'control' : 'header'
     const shape: NativeLiquidGlassShape = isCircle ? 'circle' : 'capsule'
-    if (pushRegion(control, `header-interactive-${interactiveControlIndex}`, role, shape)) {
+    if (
+      pushRegion(control, `header-interactive-${interactiveControlIndex}`, role, shape, undefined, {
+        scrollCoupled: false,
+        recordAsStationaryChrome: true,
+      })
+    ) {
       interactiveControlIndex += 1
       measuredInnerHeaderSurface = true
     }
   }
 
   if (headerDrawer && !measuredInnerHeaderSurface && hasPaintedGlassSurface(headerDrawer, windowRef)) {
-    pushRegion(headerDrawer, 'header', 'header', 'capsule')
+    pushRegion(headerDrawer, 'header', 'header', 'capsule', undefined, {
+      scrollCoupled: false,
+      recordAsStationaryChrome: true,
+      rejectFullWidthTopBar: true,
+    })
   }
 
-  // 3. Floating composer glass capsule (Agent task panel wraps a transparent inner chat composer surface).
+  // 3. Floating Chat / Agent composer glass capsule.
   const taskComposerPanel = root.querySelector('.yachiyo-task-composer-panel')
   let measuredComposer = false
-  if (taskComposerPanel && pushRegion(taskComposerPanel, 'composer', 'composer', 'rounded-rect', 28)) {
+  if (
+    taskComposerPanel &&
+    pushRegion(taskComposerPanel, 'composer', 'composer', 'rounded-rect', 28, {
+      scrollCoupled: false,
+      recordAsStationaryChrome: true,
+    })
+  ) {
     measuredComposer = true
   }
 
   if (!measuredComposer) {
-    const chatComposers = Array.from(root.querySelectorAll('.yachiyo-chat-composer-surface'))
+    const chatComposers = Array.from(root.querySelectorAll('.yachiyo-chat-composer-surface, .mobile-input-box'))
     for (const composer of chatComposers) {
       if (composer.closest('.yachiyo-task-composer-panel')) continue
-      if (pushRegion(composer, 'composer', 'composer', 'capsule', 28)) break
+      if (
+        pushRegion(composer, 'composer', 'composer', 'capsule', 28, {
+          scrollCoupled: false,
+          recordAsStationaryChrome: true,
+        })
+      ) {
+        break
+      }
     }
   }
 
-  return { regions, observedElements }
+  // 4. Declarative clean-room surfaces ([data-yachiyo-glass-surface] & semantic [data-glass="chrome"|"card"]).
+  const declarativeNodes = Array.from(
+    root.querySelectorAll('[data-yachiyo-glass-surface], [data-glass="chrome"], [data-glass="card"]')
+  )
+  const pushDeclarativeTier = (targetPriority: 1 | 2 | 3) => {
+    let idx = 0
+    for (const node of declarativeNodes) {
+      const explicitSurface = node.getAttribute('data-yachiyo-glass-surface')
+      const semanticGlass = node.getAttribute('data-glass')
+      const role =
+        explicitSurface !== null
+          ? parseDeclarativeRole(explicitSurface)
+          : semanticGlass === 'card'
+            ? 'card'
+            : semanticGlass === 'chrome'
+              ? node.tagName.toLowerCase() === 'header' || node.closest('.yachiyo-mobile-header-drawer')
+                ? 'header'
+                : 'control'
+              : null
+      if (!role) continue
+      const rawPriority = Number.parseInt(node.getAttribute('data-yachiyo-glass-priority') ?? '', 10)
+      const resolvedPriority: 1 | 2 | 3 =
+        rawPriority === 1 || rawPriority === 2 || rawPriority === 3
+          ? rawPriority
+          : explicitSurface !== null && (role === 'nav' || role === 'header' || role === 'composer')
+            ? 1
+            : role === 'card'
+              ? 3
+              : 2
+      if (resolvedPriority !== targetPriority) continue
+      const shape = parseDeclarativeShape(node.getAttribute('data-yachiyo-glass-shape'), role)
+      const scrollAttr = node.getAttribute('data-yachiyo-glass-scroll')?.trim().toLowerCase()
+      const scrollCoupled =
+        scrollAttr === 'stationary'
+          ? false
+          : scrollAttr === 'scrollable'
+            ? true
+            : role === 'card'
+              ? true
+              : undefined
+      const customId = node.getAttribute('data-yachiyo-glass-id')?.trim()
+      const id = customId || `glass-p${targetPriority}-${role}-${idx}`
+      if (
+        pushRegion(node, id, role, shape, role === 'card' ? 20 : 22, {
+          scrollCoupled,
+          recordAsStationaryChrome: targetPriority === 1 && scrollCoupled === false,
+          rejectFullWidthTopBar: role === 'header' || semanticGlass === 'chrome',
+        })
+      ) {
+        idx += 1
+      }
+    }
+  }
+
+  pushDeclarativeTier(1)
+
+  // 5. Priority 2 — Page-specific floating HUD controls, voice/composer bars & workspace toolbars.
+
+  // 5a. Chat floating HUD orbs & standalone agent controls.
+  const scrollToBottom = root.querySelector('.yachiyo-scroll-to-bottom')
+  if (scrollToBottom) {
+    pushRegion(scrollToBottom, 'chat-scroll-bottom', 'control', 'circle', undefined, {
+      scrollCoupled: false,
+      recordAsStationaryChrome: true,
+    })
+  }
+
+  const scrollJumpPill = root.querySelector('.yachiyo-scroll-jump-pill')
+  if (scrollJumpPill) {
+    pushRegion(scrollJumpPill, 'chat-scroll-jump', 'control', 'capsule', undefined, {
+      scrollCoupled: false,
+      recordAsStationaryChrome: true,
+    })
+  }
+
+  const standaloneAgentControls = root.querySelector('.yachiyo-agent-header-controls')
+  if (standaloneAgentControls && !standaloneAgentControls.closest('.yachiyo-agent-disclosure')) {
+    pushRegion(standaloneAgentControls, 'chat-agent-controls', 'control', 'rounded-rect', 18, {
+      scrollCoupled: false,
+      recordAsStationaryChrome: true,
+    })
+  }
+
+  // 5b. Interactive page floating voice/composer dock & Live2D HUD controls.
+  const interactiveControlsRoot = root.querySelector('.yachiyo-interactive-controls')
+  if (interactiveControlsRoot) {
+    trackElement(interactiveControlsRoot)
+    recordStationaryExclusion(interactiveControlsRoot)
+
+    const interactiveMode = interactiveControlsRoot.querySelector('.yachiyo-interactive-mode-control')
+    if (interactiveMode) {
+      pushRegion(interactiveMode, 'interactive-mode', 'control', 'capsule', undefined, {
+        scrollCoupled: false,
+      })
+    }
+
+    const interactiveModelShortcut = interactiveControlsRoot.querySelector('.yachiyo-interactive-model-shortcut')
+    if (interactiveModelShortcut) {
+      pushRegion(interactiveModelShortcut, 'interactive-model', 'control', 'capsule', undefined, {
+        scrollCoupled: false,
+      })
+    }
+
+    const realtimeConsole = interactiveControlsRoot.querySelector('.yachiyo-realtime-console')
+    if (realtimeConsole) {
+      pushRegion(realtimeConsole, 'interactive-realtime', 'composer', 'rounded-rect', 24, {
+        scrollCoupled: false,
+      })
+    } else {
+      const interactiveKeyboardInput =
+        interactiveControlsRoot.querySelector('.yachiyo-interactive-keyboard-input .mantine-Textarea-input') ??
+        interactiveControlsRoot.querySelector('.yachiyo-interactive-keyboard-input')
+      if (interactiveKeyboardInput) {
+        pushRegion(interactiveKeyboardInput, 'interactive-input', 'composer', 'capsule', 24, {
+          scrollCoupled: false,
+        })
+      }
+
+      const interactiveRoundButtons = Array.from(
+        interactiveControlsRoot.querySelectorAll('.yachiyo-interactive-round-button')
+      )
+      let roundIdx = 0
+      for (const btn of interactiveRoundButtons) {
+        if (
+          pushRegion(btn, `interactive-btn-${roundIdx}`, 'control', 'circle', undefined, {
+            scrollCoupled: false,
+          })
+        ) {
+          roundIdx += 1
+        }
+      }
+    }
+  }
+
+  const live2dActionToggle = root.querySelector('.yachiyo-live2d-action-toggle')
+  if (live2dActionToggle) {
+    pushRegion(live2dActionToggle, 'interactive-action-toggle', 'control', 'capsule', undefined, {
+      scrollCoupled: false,
+      recordAsStationaryChrome: true,
+    })
+  }
+
+  const live2dActionTray = root.querySelector('.yachiyo-live2d-action-hud[data-open="true"] .yachiyo-live2d-action-tray')
+  if (live2dActionTray) {
+    pushRegion(live2dActionTray, 'interactive-action-tray', 'popover', 'rounded-rect', 20, {
+      scrollCoupled: false,
+      recordAsStationaryChrome: true,
+    })
+  }
+
+  const live2dMovePanel = root.querySelector('.yachiyo-live2d-move-panel')
+  if (live2dMovePanel) {
+    pushRegion(live2dMovePanel, 'interactive-move-panel', 'sheet', 'rounded-rect', 24, {
+      scrollCoupled: false,
+      recordAsStationaryChrome: true,
+    })
+  }
+
+  const interactiveResponse = root.querySelector('.yachiyo-interactive-response')
+  if (interactiveResponse) {
+    pushRegion(interactiveResponse, 'interactive-response', 'card', 'rounded-rect', 20, {
+      scrollCoupled: false,
+    })
+  }
+
+  const liveTranscript = root.querySelector('.yachiyo-live-transcript')
+  if (liveTranscript) {
+    pushRegion(liveTranscript, 'interactive-transcript', 'popover', 'capsule', undefined, {
+      scrollCoupled: false,
+    })
+  }
+
+  const interactiveNotice = root.querySelector('.yachiyo-interactive-notice')
+  if (interactiveNotice) {
+    pushRegion(interactiveNotice, 'interactive-notice', 'popover', 'capsule', undefined, {
+      scrollCoupled: false,
+    })
+  }
+
+  // 5c. Develop page floating workspace controls, mode switcher, symbol bar & preview/editor toolbars.
+  const codingProjectHeader = root.querySelector('.coding-project-header')
+  if (codingProjectHeader) {
+    const addedHeader = pushRegion(codingProjectHeader, 'coding-header', 'header', 'rounded-rect', 18, {
+      rejectFullWidthTopBar: true,
+    })
+    if (!addedHeader) {
+      const codingBack = codingProjectHeader.querySelector('.coding-back-button')
+      if (codingBack) {
+        pushRegion(codingBack, 'coding-back', 'control', 'circle')
+      }
+      const codingStatusPill = codingProjectHeader.querySelector('.coding-status-pill')
+      if (codingStatusPill) {
+        pushRegion(codingStatusPill, 'coding-status', 'control', 'capsule')
+      }
+    }
+  }
+
+  const codingTabsList =
+    root.querySelector('.coding-workspace-tabs') ?? root.querySelector('.coding-tabs .mantine-Tabs-list')
+  if (codingTabsList) {
+    pushRegion(codingTabsList, 'coding-tabs', 'control', 'capsule', 18)
+  }
+
+  const codingSymbolBar = root.querySelector('.coding-symbol-bar')
+  if (codingSymbolBar) {
+    pushRegion(codingSymbolBar, 'coding-symbol-bar', 'control', 'capsule', 18, {
+      scrollCoupled: false,
+      recordAsStationaryChrome: true,
+    })
+  }
+
+  const codingPreviewToolbar = root.querySelector('.coding-preview-toolbar')
+  if (codingPreviewToolbar) {
+    pushRegion(codingPreviewToolbar, 'coding-preview-toolbar', 'header', 'rounded-rect', 16)
+  }
+
+  const codingEditorToolbar = root.querySelector('.coding-editor-toolbar')
+  if (codingEditorToolbar) {
+    pushRegion(codingEditorToolbar, 'coding-editor-toolbar', 'header', 'rounded-rect', 16)
+  }
+
+  const codingComposerRow = root.querySelector('.coding-composer-row')
+  if (codingComposerRow) {
+    pushRegion(codingComposerRow, 'coding-composer', 'composer', 'rounded-rect', 22, {
+      scrollCoupled: false,
+      recordAsStationaryChrome: true,
+    })
+  }
+
+  const codingStreamStatus = root.querySelector('.coding-stream-status')
+  if (codingStreamStatus) {
+    pushRegion(codingStreamStatus, 'coding-stream-status', 'control', 'capsule')
+  }
+
+  const codingAiFixBanner = root.querySelector('.coding-ai-fix-banner')
+  if (codingAiFixBanner) {
+    pushRegion(codingAiFixBanner, 'coding-ai-fix', 'card', 'rounded-rect', 18)
+  }
+
+  // 5d. Tasks page top toolbar, segmented filter capsules & primary action button.
+  const taskToolbar = root.querySelector('.yachiyo-task-toolbar')
+  if (taskToolbar) {
+    pushRegion(taskToolbar, 'tasks-toolbar', 'header', 'rounded-rect', 20)
+  }
+
+  const taskFilter = root.querySelector(
+    '.yachiyo-schedule-workspace .mantine-SegmentedControl-root, .yachiyo-task-filter-bar, .schedule-filter-pills'
+  )
+  if (taskFilter) {
+    pushRegion(taskFilter, 'tasks-filter', 'control', 'capsule')
+  }
+
+  const taskPrimaryButtons = Array.from(
+    root.querySelectorAll(
+      '.yachiyo-schedule-workspace .yachiyo-primary-button, .yachiyo-workspace .yachiyo-primary-button'
+    )
+  )
+  let taskActionIdx = 0
+  for (const btn of taskPrimaryButtons) {
+    if (taskActionIdx >= 2) break
+    if (pushRegion(btn, `tasks-action-${taskActionIdx}`, 'control', 'capsule')) {
+      taskActionIdx += 1
+    }
+  }
+
+  pushDeclarativeTier(2)
+
+  // 6. Priority 3 — At-rest scroll-coupled focus capsules & key page cards.
+  // Automatically omitted during active scroll and strictly clipped away from stationary top/bottom chrome.
+  if (!scrolling) {
+    // 6a. Chat welcome / onboarding focus pills.
+    const landingStatus = root.querySelector('.yachiyo-chat-landing .yachiyo-model-status')
+    if (landingStatus) {
+      pushRegion(landingStatus, 'chat-landing-status', 'control', 'capsule', undefined, {
+        scrollCoupled: true,
+      })
+    }
+
+    const welcomePrompts = Array.from(root.querySelectorAll('.yachiyo-welcome-prompt-pill'))
+    let welcomePromptIdx = 0
+    for (const pill of welcomePrompts) {
+      if (welcomePromptIdx >= 4 || scrollCoupledCount >= MAX_SCROLL_COUPLED_FOCUS_REGIONS) break
+      if (
+        pushRegion(pill, `chat-welcome-pill-${welcomePromptIdx}`, 'control', 'capsule', undefined, {
+          scrollCoupled: true,
+        })
+      ) {
+        welcomePromptIdx += 1
+      }
+    }
+
+    const onboardingPanel = root.querySelector('.yachiyo-onboarding-panel')
+    if (onboardingPanel) {
+      pushRegion(onboardingPanel, 'chat-onboarding', 'card', 'rounded-rect', 22, {
+        scrollCoupled: true,
+      })
+    }
+
+    // 6b. Settings active search capsule & focus cards.
+    const settingsSearch = root.querySelector('.settings-search')
+    if (settingsSearch) {
+      pushRegion(settingsSearch, 'settings-search', 'composer', 'capsule', 22, {
+        scrollCoupled: true,
+      })
+    }
+
+    const glassQualityOptions = root.querySelector('.yachiyo-glass-quality-options')
+    if (glassQualityOptions) {
+      pushRegion(glassQualityOptions, 'settings-glass-quality', 'control', 'capsule', undefined, {
+        scrollCoupled: true,
+      })
+    }
+
+    const glassLiveStage = root.querySelector('.yachiyo-glass-live-stage')
+    if (glassLiveStage) {
+      pushRegion(glassLiveStage, 'settings-glass-stage', 'card', 'rounded-rect', 16, {
+        scrollCoupled: true,
+      })
+    }
+
+    const activeThemeCard = root.querySelector(
+      '.yachiyo-theme-card[data-active="true"], .yachiyo-theme-card[data-previewing="true"]'
+    )
+    if (activeThemeCard) {
+      pushRegion(activeThemeCard, 'settings-active-theme', 'card', 'rounded-rect', 20, {
+        scrollCoupled: true,
+      })
+    }
+
+    const settingsFocusCards = Array.from(
+      root.querySelectorAll('.settings-nav-group, .yachiyo-settings-list, .yachiyo-settings-panel, .yachiyo-about-brand')
+    )
+    let settingsCardIdx = 0
+    for (const card of settingsFocusCards) {
+      if (scrollCoupledCount >= MAX_SCROLL_COUPLED_FOCUS_REGIONS) break
+      if (
+        pushRegion(card, `settings-card-${settingsCardIdx}`, 'card', 'rounded-rect', 20, {
+          scrollCoupled: true,
+        })
+      ) {
+        settingsCardIdx += 1
+      }
+    }
+
+    // 6c. Develop landing filter capsules, CTA capsules & top visible project cards.
+    const codingFilterPills = root.querySelector('.coding-filter-pills')
+    if (codingFilterPills) {
+      pushRegion(codingFilterPills, 'coding-filter-pills', 'control', 'capsule', undefined, {
+        scrollCoupled: true,
+      })
+    }
+
+    const codingCapabilityBand = root.querySelector('.coding-capability-band')
+    if (codingCapabilityBand) {
+      pushRegion(codingCapabilityBand, 'coding-capability', 'card', 'rounded-rect', 20, {
+        scrollCoupled: true,
+      })
+    }
+
+    const codingHomeActions = Array.from(root.querySelectorAll('.coding-home-action'))
+    let codingActionIdx = 0
+    for (const action of codingHomeActions) {
+      if (codingActionIdx >= 2 || scrollCoupledCount >= MAX_SCROLL_COUPLED_FOCUS_REGIONS) break
+      if (
+        pushRegion(action, `coding-home-action-${codingActionIdx}`, 'control', 'rounded-rect', 16, {
+          scrollCoupled: true,
+        })
+      ) {
+        codingActionIdx += 1
+      }
+    }
+
+    const codingProjectItems = Array.from(root.querySelectorAll('.coding-project-item'))
+    let codingProjectIdx = 0
+    for (const item of codingProjectItems) {
+      if (scrollCoupledCount >= MAX_SCROLL_COUPLED_FOCUS_REGIONS) break
+      if (
+        pushRegion(item, `coding-project-${codingProjectIdx}`, 'card', 'rounded-rect', 18, {
+          scrollCoupled: true,
+        })
+      ) {
+        codingProjectIdx += 1
+      }
+    }
+
+    // 6d. Tasks page focus panels.
+    const taskFocusCards = Array.from(
+      root.querySelectorAll(
+        '.schedule-detail, .schedule-empty, .yachiyo-status-panel, .yachiyo-agent-access-panel, .yachiyo-agent-launch-panel'
+      )
+    )
+    let taskCardIdx = 0
+    for (const card of taskFocusCards) {
+      if (scrollCoupledCount >= MAX_SCROLL_COUPLED_FOCUS_REGIONS) break
+      if (
+        pushRegion(card, `tasks-card-${taskCardIdx}`, 'card', 'rounded-rect', 20, {
+          scrollCoupled: true,
+        })
+      ) {
+        taskCardIdx += 1
+      }
+    }
+
+    pushDeclarativeTier(3)
+  }
+
+  return {
+    regions,
+    observedElements,
+    hasScrollCoupledRegions: scrollCoupledCount > 0,
+  }
 }
 
 export function serializeNativeLiquidGlassRegions(regions: readonly NativeLiquidGlassRegion[]): string {
@@ -508,6 +1269,18 @@ export function setNativeLiquidGlassRegionsActiveAttribute(doc: Document | undef
   }
 }
 
+export function setNativeLiquidGlassThermalAttribute(doc: Document | undefined, throttled: boolean): void {
+  const rootEl = doc?.documentElement
+  if (!rootEl) return
+  if (throttled) {
+    if (rootEl.dataset[NATIVE_GLASS_THERMAL_ATTR] !== 'throttled') {
+      rootEl.dataset[NATIVE_GLASS_THERMAL_ATTR] = 'throttled'
+    }
+  } else if (rootEl.dataset[NATIVE_GLASS_THERMAL_ATTR] !== undefined) {
+    delete rootEl.dataset[NATIVE_GLASS_THERMAL_ATTR]
+  }
+}
+
 export function createNativeLiquidGlassRegionTracker(
   options: NativeLiquidGlassRegionTrackerOptions = {}
 ): NativeLiquidGlassRegionTracker {
@@ -515,22 +1288,35 @@ export function createNativeLiquidGlassRegionTracker(
   const win = options.windowRef ?? (typeof window === 'undefined' ? undefined : window)
   const setRegionsFn = options.setRegions ?? setNativeLiquidGlassRegions
   const clearRegionsFn = options.clearRegions ?? clearNativeLiquidGlassRegions
+  const onStateChangedFn = options.onStateChanged ?? onNativeLiquidGlassStateChanged
   const viewportSettleMs =
     typeof options.viewportSettleMs === 'number' && Number.isFinite(options.viewportSettleMs)
       ? Math.max(0, options.viewportSettleMs)
       : DEFAULT_VIEWPORT_SETTLE_MS
+  const scrollSettleMs =
+    typeof options.scrollSettleMs === 'number' && Number.isFinite(options.scrollSettleMs)
+      ? Math.max(0, options.scrollSettleMs)
+      : DEFAULT_SCROLL_SETTLE_MS
 
   let disposed = false
   let suspended = Boolean(options.suspended)
   let transitioning = Boolean(options.transitioning)
   let viewportAnimating = false
+  let contentScrolling = false
+  let nativeDegraded = false
   let rafId: number | null = null
   let settleTimerId: ReturnType<typeof setTimeout> | null = null
+  let scrollSettleTimerId: ReturnType<typeof setTimeout> | null = null
   let lastSignature = ''
   let hasActiveNativeRegions = false
+  let hasScrollCoupledRegions = false
+  let bridgeEpoch = 0
+  let lastViewport = readVisualViewportMetrics(win)
+  let stateListenerHandle: PluginListenerHandle | undefined
 
   const observedResizeElements = new Set<Element>()
   const observedChromeContainers = new Set<Element>()
+  const lastScrollPositions = new WeakMap<EventTarget, { top: number; left: number }>()
 
   const resolveRoot = (): ParentNode | null => {
     if (options.root) return options.root
@@ -552,12 +1338,31 @@ export function createNativeLiquidGlassRegionTracker(
     }
   }
 
+  const cancelScrollSettleTimer = () => {
+    if (scrollSettleTimerId !== null) {
+      clearTimeout(scrollSettleTimerId)
+      scrollSettleTimerId = null
+    }
+  }
+
+  // Wait for clearRegions() to settle on Android UI thread before removing the DOM active
+  // attribute so CSS bevel rims never overlap the native AGSL overlay for 1-2 frames.
   const clearIfNeeded = (force = false) => {
-    setNativeLiquidGlassRegionsActiveAttribute(doc, false)
-    if (!force && !hasActiveNativeRegions && lastSignature === '') return
+    if (!force && !hasActiveNativeRegions && lastSignature === '') {
+      setNativeLiquidGlassRegionsActiveAttribute(doc, false)
+      return
+    }
+    const epoch = ++bridgeEpoch
     lastSignature = ''
     hasActiveNativeRegions = false
-    void Promise.resolve(clearRegionsFn()).catch(() => undefined)
+    hasScrollCoupledRegions = false
+    void Promise.resolve(clearRegionsFn())
+      .catch(() => undefined)
+      .finally(() => {
+        if (epoch === bridgeEpoch) {
+          setNativeLiquidGlassRegionsActiveAttribute(doc, false)
+        }
+      })
   }
 
   let resizeObserver: ResizeObserver | undefined
@@ -589,13 +1394,7 @@ export function createNativeLiquidGlassRegionTracker(
 
   const syncChromeSubtreeObservers = (root: ParentNode | null) => {
     if (!chromeSubtreeObserver || !root) return
-    const nextContainers = new Set<Element>()
-    const headerDrawer = root.querySelector('.yachiyo-mobile-header-drawer')
-    if (headerDrawer) nextContainers.add(headerDrawer)
-    const bottomNav = root.querySelector('.yachiyo-bottom-nav')
-    if (bottomNav) nextContainers.add(bottomNav)
-    const composerDock = root.querySelector('.yachiyo-chat-composer-wrapper, .yachiyo-task-composer')
-    if (composerDock) nextContainers.add(composerDock)
+    const nextContainers = new Set<Element>(Array.from(root.querySelectorAll(CHROME_SUBTREE_CONTAINER_SELECTOR)))
 
     let changed = nextContainers.size !== observedChromeContainers.size
     if (!changed) {
@@ -625,19 +1424,27 @@ export function createNativeLiquidGlassRegionTracker(
     cancelPendingRaf()
     if (disposed) return
 
+    if (nativeDegraded) {
+      setNativeLiquidGlassRegionsActiveAttribute(doc, false)
+      return
+    }
+
     if (suspended || viewportAnimating || doc?.hidden || hasBlockingLiquidGlassOverlay(doc, win)) {
       clearIfNeeded(false)
       return
     }
 
+    lastViewport = readVisualViewportMetrics(win)
     const root = resolveRoot()
     syncChromeSubtreeObservers(root)
 
-    const { regions, observedElements } = measureNativeLiquidGlassChrome({
-      root,
-      windowRef: win,
-      transitioning,
-    })
+    const { regions, observedElements, hasScrollCoupledRegions: nextHasScrollCoupled } =
+      measureNativeLiquidGlassChrome({
+        root,
+        windowRef: win,
+        transitioning,
+        scrolling: contentScrolling,
+      })
     syncResizeObservations(observedElements)
 
     const nextSignature = serializeNativeLiquidGlassRegions(regions)
@@ -648,14 +1455,36 @@ export function createNativeLiquidGlassRegionTracker(
       return
     }
 
+    const epoch = ++bridgeEpoch
     lastSignature = nextSignature
     hasActiveNativeRegions = true
-    setNativeLiquidGlassRegionsActiveAttribute(doc, true)
-    void Promise.resolve(setRegionsFn(regions)).catch(() => undefined)
+    hasScrollCoupledRegions = nextHasScrollCoupled
+    void Promise.resolve(setRegionsFn(regions))
+      .then((rawResult) => {
+        if (epoch !== bridgeEpoch || disposed || nativeDegraded) return
+        if (rawResult && typeof rawResult === 'object') {
+          const outcome = rawResult as Partial<NativeLiquidGlassRegionsResult>
+          if (outcome.applied === false || outcome.activeTier === 'SURFACE_FALLBACK') {
+            hasActiveNativeRegions = false
+            hasScrollCoupledRegions = false
+            lastSignature = ''
+            setNativeLiquidGlassRegionsActiveAttribute(doc, false)
+            return
+          }
+        }
+        setNativeLiquidGlassRegionsActiveAttribute(doc, true)
+      })
+      .catch(() => {
+        if (epoch !== bridgeEpoch) return
+        hasActiveNativeRegions = false
+        hasScrollCoupledRegions = false
+        lastSignature = ''
+        setNativeLiquidGlassRegionsActiveAttribute(doc, false)
+      })
   }
 
   const scheduleSync = () => {
-    if (disposed || viewportAnimating || rafId !== null) return
+    if (disposed || viewportAnimating || nativeDegraded || rafId !== null) return
     if (win && typeof win.requestAnimationFrame === 'function') {
       rafId = win.requestAnimationFrame(() => {
         rafId = null
@@ -666,10 +1495,7 @@ export function createNativeLiquidGlassRegionTracker(
     }
   }
 
-  // During active IME/viewport resize or scroll animations, immediately hide the native overlay so
-  // WebView CSS bevels stay frame-locked without 1-3 frame bridge detachment lag, then restore once settled.
-  const onViewportMotion = () => {
-    if (disposed) return
+  const triggerViewportHideUntilSettled = () => {
     if (viewportSettleMs <= 0) {
       scheduleSync()
       return
@@ -682,9 +1508,129 @@ export function createNativeLiquidGlassRegionTracker(
       settleTimerId = null
       if (disposed) return
       viewportAnimating = false
+      lastViewport = readVisualViewportMetrics(win)
       scheduleSync()
     }, viewportSettleMs)
   }
+
+  // Filter out sub-pixel visualViewport scroll jitter (< 1px) so micro-scroll noise never flickers native rims.
+  const onVisualViewportScroll = () => {
+    if (disposed) return
+    const next = readVisualViewportMetrics(win)
+    const dx = Math.abs(next.offsetLeft - lastViewport.offsetLeft)
+    const dy = Math.abs(next.offsetTop - lastViewport.offsetTop)
+    const ds = Math.abs(next.scale - lastViewport.scale)
+    if (dx < VIEWPORT_MOTION_EPSILON_PX && dy < VIEWPORT_MOTION_EPSILON_PX && ds < VIEWPORT_SCALE_EPSILON) {
+      return
+    }
+    lastViewport = next
+    triggerViewportHideUntilSettled()
+  }
+
+  const onViewportResize = () => {
+    if (disposed) return
+    const next = readVisualViewportMetrics(win)
+    const dw = Math.abs(next.width - lastViewport.width)
+    const dh = Math.abs(next.height - lastViewport.height)
+    const dx = Math.abs(next.offsetLeft - lastViewport.offsetLeft)
+    const dy = Math.abs(next.offsetTop - lastViewport.offsetTop)
+    const ds = Math.abs(next.scale - lastViewport.scale)
+    const hasSubPixelNoiseOnly =
+      (dw > 0 || dh > 0 || dx > 0 || dy > 0) &&
+      dw < VIEWPORT_MOTION_EPSILON_PX &&
+      dh < VIEWPORT_MOTION_EPSILON_PX &&
+      dx < VIEWPORT_MOTION_EPSILON_PX &&
+      dy < VIEWPORT_MOTION_EPSILON_PX &&
+      ds < VIEWPORT_SCALE_EPSILON
+    if (hasSubPixelNoiseOnly) return
+    lastViewport = next
+    triggerViewportHideUntilSettled()
+  }
+
+  const onOrientationChange = () => {
+    if (disposed) return
+    lastViewport = readVisualViewportMetrics(win)
+    triggerViewportHideUntilSettled()
+  }
+
+  // When a page with scroll-coupled focus cards scrolls meaningfully (>= 1px), immediately drop only the
+  // scroll-coupled cards while keeping stationary nav/header/composer locked at 120Hz, then restore on settle.
+  const onContentScroll = (event: Event) => {
+    if (disposed || viewportAnimating || nativeDegraded) return
+    const target = event.target
+    if (target instanceof Element) {
+      const prev = lastScrollPositions.get(target) ?? { top: 0, left: 0 }
+      const top = target.scrollTop
+      const left = target.scrollLeft
+      if (
+        Math.abs(top - prev.top) < CONTENT_SCROLL_EPSILON_PX &&
+        Math.abs(left - prev.left) < CONTENT_SCROLL_EPSILON_PX
+      ) {
+        return
+      }
+      lastScrollPositions.set(target, { top, left })
+    }
+
+    if (!hasScrollCoupledRegions && !contentScrolling) return
+
+    if (!contentScrolling) {
+      contentScrolling = true
+      flushNow()
+    }
+    cancelScrollSettleTimer()
+    if (scrollSettleMs <= 0) {
+      contentScrolling = false
+      scheduleSync()
+      return
+    }
+    scrollSettleTimerId = setTimeout(() => {
+      scrollSettleTimerId = null
+      if (disposed) return
+      contentScrolling = false
+      scheduleSync()
+    }, scrollSettleMs)
+  }
+
+  // Native thermal / power-saver downgrade hides the Android overlay immediately on the OS side;
+  // restore CSS glass rims synchronously so surfaces never become permanently borderless.
+  const handleNativeStateChanged = (event: NativeLiquidGlassStateEvent) => {
+    if (disposed) return
+    const isDegraded =
+      event.degraded ||
+      event.thermalThrottled ||
+      event.powerSaveMode ||
+      event.effectiveQuality === 'reduced' ||
+      event.activeTier === 'SURFACE_FALLBACK'
+
+    setNativeLiquidGlassThermalAttribute(doc, event.thermalThrottled || event.powerSaveMode || isDegraded)
+
+    if (isDegraded) {
+      nativeDegraded = true
+      bridgeEpoch += 1
+      cancelPendingRaf()
+      lastSignature = ''
+      hasActiveNativeRegions = false
+      hasScrollCoupledRegions = false
+      setNativeLiquidGlassRegionsActiveAttribute(doc, false)
+      return
+    }
+
+    if (nativeDegraded) {
+      nativeDegraded = false
+      lastSignature = ''
+      scheduleSync()
+    }
+  }
+
+  void Promise.resolve(onStateChangedFn(handleNativeStateChanged))
+    .then((handle) => {
+      if (disposed) {
+        void handle.remove().catch(() => undefined)
+      } else {
+        stateListenerHandle = handle
+      }
+    })
+    .catch(() => undefined)
 
   if (typeof ResizeObserver !== 'undefined') {
     resizeObserver = new ResizeObserver(() => {
@@ -731,17 +1677,24 @@ export function createNativeLiquidGlassRegionTracker(
     if (doc?.hidden) {
       cancelPendingRaf()
       cancelSettleTimer()
+      cancelScrollSettleTimer()
       viewportAnimating = false
+      contentScrolling = false
       clearIfNeeded(false)
     } else {
       scheduleSync()
     }
   }
 
-  win?.addEventListener('resize', onViewportMotion, { passive: true })
-  win?.addEventListener('orientationchange', onViewportMotion, { passive: true })
-  win?.visualViewport?.addEventListener('resize', onViewportMotion)
-  win?.visualViewport?.addEventListener('scroll', onViewportMotion)
+  const scrollListenRoot = resolveRoot()
+  if (scrollListenRoot && typeof scrollListenRoot.addEventListener === 'function') {
+    scrollListenRoot.addEventListener('scroll', onContentScroll, { capture: true, passive: true })
+  }
+
+  win?.addEventListener('resize', onViewportResize, { passive: true })
+  win?.addEventListener('orientationchange', onOrientationChange, { passive: true })
+  win?.visualViewport?.addEventListener('resize', onViewportResize)
+  win?.visualViewport?.addEventListener('scroll', onVisualViewportScroll)
   doc?.addEventListener('visibilitychange', onVisibilityChange)
 
   scheduleSync()
@@ -769,18 +1722,29 @@ export function createNativeLiquidGlassRegionTracker(
       disposed = true
       cancelPendingRaf()
       cancelSettleTimer()
+      cancelScrollSettleTimer()
       viewportAnimating = false
+      contentScrolling = false
+      nativeDegraded = false
       resizeObserver?.disconnect()
       observedResizeElements.clear()
       portalObserver?.disconnect()
       shellObserver?.disconnect()
       chromeSubtreeObserver?.disconnect()
       observedChromeContainers.clear()
-      win?.removeEventListener('resize', onViewportMotion)
-      win?.removeEventListener('orientationchange', onViewportMotion)
-      win?.visualViewport?.removeEventListener('resize', onViewportMotion)
-      win?.visualViewport?.removeEventListener('scroll', onViewportMotion)
+      if (scrollListenRoot && typeof scrollListenRoot.removeEventListener === 'function') {
+        scrollListenRoot.removeEventListener('scroll', onContentScroll, { capture: true })
+      }
+      win?.removeEventListener('resize', onViewportResize)
+      win?.removeEventListener('orientationchange', onOrientationChange)
+      win?.visualViewport?.removeEventListener('resize', onViewportResize)
+      win?.visualViewport?.removeEventListener('scroll', onVisualViewportScroll)
       doc?.removeEventListener('visibilitychange', onVisibilityChange)
+      if (stateListenerHandle) {
+        void stateListenerHandle.remove().catch(() => undefined)
+        stateListenerHandle = undefined
+      }
+      setNativeLiquidGlassThermalAttribute(doc, false)
       clearIfNeeded(true)
     },
   }

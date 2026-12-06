@@ -3,12 +3,13 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { MantineProvider } from '@mantine/core'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DownloadJob, RemoteModel } from '@shared/models/model-catalog'
 import { ModelProviderEnum } from '@shared/types'
 import i18n from '@/i18n'
 import { settingsStore } from '@/stores/settingsStore'
+import { confirmAndroidDirtyGuards } from './android-dirty-guard'
 import { AndroidAppShellContext } from './AndroidAppShellContext'
 
 const mocks = vi.hoisted(() => ({
@@ -363,6 +364,12 @@ describe('LocalModelCenter UX, single-spinner, and dark-mode contracts', () => {
     fireEvent.click(disclosureBtn)
     expect(disclosureBtn.getAttribute('aria-expanded')).toBe('true')
 
+    // Level-2 engineering diagnostics stay collapsed behind a second toggle until requested.
+    expect(screen.queryByText('KV 缓存已命中')).toBeNull()
+    const diagBtn = screen.getByRole('button', { name: '查看底层诊断信息' })
+    expect(diagBtn.getAttribute('aria-expanded')).toBe('false')
+    fireEvent.click(diagBtn)
+
     await waitFor(() => expect(screen.getByText('KV 缓存已命中')).toBeTruthy())
     expect(screen.getByText('MTP 投机解码')).toBeTruthy()
     expect(screen.getByText('Binder 直推流')).toBeTruthy()
@@ -444,15 +451,67 @@ describe('LocalModelCenter UX, single-spinner, and dark-mode contracts', () => {
     const { container } = renderCenter()
     fireEvent.click(await screen.findByText('已安装 (1)'))
     fireEvent.click(await screen.findByRole('button', { name: /性能详情与高级覆盖/ }))
+    fireEvent.click(await screen.findByRole('button', { name: '查看底层诊断信息' }))
 
-    await waitFor(() => expect(screen.getByText('Rust 本地内核')).toBeTruthy())
+    await waitFor(() => expect(screen.getByText(/Rust 本地内核/)).toBeTruthy())
     const badge = container.querySelector('[data-rust-core="local-ipc"]')
     expect(badge).toBeTruthy()
-    expect(badge?.getAttribute('title')).toContain('Rust Core v0.1.0')
+    expect(badge?.textContent).toContain('v0.1.0')
+    expect(badge?.getAttribute('title')).toBeNull()
     expect(container.querySelectorAll('.mantine-Loader-root')).toHaveLength(0)
   })
 
-  it('keeps local-model-center.css free of light-only hardcoded backgrounds, supports dark mode + Flow Glass fields, and provides Android 11 fallbacks for every color-mix()', () => {
+  it('uses a tactile AdaptiveModal version sheet and closes sheet then detail cleanly on Android back guard', async () => {
+    const base = makeRemoteModel()
+    const model: RemoteModel = {
+      ...base,
+      artifacts: [
+        base.artifacts[0],
+        {
+          ...base.artifacts[0],
+          id: 'art-2',
+          path: 'gemma-4-E4B-it-Q4_K_M.gguf',
+          filename: 'gemma-4-E4B-it-Q4_K_M.gguf',
+          sizeBytes: 2_550_000_000,
+          format: 'gguf',
+          runtime: 'llama.cpp',
+        },
+      ],
+    }
+    mocks.searchMobileModelCatalog.mockResolvedValue({ models: [model], failures: [] })
+    mocks.getModel.mockResolvedValue(model)
+
+    renderCenter(true)
+    fireEvent.click(await screen.findByText('Gemma 4 E4B Instruct'))
+
+    const trigger = await screen.findByRole('button', { name: '选择模型文件与量化' })
+    expect(trigger.textContent).toContain('gemma-4-E4B-it.litertlm')
+
+    // Open the 2-line artifact picker sheet and switch to Q4_K_M GGUF without triggering a searchable Select.
+    fireEvent.click(trigger)
+    const option = await screen.findByRole('button', { name: /Q4_K_M/ })
+    fireEvent.click(option)
+    await waitFor(() => expect(trigger.textContent).toContain('gemma-4-E4B-it-Q4_K_M.gguf'))
+
+    // Re-open the version sheet: first Android Back closes only the sheet, second Back closes detail view.
+    fireEvent.click(trigger)
+    await screen.findByRole('button', { name: /Q4_K_M/ })
+    let allowed = true
+    await act(async () => {
+      allowed = await confirmAndroidDirtyGuards({ reason: 'back' })
+    })
+    expect(allowed).toBe(false)
+    expect(screen.getByText('设备运行评估')).toBeTruthy()
+
+    await act(async () => {
+      allowed = await confirmAndroidDirtyGuards({ reason: 'back' })
+    })
+    expect(allowed).toBe(false)
+    await waitFor(() => expect(screen.queryByText('设备运行评估')).toBeNull())
+    expect(screen.getByText('Gemma 4 E4B Instruct')).toBeTruthy()
+  })
+
+  it('keeps local-model-center.css free of light-only hardcoded backgrounds, dead selectors, 10px radii, and Chromium 83 violations', () => {
     const css = fs.readFileSync(path.join(__dirname, 'local-model-center.css'), 'utf8')
     expect(css).not.toContain('#f5fbf7')
     expect(css).not.toContain('#fffaf0')
@@ -462,6 +521,11 @@ describe('LocalModelCenter UX, single-spinner, and dark-mode contracts', () => {
     expect(css).not.toContain('#efb4c8')
     expect(css).not.toContain('--mantine-color-pink-1')
     expect(css).not.toContain('--mantine-color-yellow-1')
+    expect(css).not.toContain('--yachiyo-r-sm')
+    expect(css).not.toContain('.local-model-loader')
+    expect(css).not.toContain('.local-model-queue-list')
+    expect(css).not.toContain('.local-model-queue-row-heading')
+    expect(css).not.toContain('.local-model-queue-stats')
     expect(css).toContain("html[data-theme='dark'] .local-model-compatibility[data-status='supported']")
     expect(css).toContain("html[data-theme='dark'] .local-model-source-mark[data-source='modelscope']")
     expect(css).toContain("html[data-theme='dark'] .local-model-fallback-notice")
@@ -484,5 +548,11 @@ describe('LocalModelCenter UX, single-spinner, and dark-mode contracts', () => {
     expect(missingFallbacks).toEqual([])
     expect(css).not.toMatch(/\b(?:padding|margin)-(?:inline|block)/)
     expect(css).not.toMatch(/:is\(|:where\(|(?<![a-zA-Z0-9_-])inset\s*:/)
+    for (const blockMatch of css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/\{([^{}]+)\}/g)) {
+      const block = blockMatch[1]
+      if (/display:\s*(?:inline-)?flex\b/.test(block)) {
+        expect(block).not.toMatch(/(?:^|;)\s*gap\s*:/)
+      }
+    }
   })
 })

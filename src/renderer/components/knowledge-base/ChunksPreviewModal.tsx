@@ -1,9 +1,9 @@
-import { Center, Code, Group, Loader, Paper, ScrollArea, Stack, Text } from '@mantine/core'
+import { Center, Code, Group, Loader, Paper, Stack, Text } from '@mantine/core'
 import type { KnowledgeBaseFile } from '@shared/types'
 import React, { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { AdaptiveModal } from '@/components/common/AdaptiveModal'
 import platform from '@/platform'
-import { Modal } from '../layout/Overlay'
 
 interface FileChunk {
   fileId: number
@@ -66,7 +66,14 @@ const ChunksPreviewModal: React.FC<ChunksPreviewModalProps> = ({
   }, [opened, file, knowledgeBaseId, maxChunks, knowledgeBaseController])
 
   return (
-    <Modal opened={opened} onClose={onClose} title={t('File Chunks Preview')} size="lg" centered>
+    <AdaptiveModal
+      opened={opened}
+      onClose={onClose}
+      title={t('File Chunks Preview')}
+      size="lg"
+      centered
+      className="settings-surface"
+    >
       {file && (
         <Stack gap="md">
           <Group gap="xs" wrap="wrap">
@@ -88,13 +95,11 @@ const ChunksPreviewModal: React.FC<ChunksPreviewModalProps> = ({
               </Group>
             </Center>
           ) : chunks.length > 0 ? (
-            <ScrollArea h={400}>
-              <Stack gap="sm">
-                {chunks.map((chunk) => (
-                  <ChunkCard key={`${chunk.fileId}-${chunk.chunkIndex}`} chunk={chunk} />
-                ))}
-              </Stack>
-            </ScrollArea>
+            <Stack gap="sm">
+              {chunks.map((chunk) => (
+                <ChunkCard key={`${chunk.fileId}-${chunk.chunkIndex}`} chunk={chunk} />
+              ))}
+            </Stack>
           ) : (
             <Center py="xl">
               <Text size="sm" c="dimmed">
@@ -106,7 +111,7 @@ const ChunksPreviewModal: React.FC<ChunksPreviewModalProps> = ({
           )}
         </Stack>
       )}
-    </Modal>
+    </AdaptiveModal>
   )
 }
 
@@ -118,7 +123,14 @@ const ChunkCard: React.FC<ChunkCardProps> = ({ chunk }) => {
   const { t } = useTranslation()
 
   return (
-    <Paper withBorder p="md">
+    <Paper
+      p="md"
+      style={{
+        borderRadius: 'var(--yachiyo-r-control, 14px)',
+        border: '1px solid var(--settings-line, var(--chatbox-border-primary))',
+        background: 'var(--settings-field, var(--chatbox-background-secondary))',
+      }}
+    >
       <Stack gap="xs">
         <Group justify="space-between">
           <Text fw={500} size="sm">
@@ -134,8 +146,6 @@ const ChunkCard: React.FC<ChunkCardProps> = ({ chunk }) => {
             whiteSpace: 'pre-wrap',
             overflowWrap: 'anywhere',
             fontSize: '12px',
-            maxHeight: '150px',
-            overflow: 'auto',
           }}
         >
           {chunk.text.length > 300 ? `${chunk.text.substring(0, 300)}...` : chunk.text}

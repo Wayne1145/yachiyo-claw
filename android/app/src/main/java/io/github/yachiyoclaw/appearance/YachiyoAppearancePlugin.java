@@ -31,6 +31,10 @@ public final class YachiyoAppearancePlugin extends Plugin {
     private AccessibilityManager.TouchExplorationStateChangeListener touchExplorationListener;
     private View observedDecorView;
     private InteractionState lastInteractionState;
+    private AppearanceSystemBarPolicy.Scheme lastAppliedScheme;
+    private AppearanceSystemBarPolicy.NavigationMode lastAppliedNavigationMode;
+    private int lastAppliedNavigationColor = Integer.MIN_VALUE;
+    private boolean decorFitsConfigured;
     private boolean destroyed;
 
     @Override
@@ -152,6 +156,7 @@ public final class YachiyoAppearancePlugin extends Plugin {
         runOnUiThreadIfActive(() -> {
             Activity activity = getActivity();
             if (activity == null || activity.getWindow() == null) return;
+            resetAppliedWindowBarCache();
             View decorView = activity.getWindow().getDecorView();
             ViewCompat.requestApplyInsets(decorView);
             decorView.post(this::refreshAndNotifyInteractionState);
@@ -161,6 +166,7 @@ public final class YachiyoAppearancePlugin extends Plugin {
     @Override
     protected void handleOnDestroy() {
         destroyed = true;
+        resetAppliedWindowBarCache();
         if (accessibilityManager != null && touchExplorationListener != null) {
             accessibilityManager.removeTouchExplorationStateChangeListener(touchExplorationListener);
         }
@@ -188,10 +194,25 @@ public final class YachiyoAppearancePlugin extends Plugin {
         if (activity == null || activity.getWindow() == null) return interactionState(windowInsets);
         Window window = activity.getWindow();
         View decorView = window.getDecorView();
-        WindowCompat.setDecorFitsSystemWindows(window, false);
 
         InteractionState interactionState = interactionState(windowInsets);
         AppearanceSystemBarPolicy.NavigationMode navigationMode = interactionState.navigationMode;
+        int resolvedNavColor = AppearanceSystemBarPolicy.navigationBarColor(navigationMode, navigationContrastColor);
+
+        // Guard redundant window-flag writes: IME animations fire onApplyWindowInsets every frame,
+        // so only rewrite system-bar properties when scheme, navigation mode, or bar color changed.
+        boolean barStateChanged = !decorFitsConfigured
+            || lastAppliedScheme != scheme
+            || lastAppliedNavigationMode != navigationMode
+            || lastAppliedNavigationColor != resolvedNavColor;
+        if (!barStateChanged) {
+            return interactionState;
+        }
+
+        if (!decorFitsConfigured) {
+            WindowCompat.setDecorFitsSystemWindows(window, false);
+            decorFitsConfigured = true;
+        }
         boolean useDarkIcons = scheme == AppearanceSystemBarPolicy.Scheme.LIGHT;
         WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(window, decorView);
         if (controller != null) {
@@ -200,16 +221,24 @@ public final class YachiyoAppearancePlugin extends Plugin {
         }
 
         window.setStatusBarColor(Color.TRANSPARENT);
-        window.setNavigationBarColor(
-            AppearanceSystemBarPolicy.navigationBarColor(navigationMode, navigationContrastColor)
-        );
+        window.setNavigationBarColor(resolvedNavColor);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             window.setStatusBarContrastEnforced(AppearanceSystemBarPolicy.requiresStatusBarContrast());
             window.setNavigationBarContrastEnforced(
                 AppearanceSystemBarPolicy.requiresNavigationContrast(navigationMode)
             );
         }
+        lastAppliedScheme = scheme;
+        lastAppliedNavigationMode = navigationMode;
+        lastAppliedNavigationColor = resolvedNavColor;
         return interactionState;
+    }
+
+    private void resetAppliedWindowBarCache() {
+        decorFitsConfigured = false;
+        lastAppliedScheme = null;
+        lastAppliedNavigationMode = null;
+        lastAppliedNavigationColor = Integer.MIN_VALUE;
     }
 
     private InteractionState currentInteractionState() {

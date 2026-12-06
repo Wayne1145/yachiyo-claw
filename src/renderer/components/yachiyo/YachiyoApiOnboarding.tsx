@@ -62,19 +62,15 @@ export function YachiyoApiOnboarding({
           </div>
 
           <div className="yachiyo-endpoint-summary" aria-label={String(t('默认连接信息'))}>
-            <div style={{ gridTemplateColumns: '20px auto minmax(0, 1fr)' }}>
+            <div>
               <IconServer size={18} aria-hidden="true" />
-              <span style={{ whiteSpace: 'nowrap' }}>{t('服务')}</span>
-              <strong style={{ minWidth: 0, overflowWrap: 'anywhere', textAlign: 'end' }}>
-                {YACHIYO_API_BASE_URL.replace('https://', '')}
-              </strong>
+              <span>{t('服务')}</span>
+              <strong>{YACHIYO_API_BASE_URL.replace('https://', '')}</strong>
             </div>
-            <div style={{ gridTemplateColumns: '20px auto minmax(0, 1fr)' }}>
+            <div>
               <IconKey size={18} aria-hidden="true" />
-              <span style={{ whiteSpace: 'nowrap' }}>{t('模型')}</span>
-              <strong style={{ minWidth: 0, overflowWrap: 'anywhere', textAlign: 'end' }}>
-                {t('保存后自动获取模型列表')}
-              </strong>
+              <span>{t('模型')}</span>
+              <strong>{t('保存后自动获取模型列表')}</strong>
             </div>
           </div>
 
@@ -96,6 +92,7 @@ export function YachiyoApiOnboarding({
               <Button
                 type="submit"
                 size="md"
+                mih={44}
                 radius="xl"
                 loading={submitting}
                 rightSection={<IconArrowRight size={18} aria-hidden="true" />}
@@ -106,6 +103,7 @@ export function YachiyoApiOnboarding({
               <Button
                 type="button"
                 variant="subtle"
+                mih={44}
                 radius="xl"
                 rightSection={<IconExternalLink size={16} aria-hidden="true" />}
                 onClick={() => void platform.openLink(YACHIYO_REGISTRATION_URL)}
@@ -120,7 +118,7 @@ export function YachiyoApiOnboarding({
             <Text size="sm">{t('密钥由 Android Keystore 加密，仅保存在此设备。')}</Text>
           </div>
 
-          <Button variant="subtle" color="gray" onClick={onOpenProviders}>
+          <Button variant="subtle" color="gray" mih={44} radius="xl" onClick={onOpenProviders}>
             {t('使用其他 API 服务')}
           </Button>
         </Stack>

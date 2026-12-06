@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use base64::engine::general_purpose::STANDARD;
@@ -19,6 +20,7 @@ pub const MEMORY_ENC_PREFIX: &str = "yachiyo-mem-enc:v1:";
 pub const MEMORY_NORM_HMAC_PREFIX: &str = "hmac:v1:";
 const MEMORY_KEYSTORE_ALIAS: &str = "memory_dek_v1";
 const STORAGE_META_WRAPPED_DEK: &str = "memory_wrapped_dek_v1";
+pub(crate) const STORAGE_META_PLAINTEXT_MIGRATED: &str = "memory_plaintext_migrated_v1";
 
 /// AES-256-GCM + HMAC-SHA256 envelope cipher backed by an Android Keystore-wrapped DEK.
 pub(crate) struct MemoryCipher {
@@ -198,6 +200,8 @@ pub struct StorageEngine {
     pub(crate) db_path: String,
     pub(crate) conn: Mutex<Connection>,
     pub(crate) cipher: RwLock<Option<Arc<MemoryCipher>>>,
+    pub(crate) has_legacy_plaintext_memories: AtomicBool,
+    pub(crate) encryption_required: AtomicBool,
 }
 
 impl StorageEngine {
@@ -248,10 +252,15 @@ impl StorageEngine {
         configure_connection(&conn, true)?;
         run_migrations(&conn)?;
 
+        let encryption_required = has_wrapped_dek(&conn);
+        let has_legacy_plaintext = has_unmigrated_plaintext_rows(&conn);
+
         let engine = Self {
             db_path: trimmed.to_string(),
             conn: Mutex::new(conn),
             cipher: RwLock::new(None),
+            has_legacy_plaintext_memories: AtomicBool::new(has_legacy_plaintext),
+            encryption_required: AtomicBool::new(encryption_required),
         };
         if let Some(ks) = keystore {
             engine.attach_keystore(ks)?;
@@ -271,6 +280,8 @@ impl StorageEngine {
             db_path: ":memory:".to_string(),
             conn: Mutex::new(conn),
             cipher: RwLock::new(None),
+            has_legacy_plaintext_memories: AtomicBool::new(false),
+            encryption_required: AtomicBool::new(false),
         })
     }
 
@@ -284,9 +295,18 @@ impl StorageEngine {
     /// Attaches a `KeystoreHost`, unwraps or generates the AES-256-GCM memory DEK, and
     /// atomically encrypts any pre-existing legacy plaintext memory rows in place.
     pub fn attach_keystore(&self, keystore: Arc<dyn KeystoreHost>) -> YachiyoResult<()> {
+        self.encryption_required.store(true, Ordering::Release);
         let mut conn = self.conn.lock();
         let cipher = load_or_create_cipher(&conn, keystore.as_ref())?;
-        crate::memory::encrypt_legacy_plaintext_rows(&mut conn, &cipher)?;
+        let upgraded = crate::memory::encrypt_legacy_plaintext_rows(&mut conn, &cipher)?;
+        if upgraded > 0 && self.db_path != ":memory:" {
+            // Scrub any residual plaintext pages from WAL and SQLite freelist after legacy upgrade.
+            let _ = conn.execute_batch(
+                "PRAGMA wal_checkpoint(TRUNCATE); VACUUM; PRAGMA wal_checkpoint(TRUNCATE);",
+            );
+        }
+        self.has_legacy_plaintext_memories
+            .store(false, Ordering::Release);
         *self.cipher.write() = Some(cipher);
         Ok(())
     }
@@ -294,6 +314,22 @@ impl StorageEngine {
     /// Detaches any active memory cipher (e.g., on shutdown).
     pub fn detach_keystore(&self) {
         *self.cipher.write() = None;
+    }
+
+    /// Marks this storage instance as requiring active Keystore encryption for memory writes.
+    /// When enabled and no active cipher is loaded, `memory_upsert` and `memory_migrate_json`
+    /// fail closed instead of silently writing plaintext rows to disk.
+    pub fn set_encryption_required(&self, required: bool) {
+        self.encryption_required.store(required, Ordering::Release);
+    }
+
+    pub fn is_encryption_required(&self) -> bool {
+        self.encryption_required.load(Ordering::Acquire)
+    }
+
+    /// O(1) cached indicator for whether unencrypted legacy rows may still exist in `memories`.
+    pub fn has_legacy_plaintext_memories(&self) -> bool {
+        self.has_legacy_plaintext_memories.load(Ordering::Acquire)
     }
 
     /// Returns true ONLY when Keystore-backed memory encryption is genuinely initialized and active.
@@ -363,6 +399,38 @@ pub(crate) fn map_sql_err(err: rusqlite::Error) -> YachiyoError {
     YachiyoError::Storage(format!("sqlite_error: {err}"))
 }
 
+fn has_wrapped_dek(conn: &Connection) -> bool {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM storage_meta WHERE key = ?1)",
+        params![STORAGE_META_WRAPPED_DEK],
+        |row| row.get::<_, i64>(0),
+    )
+    .unwrap_or(0)
+        != 0
+}
+
+fn has_unmigrated_plaintext_rows(conn: &Connection) -> bool {
+    let migrated: Option<String> = conn
+        .query_row(
+            "SELECT value FROM storage_meta WHERE key = ?1",
+            params![STORAGE_META_PLAINTEXT_MIGRATED],
+            |row| row.get(0),
+        )
+        .optional()
+        .unwrap_or(None);
+    if migrated.as_deref() == Some("1") {
+        return false;
+    }
+    let prefix_like = format!("{MEMORY_ENC_PREFIX}%");
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM memories WHERE content NOT LIKE ?1)",
+        params![prefix_like],
+        |row| row.get::<_, i64>(0),
+    )
+    .unwrap_or(0)
+        != 0
+}
+
 fn configure_connection(conn: &Connection, enable_wal: bool) -> YachiyoResult<()> {
     let wal_pragma = if enable_wal {
         "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;"
@@ -372,6 +440,7 @@ fn configure_connection(conn: &Connection, enable_wal: bool) -> YachiyoResult<()
 
     let sql = format!(
         "{wal_pragma}
+         PRAGMA secure_delete = ON;
          PRAGMA foreign_keys = ON;
          PRAGMA recursive_triggers = ON;
          PRAGMA busy_timeout = 5000;

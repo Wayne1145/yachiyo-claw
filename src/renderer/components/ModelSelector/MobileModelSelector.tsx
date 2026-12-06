@@ -16,7 +16,6 @@ import {
   groupProvidersByTier,
   loadRecentModels,
   type ProviderTierKey,
-  recordRecentModel,
   resolveRecentModelItems,
 } from './model-selector-utils'
 import { ProviderHeader } from './ProviderHeader'
@@ -109,15 +108,8 @@ export const MobileModelSelector = forwardRef<HTMLDivElement, MobileModelSelecto
     }
 
     const handleOptionSubmit = (val: string) => {
-      if (val) {
-        const slashIdx = val.indexOf('/')
-        if (slashIdx > 0) {
-          const providerId = val.slice(0, slashIdx)
-          const modelId = val.slice(slashIdx + 1)
-          setRecentEntries(recordRecentModel(providerId, modelId))
-        }
-      }
       onOptionSubmit(val)
+      setRecentEntries(loadRecentModels())
       onSearchChange('')
       onTabChange('all')
       setOpen(false)
@@ -195,7 +187,7 @@ export const MobileModelSelector = forwardRef<HTMLDivElement, MobileModelSelecto
     }
 
     return (
-      <Drawer.Root open={open} onOpenChange={handleOpenChange} noBodyStyles>
+      <Drawer.Root open={open} onOpenChange={handleOpenChange} noBodyStyles repositionInputs={false}>
         <Drawer.Trigger asChild>{children}</Drawer.Trigger>
         <Drawer.Portal>
           <Drawer.Overlay className="yachiyo-mobile-model-overlay fixed inset-0" />
@@ -316,7 +308,7 @@ export const MobileModelSelector = forwardRef<HTMLDivElement, MobileModelSelecto
                           {search.trim() ? t('No results found') : t('No eligible models available')}
                         </Text>
                         {search.trim() && (
-                          <Button size="xs" radius="xl" variant="light" onClick={() => onSearchChange('')}>
+                          <Button size="sm" mih={44} px="lg" radius="xl" variant="light" onClick={() => onSearchChange('')}>
                             {t('Clear')}
                           </Button>
                         )}

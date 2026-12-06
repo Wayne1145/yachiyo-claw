@@ -1,6 +1,5 @@
 import { Box, Flex, type FlexProps, Stack, Text, UnstyledButton } from '@mantine/core'
 import { IconCircleCheckFilled } from '@tabler/icons-react'
-import clsx from 'clsx'
 import { useTranslation } from 'react-i18next'
 import { ScalableIcon } from './ScalableIcon'
 
@@ -31,10 +30,15 @@ export function MessageLayoutSelector({ value, onValueChange, size = 'md', ...pr
           <UnstyledButton key={optVal} onClick={() => onValueChange(optVal)} className="flex-1">
             <Box
               p={size === 'sm' ? 10 : 16}
-              className={clsx(
-                'rounded-lg border border-solid border-chatbox-border-primary',
-                selected ? 'border-chatbox-tint-brand outline-2 outline outline-chatbox-tint-brand' : ''
-              )}
+              style={{
+                borderRadius: 'var(--yachiyo-r-control, 14px)',
+                border: selected
+                  ? '2px solid var(--settings-accent, var(--chatbox-tint-brand))'
+                  : '1px solid var(--settings-line, var(--chatbox-border-primary))',
+                background: selected
+                  ? 'var(--settings-accent-soft, transparent)'
+                  : 'var(--settings-field, var(--chatbox-background-secondary))',
+              }}
             >
               <Preview size={size} />
             </Box>
@@ -67,7 +71,12 @@ export function ClassicLayoutPreview({ size = 'md' }: { size?: 'sm' | 'md' }) {
             justify="center"
             className="bg-chatbox-background-tertiary rounded-full"
           >
-            <Box h={lineHeight} w="80%" bg="#ADB5BD" className="rounded-full" />
+            <Box
+              h={lineHeight}
+              w="80%"
+              className="rounded-full"
+              style={{ background: 'var(--settings-muted, var(--chatbox-tint-tertiary))', opacity: 0.45 }}
+            />
           </Flex>
         </Flex>
       </Flex>
@@ -99,7 +108,7 @@ export function BubbleLayoutPreview({ size = 'md' }: { size?: 'sm' | 'md' }) {
         px={avatarSize / 2}
         className="self-end w-3/4 bg-chatbox-tint-brand rounded-full"
       >
-        <Box h={lineHeight} className="rounded-sm bg-[rgba(255,255,255,0.32)]"></Box>
+        <Box h={lineHeight} className="rounded-sm" style={{ background: 'var(--settings-fill, #ffffff)', opacity: 0.4 }} />
       </Stack>
       {/* Assistant bubble (left side) */}
       <Stack
@@ -108,9 +117,21 @@ export function BubbleLayoutPreview({ size = 'md' }: { size?: 'sm' | 'md' }) {
         py={0.75 * lineHeight}
         className="w-3/4 bg-chatbox-background-tertiary rounded-lg"
       >
-        <Box h={lineHeight} className="rounded-sm bg-[#ADB5BD] opacity-40 w-3/4"></Box>
-        <Box h={lineHeight} className="rounded-sm bg-[#ADB5BD] opacity-40"></Box>
-        <Box h={lineHeight} className="rounded-sm bg-[#ADB5BD] opacity-40"></Box>
+        <Box
+          h={lineHeight}
+          className="rounded-sm w-3/4"
+          style={{ background: 'var(--settings-muted, var(--chatbox-tint-tertiary))', opacity: 0.35 }}
+        />
+        <Box
+          h={lineHeight}
+          className="rounded-sm"
+          style={{ background: 'var(--settings-muted, var(--chatbox-tint-tertiary))', opacity: 0.35 }}
+        />
+        <Box
+          h={lineHeight}
+          className="rounded-sm"
+          style={{ background: 'var(--settings-muted, var(--chatbox-tint-tertiary))', opacity: 0.35 }}
+        />
       </Stack>
     </Stack>
   )

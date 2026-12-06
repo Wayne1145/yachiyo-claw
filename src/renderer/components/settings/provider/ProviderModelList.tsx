@@ -110,7 +110,7 @@ export function ProviderModelList({
         </div>
       )}
 
-      <div className="settings-model-list-box">
+      <div className="settings-model-list-box" style={{ maxHeight: 'none', overflowY: 'visible' }}>
         {filteredModels.length > 0 ? (
           filteredModels.map((model) => {
             const isDefaultChat = Boolean(defaultChatModelId && model.modelId === defaultChatModelId)
@@ -277,7 +277,7 @@ export function ProviderModelList({
                         <ActionIcon
                           size="md"
                           variant="subtle"
-                          color="green"
+                          color="teal"
                           aria-label={String(t('Add'))}
                           onClick={() => onAddModel(model)}
                         >

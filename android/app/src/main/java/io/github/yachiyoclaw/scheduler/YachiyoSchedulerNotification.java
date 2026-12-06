@@ -1,16 +1,19 @@
 package io.github.yachiyoclaw.scheduler;
 
+import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
-import android.app.Notification;
-import android.content.pm.ServiceInfo;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ServiceInfo;
+import android.graphics.Bitmap;
 import android.os.Build;
 import androidx.core.app.NotificationCompat;
 import androidx.work.ForegroundInfo;
 import io.github.yachiyoclaw.MainActivity;
+import io.github.yachiyoclaw.R;
+import io.github.yachiyoclaw.liveisland.XiaomiHyperIslandPayload;
 
 /** Notification content is deliberately generic and never includes a prompt, credential or result. */
 final class YachiyoSchedulerNotification {
@@ -52,8 +55,8 @@ final class YachiyoSchedulerNotification {
             launchIntent,
             PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
         );
-        return new NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_popup_reminder)
+        NotificationCompat.Builder builder = new NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_launcher_monochrome)
             .setContentTitle("Yachiyo Claw")
             .setContentText(
                 ready
@@ -65,8 +68,12 @@ final class YachiyoSchedulerNotification {
             .setOngoing(!ready)
             .setOnlyAlertOnce(true)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
-            .build();
+            .setPriority(NotificationCompat.PRIORITY_LOW);
+        Bitmap largeIcon = XiaomiHyperIslandPayload.resolveLargeAppIconBitmap(context);
+        if (largeIcon != null) {
+            builder.setLargeIcon(largeIcon);
+        }
+        return builder.build();
     }
 
     private static void ensureChannel(Context context) {

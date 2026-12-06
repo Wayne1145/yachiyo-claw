@@ -1,4 +1,4 @@
-import { ActionIcon, Alert, Button, Select, Switch, Textarea, TextInput } from '@mantine/core'
+import { ActionIcon, Alert, Button, Switch, Textarea, TextInput } from '@mantine/core'
 import {
   IconAlertTriangle,
   IconCalendarPlus,
@@ -7,10 +7,12 @@ import {
   IconHistory,
   IconPencil,
   IconPlayerPlay,
+  IconRefresh,
   IconRepeat,
   IconTrash,
 } from '@tabler/icons-react'
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { LayoutGroup, motion, useReducedMotion } from 'framer-motion'
+import { Component, type ErrorInfo, type ReactNode, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AdaptiveModal } from '@/components/common/AdaptiveModal'
 import {
@@ -25,18 +27,31 @@ import {
 } from '@/mobile/scheduled-agent-tasks'
 import { router } from '@/router'
 import { useAndroidRetainedState } from './android-retained-state'
+import { LAYOUT_GROUPS, LAYOUT_IDS, resolveMobileTransition, SPRING_SNAPPY } from './mobile-motion'
 import {
+  createSafeDateTimeFormatter,
   formatScheduleResult,
   groupHeading,
   groupScheduleAgenda,
   isInactiveSchedule,
+  isValidScheduleTimestamp,
+  safeTimestampToIso,
   scheduleStatusLabel,
 } from './schedule-agenda'
 import './schedule-agenda.css'
 
+type ScheduleFilterMode = 'all' | 'active' | 'inactive'
+
+const REPEAT_OPTIONS: readonly ScheduledTaskRepeat[] = ['once', 'daily', 'weekly']
+
 function toLocalDateTimeInput(timestamp: number): string {
-  const date = new Date(timestamp)
-  return new Date(timestamp - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16)
+  const safeTs = isValidScheduleTimestamp(timestamp) ? timestamp : Date.now() + 5 * 60_000
+  const date = new Date(safeTs)
+  const localMs = safeTs - date.getTimezoneOffset() * 60_000
+  const iso = safeTimestampToIso(localMs)
+  if (iso) return iso.slice(0, 16)
+  const fallback = new Date(Date.now() + 5 * 60_000)
+  return new Date(fallback.getTime() - fallback.getTimezoneOffset() * 60_000).toISOString().slice(0, 16)
 }
 
 const repeatLabel: Record<ScheduledTaskRepeat, string> = { once: '仅一次', daily: '每天', weekly: '每周' }
@@ -44,6 +59,55 @@ const repeatLabel: Record<ScheduledTaskRepeat, string> = { once: '仅一次', da
 export function AndroidScheduledTaskRunner() {
   useEffect(() => installScheduledAgentTaskRunner(), [])
   return null
+}
+
+class ScheduledTasksErrorBoundary extends Component<
+  { children: ReactNode },
+  { error: Error | null }
+> {
+  state: { error: Error | null } = { error: null }
+
+  static getDerivedStateFromError(error: unknown) {
+    return { error: error instanceof Error ? error : new Error(String(error)) }
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error('[AndroidScheduledTasks] caught rendering error:', error, info.componentStack)
+  }
+
+  render() {
+    if (this.state.error) {
+      return (
+        <ScheduledTasksErrorFallback
+          error={this.state.error}
+          onRetry={() => this.setState({ error: null })}
+        />
+      )
+    }
+    return this.props.children
+  }
+}
+
+function ScheduledTasksErrorFallback({ error, onRetry }: { error: Error; onRetry: () => void }) {
+  const { t } = useTranslation()
+  return (
+    <section className="schedule-error-fallback" role="alert" data-glass="card">
+      <span className="schedule-error-icon" aria-hidden="true">
+        <IconAlertTriangle size={24} />
+      </span>
+      <h2>{t('任务列表加载失败')}</h2>
+      <p>{t('定时任务数据格式化或渲染出现异常，点击重试即可恢复。')}</p>
+      {error.message && <code className="schedule-error-detail">{error.message}</code>}
+      <Button
+        className="yachiyo-primary-button"
+        radius="xl"
+        leftSection={<IconRefresh size={16} />}
+        onClick={onRetry}
+      >
+        {t('重新加载')}
+      </Button>
+    </section>
+  )
 }
 
 function ScheduleForm({
@@ -58,6 +122,8 @@ function ScheduleForm({
   onSaved: (id: string) => void
 }) {
   const { t } = useTranslation()
+  const reducedMotion = useReducedMotion()
+  const repeatLabelId = useId()
   const [title, setTitle] = useState('')
   const [prompt, setPrompt] = useState('')
   const [runAt, setRunAt] = useState(() => toLocalDateTimeInput(Date.now() + 5 * 60_000))
@@ -69,7 +135,10 @@ function ScheduleForm({
     if (editingTask) {
       setTitle(editingTask.title)
       setPrompt(editingTask.prompt)
-      const nextTime = editingTask.runAt > Date.now() ? editingTask.runAt : Date.now() + 5 * 60_000
+      const nextTime =
+        isValidScheduleTimestamp(editingTask.runAt) && editingTask.runAt > Date.now()
+          ? editingTask.runAt
+          : Date.now() + 5 * 60_000
       setRunAt(toLocalDateTimeInput(nextTime))
       setRepeat(editingTask.repeat)
     } else {
@@ -87,7 +156,9 @@ function ScheduleForm({
       const trimmedPrompt = prompt.trim()
       if (!trimmedPrompt) throw new Error('task_prompt_required')
       const timestamp = new Date(runAt).getTime()
-      if (!Number.isFinite(timestamp) || timestamp <= Date.now()) throw new Error('schedule_time_in_past')
+      if (!isValidScheduleTimestamp(timestamp) || timestamp <= Date.now()) {
+        throw new Error('schedule_time_in_past')
+      }
       if (editingTask) {
         updateScheduledAgentTask(editingTask.id, {
           title: title.trim() || editingTask.title,
@@ -118,6 +189,8 @@ function ScheduleForm({
     }
   }
 
+  const springTransition = resolveMobileTransition(SPRING_SNAPPY, reducedMotion)
+
   return (
     <AdaptiveModal opened={opened} onClose={onClose} title={t(editingTask ? '编辑定时任务' : '新建定时任务')} centered>
       <div className="yachiyo-scheduled-task-form">
@@ -145,13 +218,40 @@ function ScheduleForm({
           value={runAt}
           onChange={(event) => setRunAt(event.currentTarget.value)}
         />
-        <Select
-          label={t('重复')}
-          leftSection={<IconRepeat size={17} />}
-          value={repeat}
-          data={Object.entries(repeatLabel).map(([value, label]) => ({ value, label: String(t(label)) }))}
-          onChange={(value) => setRepeat((value as ScheduledTaskRepeat) || 'once')}
-        />
+        <div className="schedule-repeat-field">
+          <span id={repeatLabelId} className="schedule-repeat-label">
+            <IconRepeat size={15} aria-hidden="true" />
+            <span>{t('重复')}</span>
+          </span>
+          <LayoutGroup id="yachiyo-schedule-repeat">
+            <div className="schedule-repeat-segment" role="radiogroup" aria-labelledby={repeatLabelId}>
+              {REPEAT_OPTIONS.map((option) => {
+                const active = repeat === option
+                return (
+                  <button
+                    key={option}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    className="schedule-repeat-option"
+                    data-active={active ? 'true' : 'false'}
+                    onClick={() => setRepeat(option)}
+                  >
+                    {active && (
+                      <motion.span
+                        layoutId="tasks-repeat-pill"
+                        className="schedule-repeat-pill"
+                        transition={springTransition}
+                        aria-hidden="true"
+                      />
+                    )}
+                    <span className="schedule-repeat-option-label">{t(repeatLabel[option])}</span>
+                  </button>
+                )
+              })}
+            </div>
+          </LayoutGroup>
+        </div>
         {error && (
           <Alert role="alert" color="red">
             {error}
@@ -186,10 +286,17 @@ function ScheduleDetail({
   busy: string | null
 }) {
   const { t } = useTranslation()
-  const fullDate = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' })
-  const hasHistory = Boolean(task.lastRunAt || task.lastSessionId || task.lastResult || task.lastError)
+  const fullDate = useMemo(
+    () => createSafeDateTimeFormatter(locale, { dateStyle: 'medium', timeStyle: 'short' }),
+    [locale]
+  )
+  const hasHistory = Boolean(
+    isValidScheduleTimestamp(task.lastRunAt) || task.lastSessionId || task.lastResult || task.lastError
+  )
   const running = task.status === 'running' || task.nativeStatus === 'claimed' || busy === task.id
   const status = scheduleStatusLabel(task)
+  const lastRunIso = safeTimestampToIso(task.lastRunAt)
+
   return (
     <>
       <div className="schedule-detail-heading">
@@ -212,11 +319,11 @@ function ScheduleDetail({
       <dl className="schedule-facts">
         <div>
           <dt>{t(isInactiveSchedule(task) ? '执行时间' : '下次执行')}</dt>
-          <dd>{fullDate.format(task.runAt)}</dd>
+          <dd>{fullDate.format(task.runAt, String(t('未设置')))}</dd>
         </div>
         <div>
           <dt>{t('重复')}</dt>
-          <dd>{t(repeatLabel[task.repeat])}</dd>
+          <dd>{t(repeatLabel[task.repeat] || repeatLabel.once)}</dd>
         </div>
         <div>
           <dt>{t('启用状态')}</dt>
@@ -228,7 +335,11 @@ function ScheduleDetail({
               disabled={running}
               onChange={(event) => {
                 const checked = event.currentTarget.checked
-                if (checked && task.repeat === 'once' && task.runAt <= Date.now()) {
+                if (
+                  checked &&
+                  task.repeat === 'once' &&
+                  (!isValidScheduleTimestamp(task.runAt) || task.runAt <= Date.now())
+                ) {
                   onEdit()
                   return
                 }
@@ -262,6 +373,7 @@ function ScheduleDetail({
           </Button>
         </div>
         <ActionIcon
+          className="schedule-delete-icon"
           variant="subtle"
           color="gray"
           size={44}
@@ -279,8 +391,8 @@ function ScheduleDetail({
             <IconHistory size={17} aria-hidden="true" />
             {t('上次执行')}
           </h3>
-          {task.lastRunAt && (
-            <time dateTime={new Date(task.lastRunAt).toISOString()}>{fullDate.format(task.lastRunAt)}</time>
+          {isValidScheduleTimestamp(task.lastRunAt) && (
+            <time dateTime={lastRunIso}>{fullDate.format(task.lastRunAt)}</time>
           )}
           {task.lastError && <p className="schedule-last-error">{t(task.lastError)}</p>}
           {task.lastResult && <p>{formatScheduleResult(task.lastResult)}</p>}
@@ -289,8 +401,9 @@ function ScheduleDetail({
               variant="subtle"
               size="compact-sm"
               onClick={() => {
-                if (task.lastSessionId)
+                if (task.lastSessionId) {
                   void router.navigate({ to: '/task/$taskId', params: { taskId: task.lastSessionId } })
+                }
               }}
             >
               {t('查看执行对话')}
@@ -302,25 +415,44 @@ function ScheduleDetail({
   )
 }
 
-export function AndroidScheduledTasks() {
+function AndroidScheduledTasksContent() {
   const { t, i18n } = useTranslation()
+  const reducedMotion = useReducedMotion()
   const locale = i18n.resolvedLanguage || i18n.language || 'en'
   const tasks = useScheduledAgentTasks()
-  const groups = useMemo(() => groupScheduleAgenda(tasks), [tasks])
+  const [filterMode, setFilterMode] = useState<ScheduleFilterMode>('all')
   const [selectedId, setSelectedId] = useAndroidRetainedState<string | null>('scheduled-tasks:selected', null)
-  const selected = tasks.find((task) => task.id === selectedId) ?? groups[0]?.tasks[0]
   const [opened, setOpened] = useState(false)
   const [editingTask, setEditingTask] = useState<ScheduledAgentTask | null>(null)
   const [deleteId, setDeleteId] = useState<string | null>(null)
-  const deleteTarget = tasks.find((task) => task.id === deleteId)
   const [runningId, setRunningId] = useState<string | null>(null)
   const [error, setError] = useState<{ id: string; text: string } | null>(null)
   const detailRef = useRef<HTMLElement>(null)
   const detailBody = useRef<HTMLDivElement>(null)
   const detailId = useId()
-  const clock = useMemo(() => new Intl.DateTimeFormat(locale, { hour: '2-digit', minute: '2-digit' }), [locale])
+
+  const clock = useMemo(
+    () => createSafeDateTimeFormatter(locale, { hour: '2-digit', minute: '2-digit' }),
+    [locale]
+  )
+
   // The native scheduler can pause a run while the user's schedule is still enabled.
-  const enabledCount = tasks.filter((task) => task.enabled).length
+  const enabledCount = useMemo(() => tasks.filter((task) => task.enabled).length, [tasks])
+  const activeCount = useMemo(() => tasks.filter((task) => !isInactiveSchedule(task)).length, [tasks])
+  const inactiveCount = tasks.length - activeCount
+
+  const filteredTasks = useMemo(() => {
+    if (filterMode === 'active') return tasks.filter((task) => !isInactiveSchedule(task))
+    if (filterMode === 'inactive') return tasks.filter((task) => isInactiveSchedule(task))
+    return tasks
+  }, [filterMode, tasks])
+
+  const groups = useMemo(() => groupScheduleAgenda(filteredTasks), [filteredTasks])
+  const selected =
+    filteredTasks.find((task) => task.id === selectedId) ??
+    groups[0]?.tasks[0] ??
+    tasks.find((task) => task.id === selectedId)
+  const deleteTarget = tasks.find((task) => task.id === deleteId)
   const now = new Date()
 
   const selectTask = (id: string) => {
@@ -350,18 +482,29 @@ export function AndroidScheduledTasks() {
     }
   }
 
+  const filterTabs: Array<{ id: ScheduleFilterMode; label: string; count: number }> = [
+    { id: 'all', label: String(t('全部')), count: tasks.length },
+    { id: 'active', label: String(t('进行中')), count: activeCount },
+    { id: 'inactive', label: String(t('已暂停')), count: inactiveCount },
+  ]
+
+  const springTransition = resolveMobileTransition(SPRING_SNAPPY, reducedMotion)
+
   return (
     <>
-      <div className="schedule-layout" data-has-tasks={Boolean(selected)}>
-        <section className="schedule-plan" aria-label={String(t('执行计划'))}>
+      <div className="schedule-layout" data-has-tasks={Boolean(tasks.length > 0)}>
+        <section className="schedule-plan" data-glass="card" aria-label={String(t('执行计划'))}>
           <header className="schedule-plan-heading">
-            <div>
+            <div className="schedule-overview-copy">
               <h1>{t('执行计划')}</h1>
-              <p>{t('已启用 {{active}} / {{total}}', { active: enabledCount, total: tasks.length })}</p>
+              <p className="schedule-overview-pill">
+                <span className="schedule-overview-dot" data-active={enabledCount > 0 ? 'true' : 'false'} aria-hidden="true" />
+                <span>{t('已启用 {{active}} / {{total}}', { active: enabledCount, total: tasks.length })}</span>
+              </p>
             </div>
-            {selected && (
+            {tasks.length > 0 && (
               <Button
-                className="yachiyo-primary-button"
+                className="yachiyo-primary-button schedule-new-button"
                 leftSection={<IconCalendarPlus size={17} />}
                 onClick={() => {
                   setEditingTask(null)
@@ -372,41 +515,93 @@ export function AndroidScheduledTasks() {
               </Button>
             )}
           </header>
-          {selected ? (
-            <section className="schedule-agenda" aria-label={String(t('定时任务列表'))}>
-              {groups.map((group) => (
-                <section className="schedule-day" key={group.day ?? 'inactive'}>
-                  <h2>{group.day === null ? t('已暂停或结束') : groupHeading(group.day, now, locale)}</h2>
-                  <ul>
-                    {group.tasks.map((task) => (
-                      <li key={task.id}>
-                        <button
-                          type="button"
-                          className="schedule-row"
-                          aria-current={selected.id === task.id ? 'true' : undefined}
-                          aria-controls={detailId}
-                          onClick={() => selectTask(task.id)}
-                        >
-                          <time dateTime={new Date(task.runAt).toISOString()}>{clock.format(task.runAt)}</time>
-                          <span aria-hidden="true" className="schedule-row-dot" />
-                          <span className="schedule-row-copy">
-                            <strong>{task.title}</strong>
-                            <small>
-                              {t(
-                                task.status === 'scheduled' && !isInactiveSchedule(task) && !task.needsForeground
-                                  ? repeatLabel[task.repeat]
-                                  : scheduleStatusLabel(task)
-                              )}
-                            </small>
-                          </span>
-                          <IconChevronRight className="schedule-chevron" size={17} aria-hidden="true" />
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                </section>
-              ))}
-            </section>
+
+          {tasks.length > 0 && (
+            <div className="schedule-filter-strip">
+              <LayoutGroup id={LAYOUT_GROUPS.tasksFilters}>
+                <div
+                  className="schedule-filter-bar"
+                  data-glass="chrome"
+                  role="tablist"
+                  aria-label={String(t('筛选任务'))}
+                >
+                  {filterTabs.map((tab) => {
+                    const active = filterMode === tab.id
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        className="schedule-filter-option"
+                        data-active={active ? 'true' : 'false'}
+                        onClick={() => setFilterMode(tab.id)}
+                      >
+                        {active && (
+                          <motion.span
+                            layoutId={LAYOUT_IDS.tasksFilterPill}
+                            className="schedule-filter-pill"
+                            transition={springTransition}
+                            aria-hidden="true"
+                          />
+                        )}
+                        <span className="schedule-filter-label">{tab.label}</span>
+                        <span className="schedule-filter-count">{tab.count}</span>
+                      </button>
+                    )
+                  })}
+                </div>
+              </LayoutGroup>
+            </div>
+          )}
+
+          {tasks.length > 0 ? (
+            groups.length > 0 ? (
+              <section className="schedule-agenda" aria-label={String(t('定时任务列表'))}>
+                {groups.map((group) => (
+                  <section className="schedule-day" key={group.day ?? 'inactive'}>
+                    <h2>{group.day === null ? t('已暂停或结束') : groupHeading(group.day, now, locale)}</h2>
+                    <ul>
+                      {group.tasks.map((task) => {
+                        const runAtIso = safeTimestampToIso(task.runAt)
+                        return (
+                          <li key={task.id}>
+                            <button
+                              type="button"
+                              className="schedule-row"
+                              aria-current={selected?.id === task.id ? 'true' : undefined}
+                              aria-controls={detailId}
+                              onClick={() => selectTask(task.id)}
+                            >
+                              <time dateTime={runAtIso}>{clock.format(task.runAt)}</time>
+                              <span aria-hidden="true" className="schedule-row-dot" />
+                              <span className="schedule-row-copy">
+                                <strong>{task.title}</strong>
+                                <small>
+                                  {t(
+                                    task.status === 'scheduled' && !isInactiveSchedule(task) && !task.needsForeground
+                                      ? repeatLabel[task.repeat] || repeatLabel.once
+                                      : scheduleStatusLabel(task)
+                                  )}
+                                </small>
+                              </span>
+                              <IconChevronRight className="schedule-chevron" size={17} aria-hidden="true" />
+                            </button>
+                          </li>
+                        )
+                      })}
+                    </ul>
+                  </section>
+                ))}
+              </section>
+            ) : (
+              <div className="schedule-filter-empty">
+                <p>{t('当前筛选条件下暂无任务')}</p>
+                <Button variant="light" radius="xl" onClick={() => setFilterMode('all')}>
+                  {t('查看全部')}
+                </Button>
+              </div>
+            )
           ) : (
             <div className="schedule-empty">
               <span className="schedule-empty-icon" aria-hidden="true">
@@ -429,8 +624,15 @@ export function AndroidScheduledTasks() {
             </div>
           )}
         </section>
+
         {selected && (
-          <section id={detailId} ref={detailRef} className="schedule-detail" aria-label={String(t('任务详情'))}>
+          <section
+            id={detailId}
+            ref={detailRef}
+            className="schedule-detail"
+            data-glass="card"
+            aria-label={String(t('任务详情'))}
+          >
             <div className="schedule-detail-body" ref={detailBody}>
               {error?.id === selected.id && (
                 <Alert role="alert" color="red" icon={<IconAlertTriangle size={18} />}>
@@ -452,6 +654,7 @@ export function AndroidScheduledTasks() {
           </section>
         )}
       </div>
+
       {opened && (
         <ScheduleForm
           opened={opened}
@@ -463,10 +666,12 @@ export function AndroidScheduledTasks() {
           onSaved={(id) => {
             setOpened(false)
             setEditingTask(null)
+            setFilterMode('all')
             selectTask(id)
           }}
         />
       )}
+
       <AdaptiveModal opened={Boolean(deleteTarget)} onClose={() => setDeleteId(null)} title={t('确认删除')} centered>
         {deleteTarget && (
           <>
@@ -489,5 +694,13 @@ export function AndroidScheduledTasks() {
         )}
       </AdaptiveModal>
     </>
+  )
+}
+
+export function AndroidScheduledTasks() {
+  return (
+    <ScheduledTasksErrorBoundary>
+      <AndroidScheduledTasksContent />
+    </ScheduledTasksErrorBoundary>
   )
 }

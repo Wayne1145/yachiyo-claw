@@ -68,19 +68,20 @@ export default function SliderWithInput({ value, onChange, min = 0, max = 1, ste
         onChangeEnd={handleSliderChangeEnd}
       />
       <TextInput
-        w={64}
+        w={88}
         size="sm"
+        inputMode="decimal"
         placeholder={t('Not set') || ''}
         value={inputValue}
         onChange={handleInputChange}
         onFocus={(e) => e.currentTarget.select()}
         onBlur={handleInputBlur}
         onKeyUp={handleInputKeyUp}
-        enterKeyHint="send"
+        enterKeyHint="done"
         classNames={{
           input: clsx(
-            '!text-center !px-0',
-            typeof inputRawValue === 'string' || inputRawValue === undefined ? '' : '!pr-4'
+            '!text-center !px-1',
+            typeof inputRawValue === 'string' || inputRawValue === undefined ? '' : '!pr-6'
           ),
         }}
         rightSection={

@@ -217,6 +217,8 @@ function Index() {
         newUserMsg: constructedMessage,
         needGenerating,
         onUserMessageReady,
+      }).catch((error) => {
+        console.error('Failed to submit first user message:', error)
       })
     },
     [

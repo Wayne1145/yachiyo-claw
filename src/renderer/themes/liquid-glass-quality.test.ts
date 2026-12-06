@@ -11,6 +11,7 @@ import {
   resolveLiquidGlassQuality,
   resolveLiquidGlassQualityDecision,
   setLiquidGlassQualityPreference,
+  setLiquidGlassThermalThrottled,
   setNativeLiquidGlassCapabilities,
   subscribeLiquidGlassQuality,
   type LiquidGlassCapabilities,
@@ -36,6 +37,7 @@ describe('Liquid Glass quality', () => {
     delete document.documentElement.dataset.yachiyoLiquidGlassQuality
     delete document.documentElement.dataset.yachiyoLiquidGlassQualityPreference
     delete document.documentElement.dataset.yachiyoLiquidGlassHardware
+    delete document.documentElement.dataset.yachiyoLiquidGlassThermal
   })
 
   afterEach(() => {
@@ -218,5 +220,35 @@ describe('Liquid Glass quality', () => {
 
     setNativeLiquidGlassCapabilities(undefined)
     expect(document.documentElement.dataset.yachiyoLiquidGlassHardware).toBeUndefined()
+    expect(document.documentElement.dataset.yachiyoLiquidGlassThermal).toBeUndefined()
+  })
+
+  it('toggles data-yachiyo-liquid-glass-thermal="throttled" for live thermal fallback protection', () => {
+    vi.stubGlobal('CSS', { supports: () => true })
+    setNativeLiquidGlassCapabilities({
+      tier: 'HARDWARE_AGSL',
+      supportsAgsl: true,
+      supportsRenderEffect: true,
+      supportsCrossWindowBlur: true,
+      apiLevel: 35,
+      recommendedQuality: 'full',
+      powerSaveMode: false,
+      reducedMotion: false,
+      thermalThrottled: false,
+      shaderVersion: 'agsl-glisse-v1',
+    })
+    expect(document.documentElement.dataset.yachiyoLiquidGlassThermal).toBeUndefined()
+
+    expect(setLiquidGlassThermalThrottled(true)).toBe('balanced')
+    expect(document.documentElement.dataset.yachiyoLiquidGlassThermal).toBe('throttled')
+    expect(getLiquidGlassQualitySnapshot()).toMatchObject({
+      quality: 'balanced',
+      reason: 'thermal-throttled',
+      thermalThrottled: true,
+    })
+
+    expect(setLiquidGlassThermalThrottled(false)).toBe('full')
+    expect(document.documentElement.dataset.yachiyoLiquidGlassThermal).toBeUndefined()
+    expect(getLiquidGlassQualitySnapshot().thermalThrottled).toBe(false)
   })
 })

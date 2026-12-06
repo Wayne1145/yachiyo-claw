@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   downloadsList: vi.fn(),
   downloadsGetSettings: vi.fn(),
   modelManagerList: vi.fn(),
+  subscribeModelProgress: vi.fn(),
 }))
 
 vi.mock('react-i18next', () => ({
@@ -90,7 +91,7 @@ vi.mock('@/platform/native/yachiyo_downloads', () => ({
 }))
 
 vi.mock('@/platform/native/yachiyo_model_manager', () => ({
-  subscribeNativeModelProgress: vi.fn().mockResolvedValue({ remove: vi.fn().mockResolvedValue(undefined) }),
+  subscribeNativeModelProgress: mocks.subscribeModelProgress,
   yachiyoModelManagerNative: {
     list: mocks.modelManagerList,
     pause: vi.fn(),
@@ -109,10 +110,6 @@ vi.mock('@/platform/native/yachiyo_update', () => ({
 
 vi.mock('@/components/yachiyo/AndroidAppShellContext', () => ({
   useInAndroidAppShell: () => false,
-}))
-
-vi.mock('@/components/yachiyo/AdaptiveActionCluster', () => ({
-  AdaptiveActionCluster: () => null,
 }))
 
 import Markdown, { BlockCodeCollapsedStateProvider } from './Markdown'
@@ -153,6 +150,7 @@ beforeEach(() => {
     linuxMirror: false,
   })
   mocks.modelManagerList.mockResolvedValue({ schemaVersion: 1, jobs: [] })
+  mocks.subscribeModelProgress.mockResolvedValue({ remove: vi.fn().mockResolvedValue(undefined) })
 })
 
 afterEach(() => {
@@ -275,12 +273,19 @@ describe('Markdown streaming performance & Shiki guards', () => {
       ['shiki-code.css', shikiCss],
     ] as const
 
-    // Code sticky header must not be killed by overflow: hidden on .yachiyo-code-card,
-    // and dark fade must share the card's surface variable.
-    expect(shikiCss).toMatch(/\.yachiyo-code-card\s*\{[^}]*overflow:\s*clip;/s)
+    // Code sticky header must not be killed by overflow-x: auto on .msg-content or overflow: hidden/clip on .yachiyo-code-card;
+    // rounded corners are clipped via .yachiyo-code-header (top) and .yachiyo-code-body (bottom) for Chromium 83 parity.
+    expect(blockCss).not.toMatch(/\.msg-block\s+\.msg-content\s*\{[^}]*overflow-x:\s*auto/s)
+    expect(blockCss).not.toMatch(/overflow:\s*clip/)
+    expect(shikiCss).not.toMatch(/overflow:\s*clip/)
+    expect(shikiCss).toMatch(/\.yachiyo-code-card\s*\{[^}]*overflow:\s*visible;/s)
     expect(shikiCss).not.toMatch(/\.yachiyo-code-card\s*\{[^}]*overflow:\s*hidden;/s)
+    expect(shikiCss).toMatch(/\.yachiyo-code-header\s*\{[^}]*border-radius:\s*14px 14px 0 0;/s)
+    expect(shikiCss).toMatch(/\.yachiyo-code-body\s*\{[^}]*border-radius:\s*0 0 14px 14px;/s)
     expect(shikiCss).toMatch(/\.yachiyo-code-header-sticky\s*\{[^}]*top:\s*var\(--yachiyo-message-header-clearance/s)
     expect(shikiCss).toContain('var(--yachiyo-code-surface, var(--chatbox-background-primary))')
+    expect(shikiCss).toMatch(/\.yachiyo-code-actions\s*>\s*\*\s*\+\s*\*\s*\{[^}]*margin-left:\s*10px;/s)
+    expect(shikiCss).toMatch(/\.yachiyo-code-btn\s*\{[^}]*height:\s*36px;[^}]*min-width:\s*36px;/s)
     expect(shikiCss).toContain('.yachiyo-code-btn::after')
     expect(blockCss).toMatch(/\.yachiyo-thinking-header\s*\{[^}]*min-height:\s*44px;/s)
     expect(blockCss).toMatch(/\.yachiyo-tool-header\s*\{[^}]*min-height:\s*44px;/s)
@@ -409,5 +414,57 @@ describe('DownloadsCenter conditional polling & byte formatting', () => {
       await vi.advanceTimersByTimeAsync(3600)
     })
     expect(mocks.downloadsList).toHaveBeenCalledTimes(countBeforeUnmount)
+  })
+
+  it('coalesces a pending refresh when a native completion event arrives while refresh is in-flight (#339 P2)', async () => {
+    let progressListener: ((event: { status: string }) => void) | undefined
+    mocks.subscribeModelProgress.mockImplementation((listener: (event: { status: string }) => void) => {
+      progressListener = listener
+      return Promise.resolve({ remove: vi.fn().mockResolvedValue(undefined) })
+    })
+
+    let resolveFirstList!: (value: { tasks: unknown[] }) => void
+    mocks.downloadsList
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFirstList = resolve
+          }),
+      )
+      .mockResolvedValueOnce({
+        tasks: [
+          {
+            id: 'done-coalesced',
+            kind: 'model',
+            title: 'Gemma 4 E4B',
+            status: 'completed',
+            bytesDownloaded: 3_600_000_000,
+            bytesTotal: 3_600_000_000,
+            bytesPerSecond: 0,
+            updatedAt: 2,
+          },
+        ],
+      })
+
+    const { container, unmount } = render(wrap(<DownloadsCenter />))
+    await waitFor(() => expect(progressListener).toBeDefined())
+    expect(mocks.downloadsList).toHaveBeenCalledTimes(1)
+
+    // Trigger terminal progress event while the initial list() call is still in flight.
+    act(() => {
+      progressListener?.({ status: 'completed' })
+    })
+    // Still only 1 in-flight request before the first finishes.
+    expect(mocks.downloadsList).toHaveBeenCalledTimes(1)
+
+    // Resolve the first in-flight refresh -> pendingRefresh coalesces and triggers one follow-up fetch.
+    await act(async () => {
+      resolveFirstList({ tasks: [] })
+      await Promise.resolve()
+    })
+
+    await waitFor(() => expect(mocks.downloadsList).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(container.textContent).toContain('Gemma 4 E4B'))
+    unmount()
   })
 })

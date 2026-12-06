@@ -1,4 +1,4 @@
-import { Box, Combobox, Flex, Input, InputBase, Kbd, Select, Table, Text, useCombobox } from '@mantine/core'
+import { Box, Combobox, Flex, InputBase, Kbd, Table, useCombobox } from '@mantine/core'
 import {
   type Settings,
   type ShortcutName,
@@ -73,8 +73,6 @@ export function Keys(props: {
   onEdit?: () => void
   className?: string
 }) {
-  // const sizeClass = props.size === 'small' ? 'text-[0.55rem]' : 'text-sm'
-  const sizeClass = 'text-xs'
   const opacityClass = props.opacity !== undefined ? `opacity-${props.opacity * 100}` : ''
   return (
     <span className={`inline-block px-1 ${opacityClass} ${props.className || ''}`}>
@@ -82,7 +80,6 @@ export function Keys(props: {
         <Kbd key={key} className="mr-3xs">
           {formatKey(key)}
         </Kbd>
-        // <Key key={index}>{formatKey(key)}</Key>
       ))}
     </span>
   )
@@ -200,8 +197,8 @@ export function ShortcutConfig(props: {
         </Table.Thead>
 
         <Table.Tbody>
-          {items.map(({ name, label, keys, options }) => (
-            <Table.Tr key={`${name}`}>
+          {items.map(({ name, label, keys, options }, index) => (
+            <Table.Tr key={name ?? `shortcut-${index}-${keys}`}>
               <Table.Td>{label}</Table.Td>
               <Table.Td>
                 {options ? (
@@ -237,7 +234,12 @@ function ShortcutText(props: { shortcut: string; isConflict?: boolean; className
     return <span className={`px-2 py-0.5 text-xs ${className || ''}`}>{t('None')}</span>
   }
   return (
-    <Flex align="center" component="span" className={`py-0.5 text-xs ${className || ''}`} c="chatbox-error">
+    <Flex
+      align="center"
+      component="span"
+      className={`py-0.5 text-xs ${className || ''}`}
+      c={isConflict ? 'chatbox-error' : undefined}
+    >
       <Keys keys={shortcut.split('+')} />
       {isConflict && <ScalableIcon icon={IconAlertHexagon} size={16} />}
     </Flex>

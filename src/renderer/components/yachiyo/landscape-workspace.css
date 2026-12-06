@@ -80,12 +80,6 @@ html .yachiyo-mobile-shell:not([data-shell-layout='portrait']) .yachiyo-bottom-n
   min-width: 0;
 }
 html .yachiyo-mobile-shell:not([data-shell-layout='portrait']) .yachiyo-bottom-nav-item-content { gap: 2px; }
-html .yachiyo-mobile-shell:not([data-shell-layout='portrait']) .yachiyo-bottom-nav-lens {
-  top: 4px; right: 4px; bottom: auto; left: 4px;
-  width: auto;
-  height: calc((100% - 8px) / var(--yachiyo-tab-count));
-  border-radius: var(--yachiyo-r-control, 14px);
-}
 html .yachiyo-mobile-shell:not([data-shell-layout='portrait']) .yachiyo-mobile-input-box-root {
   width: min(100%, clamp(300px, 58vw, 650px));
   margin-left: auto;

@@ -7,6 +7,7 @@ import {
   AndroidSettingsPanesProvider,
   useAndroidSettingsPanesContext,
 } from './AndroidSettingsStackSurfaceContext'
+import { REDUCED_TRANSITION, resolveMobileTransition, SPRING_SHEET, SPRING_SNAPPY } from './mobile-motion'
 
 export { AndroidSettingsPanesProvider, useAndroidSettingsPanesContext }
 
@@ -17,14 +18,17 @@ interface AndroidSettingsStackEntry {
   pathname: string
   search: Record<string, unknown>
 }
+
 export interface AndroidSettingsStackHandle {
   pop: () => Promise<boolean>
   canPop: () => boolean
   reset: () => void
 }
+
 function settingsEntryKey(pathname: string, search: Record<string, unknown>): string {
   return `${pathname}:${JSON.stringify(search)}`
 }
+
 function SettingsStackPage({
   pathname,
   entryKey,
@@ -38,13 +42,26 @@ function SettingsStackPage({
 }) {
   const scrollRef = useAndroidRetainedScroll(`settings-stack:${entryKey}`)
   const reducedMotion = Boolean(useReducedMotion())
+  const transition = resolveMobileTransition(SPRING_SHEET, reducedMotion)
+
+  const initialState = reducedMotion
+    ? { opacity: 1, x: 0, scale: 1 }
+    : direction === 'forward'
+      ? { opacity: 0.72, x: 24, scale: 0.994 }
+      : { opacity: 0.78, x: -18, scale: 0.992 }
+
   return (
     <motion.div
       ref={scrollRef}
       className="yachiyo-settings-stack-page"
-      initial={{ opacity: reducedMotion ? 1 : 0, x: reducedMotion ? 0 : direction === 'forward' ? 12 : -12 }}
-      animate={{ opacity: 1, x: 0 }}
-      transition={{ duration: reducedMotion ? 0 : 0.16, ease: 'easeOut' }}
+      initial={initialState}
+      animate={{ opacity: 1, x: 0, scale: 1 }}
+      transition={transition}
+      onAnimationComplete={() => {
+        const node = scrollRef.current
+        if (!node) return
+        node.style.removeProperty('transform')
+      }}
       data-settings-path={pathname}
       data-settings-active="true"
     >
@@ -70,6 +87,7 @@ export const AndroidSettingsStackSurface = forwardRef<
   const poppingRef = useRef(false)
   const existing = entriesRef.current.findIndex((entry) => entry.key === key)
   const direction = existing >= 0 && existing < entriesRef.current.length - 1 ? 'back' : 'forward'
+
   useLayoutEffect(() => {
     const isCatalogSwitch = panes?.consumeCatalogSwitch() ?? false
     const layoutChanged = prevWideRef.current !== wide
@@ -144,6 +162,7 @@ export const AndroidSettingsStackSurface = forwardRef<
     }),
     []
   )
+
   // An Outlet is live router content, not a frozen page snapshot. Keeping previous
   // Outlets mounted duplicates the current form and its effects on every navigation.
   return (
@@ -185,12 +204,14 @@ export function AndroidSettingsChromeTransition({
   const normalized = normalizeAndroidShellPathname(pathname)
   const reducedMotion = Boolean(useReducedMotion())
   const direction = useSettingsNavigationDirection(normalized)
-  const transition = reducedMotion
-    ? { duration: 0.18, ease: [0.2, 0.8, 0.2, 1] as const }
-    : { type: 'spring' as const, mass: 1, stiffness: 420, damping: 40 }
+  const transition = reducedMotion ? REDUCED_TRANSITION : SPRING_SNAPPY
   const variants: Variants = {
-    enter: (custom: number) => ({ x: reducedMotion ? 0 : custom * 10, opacity: 0 }),
-    center: { x: 0, opacity: 1 },
+    enter: (custom: number) => ({
+      x: reducedMotion ? 0 : custom * 14,
+      scale: reducedMotion ? 1 : 0.985,
+      opacity: reducedMotion ? 1 : 0,
+    }),
+    center: { x: 0, scale: 1, opacity: 1 },
   }
 
   return (

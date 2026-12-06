@@ -1,4 +1,4 @@
-import { Capacitor, registerPlugin } from '@capacitor/core'
+import { Capacitor, type PluginListenerHandle, registerPlugin } from '@capacitor/core'
 import type { LiquidGlassQuality } from '@shared/types/settings'
 
 export type NativeLiquidGlassActiveTier = 'HARDWARE_AGSL' | 'HARDWARE_BLUR' | 'SURFACE_FALLBACK'
@@ -6,7 +6,7 @@ export type NativeLiquidGlassTier = NativeLiquidGlassActiveTier | 'NOT_ANDROID'
 export type NativeLiquidGlassScheme = 'light' | 'dark'
 export type NativeLiquidGlassRecommendedQuality = Exclude<LiquidGlassQuality, 'auto'>
 export type NativeLiquidGlassShape = 'capsule' | 'circle' | 'rounded-rect'
-export type NativeLiquidGlassRole = 'nav' | 'header' | 'composer' | 'control' | 'popover' | 'sheet'
+export type NativeLiquidGlassRole = 'nav' | 'header' | 'composer' | 'control' | 'popover' | 'sheet' | 'card'
 
 export interface NativeLiquidGlassCapabilities {
   tier: NativeLiquidGlassTier
@@ -57,11 +57,26 @@ export interface NativeLiquidGlassClearResult {
   cleared: boolean
 }
 
+export interface NativeLiquidGlassStateEvent {
+  nativeOverlayActive: boolean
+  degraded: boolean
+  activeTier: NativeLiquidGlassTier
+  effectiveQuality: NativeLiquidGlassRecommendedQuality
+  thermalThrottled: boolean
+  powerSaveMode: boolean
+  reason: string
+  capabilities?: NativeLiquidGlassCapabilities
+}
+
 interface YachiyoLiquidGlassPlugin {
   getCapabilities(): Promise<NativeLiquidGlassCapabilities>
   configureOverlay(options: NativeLiquidGlassOverlayOptions): Promise<NativeLiquidGlassOverlayResult>
   setRegions(options: { regions: NativeLiquidGlassRegion[] }): Promise<NativeLiquidGlassRegionsResult>
   clearRegions(): Promise<NativeLiquidGlassClearResult>
+  addListener?(
+    eventName: 'stateChanged',
+    listener: (event: Partial<NativeLiquidGlassStateEvent>) => void
+  ): Promise<PluginListenerHandle>
 }
 
 export const MAX_NATIVE_LIQUID_GLASS_REGIONS = 24
@@ -113,6 +128,34 @@ function normalizeCapabilities(raw: Partial<NativeLiquidGlassCapabilities> | nul
     reducedMotion: raw.reducedMotion === true,
     thermalThrottled: raw.thermalThrottled === true,
     shaderVersion: typeof raw.shaderVersion === 'string' ? raw.shaderVersion : '',
+  }
+}
+
+function normalizeStateEvent(
+  raw: Partial<NativeLiquidGlassStateEvent> | null | undefined
+): NativeLiquidGlassStateEvent {
+  const activeTier = normalizeTier(raw?.activeTier)
+  const effectiveQuality = normalizeRecommendedQuality(raw?.effectiveQuality)
+  const thermalThrottled = raw?.thermalThrottled === true
+  const powerSaveMode = raw?.powerSaveMode === true
+  const nativeOverlayActive = raw?.nativeOverlayActive === true
+  const degraded =
+    raw?.degraded === true ||
+    thermalThrottled ||
+    powerSaveMode ||
+    effectiveQuality === 'reduced' ||
+    activeTier === 'SURFACE_FALLBACK'
+  const rawCaps = raw?.capabilities
+  const normalizedCaps = rawCaps ? normalizeCapabilities(rawCaps) : undefined
+  return {
+    nativeOverlayActive,
+    degraded,
+    activeTier,
+    effectiveQuality,
+    thermalThrottled,
+    powerSaveMode,
+    reason: typeof raw?.reason === 'string' ? raw.reason : '',
+    ...(normalizedCaps && normalizedCaps.tier !== 'NOT_ANDROID' ? { capabilities: normalizedCaps } : {}),
   }
 }
 
@@ -243,5 +286,24 @@ export async function clearNativeLiquidGlassRegions(): Promise<NativeLiquidGlass
     return { cleared: result?.cleared === true }
   } catch {
     return { cleared: false }
+  }
+}
+
+export async function onNativeLiquidGlassStateChanged(
+  listener: (event: NativeLiquidGlassStateEvent) => void
+): Promise<PluginListenerHandle> {
+  if (!isNativeAndroid() || typeof yachiyoLiquidGlassNative.addListener !== 'function') {
+    return { remove: async () => undefined }
+  }
+  try {
+    return await yachiyoLiquidGlassNative.addListener('stateChanged', (raw) => {
+      const normalized = normalizeStateEvent(raw)
+      if (normalized.capabilities) {
+        cachedCapabilities = normalized.capabilities
+      }
+      listener(normalized)
+    })
+  } catch {
+    return { remove: async () => undefined }
   }
 }

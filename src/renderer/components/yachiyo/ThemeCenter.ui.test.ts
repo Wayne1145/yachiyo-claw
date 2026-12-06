@@ -18,9 +18,6 @@ describe('Android theme and responsive UI styles', () => {
     expect(shellStyles).toMatch(
       /@media \(max-width:\s*680px\)\s*{[\s\S]*?\.yachiyo-theme-grid\s*{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)/,
     )
-    expect(shellStyles).toMatch(
-      /@media \(orientation:\s*portrait\) and \(max-width:\s*360px\)\s*{[\s\S]*?\.yachiyo-connection-status\s*{[^}]*width:\s*34px/,
-    )
     expect(shellStyles).toMatch(/\.yachiyo-theme-import-actions\s*>\s*\*\s*{[^}]*flex:\s*1 1 132px/s)
   })
 

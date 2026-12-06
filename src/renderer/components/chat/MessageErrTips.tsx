@@ -1,4 +1,4 @@
-import { ActionIcon, Flex, Loader, Text, Tooltip } from '@mantine/core'
+import { ActionIcon, Button, Flex, Loader, Text, Tooltip } from '@mantine/core'
 import { Link } from '@mui/material'
 import { aiProviderNameHash } from '@shared/models'
 import type { Message } from '@shared/types'
@@ -7,8 +7,8 @@ import type React from 'react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
 import { useCopied } from '@/hooks/useCopied'
+import { useIsSmallScreen } from '@/hooks/useScreenChange'
 import { navigateToSettings } from '@/modals/Settings'
-import { trackingEvent } from '@/packages/event'
 import { translateTexts } from '@/packages/translation'
 import * as settingActions from '@/stores/settingActions'
 import { useLanguage } from '@/stores/settingsStore'
@@ -84,23 +84,38 @@ function ErrorActionButtons(props: {
   translatedText: string | null
   isTranslating: boolean
   copied: boolean
+  isSmallScreen: boolean
   onTranslate: (e: React.MouseEvent) => void
   onCopy: (e: React.MouseEvent) => void
   t: (key: string) => string
 }) {
-  const { showTranslateButton, translatedText, isTranslating, copied, onTranslate, onCopy, t } = props
+  const { showTranslateButton, translatedText, isTranslating, copied, isSmallScreen, onTranslate, onCopy, t } = props
+  const actionSize = isSmallScreen ? 44 : 'sm'
+  const iconSize = isSmallScreen ? 18 : 14
   return (
     <Flex justify="flex-end" mt="xs" gap={4}>
       {showTranslateButton && (
-        <Tooltip label={translatedText ? t('Show original') : t('Translate')} withArrow openDelay={1000}>
-          <ActionIcon variant="subtle" size="sm" color="red" disabled={isTranslating} onClick={onTranslate}>
-            {isTranslating ? <Loader size={14} color="red" /> : <IconLanguage size={14} />}
+        <Tooltip
+          label={translatedText ? t('Show original') : t('Translate')}
+          withArrow
+          openDelay={1000}
+          disabled={isSmallScreen}
+        >
+          <ActionIcon
+            variant="subtle"
+            size={actionSize}
+            color="red"
+            disabled={isTranslating}
+            aria-label={String(translatedText ? t('Show original') : t('Translate'))}
+            onClick={onTranslate}
+          >
+            {isTranslating ? <Loader size={iconSize} color="red" /> : <IconLanguage size={iconSize} />}
           </ActionIcon>
         </Tooltip>
       )}
-      <Tooltip label={t('Copy')} withArrow openDelay={1000}>
-        <ActionIcon variant="subtle" size="sm" color="red" onClick={onCopy}>
-          {copied ? <IconCheck size={14} /> : <IconCopy size={14} />}
+      <Tooltip label={t('Copy')} withArrow openDelay={1000} disabled={isSmallScreen}>
+        <ActionIcon variant="subtle" size={actionSize} color="red" aria-label={String(t('Copy'))} onClick={onCopy}>
+          {copied ? <IconCheck size={iconSize} /> : <IconCopy size={iconSize} />}
         </ActionIcon>
       </Tooltip>
     </Flex>
@@ -110,6 +125,7 @@ function ErrorActionButtons(props: {
 export default function MessageErrTips(props: { msg: Message; onRetry?: () => void; isBubbleLayout?: boolean }) {
   const { msg, onRetry, isBubbleLayout } = props
   const { t } = useTranslation()
+  const isSmallScreen = useIsSmallScreen()
   const [expanded, setExpanded] = useState(false)
   const language = useLanguage()
   const [translatedText, setTranslatedText] = useState<string | null>(null)
@@ -259,21 +275,19 @@ export default function MessageErrTips(props: { msg: Message; onRetry?: () => vo
       {tips.map((tip, i) => (
         <b key={i}>{tip}</b>
       ))}
-      {/* Intentional: icon + text label are separate click targets to enlarge the tap area */}
       {onRetry && (
-        <Flex mt="xs" gap="xs" align="center">
-          <ActionIcon variant="light" size="sm" color="red" onClick={onRetry} aria-label={t('Retry')}>
-            <IconReload size={14} />
-          </ActionIcon>
-          <Text
-            component="button"
-            size="xs"
-            c="chatbox-tertiary"
-            className="cursor-pointer border-0 bg-transparent p-0"
+        <Flex mt="xs" align="center">
+          <Button
+            variant="light"
+            color="red"
+            size={isSmallScreen ? 'sm' : 'xs'}
+            mih={isSmallScreen ? 44 : undefined}
+            radius="xl"
+            leftSection={<IconReload size={15} />}
             onClick={onRetry}
           >
             {t('Retry')}
-          </Text>
+          </Button>
         </Flex>
       )}
       {requestId && (
@@ -303,6 +317,7 @@ export default function MessageErrTips(props: { msg: Message; onRetry?: () => vo
                 translatedText={translatedText}
                 isTranslating={isTranslating}
                 copied={copied}
+                isSmallScreen={isSmallScreen}
                 onTranslate={(e) => {
                   e.stopPropagation()
                   if (!expanded) setExpanded(true)
@@ -323,6 +338,7 @@ export default function MessageErrTips(props: { msg: Message; onRetry?: () => vo
                 translatedText={translatedText}
                 isTranslating={isTranslating}
                 copied={copied}
+                isSmallScreen={isSmallScreen}
                 onTranslate={handleTranslate}
                 onCopy={copy}
                 t={t}

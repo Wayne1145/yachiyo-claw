@@ -1,6 +1,7 @@
 package io.github.yachiyoclaw.liveisland
 
 import android.app.Notification
+import android.app.PendingIntent
 import android.content.Context
 import android.os.Build
 import android.os.Bundle
@@ -45,6 +46,9 @@ data class LiveIslandSpec @JvmOverloads constructor(
     val whenMillis: Long? = null,
     val ticker: String? = null,
     val sessionId: String? = null,
+    val categoryOverride: String? = null,
+    val actionLabel: String? = null,
+    val actionIntent: PendingIntent? = null,
 ) {
     companion object {
         @JvmStatic
@@ -211,11 +215,14 @@ object LiveIslandNotificationEnhancer {
             builder.setGroupSummary(false)
             builder.setColorized(false)
             builder.setContentTitle(resolved.title)
-            builder.setCategory(spec.scene.defaultCategory)
+            builder.setCategory(spec.categoryOverride ?: spec.scene.defaultCategory)
             builder.setColor(resolved.accentArgb)
             builder.setVisibility(Notification.VISIBILITY_PUBLIC)
             builder.setSubText(spec.scene.defaultSubText)
             builder.setTicker(resolved.ticker)
+            XiaomiHyperIslandPayload.resolveLargeAppIcon(appContext)?.let { largeIcon ->
+                builder.setLargeIcon(largeIcon)
+            }
 
             if (spec.indeterminate) {
                 builder.setProgress(100, 0, true)
@@ -283,11 +290,14 @@ object LiveIslandNotificationEnhancer {
             builder.setGroupSummary(false)
             builder.setColorized(false)
             builder.setContentTitle(resolved.title)
-            builder.setCategory(spec.scene.defaultCategory)
+            builder.setCategory(spec.categoryOverride ?: spec.scene.defaultCategory)
             builder.setColor(resolved.accentArgb)
             builder.setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             builder.setSubText(spec.scene.defaultSubText)
             builder.setTicker(resolved.ticker)
+            XiaomiHyperIslandPayload.resolveLargeAppIconBitmap(appContext)?.let { largeBitmap ->
+                builder.setLargeIcon(largeBitmap)
+            }
 
             if (spec.indeterminate) {
                 builder.setProgress(100, 0, true)
@@ -436,6 +446,7 @@ object LiveIslandNotificationEnhancer {
                     enableFloat = spec.expandOnFirstShow,
                     islandFirstFloat = spec.expandOnFirstShow,
                     updatable = true,
+                    actionTitle = if (spec.actionIntent != null) spec.actionLabel else null,
                 ),
             )
             extras.putString(XiaomiHyperIslandPayload.EXTRA_FOCUS_PARAM, payloadJson)
@@ -443,6 +454,14 @@ object LiveIslandNotificationEnhancer {
             val pics = XiaomiHyperIslandPayload.buildFocusPicsBundle(context)
             if (pics != null) {
                 extras.putBundle(XiaomiHyperIslandPayload.EXTRA_FOCUS_PICS, pics)
+            }
+            val actions = XiaomiHyperIslandPayload.buildFocusActionsBundle(
+                context = context,
+                actionTitle = spec.actionLabel,
+                actionIntent = spec.actionIntent,
+            )
+            if (actions != null) {
+                extras.putBundle(XiaomiHyperIslandPayload.EXTRA_FOCUS_ACTIONS, actions)
             }
         } catch (_: Throwable) {
             // Never let Xiaomi focus payload construction fail standard notification delivery.
@@ -489,6 +508,16 @@ object LiveIslandNotificationEnhancer {
         try {
             val styleClass = Class.forName("android.app.Notification\$ProgressStyle")
             val style = styleClass.getDeclaredConstructor().newInstance()
+            // Android 16 ProgressStyle calculates max progress as the sum of Segment lengths;
+            // without a 100-length Segment, max == 0 and the progress bar renders empty.
+            try {
+                val segmentClass = Class.forName("android.app.Notification\$ProgressStyle\$Segment")
+                val segment = segmentClass.getConstructor(Int::class.javaPrimitiveType).newInstance(100)
+                styleClass.getMethod("setProgressSegments", List::class.java)
+                    .invoke(style, listOf(segment))
+            } catch (_: Throwable) {
+                // Ignore if an early preview ROM uses a different segment constructor.
+            }
             if (indeterminate || clampedProgress == null) {
                 try {
                     styleClass.getMethod("setProgressIndeterminate", Boolean::class.javaPrimitiveType)

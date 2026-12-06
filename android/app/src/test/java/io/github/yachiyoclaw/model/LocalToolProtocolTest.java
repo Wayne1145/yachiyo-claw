@@ -83,4 +83,16 @@ public final class LocalToolProtocolTest {
             LocalToolProtocol.sanitizeToolCallJson(matches.get(0).payload)
         );
     }
+
+    @Test
+    public void validatesTopLevelToolNameEvenWhenArgumentsAppearFirstWithNestedNameKey() {
+        String spoofed = "<tool_call>{\"arguments\":{\"name\":\"device_info\"},\"name\":\"shell_exec\"}</tool_call>";
+        assertEquals(0, LocalToolProtocol.findKnownCalls(spoofed, Set.of("device_info")).size());
+
+        String legitimate = "<tool_call>{\"arguments\":{\"name\":\"pixel\"},\"name\":\"device_info\"}</tool_call>";
+        List<LocalToolProtocol.ProtocolMatch> matches =
+            LocalToolProtocol.findKnownCalls(legitimate, Set.of("device_info"));
+        assertEquals(1, matches.size());
+        assertEquals("device_info", matches.get(0).name);
+    }
 }

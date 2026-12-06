@@ -1,26 +1,24 @@
 import { useQuery } from '@tanstack/react-query'
 import * as chatStore from '@/stores/chatStore'
-import { QueryKeys } from '@/stores/chatStore'
+import { getSessionQueryOptions, QueryKeys } from '@/stores/chatStore'
 
 export function useSession(sessionId: string | undefined) {
+  const effectiveSessionId = sessionId && sessionId !== 'new' ? sessionId : null
   return useQuery({
-    queryKey: QueryKeys.ChatSession(sessionId ?? ''),
-    queryFn: () => {
-      if (!sessionId) return null
-      return chatStore.getSession(sessionId)
-    },
-    enabled: !!sessionId,
-    staleTime: Number.POSITIVE_INFINITY,
+    ...getSessionQueryOptions(effectiveSessionId ?? ''),
+    enabled: !!effectiveSessionId,
   })
 }
 
 export function useSessionSettings(sessionId: string | undefined) {
+  const effectiveSessionId = sessionId && sessionId !== 'new' ? sessionId : null
   return useQuery({
-    queryKey: QueryKeys.ChatSessionSettings(sessionId ?? ''),
+    queryKey: QueryKeys.ChatSessionSettings(effectiveSessionId ?? ''),
     queryFn: () => {
-      if (!sessionId) return null
-      return chatStore.getSessionSettings(sessionId)
+      if (!effectiveSessionId) return null
+      return chatStore.getSessionSettings(effectiveSessionId)
     },
-    enabled: !!sessionId,
+    enabled: !!effectiveSessionId,
+    networkMode: 'always',
   })
 }

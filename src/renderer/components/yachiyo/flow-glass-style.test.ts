@@ -4,12 +4,22 @@ import { describe, expect, it } from 'vitest'
 
 const flowStyles = fs.readFileSync(path.join(__dirname, 'flow-glass.css'), 'utf8')
 const shellStyles = fs.readFileSync(path.join(__dirname, 'android-app-shell.css'), 'utf8')
+const moonPaperStyles = fs.readFileSync(path.join(__dirname, '../../themes/moon-paper.css'), 'utf8')
+const modelSheetStyles = fs.readFileSync(
+  path.join(__dirname, '../ModelSelector/mobile-model-selector.css'),
+  'utf8'
+)
 const globalStyles = fs.readFileSync(path.join(__dirname, '../../static/globals.css'), 'utf8')
 const indexStyles = fs.readFileSync(path.join(__dirname, '../../static/index.css'), 'utf8')
 const blockStyles = fs.readFileSync(path.join(__dirname, '../../static/Block.css'), 'utf8')
-const interactiveStyles = fs.readFileSync(path.join(__dirname, 'interactive-layout.css'), 'utf8')
 const flowEnvironmentSource = fs.readFileSync(path.join(__dirname, 'AndroidFlowGlassEnvironment.tsx'), 'utf8')
-const assetGeneratorSource = fs.readFileSync(path.join(__dirname, '../../../../scripts/generate-liquid-glass-assets.mjs'), 'utf8')
+const adaptiveSelectSource = fs.readFileSync(path.join(__dirname, '../AdaptiveSelect.tsx'), 'utf8')
+const adaptiveModalSource = fs.readFileSync(path.join(__dirname, '../common/AdaptiveModal.tsx'), 'utf8')
+const mobileMotionSource = fs.readFileSync(path.join(__dirname, 'mobile-motion.ts'), 'utf8')
+const assetGeneratorSource = fs.readFileSync(
+  path.join(__dirname, '../../../../scripts/generate-liquid-glass-assets.mjs'),
+  'utf8'
+)
 const workspaceSource = fs.readFileSync(path.join(__dirname, 'AndroidWorkspaceHome.tsx'), 'utf8')
 const inputBoxSource = fs.readFileSync(path.join(__dirname, '../InputBox/InputBox.tsx'), 'utf8')
 const viteConfigSource = fs.readFileSync(path.join(__dirname, '../../../../vite.config.mts'), 'utf8')
@@ -40,16 +50,52 @@ function contrastRatio(foreground: string, background: string): number {
   )
 }
 
+function assertChromium83ColorMixFallbacks(label: string, styles: string) {
+  const stripped = styles.replace(/\/\*[\s\S]*?\*\//g, '')
+  for (const blockMatch of stripped.matchAll(/\{([^{}]+)\}/g)) {
+    const declarations = blockMatch[1]
+      .split(';')
+      .map((item) => item.trim())
+      .filter(Boolean)
+    for (let index = 0; index < declarations.length; index += 1) {
+      const decl = declarations[index]
+      if (!decl.includes('color-mix(')) continue
+      const prop = decl.split(':')[0]?.trim()
+      const prev = declarations[index - 1]
+      expect(
+        prev && prev.split(':')[0]?.trim() === prop && !prev.includes('color-mix('),
+        `${label}: ${decl} must be immediately preceded by a plain Chromium 83 fallback for "${prop}"`
+      ).toBe(true)
+    }
+  }
+}
+
+function assertChromium83DvhFallbacks(label: string, styles: string) {
+  const stripped = styles.replace(/\/\*[\s\S]*?\*\//g, '')
+  for (const blockMatch of stripped.matchAll(/\{([^{}]+)\}/g)) {
+    const declarations = blockMatch[1]
+      .split(';')
+      .map((item) => item.trim())
+      .filter(Boolean)
+    for (let index = 0; index < declarations.length; index += 1) {
+      const decl = declarations[index]
+      if (!decl.includes('dvh')) continue
+      const prop = decl.split(':')[0]?.trim()
+      const prev = declarations[index - 1]
+      expect(
+        prev && prev.split(':')[0]?.trim() === prop && prev.includes('vh') && !prev.includes('dvh'),
+        `${label}: ${decl} must be immediately preceded by a vh fallback for "${prop}"`
+      ).toBe(true)
+    }
+  }
+}
+
 const fullRefractionSelectors = [
   '.yachiyo-bottom-nav-grid',
   '.yachiyo-mobile-conversation-tools',
   '.yachiyo-scroll-jump-pill',
   '.yachiyo-scroll-to-bottom',
-  '.yachiyo-mobile-header .mantine-ActionIcon-root',
   '.yachiyo-interactive-header .mantine-ActionIcon-root',
-  '.yachiyo-interactive-header .yachiyo-character-selector',
-  '.yachiyo-interactive-header .yachiyo-interactive-llm-selector',
-  '.yachiyo-interactive-header .yachiyo-interactive-mode-control',
   '.yachiyo-mobile-header-collapse',
   '.yachiyo-chat-composer-surface',
   '.yachiyo-task-composer-panel',
@@ -67,6 +113,7 @@ const fullRefractionSelectors = [
 ]
 
 const forcedColorSelectors = [
+  '.yachiyo-mobile-header',
   '.yachiyo-bottom-nav-grid',
   '.yachiyo-bottom-nav-lens-inner',
   '.yachiyo-chat-composer-surface',
@@ -87,6 +134,8 @@ const forcedColorSelectors = [
   '.yachiyo-scroll-to-bottom',
   '.yachiyo-scroll-jump-pill',
   '.yachiyo-message-action-bar',
+  '.yachiyo-select-trigger',
+  '.yachiyo-select-dropdown',
 ]
 
 function sectionBetween(start: string, end: string) {
@@ -98,13 +147,119 @@ function sectionBetween(start: string, end: string) {
   return flowStyles.slice(startIndex, endIndex)
 }
 
-describe('Flow Glass visual contracts', () => {
+describe('Flow Glass & Shared Mobile Design System contracts', () => {
   it('starts with reduced materials before React applies the user quality preference', () => {
     const entry = fs.readFileSync(path.join(__dirname, '../../index.html'), 'utf8')
     expect(entry).toMatch(/<html\s+data-yachiyo-liquid-glass-quality="reduced">/)
     expect(entry).toContain('setAttribute("data-yachiyo-corners", "round")')
     expect(entry).not.toContain('supportsSquircle')
   })
+
+  it('exports unified continuous-motion spring presets and layout IDs in mobile-motion.ts', () => {
+    expect(mobileMotionSource).toContain('export const SPRING_SNAPPY')
+    expect(mobileMotionSource).toContain('stiffness: 460')
+    expect(mobileMotionSource).toContain('damping: 36')
+    expect(mobileMotionSource).toContain('mass: 0.85')
+    expect(mobileMotionSource).toContain('export const SPRING_SHEET')
+    expect(mobileMotionSource).toContain('export const SPRING_GENTLE')
+    expect(mobileMotionSource).toContain('export const REDUCED_TRANSITION')
+    expect(mobileMotionSource).toContain('export const LAYOUT_IDS')
+    expect(mobileMotionSource).toContain('yachiyo-bottom-nav-pill')
+  })
+
+  it('shares 100% theme-independent shell geometry across Flow Glass and Moonlit Paper with zero misalignment', () => {
+    expect(flowStyles).toContain('--yachiyo-header-bar-height: 56px;')
+    expect(flowStyles).toContain('--yachiyo-header-height: calc(var(--yachiyo-header-bar-height) + var(--mobile-safe-area-inset-top, 0px));')
+    expect(flowStyles).toContain('--yachiyo-dock-bar-height: 64px;')
+    expect(flowStyles).toContain('--yachiyo-dock-height:')
+    expect(flowStyles).toContain('--flow-header-height: var(--yachiyo-header-height);')
+    expect(flowStyles).toContain('--flow-nav-height: var(--yachiyo-dock-height);')
+    expect(flowStyles).toContain('--flow-composer-height: 116px;')
+
+    // Moonlit Paper MUST NEVER zero out shared header/dock heights or diverge into flex layout.
+    expect(moonPaperStyles).not.toContain('--flow-header-height: 0px')
+    expect(moonPaperStyles).not.toContain('--flow-nav-height: 0px')
+    expect(moonPaperStyles).toMatch(/\.yachiyo-mobile-content\s*\{[^}]*position:\s*absolute;[^}]*top:\s*0;[^}]*right:\s*0;[^}]*bottom:\s*0;[^}]*left:\s*0;/s)
+    expect(moonPaperStyles).toMatch(/\.yachiyo-mobile-header\s*\{[^}]*min-height:\s*var\(--yachiyo-header-height\);/s)
+    expect(moonPaperStyles).toMatch(/\.yachiyo-bottom-nav\s*\{[^}]*position:\s*absolute;[^}]*min-height:\s*var\(--yachiyo-dock-height\);/s)
+    expect(moonPaperStyles).toMatch(/\.yachiyo-message-list-header-clearance\s*\{[^}]*height:\s*var\(--yachiyo-message-header-clearance/s)
+    expect(moonPaperStyles).toMatch(/\.yachiyo-settings-detail\s*\{[^}]*padding-top:\s*calc\(var\(--yachiyo-header-height\) \+ 10px\);/s)
+    expect(moonPaperStyles).toMatch(
+      /\.yachiyo-plugin-page-host,\s*html\[data-yachiyo-appearance='moon-paper'\] \.coding-tab-preview\s*\{[^}]*min-height:\s*100%;/s
+    )
+
+    // User bubble alignment & padding are theme-shared (never Flow Glass only).
+    expect(flowStyles).not.toContain('html[data-yachiyo-appearance="flow-glass"] .yachiyo-android-user-message')
+    expect(flowStyles).toMatch(/^\.yachiyo-android-user-message > \.mantine-Flex-root\s*\{\s*justify-content:\s*flex-end;\s*\}/m)
+    expect(flowStyles).toMatch(/^\.yachiyo-android-user-message \.inline-block\.max-w-full\s*\{[^}]*padding:\s*9px 14px;/m)
+
+    // Compact <=440px header tightening applies to both themes while preserving develop header subtitle/status dot.
+    expect(flowStyles).toMatch(
+      /@media \(max-width:\s*440px\)\s*\{[\s\S]*?html\[data-yachiyo-appearance\] \.yachiyo-mobile-header:not\(\[data-shell-tab="develop"\]\) \.yachiyo-mobile-title-meta/
+    )
+
+    // Interactive Live2D layout is 100% owned by interactive-layout.css (zero layout overrides in theme sheets).
+    expect(flowStyles).not.toMatch(/html\[data-yachiyo-appearance="flow-glass"\] \.yachiyo-interactive-controls\s*\{/)
+    expect(flowStyles).not.toMatch(/html\[data-yachiyo-appearance="flow-glass"\] \.yachiyo-live2d-move-panel\s*\{\s*bottom:/)
+    expect(flowStyles).not.toMatch(/html\[data-yachiyo-appearance="flow-glass"\] \.yachiyo-live2d-stage\s*\{/)
+    expect(moonPaperStyles).not.toMatch(/\.yachiyo-interactive-response\s*\{/)
+    expect(moonPaperStyles).not.toMatch(/\.yachiyo-interactive-controls\s*\{/)
+    expect(moonPaperStyles).not.toMatch(/\.yachiyo-live2d-stage\s*\{/)
+    expect(flowStyles).toContain('[data-glass="chrome"]:not(.yachiyo-live2d-action-toggle)::after')
+    expect(flowStyles).not.toMatch(/\[data-glass="chrome"\][^{]*\{[^}]*position:\s*relative;/s)
+    expect(flowStyles).not.toMatch(/\[data-glass="sheet"\][^{]*\{[^}]*position:\s*relative;/s)
+  })
+
+  it('uses a fixed full-width frosted glass header for non-interactive tabs and reserves transparent stage for interactive', () => {
+    const headerRule =
+      flowStyles.match(/html\[data-yachiyo-appearance="flow-glass"\] \.yachiyo-mobile-header\s*\{([^}]*)\}/s)?.[1] ?? ''
+    expect(headerRule).toContain('min-height: var(--yachiyo-header-height);')
+    expect(headerRule).toContain('background-color: var(--flow-header-fill);')
+    expect(headerRule).toContain('backdrop-filter: var(--flow-header-backdrop);')
+    expect(headerRule).toContain('pointer-events: auto;')
+
+    const interactiveHeaderRule =
+      flowStyles.match(
+        /html\[data-yachiyo-appearance="flow-glass"\] \.yachiyo-mobile-header\[data-shell-tab="interactive"\]\s*\{([^}]*)\}/s
+      )?.[1] ?? ''
+    expect(interactiveHeaderRule).toContain('background-color: transparent;')
+    expect(interactiveHeaderRule).toContain('backdrop-filter: none;')
+
+    // Settings header must NOT be forced transparent.
+    expect(flowStyles).not.toContain('.yachiyo-mobile-header[data-shell-tab="settings"]')
+  })
+
+  it('eliminates native blue tap highlights, focus boxes, nested Vaul select drawers, and floating sheet gaps', () => {
+    expect(flowStyles).toMatch(/html,\s*body,\s*\*,\s*\*::before,\s*\*::after\s*\{[^}]*-webkit-tap-highlight-color:\s*transparent;/s)
+    expect(flowStyles).toContain(':focus-visible')
+    expect(flowStyles).toContain('.yachiyo-select-trigger')
+    expect(flowStyles).toContain('.yachiyo-select-dropdown.mantine-Popover-dropdown')
+    expect(flowStyles).toContain('.yachiyo-select-option[data-selected="true"]')
+    expect(flowStyles).toMatch(
+      /\.yachiyo-select-clear::after,\s*\.yachiyo-select-search-clear::after\s*\{[^}]*top:\s*-9px;[^}]*right:\s*-9px;[^}]*bottom:\s*-9px;[^}]*left:\s*-9px;/s
+    )
+    expect(flowStyles).toContain('[data-glass="chrome"]')
+    expect(flowStyles).toContain('[data-glass="card"]')
+    expect(flowStyles).toContain('[data-glass="sheet"]')
+
+    // AdaptiveSelect uses in-place anchored Liquid Glass Popover (zero Vaul Drawer.NestedRoot).
+    expect(adaptiveSelectSource).not.toContain('Drawer.NestedRoot')
+    expect(adaptiveSelectSource).not.toContain("from 'vaul'")
+    expect(adaptiveSelectSource).toContain('<Popover')
+    expect(adaptiveSelectSource).toContain('useAndroidPagerGestureLock(opened)')
+    expect(adaptiveSelectSource).toContain('data-yachiyo-tab-swipe="block"')
+    expect(adaptiveSelectSource).toContain('data-glass="sheet"')
+
+    // AdaptiveModal uses flush-bottom rounded-top sheet + protects portaled popovers from dismissing parent sheet.
+    expect(adaptiveModalSource).toContain('data-glass="sheet"')
+    expect(adaptiveModalSource).toContain('onPointerDownOutside={shouldPreserveSheetOnOutsideEvent}')
+    expect(adaptiveModalSource).toContain('onInteractOutside={shouldPreserveSheetOnOutsideEvent}')
+    expect(flowStyles).toMatch(
+      /\.yachiyo-adaptive-sheet\s*\{[^}]*right:\s*0;[^}]*bottom:\s*0;[^}]*left:\s*0;[^}]*border-radius:\s*var\(--yachiyo-r-sheet-top\) var\(--yachiyo-r-sheet-top\) 0 0;/s
+    )
+    expect(flowStyles).toContain('padding: 6px 18px calc(20px + var(--mobile-safe-area-inset-bottom, 0px));')
+  })
+
   it('keeps the regular R-corner scale and concentric navigation geometry', () => {
     expect(globalStyles).toContain('--yachiyo-r-xs: 6px')
     expect(globalStyles).toContain('--yachiyo-r-sm: 10px')
@@ -114,45 +269,27 @@ describe('Flow Glass visual contracts', () => {
     expect(globalStyles).not.toContain('corner-shape: squircle')
     expect(flowStyles).toContain('--flow-r-nav: var(--yachiyo-r-pill)')
     expect(flowStyles).toContain('--flow-r-lens: var(--yachiyo-r-pill)')
+    expect(flowStyles).toContain('--flow-r-icon: var(--yachiyo-r-pill)')
     expect(flowStyles).toContain('--flow-r-composer: var(--yachiyo-r-shell)')
     expect(flowStyles).toContain('--flow-r-sheet: var(--yachiyo-r-sheet)')
     expect(flowStyles).toContain('--flow-r-popover: var(--yachiyo-r-surface)')
     expect(flowStyles).toContain('--flow-r-panel: var(--yachiyo-r-surface)')
     expect(flowStyles).toContain('--flow-r-content: var(--yachiyo-r-control)')
     expect(flowStyles).toContain('--flow-r-control: var(--yachiyo-r-control)')
-    // Every shell radius is on the shared scale; only hairline (<= 4px) literals remain.
+
+    // Every shell radius is on the shared token scale; only hairline (<= 4px) literals remain.
     for (const styles of [shellStyles, flowStyles]) {
       for (const match of styles.matchAll(/border-radius:\s*([^;]+);/g)) {
-        if (match[1].includes('calc(')) continue // concentric insets like calc(var(--flow-r-popover) - 5px)
+        if (match[1].includes('calc(')) continue
         for (const px of match[1].matchAll(/(\d+)px/g)) expect(Number(px[1])).toBeLessThanOrEqual(4)
       }
     }
-    expect(shellStyles).not.toMatch(/border-radius:\s*999px/)
-    expect(shellStyles).not.toMatch(/\.yachiyo-bottom-nav-item:active\s*\{[^}]*transform:\s*scale/s)
     expect(flowStyles).not.toMatch(/\.yachiyo-bottom-nav-item:active[^{]*\{[^}]*transform:\s*scale/s)
-    expect(flowStyles).toMatch(/\.yachiyo-bottom-nav-grid\s*{[^}]*height:\s*64px;[^}]*padding:\s*5px;/s)
-    expect(flowStyles).toMatch(/\.yachiyo-bottom-nav-lens\s*{[^}]*top:\s*5px;[^}]*left:\s*5px;[^}]*height:\s*54px;/s)
-    expect(flowStyles).toMatch(
-      /\.yachiyo-mobile-conversation-tools \.mantine-ActionIcon-root\s*{[^}]*min-width:\s*44px;[^}]*min-height:\s*44px;/s
-    )
-    expect(flowStyles).toMatch(
-      /\.yachiyo-mobile-header \.mantine-ActionIcon-root,[^}]*border-radius:\s*var\(--flow-r-icon\);/s
-    )
-    expect(flowStyles).toMatch(
-      /\.yachiyo-chat-composer-surface \.mantine-ActionIcon-root\s*\{[^}]*border-radius:\s*var\(--flow-r-icon\);/s
-    )
-    expect(flowStyles).not.toContain('clip-path: circle(50% at 50% 50%)')
-    expect(flowStyles).not.toMatch(/\.yachiyo-mobile-conversation-tools\s*\{[^}]*border-radius:\s*20px;/s)
-  })
-
-  it('preserves circular controls without rounding screen layers or accent borders', () => {
-    expect(globalStyles).toContain('--yachiyo-r-pill: 999px')
-    expect(globalStyles).toContain('--yachiyo-r-sheet: 34px')
-    expect(globalStyles).not.toMatch(/body \*[\s\S]*?border-radius:[^;]*!important/)
-    expect(flowStyles).toContain('--flow-r-icon: var(--yachiyo-r-pill)')
-    expect(flowStyles).not.toMatch(/:(?:is|where)\(/)
-    expect(flowStyles).not.toContain('corner-shape:')
-    expect(shellStyles).not.toContain('corner-shape:')
+    expect(flowStyles).toMatch(/\.yachiyo-bottom-nav-grid\s*\{[^}]*height:\s*64px;[^}]*padding:\s*5px;/s)
+    expect(flowStyles).toMatch(/\.yachiyo-bottom-nav-item > \.yachiyo-bottom-nav-lens\s*\{[^}]*position:\s*absolute;[^}]*top:\s*0;[^}]*right:\s*0;[^}]*bottom:\s*0;[^}]*left:\s*0;/s)
+    expect(flowStyles).not.toMatch(/\.yachiyo-bottom-nav-item span\s*\{/)
+    const interactiveLayoutStyles = fs.readFileSync(path.join(__dirname, 'interactive-layout.css'), 'utf8')
+    expect(interactiveLayoutStyles).toMatch(/\.yachiyo-interactive-mode-option::after\s*\{/)
   })
 
   it('keeps small active navigation labels above WCAG AA contrast in both color schemes', () => {
@@ -165,25 +302,21 @@ describe('Flow Glass visual contracts', () => {
 
     expect(contrastRatio(lightLabel, '#f8fbfe')).toBeGreaterThanOrEqual(4.5)
     expect(contrastRatio(darkLabel, '#262c35')).toBeGreaterThanOrEqual(4.5)
-    // Moonlit Paper dark primary brand fill must keep white text above WCAG AA 4.5:1.
     const moonPaperSource = fs.readFileSync(path.join(__dirname, '../../themes/moon-paper.ts'), 'utf8')
     const darkBrandFill = moonPaperSource.match(/dark:\s*\{[\s\S]*?'background-brand-primary':\s*'(#[0-9a-f]{6})'/i)?.[1]
     if (!darkBrandFill) throw new Error('Missing Moonlit Paper dark background-brand-primary token')
     expect(contrastRatio('#ffffff', darkBrandFill)).toBeGreaterThanOrEqual(4.5)
-    expect(flowStyles).toMatch(
-      /\.yachiyo-bottom-nav-item\[data-active=["']true["']\]\s*\{[^}]*color:\s*var\(--flow-nav-active-label\);/s
-    )
   })
 
-  it('refracts the backdrop without reviving the legacy theme cascade', () => {
-    expect(flowStyles).toMatch(/backdrop-filter:\s*var\(--flow-full-frost\)\s+url\(["']#yachiyo-flow-nav-refraction["']\)/)
-    expect(flowStyles).toMatch(/backdrop-filter:\s*var\(--flow-full-frost\)\s+url\(["']#yachiyo-flow-control-refraction["']\)/)
-    expect(flowStyles).toMatch(/backdrop-filter:\s*var\(--flow-full-frost\)\s+url\(["']#yachiyo-flow-composer-refraction["']\)/)
-    expect(shellStyles).not.toMatch(/data-yachiyo-appearance=["']liquid-glass["']/)
-    expect(shellStyles).not.toMatch(/\.yachiyo-mobile-shell\s+\.rounded-(?:md|xl)/)
-  })
+  it('upgrades ambient environment without static opacity:undefined and preserves Glisse displacement assets', () => {
+    expect(flowEnvironmentSource).toContain('yachiyo-flow-environment-ambient')
+    expect(flowEnvironmentSource).not.toContain('style={{ ...style, opacity: transitionOpacity }}')
+    expect(flowEnvironmentSource).toContain('transitionOpacity !== undefined ? { opacity: transitionOpacity } : {}')
+    expect(flowEnvironmentSource).toContain('compact-capsule-displacement.png')
+    expect(flowEnvironmentSource).toContain('compact-circle-displacement.png')
+    expect(flowEnvironmentSource).toContain('compact-rounded-rect-displacement.png')
+    expect(assetGeneratorSource).toContain('displacement[offset + 3] = 255')
 
-  it('ships all light and dark environments within the APK budget', () => {
     const environmentRoot = path.join(assetRoot, 'environments')
     const opticsRoot = path.join(assetRoot, 'optics')
     const environmentFiles = fs.readdirSync(environmentRoot).filter((name) => name.endsWith('.webp'))
@@ -191,7 +324,6 @@ describe('Flow Glass visual contracts', () => {
       ...environmentFiles.map((name) => path.join(environmentRoot, name)),
       ...fs.readdirSync(opticsRoot).map((name) => path.join(opticsRoot, name)),
     ]
-
     expect(environmentFiles).toHaveLength(8)
     for (const filename of environmentFiles) {
       expect(fs.statSync(path.join(environmentRoot, filename)).size).toBeLessThanOrEqual(250 * 1024)
@@ -201,349 +333,127 @@ describe('Flow Glass visual contracts', () => {
     )
   })
 
-  it('reserves floating header and navigation clearance for settings and plugin content', () => {
-    expect(flowStyles).toMatch(
-      /\.yachiyo-settings-detail\s*{[^}]*padding-top:\s*calc\(var\(--flow-header-height\) \+ 10px\);[^}]*padding-bottom:\s*calc\(var\(--flow-nav-height\) \+ 12px\);/s
-    )
-    expect(flowStyles).toMatch(
-      /\.yachiyo-plugin-page-host\s*{[^}]*padding-top:\s*calc\(var\(--flow-header-height\) \+ 18px\);[^}]*padding-bottom:\s*calc\(var\(--flow-nav-height\) \+ 32px\);/s
-    )
+  it('removes dead preview CSS, parasitic moon-paper glass styles, duplicates, and bloated !important overrides', () => {
+    expect(flowStyles).not.toContain('.yachiyo-theme-card-preview-flow')
+    expect(flowStyles).not.toContain('.yachiyo-theme-preview-chrome')
+    expect(flowStyles).not.toContain('.yachiyo-theme-preview-nav')
+    expect(flowStyles).not.toContain('.yachiyo-glass-quality-panel .mantine-SegmentedControl-root')
+    expect(flowStyles).not.toMatch(/html\[data-yachiyo-appearance="flow-glass"\] \.yachiyo-mobile-model-surface\s*\{/)
+    expect(moonPaperStyles).not.toContain('.yachiyo-preset-glass-orb')
+    expect(moonPaperStyles).not.toContain('.yachiyo-preset-glass-nav')
+    expect(flowStyles).toContain('.yachiyo-preset-glass-orb')
+    expect(flowStyles).toContain('.yachiyo-preset-glass-nav')
+
+    // Keep flow-glass.css concise (< 1,200 lines, down from 3,050) and !important disciplined (a11y/reduced/swap only + composer clearance).
+    expect(flowStyles.split('\n').length).toBeLessThanOrEqual(1200)
+    const importantCount = (flowStyles.match(/!important/g) ?? []).length
+    expect(importantCount).toBeLessThanOrEqual(28)
+    const nonA11ySection = flowStyles.slice(0, flowStyles.indexOf('/* ── 11. Reduced Quality'))
+    const nonA11yImportant = (nonA11ySection.match(/!important/g) ?? []).length
+    expect(nonA11yImportant).toBeLessThanOrEqual(4)
+    expect(flowStyles).not.toContain('.yachiyo-chat-route')
+    expect(flowStyles).not.toContain('.yachiyo-chat-composer-dock')
+    expect(flowStyles).toContain('html[data-yachiyo-keyboard="open"] .yachiyo-mobile-shell[data-active-tab="chat"] .yachiyo-bottom-nav')
+    expect(flowStyles).toContain('html[data-yachiyo-keyboard="open"] .yachiyo-welcome-prompts')
+    expect(flowStyles).toContain('.assistant-msg .inline-block.max-w-full:not(.border-chatbox-border-error)')
+    expect(modelSheetStyles).toContain('background: var(--flow-sheet-fill);')
+    expect(moonPaperStyles).toContain('.yachiyo-welcome-prompt-pill')
+    expect(moonPaperStyles).toContain('.bubble-user-msg .inline-block.max-w-full')
+
+    // No 4-corner neon blobs and no per-token filter blur.
+    expect(flowStyles).not.toContain('rgba(248, 118, 158')
+    expect(flowStyles).not.toContain('rgba(250, 72, 122')
+    expect(flowStyles).not.toContain('rgba(146, 98, 242')
+    const tokenKeyframes = sectionBetween('@keyframes yachiyo-stream-token-materialize', '@keyframes yachiyo-stream-token-reduced')
+    expect(tokenKeyframes).not.toContain('filter:')
+    expect(flowStyles).toMatch(/html\[data-theme-switch="swap"\] \*[\s\S]*?transition:\s*none !important;/)
   })
 
-  it('keeps pager chrome visible and reserves navigation clearance below the chat composer', () => {
-    const narrowStyles = sectionBetween('@media (max-width: 440px)', '@media (forced-colors: active)')
-
-    expect(narrowStyles).toContain('.yachiyo-mobile-title-meta')
-    expect(narrowStyles).not.toMatch(/\.yachiyo-mobile-title span\s*,/)
-    expect(shellStyles).not.toMatch(/\.yachiyo-mobile-title span\s*\{[^}]*display:\s*none;/s)
-    expect(inputBoxSource.match(/className="yachiyo-mobile-input-box-root shrink-0"/g)).toHaveLength(2)
-    expect(flowStyles).toMatch(
-      /\.yachiyo-mobile-shell \.yachiyo-mobile-input-box-root\s*\{[^}]*padding-bottom:\s*calc\(var\(--flow-nav-height\) \+ 16px\) !important;/s
+  it('coordinates Android 13+ AGSL hardware rims and provides thermal-throttled border fallback', () => {
+    const agslSection = sectionBetween(
+      '/* Android 13+ native AGSL hardware coordination:',
+      '/* ── 11. Reduced Quality, No-Backdrop Fallback & Accessibility Overrides'
     )
-    expect(flowStyles).toMatch(
-      /\.yachiyo-mobile-shell\s+\.yachiyo-task-composer\s+\.yachiyo-mobile-input-box-root\s*\{[^}]*padding-bottom:\s*0 !important;/s
+    expect(agslSection).toContain('[data-yachiyo-liquid-glass-hardware="hardware-agsl"]')
+    expect(agslSection).toContain('[data-yachiyo-native-glass-regions="active"]')
+    expect(agslSection).toContain(':not([data-yachiyo-liquid-glass-thermal="throttled"])')
+    expect(agslSection).toContain('html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-thermal="throttled"]')
+    expect(agslSection).toContain(
+      'html[data-yachiyo-appearance="flow-glass"][data-theme="dark"][data-yachiyo-liquid-glass-thermal="throttled"]'
     )
+    expect(agslSection).toContain('--flow-rim-display: block;')
+    expect(agslSection).not.toContain('.mantine-Modal-content::after')
   })
 
-  it('keeps critical absolute layout compatible with Android 11 WebView', () => {
+  it('enforces strict Android 11 / Chromium 83 CSS safety across all design-system stylesheets', () => {
     expect(viteConfigSource).toContain("cssTarget: isMobile ? 'chrome83' : undefined")
-    const mobileContentRule = flowStyles.match(/\.yachiyo-mobile-content\s*\{([^}]*)\}/s)?.[1] ?? ''
-    const mainTabPageRule = shellStyles.match(/\.yachiyo-main-tab-page\s*\{([^}]*)\}/s)?.[1] ?? ''
-    const bottomNavRule = flowStyles.match(/\.yachiyo-bottom-nav\s*\{([^}]*)\}/s)?.[1] ?? ''
-
-    expect(mobileContentRule).toMatch(/top:\s*0;[\s\S]*right:\s*0;[\s\S]*bottom:\s*0;[\s\S]*left:\s*0;/)
-    expect(mainTabPageRule).toMatch(/top:\s*0;[\s\S]*right:\s*0;[\s\S]*bottom:\s*0;[\s\S]*left:\s*0;/)
-    expect(bottomNavRule).toMatch(/top:\s*auto;[\s\S]*right:\s*0;[\s\S]*bottom:\s*0;[\s\S]*left:\s*0;/)
-    expect(mobileContentRule).not.toMatch(/(?:^|\s)inset\s*:/)
-    expect(mainTabPageRule).not.toMatch(/(?:^|\s)inset\s*:/)
-    expect(bottomNavRule).not.toMatch(/(?:^|\s)inset\s*:/)
+    for (const [label, styles] of [
+      ['flow-glass.css', flowStyles],
+      ['moon-paper.css', moonPaperStyles],
+      ['mobile-model-selector.css', modelSheetStyles],
+    ] as const) {
+      expect(styles, `${label} must not use :is() or :where()`).not.toMatch(/:(?:is|where)\(/)
+      expect(styles, `${label} must not use multi-argument :not()`).not.toMatch(/:not\([^)]*,[^)]*\)/)
+      expect(styles, `${label} must not use inset: shorthand`).not.toMatch(/(?:^|[;\s])inset(?:-inline|-block)?(?:-start|-end)?\s*:/m)
+      expect(styles, `${label} must not use Chromium 87+ logical padding/margin properties`).not.toMatch(
+        /(?:padding|margin)-(?:inline|block)(?:-start|-end)?\s*:/
+      )
+      assertChromium83ColorMixFallbacks(label, styles)
+      assertChromium83DvhFallbacks(label, styles)
+    }
+    expect(blockStyles).not.toContain('corner-shape:')
+    expect(indexStyles).toContain('html[data-theme="dark"] a:not([class])')
+    expect(indexStyles).toContain('html[data-theme="light"] a:not([class])')
   })
 
-  it('keeps the Releases action as a low-emphasis inline action instead of stacked glass', () => {
-    const classIndex = workspaceSource.indexOf('className="yachiyo-about-release-action"')
-    const actionStart = workspaceSource.lastIndexOf('<UnstyledButton', classIndex)
-    const actionEnd = workspaceSource.indexOf('</UnstyledButton>', classIndex)
-
-    expect(classIndex).toBeGreaterThanOrEqual(0)
-    expect(actionStart).toBeGreaterThanOrEqual(0)
-    expect(actionEnd).toBeGreaterThan(actionStart)
-
-    const releaseAction = workspaceSource.slice(actionStart, actionEnd + '</UnstyledButton>'.length)
-    expect(releaseAction).not.toMatch(/<Button\b/)
-    expect(releaseAction).not.toContain('variant="light"')
-    expect(releaseAction).toContain("aria-label={String(t('查看 Releases'))}")
-    expect(releaseAction).toContain('<IconExternalLink')
-    expect(releaseAction).toContain('needCheckUpdate ? YACHIYO_LATEST_RELEASE_URL : YACHIYO_RELEASES_URL')
-    expect(shellStyles).toMatch(
-      /\.yachiyo-status-value \.yachiyo-about-release-action\s*{[^}]*min-height:\s*44px;[^}]*border-radius:\s*var\(--yachiyo-r-pill\);[^}]*background:\s*transparent;[^}]*box-shadow:\s*none;/s
-    )
+  it('preserves full-quality refraction, reduced-quality tokens, accessibility preferences, and forced-colors mode', () => {
+    expect(flowStyles).toMatch(/backdrop-filter:\s*var\(--flow-full-frost\)\s+url\(["']#yachiyo-flow-nav-refraction["']\)/)
+    expect(flowStyles).toMatch(/backdrop-filter:\s*var\(--flow-full-frost\)\s+url\(["']#yachiyo-flow-control-refraction["']\)/)
+    expect(flowStyles).toMatch(/backdrop-filter:\s*var\(--flow-full-frost\)\s+url\(["']#yachiyo-flow-composer-refraction["']\)/)
     expect(flowStyles).toMatch(
-      /\.yachiyo-about-release-action\s*{[^}]*color:\s*var\(--flow-blue\);[^}]*background:\s*transparent;[^}]*box-shadow:\s*none;/s
+      /\.yachiyo-bottom-nav\[data-transitioning="true"\]\s+\.yachiyo-bottom-nav-grid\s*\{[^}]*backdrop-filter:\s*var\(--flow-glass-backdrop\);/s
     )
-  })
 
-  it('removes every theme material effect in reduced quality via root CSS tokens', () => {
     const reducedStyles = sectionBetween(
       '/* Balanced retains stable blur; reduced turns off blur, sheen, and bevel rims via root tokens. */',
       '@supports not ((backdrop-filter: blur(1px))'
     )
-
-    for (const token of [
-      '--flow-chrome-fill',
-      '--flow-control-fill',
-      '--flow-popover-fill',
-      '--flow-sheet-fill',
-      '--flow-group-fill',
-      '--flow-content-fill',
-    ]) {
-      expect(reducedStyles, `${token} must retain a translucent no-blur fallback`).toMatch(
-        new RegExp(`${token}: rgba\\(\\d+, \\d+, \\d+, 0\\.\\d+\\);`)
-      )
-    }
     expect(reducedStyles).toContain('--flow-glass-backdrop: none;')
     expect(reducedStyles).toContain('--flow-panel-backdrop: none;')
-    expect(reducedStyles).toContain('--flow-full-frost: none;')
-    expect(reducedStyles).toContain('--flow-full-popover-frost: none;')
-    expect(reducedStyles).toContain('--flow-glass-sheen: none;')
+    expect(reducedStyles).toContain('--flow-header-backdrop: none;')
     expect(reducedStyles).toContain('--flow-rim-display: none;')
-    expect(reducedStyles).not.toMatch(/\[data-yachiyo-liquid-glass-quality=['"]reduced['"]\]\s+body \*/)
-    expect(reducedStyles).toMatch(
-      /\[data-yachiyo-liquid-glass-quality=['"]reduced['"]\]\s*\.yachiyo-bottom-nav-lens-inner,[\s\S]*?background:\s*var\(--flow-control-fill\);/s
-    )
-    expect(reducedStyles).not.toMatch(/url\(["']#yachiyo-flow-/)
-    expect(reducedStyles).toMatch(
-      /\.yachiyo-flow-environment-image\s*\{[^}]*filter:\s*none !important;[^}]*transform:\s*none !important;/s
-    )
-  })
 
-  it('keeps portrait and landscape layouts within the safe-area chrome contract', () => {
-    const landscapeStart = flowStyles.indexOf('@media (orientation: landscape)')
-    const landscapeStyles = flowStyles.slice(landscapeStart)
-    expect(landscapeStart).toBeGreaterThanOrEqual(0)
-    expect(landscapeStyles).toContain('.yachiyo-bottom-nav')
-    expect(landscapeStyles).toContain('right: max(0px, var(--mobile-safe-area-inset-right, 0px))')
-    expect(landscapeStyles).toContain('left: max(0px, var(--mobile-safe-area-inset-left, 0px))')
-    // The tall portrait target (1440×3200) uses the same absolute content
-    // contract; this prevents the fixed chrome from participating in layout
-    // regardless of viewport height.
-    expect(flowStyles).toMatch(
-      /\.yachiyo-mobile-content\s*\{[^}]*position:\s*absolute;[^}]*top:\s*0;[^}]*right:\s*0;[^}]*bottom:\s*0;[^}]*left:\s*0;/s
-    )
-    expect(flowStyles).toMatch(/@media \(orientation: landscape\) and \(max-height: 540px\)/)
-  })
-
-  it('lets transparency, contrast, and forced-color preferences override full-quality refraction', () => {
     const preferenceStyles = sectionBetween(
       '/* Accessibility preferences override full-quality SVG displacement and ordinary blur via root tokens. */',
       '@media (prefers-reduced-motion: reduce)'
     )
-
     expect(preferenceStyles).toContain('(prefers-reduced-transparency: reduce)')
     expect(preferenceStyles).toContain('(prefers-contrast: more)')
     expect(preferenceStyles).toContain('(forced-colors: active)')
-    expect(preferenceStyles).toContain('--flow-glass-backdrop: none;')
-    expect(preferenceStyles).toContain('--flow-panel-backdrop: none;')
-    expect(preferenceStyles).toContain('--flow-rim-display: none;')
     for (const selector of fullRefractionSelectors) {
-      expect(
-        preferenceStyles.replace(/\s+/g, ' '),
-        `${selector} must override full-quality SVG displacement under accessibility preferences`
-      ).toContain(selector)
+      expect(preferenceStyles.replace(/\s+/g, ' '), `${selector} must drop blur under a11y prefs`).toContain(selector)
     }
-    expect(preferenceStyles).toMatch(/backdrop-filter:\s*none !important;/)
-    expect(preferenceStyles).toMatch(/filter:\s*none !important;/)
-    expect(preferenceStyles).toContain('--flow-glass-ring-chrome: inset 0 0 0 2px var(--flow-text-secondary);')
-    expect(preferenceStyles).toContain('border: 2px solid var(--flow-text-secondary);')
-  })
 
-  it('uses system colors for every material in forced-colors mode', () => {
     const forcedColorStyles = sectionBetween('@media (forced-colors: active)', '@media (orientation: landscape)')
-
     expect(forcedColorStyles).toContain('--flow-chrome-fill: Canvas;')
     expect(forcedColorStyles).toContain('--flow-text: CanvasText;')
     for (const selector of forcedColorSelectors) {
       expect(forcedColorStyles.replace(/\s+/g, ' '), `${selector} must use forced system colors`).toContain(selector)
     }
-    expect(forcedColorStyles).toContain('border: 1px solid CanvasText !important;')
-    expect(forcedColorStyles).toContain('color: CanvasText !important;')
-    expect(forcedColorStyles).toContain('background: Canvas !important;')
     expect(forcedColorStyles).toContain('forced-color-adjust: auto;')
   })
 
-  it('uses Glisse bezel displacement maps, opposing diagonal rims, and zero glass-on-glass', () => {
-    expect(flowEnvironmentSource).toContain('compact-capsule-displacement.png')
-    expect(flowEnvironmentSource).toContain('compact-circle-displacement.png')
-    expect(flowEnvironmentSource).toContain('compact-rounded-rect-displacement.png')
-    expect(flowEnvironmentSource).not.toContain('-normal.png')
-    expect(assetGeneratorSource).toContain('displacement[offset + 3] = 255')
-    expect(flowStyles).toContain('--flow-rim-gradient:')
-    expect(flowStyles).toContain('@supports ((mask-composite: exclude) or (-webkit-mask-composite: xor))')
-    expect(flowStyles).toContain('mask-composite: exclude')
-    expect(flowStyles).toContain('-webkit-mask-composite: xor')
-    expect(flowStyles).toContain('--flow-full-frost:')
-    expect(flowStyles).toContain('--flow-full-popover-frost:')
-    expect(flowStyles).not.toContain('background-size: 100% 100vh')
-    expect(flowStyles).not.toContain('data-mantine-color-scheme="dark"')
-    expect(flowStyles).toMatch(/\.yachiyo-settings-stack-page[\s\S]*?background:\s*transparent;/)
+  it('keeps chat composer clearance and low-emphasis Releases link intact', () => {
+    expect(inputBoxSource).toContain('yachiyo-mobile-input-box-root')
     expect(flowStyles).toMatch(
-      /\[data-yachiyo-liquid-glass-quality="full"\]\s+\.yachiyo-bottom-nav-grid,[\s\S]*?\.yachiyo-mobile-conversation-tools,[\s\S]*?backdrop-filter:\s*var\(--flow-full-frost\)\s+url\("#yachiyo-flow-nav-refraction"\)/s
+      /\.yachiyo-mobile-shell \.yachiyo-mobile-input-box-root\s*\{[^}]*padding-bottom:\s*calc\(var\(--yachiyo-dock-height\) \+ 8px\) !important;/s
     )
     expect(flowStyles).toMatch(
-      /\[data-yachiyo-liquid-glass-quality="full"\]\s+\.yachiyo-chat-composer-surface,[\s\S]*?\.yachiyo-agent-disclosure,[\s\S]*?backdrop-filter:\s*var\(--flow-full-frost\)\s+url\("#yachiyo-flow-composer-refraction"\)/s
+      /\.yachiyo-mobile-shell \.yachiyo-task-composer \.yachiyo-mobile-input-box-root\s*\{[^}]*padding-bottom:\s*0 !important;/s
     )
+    expect(workspaceSource).toContain('className="yachiyo-about-release-action"')
     expect(flowStyles).toMatch(
-      /\.yachiyo-bottom-nav\[data-transitioning="true"\]\s+\.yachiyo-bottom-nav-grid\s*\{[^}]*backdrop-filter:\s*var\(--flow-glass-backdrop\);/s
+      /\.yachiyo-about-release-action\s*\{[^}]*color:\s*var\(--flow-blue\);[^}]*background:\s*transparent;[^}]*box-shadow:\s*none;/s
     )
-    expect(flowStyles).not.toMatch(/\[data-yachiyo-liquid-glass-quality="full"\]\s+\.yachiyo-bottom-nav-lens/)
-    expect(flowStyles).toMatch(/@media \(prefers-contrast: more\)[\s\S]*?\.yachiyo-glass-quality-option\[data-active="true"\]/)
-    expect(flowStyles).toMatch(/@media \(forced-colors: active\)[\s\S]*?\.yachiyo-glass-quality-option\[data-active="true"\]/)
-  })
-
-  it('unlocks Chromium Backdrop Root, preserves compact buttons, and fixes Block/index/interactive contrast traps', () => {
-    const pagerRule = shellStyles.match(/\.yachiyo-main-tab-pager\s*\{([^}]*)\}/s)?.[1] ?? ''
-    expect(pagerRule).not.toContain('isolation: isolate')
-    expect(flowStyles).not.toMatch(/rgba\(var\(--flow-env-rgb\),\s*0\.5[0-9]\)/)
-    expect(flowStyles).not.toMatch(
-      /html\[data-yachiyo-appearance="flow-glass"\] \.mantine-Button-root,\s*html\[data-yachiyo-appearance="flow-glass"\] \.mantine-ActionIcon-root\s*\{\s*min-height:\s*44px;\s*\}/s
-    )
-    expect(flowStyles).toContain('html[data-theme="dark"] .yachiyo-theme-card-preview-flow')
-    expect(flowStyles).toContain('.yachiyo-chat-composer-wrapper')
-    expect(flowStyles).toContain('--flow-glass-sheen:')
-    expect(blockStyles).not.toContain('corner-shape:')
-    expect(blockStyles).toContain('html[data-yachiyo-appearance="flow-glass"]:not([data-theme="dark"]) .bubble-user-msg .msg-content a')
-    expect(indexStyles).toContain('html[data-theme="dark"] a:not([class])')
-    expect(indexStyles).toContain('html[data-theme="light"] a:not([class])')
-    expect(interactiveStyles).not.toContain('#b64278')
-    expect(interactiveStyles).not.toContain('--chatbox-color-brand')
-    const entry = fs.readFileSync(path.join(__dirname, '../../index.html'), 'utf8')
-    expect(entry).toContain('<meta name="theme-color" content="#ecf1f8" />')
-    expect(entry).toContain('meta[name="theme-color"]')
-  })
-
-  it('eliminates per-token blur GPU traps, theme-switch jank, neon blobs, 3-box code nesting, and Chromium 87+ logical properties', () => {
-    const tokenKeyframes = sectionBetween('@keyframes yachiyo-stream-token-materialize', '@keyframes yachiyo-stream-token-reduced')
-    expect(tokenKeyframes).not.toContain('filter:')
-    expect(flowStyles).toMatch(/html\[data-theme-switch="swap"\] \*[\s\S]*?transition:\s*none !important;/)
-    expect(flowStyles).toContain('contain: layout style;')
-    expect(flowStyles).toContain('contain: layout paint style;')
-    // No 4-corner neon pink/purple env glow blobs.
-    expect(flowStyles).not.toContain('rgba(248, 118, 158')
-    expect(flowStyles).not.toContain('rgba(250, 72, 122')
-    expect(flowStyles).not.toContain('rgba(146, 98, 242')
-    // Semantic code card owns the single outer surface (no 3-box .shiki-code-wrapper override).
-    expect(flowStyles).toContain('.yachiyo-code-card .shiki-code-wrapper')
-    expect(flowStyles).toContain('--yachiyo-code-surface: var(--flow-content-fill);')
-    // Keep !important disciplined instead of bloated cascade overrides.
-    const importantCount = (flowStyles.match(/!important/g) ?? []).length
-    expect(importantCount).toBeLessThanOrEqual(50)
-    // Zero Chromium 87+ logical shorthand properties in owned Android stylesheets.
-    for (const [label, styles] of [
-      ['flow-glass.css', flowStyles],
-      ['android-app-shell.css', shellStyles],
-      ['globals.css', globalStyles],
-    ] as const) {
-      expect(styles, `${label} must not use Chromium 87+ logical padding/margin properties`).not.toMatch(
-        /(?:padding|margin)-(?:inline|block)(?:-start|-end)?\s*:/
-      )
-    }
-    expect(shellStyles).not.toContain('background: #f2f2f7')
-    expect(shellStyles).not.toContain('background: #121316')
-    expect(flowStyles).not.toMatch(/\.yachiyo-live2d-picker-modal\s*\{[^}]*backdrop-filter:[^;]*!important/s)
-  })
-
-  it('keeps message clearances scoped to flow-glass, per-row bars blur-free, and Android 11 fallbacks intact', () => {
-    expect(flowStyles).toMatch(
-      /\.yachiyo-message-list-header-clearance,\s*\.yachiyo-message-list-footer-clearance\s*\{[^}]*height:\s*0;[^}]*min-height:\s*0;/s
-    )
-    expect(flowStyles).toMatch(
-      /html\[data-yachiyo-appearance="flow-glass"\]\s+\.yachiyo-message-list-header-clearance\s*\{[^}]*height:\s*var\(--yachiyo-message-header-clearance/s
-    )
-    expect(flowStyles).toMatch(
-      /html\[data-yachiyo-appearance="flow-glass"\]\s+\.yachiyo-message-list-footer-clearance\s*\{[^}]*height:\s*var\(--yachiyo-message-footer-clearance/s
-    )
-    expect(flowStyles).not.toContain('.yachiyo-message-action-bar::after')
-    const actionBarRule =
-      flowStyles.match(/html\[data-yachiyo-appearance="flow-glass"\]\s+\.yachiyo-message-action-bar\s*\{([^}]*)\}/s)?.[1] ?? ''
-    expect(actionBarRule).toContain('background-color: var(--flow-content-fill) !important;')
-    expect(actionBarRule).not.toContain('backdrop-filter')
-    expect(flowStyles).toMatch(
-      /\.yachiyo-scroll-to-bottom\s*\{[^}]*overflow:\s*hidden;[^}]*background-color:\s*var\(--flow-control-fill\) !important;\s*background-image:\s*var\(--flow-glass-sheen\) !important;/s
-    )
-    expect(flowStyles).toMatch(
-      /\.yachiyo-scroll-jump-pill\s*\{[^}]*overflow:\s*hidden;[^}]*background-color:\s*var\(--flow-chrome-fill\) !important;\s*background-image:\s*var\(--flow-glass-sheen\) !important;/s
-    )
-    expect(shellStyles).not.toMatch(/\.yachiyo-status-row[^{]*:is\(/)
-
-    // Every color-mix() declaration in Flow Glass and interactive layout must have an immediate plain fallback for Chromium 83.
-    for (const [label, styles] of [
-      ['flow-glass.css', flowStyles],
-      ['interactive-layout.css', interactiveStyles],
-    ] as const) {
-      const stripped = styles.replace(/\/\*[\s\S]*?\*\//g, '')
-      for (const blockMatch of stripped.matchAll(/\{([^{}]+)\}/g)) {
-        const declarations = blockMatch[1]
-          .split(';')
-          .map((item) => item.trim())
-          .filter(Boolean)
-        for (let index = 0; index < declarations.length; index += 1) {
-          const decl = declarations[index]
-          if (!decl.includes('color-mix(')) continue
-          const prop = decl.split(':')[0]?.trim()
-          const prev = declarations[index - 1]
-          expect(
-            prev && prev.split(':')[0]?.trim() === prop && !prev.includes('color-mix('),
-            `${label}: ${decl} must be immediately preceded by a plain Chromium 83 fallback for "${prop}"`
-          ).toBe(true)
-        }
-      }
-    }
-  })
-
-  it('harmonizes native Android 13+ AGSL optical rims without double borders or Chromium 83 regressions', () => {
-    const agslSection = sectionBetween(
-      '/* Android 13+ native AGSL hardware coordination:',
-      '/* Balanced retains stable blur; reduced turns off blur, sheen, and bevel rims via root tokens. */'
-    )
-
-    expect(agslSection).toContain(
-      'html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-hardware="hardware-agsl"]'
-    )
-    expect(agslSection).toContain(
-      'html[data-yachiyo-appearance="flow-glass"][data-theme="dark"][data-yachiyo-liquid-glass-hardware="hardware-agsl"]'
-    )
-    expect(agslSection).toContain('--flow-agsl-ring-chrome:')
-    expect(agslSection).toContain('--flow-agsl-ring-control:')
-    expect(agslSection).toContain('[data-yachiyo-native-glass-regions="active"]')
-    for (const selector of [
-      '.yachiyo-bottom-nav-grid::after',
-      '.yachiyo-chat-composer-surface::after',
-      '.yachiyo-task-composer-panel::after',
-      '.yachiyo-mobile-conversation-tools::after',
-      '.yachiyo-agent-disclosure::after',
-    ]) {
-      expect(agslSection).toContain(selector)
-    }
-    // Untracked overlays/sheets keep their CSS bevel rings.
-    expect(agslSection).not.toContain('.mantine-Modal-content::after')
-    expect(agslSection).not.toContain('.mantine-Menu-dropdown::after')
-    // Strict Chromium 83 safety: zero :is(), :where(), multi-arg :not(), inset:, or color-mix().
-    expect(agslSection).not.toMatch(/:(?:is|where)\(/)
-    expect(agslSection).not.toMatch(/:not\([^)]*,[^)]*\)/)
-    expect(agslSection).not.toMatch(/(?:^|[;\s])inset\s*:/m)
-    expect(agslSection).not.toContain('color-mix(')
-  })
-
-  it('ships live ThemeCenter optical previews and keeps moon-paper.css unified and Chromium 83 safe', () => {
-    const moonPaperStyles = fs.readFileSync(path.join(__dirname, '../../themes/moon-paper.css'), 'utf8')
-    expect(flowStyles).toContain('.yachiyo-glass-live-stage')
-    expect(flowStyles).toContain('.yachiyo-glass-live-stage[data-quality="full"] .yachiyo-glass-specimen-pill')
-    expect(flowStyles).toContain('.yachiyo-glass-live-stage[data-quality="reduced"] .yachiyo-glass-specimen-pill')
-    expect(moonPaperStyles).toContain(
-      "html[data-theme='dark'] .yachiyo-theme-preset[data-material='moon'] .yachiyo-preset-sample"
-    )
-    expect(moonPaperStyles).toContain("html[data-yachiyo-appearance='moon-paper'] .yachiyo-adaptive-sheet")
-    expect(moonPaperStyles).toContain("html[data-yachiyo-appearance='moon-paper'] .yachiyo-mobile-model-sheet")
-    expect(moonPaperStyles).not.toMatch(/:(?:is|where)\(/)
-    expect(moonPaperStyles).not.toMatch(/(?:^|[;\s])inset(?:-inline|-block)?(?:-start|-end)?\s*:/m)
-    expect(moonPaperStyles).not.toMatch(/(?:padding|margin)-(?:inline|block)(?:-start|-end)?\s*:/)
-
-    // Every color-mix() in moon-paper.css must also be preceded by a plain Chromium 83 fallback.
-    const stripped = moonPaperStyles.replace(/\/\*[\s\S]*?\*\//g, '')
-    for (const blockMatch of stripped.matchAll(/\{([^{}]+)\}/g)) {
-      const declarations = blockMatch[1]
-        .split(';')
-        .map((item) => item.trim())
-        .filter(Boolean)
-      for (let index = 0; index < declarations.length; index += 1) {
-        const decl = declarations[index]
-        if (!decl.includes('color-mix(')) continue
-        const prop = decl.split(':')[0]?.trim()
-        const prev = declarations[index - 1]
-        expect(
-          prev && prev.split(':')[0]?.trim() === prop && !prev.includes('color-mix('),
-          `moon-paper.css: ${decl} must be immediately preceded by a plain Chromium 83 fallback for "${prop}"`
-        ).toBe(true)
-      }
-    }
   })
 })

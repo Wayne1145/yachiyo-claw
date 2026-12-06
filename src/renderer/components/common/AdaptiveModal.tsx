@@ -4,10 +4,11 @@ import { motion, useReducedMotion } from 'framer-motion'
 import { Children, type HTMLAttributes, isValidElement, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Drawer } from 'vaul'
-import { useIsSmallScreen } from '@/hooks/useScreenChange'
 import { useInAndroidAppShell } from '@/components/yachiyo/AndroidAppShellContext'
-import { useAdaptiveControlDensity } from '@/components/yachiyo/useAdaptiveControlDensity'
 import { useAndroidPagerGestureLock } from '@/components/yachiyo/android-pager-gesture-lock'
+import { resolveMobileTransition, SPRING_SNAPPY } from '@/components/yachiyo/mobile-motion'
+import { useAdaptiveControlDensity } from '@/components/yachiyo/useAdaptiveControlDensity'
+import { useIsSmallScreen } from '@/hooks/useScreenChange'
 import { Modal } from '../layout/Overlay'
 import '../yachiyo/adaptive-action-cluster.css'
 
@@ -16,7 +17,25 @@ export interface AdaptiveModalProps extends Omit<MantineModalProps, 'opened' | '
   onClose: () => void
 }
 
-export function AdaptiveModal({ opened, onClose, children, title, className, classNames, ...props }: AdaptiveModalProps) {
+const PORTALED_POPOVER_SELECTOR =
+  '.yachiyo-select-dropdown, .mantine-Popover-dropdown, .mantine-Combobox-dropdown, .mantine-Menu-dropdown'
+
+function shouldPreserveSheetOnOutsideEvent(event: { target: EventTarget | null; preventDefault: () => void }) {
+  const target = event.target
+  if (target instanceof Element && target.closest(PORTALED_POPOVER_SELECTOR)) {
+    event.preventDefault()
+  }
+}
+
+export function AdaptiveModal({
+  opened,
+  onClose,
+  children,
+  title,
+  className,
+  classNames,
+  ...props
+}: AdaptiveModalProps) {
   const isSmallScreen = useIsSmallScreen()
   const inAndroidAppShell = useInAndroidAppShell()
   useAndroidPagerGestureLock(opened)
@@ -32,20 +51,22 @@ export function AdaptiveModal({ opened, onClose, children, title, className, cla
         <Drawer.Portal>
           <Drawer.Overlay className="yachiyo-adaptive-overlay fixed inset-0 bg-chatbox-background-mask-overlay" />
           <Drawer.Content
-            className={`yachiyo-adaptive-surface yachiyo-adaptive-sheet flex flex-col h-fit fixed bottom-0 left-0 right-0 outline-none bg-chatbox-background-primary rounded-t-lg ${className ?? ''}`}
+            className={`yachiyo-adaptive-surface yachiyo-adaptive-sheet flex flex-col h-fit fixed bottom-0 left-0 right-0 outline-none bg-chatbox-background-primary ${className ?? ''}`.trim()}
+            data-glass="sheet"
             data-yachiyo-tab-swipe="block"
+            onPointerDownOutside={shouldPreserveSheetOnOutsideEvent}
+            onInteractOutside={shouldPreserveSheetOnOutsideEvent}
           >
             <Drawer.Handle className="yachiyo-adaptive-handle" />
-            <Stack gap="md" p="sm" className="yachiyo-adaptive-scroll max-h-[85vh] overflow-y-auto">
+            <Stack gap="md" className="yachiyo-adaptive-scroll overflow-y-auto">
               {title && typeof title === 'string' && (
-                <Text size="md" fw={600} className="text-center">
+                <Text size="md" fw={650} className="yachiyo-adaptive-title text-center">
                   {title}
                 </Text>
               )}
-              {title && typeof title !== 'string' && <div>{title}</div>}
+              {title && typeof title !== 'string' && <div className="yachiyo-adaptive-title">{title}</div>}
               {children}
             </Stack>
-            <div className="h-[--mobile-safe-area-inset-bottom] min-h-4" />
           </Drawer.Content>
         </Drawer.Portal>
       </Drawer.Root>
@@ -53,8 +74,9 @@ export function AdaptiveModal({ opened, onClose, children, title, className, cla
   }
 
   const androidContentClass =
-    'max-h-[calc(100dvh-24px-var(--mobile-safe-area-inset-top,0px)-var(--mobile-safe-area-inset-bottom,0px))] flex flex-col overflow-hidden'
-  const androidBodyClass = 'yachiyo-adaptive-scroll overflow-y-auto pb-[calc(16px+var(--mobile-safe-area-inset-bottom,0px))]'
+    'max-h-[calc(100vh-24px-var(--mobile-safe-area-inset-top,0px)-var(--mobile-safe-area-inset-bottom,0px))] flex flex-col overflow-hidden'
+  const androidBodyClass =
+    'yachiyo-adaptive-scroll overflow-y-auto pb-[calc(20px+var(--mobile-safe-area-inset-bottom,0px))]'
   const modalClassNames: MantineModalProps['classNames'] = inAndroidAppShell
     ? {
         ...classNames,
@@ -132,11 +154,12 @@ function AndroidAdaptiveModalActions({ children }: { children: ReactNode }) {
   const actionChildren = Children.toArray(children)
   const contentKey = getModalActionLayoutKey(actionChildren)
   const { containerRef, density, pointerHandlers } = useAdaptiveControlDensity<HTMLDivElement>({ contentKey })
+  const actionTransition = resolveMobileTransition(SPRING_SNAPPY, reduceMotion)
   return (
     <motion.div
       ref={containerRef}
-      layout={reduceMotion ? false : true}
-      transition={reduceMotion ? { duration: 0.18, ease: 'easeOut' } : { type: 'spring', stiffness: 480, damping: 42 }}
+      layout={!reduceMotion}
+      transition={actionTransition}
       className="yachiyo-adaptive-modal-actions"
       data-density={density}
       data-yachiyo-tab-swipe="block"
@@ -146,9 +169,7 @@ function AndroidAdaptiveModalActions({ children }: { children: ReactNode }) {
         <motion.div
           key={isValidElement(child) && child.key !== null ? child.key : `modal-action-${index}`}
           layout={reduceMotion ? false : 'position'}
-          transition={
-            reduceMotion ? { duration: 0.18, ease: 'easeOut' } : { type: 'spring', stiffness: 480, damping: 42 }
-          }
+          transition={actionTransition}
           className="yachiyo-adaptive-modal-action"
         >
           {child}

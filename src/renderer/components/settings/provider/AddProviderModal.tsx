@@ -73,7 +73,6 @@ export function AddProviderModal({ opened, onClose }: AddProviderModalProps) {
           label={t('API Mode')}
           value={newProviderMode}
           allowDeselect={false}
-          comboboxProps={{ withinPortal: false }}
           classNames={{ dropdown: 'pointer-events-auto' }}
           onChange={(value) => setNewProviderMode(value as ModelProviderType)}
           data={[

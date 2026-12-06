@@ -129,8 +129,8 @@ const _Message: FC<Props> = (props) => {
 
   const isBubbleLayout = messageLayout === 'bubble'
   const usesBubblePresentation = isBubbleLayout || (inAndroidAppShell && msg.role === 'user')
-
-  const [shouldThrowError, setShouldThrowError] = useState(false)
+  const hideAssistantAvatarOnMobile = inAndroidAppShell && msg.role === 'assistant'
+  const renderLeftAvatar = (showAvatar ?? true) && !hideAssistantAvatarOnMobile
 
   const contentLength = useMemo(() => {
     return getMessageText(msg).length
@@ -230,18 +230,9 @@ const _Message: FC<Props> = (props) => {
     await NiceModal.show('message-edit', { sessionId, msg: msg })
   }, [msg, sessionId])
 
-  // for testing: manual trigger error
-  const onTriggerError = useCallback(() => {
-    setShouldThrowError(true)
-  }, [])
-
   const onViewMessageJson = useCallback(async () => {
     await NiceModal.show('json-viewer', { title: t('Message Raw JSON'), data: msg })
   }, [msg, t])
-
-  if (shouldThrowError) {
-    throw new Error('Manual error triggered from Message component for testing ErrorBoundary')
-  }
 
   // Units like "tokens", "words", "tkn", "s" are intentionally kept as hardcoded English
   // because they are technical/universal abbreviations that remain readable across all locales.
@@ -265,9 +256,6 @@ const _Message: FC<Props> = (props) => {
           tooltip: t('First token latency') as string,
         })
     }
-    // if (showTokenCount && !msg.generating) {
-    //   if (msg.tokenCount) tips.push({ label: `${msg.tokenCount} tkn`, tooltip: t('Token count') as string })
-    // }
   } else if (props.sessionType === 'picture') {
     if (showModelName && props.msg.role === 'assistant') {
       tips.push({ label: props.msg.model || 'unknown', tooltip: t('Model') as string })
@@ -354,12 +342,11 @@ const _Message: FC<Props> = (props) => {
               icon: IconArrowDown,
               onClick: onGenerateMore,
             },
-            !msg.model?.startsWith('Chatbox-AI') &&
-              !(msg.role === 'assistant' && props.sessionType === 'picture') && {
-                text: t('Edit'),
-                icon: IconPencil,
-                onClick: onEditClick,
-              },
+            !(msg.role === 'assistant' && props.sessionType === 'picture') && {
+              text: t('Edit'),
+              icon: IconPencil,
+              onClick: onEditClick,
+            },
           ].filter((i) => !!i)
         : []),
       {
@@ -377,14 +364,8 @@ const _Message: FC<Props> = (props) => {
             },
           ]
         : []),
-      // 开发环境添加测试错误按钮
       ...(process.env.NODE_ENV === 'development'
         ? [
-            // {
-            //   text: 'Trigger Error (Test)',
-            //   icon: IconBug,
-            //   onClick: onTriggerError,
-            // },
             {
               text: t('View Message JSON'),
               icon: IconCode,
@@ -409,7 +390,6 @@ const _Message: FC<Props> = (props) => {
       isSmallScreen,
       onGenerateMore,
       onEditClick,
-      msg.model,
       props.sessionType,
     ]
   )
@@ -464,7 +444,6 @@ const _Message: FC<Props> = (props) => {
           sx={small ? { fontSize: theme.typography.body2.fontSize } : {}}
         >
           {msg.reasoningContent && <ReasoningContentUI message={msg} onCopyReasoningContent={onCopyReasoningContent} />}
-          {getMessageText(msg, true, true).trim() === '' && <p></p>}
           {groupedContentParts.length > 0 && (
             <div>
               {groupedContentParts.map((item, index) =>
@@ -603,7 +582,7 @@ const _Message: FC<Props> = (props) => {
           {i > 0 ? `· ${tip.label}` : tip.label}
         </Text>
       )
-      return tip.tooltip ? (
+      return tip.tooltip && !isSmallScreen ? (
         <Tooltip1 key={i} label={tip.tooltip} withArrow>
           {text}
         </Tooltip1>
@@ -676,11 +655,9 @@ const _Message: FC<Props> = (props) => {
           {!isSmallScreen && msg.role !== 'assistant' && (
             <MessageActionIcon icon={IconArrowDown} tooltip={t('Reply Again Below')} onClick={onGenerateMore} />
           )}
-          {!isSmallScreen &&
-            !msg.model?.startsWith('Chatbox-AI') &&
-            !(msg.role === 'assistant' && props.sessionType === 'picture') && (
-              <MessageActionIcon icon={IconPencil} tooltip={t('Edit')} onClick={onEditClick} />
-            )}
+          {!isSmallScreen && !(msg.role === 'assistant' && props.sessionType === 'picture') && (
+            <MessageActionIcon icon={IconPencil} tooltip={t('Edit')} onClick={onEditClick} />
+          )}
           {!msg.generating && props.sessionType === 'picture' && msg.role === 'assistant' && (
             <MessageActionIcon icon={IconPhotoPlus} tooltip={t('Generate More Images Below')} onClick={onGenerateMore} />
           )}
@@ -786,8 +763,8 @@ const _Message: FC<Props> = (props) => {
         },
       }}
     >
-      <Grid container wrap="nowrap" spacing={1.5}>
-        {(showAvatar ?? true) && (
+      <Grid container wrap="nowrap" spacing={renderLeftAvatar ? 1.5 : 0}>
+        {renderLeftAvatar && (
           <Grid item>
             <Box className={cn('relative', msg.role !== 'assistant' ? 'mt-1' : 'mt-2')}>
               {
@@ -815,7 +792,7 @@ const _Message: FC<Props> = (props) => {
             </Box>
           </Grid>
         )}
-        <Grid item xs sm container sx={{ width: '0px', paddingRight: (showAvatar ?? true) ? '15px' : '0px' }}>
+        <Grid item xs sm container sx={{ width: '0px', paddingRight: renderLeftAvatar ? '15px' : '0px' }}>
           <Grid item xs>
             {messageContent}
             {(msg.files || msg.links) && (
@@ -1011,11 +988,11 @@ export const MessageActionIcon = forwardRef<
     <ActionIcon
       ref={ref}
       variant="subtle"
-      w="auto"
-      h="auto"
-      miw="auto"
-      mih="auto"
-      p={4}
+      w={isSmallScreen ? 44 : 'auto'}
+      h={isSmallScreen ? 44 : 'auto'}
+      miw={isSmallScreen ? 44 : 'auto'}
+      mih={isSmallScreen ? 44 : 'auto'}
+      p={isSmallScreen ? 0 : 4}
       bd={0}
       color="chatbox-secondary"
       aria-label={tooltip ?? undefined}
@@ -1025,7 +1002,7 @@ export const MessageActionIcon = forwardRef<
     </ActionIcon>
   )
 
-  return tooltip ? (
+  return tooltip && !isSmallScreen ? (
     <Tooltip1 label={tooltip} openDelay={1000} withArrow>
       {actionIcon}
     </Tooltip1>

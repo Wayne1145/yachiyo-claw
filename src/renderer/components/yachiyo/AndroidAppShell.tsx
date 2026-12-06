@@ -50,7 +50,13 @@ import {
   configureNativeLiquidGlassOverlay,
   getNativeLiquidGlassCapabilities,
   type NativeLiquidGlassCapabilities,
+  onNativeLiquidGlassStateChanged,
 } from '@/platform/native/yachiyo_liquid_glass'
+import {
+  addLiveIslandTapListener,
+  consumePendingLiveIslandTapTarget,
+  type LiveIslandTapTarget,
+} from '@/platform/native/yachiyo_live_island'
 import { startPendingPluginInstallRecovery } from '@/plugins/install-recovery'
 import { PluginPageHost } from '@/plugins/PluginPageHost'
 import { initPluginTools, usePluginStore } from '@/plugins/plugin-manager'
@@ -75,6 +81,11 @@ import { startPendingThemeImportRecovery } from '@/themes/remote-theme'
 import { AdaptiveActionCluster, type AdaptiveActionDescriptor } from './AdaptiveActionCluster'
 import { AgentSessionControls, describeAgentMode } from './AgentSessionControls'
 import { AndroidAppShellContext } from './AndroidAppShellContext'
+import {
+  AndroidCodingHeaderProvider,
+  useAndroidCodingHeaderCurrentSlot,
+  useAndroidCodingHeaderStore,
+} from './AndroidCodingHeaderContext'
 import { AndroidConversationHistory } from './AndroidConversationHistory'
 import { AndroidFlowGlassEnvironment, FlowGlassFilterDefinitions } from './AndroidFlowGlassEnvironment'
 import { AndroidInteractive } from './AndroidInteractive'
@@ -89,12 +100,13 @@ import {
 import { AndroidSharedChromeHostProvider, AndroidStandardChromeLayer } from './AndroidSharedChrome'
 import { AndroidTabPagePreview } from './AndroidTabPagePreview'
 import { AndroidAboutWorkspace, AndroidTasksWorkspace } from './AndroidWorkspaceHome'
+import { confirmAndroidDirtyGuards, hasActiveAndroidDirtyGuard } from './android-dirty-guard'
+import { useAndroidShellLayout } from './android-landscape-layout'
 import {
   AndroidPagerGestureLockProvider,
   hasOpenAndroidPagerBlockingLayer,
   useAndroidPagerGesturesLocked,
 } from './android-pager-gesture-lock'
-import { useAndroidShellLayout } from './android-landscape-layout'
 import { AndroidRetainedTabSurface } from './android-retained-state'
 import type { AndroidTabPageActivity } from './android-tab-page-activity'
 import {
@@ -103,6 +115,7 @@ import {
   type NativeLiquidGlassRegionTracker,
   shouldTrackNativeLiquidGlassRegions,
 } from './liquid-glass-regions'
+import { resolveMobileTransition, SPRING_SNAPPY } from './mobile-motion'
 import { YachiyoApiOnboarding } from './YachiyoApiOnboarding'
 import { YachiyoChatLanding } from './YachiyoChatLanding'
 import { YachiyoMark } from './YachiyoMark'
@@ -158,6 +171,146 @@ function dismissVisibleOverlayWithEscape(): boolean {
   })
   target.dispatchEvent(event)
   return true
+}
+
+async function navigateToLiveIslandTarget(target: LiveIslandTapTarget): Promise<void> {
+  const scene = target.scene.trim().toLowerCase()
+  const sessionId = target.sessionId.trim()
+
+  if (scene === 'download') {
+    await router.navigate({ to: '/settings/downloads' })
+    return
+  }
+  if (scene === 'local_model') {
+    await router.navigate({ to: '/settings/local-models' })
+    return
+  }
+  if (scene === 'realtime') {
+    await router.navigate({
+      to: '/interactive',
+      search: { sessionId: sessionId || undefined },
+    })
+    return
+  }
+  if (scene === 'build') {
+    if (sessionId) {
+      await router.navigate({ to: '/develop/$projectId', params: { projectId: sessionId } })
+    } else {
+      await router.navigate({ to: '/develop' })
+    }
+    return
+  }
+  if (scene === 'agent') {
+    if (sessionId) {
+      await router.navigate({ to: '/task/$taskId', params: { taskId: sessionId } })
+    } else {
+      await router.navigate({ to: '/tasks' })
+    }
+    return
+  }
+  if (scene === 'test') {
+    await router.navigate({ to: '/settings/general' })
+    return
+  }
+  if (sessionId) {
+    switchCurrentSession(sessionId)
+    await router.navigate({ to: '/session/$sessionId', params: { sessionId } })
+    return
+  }
+  await router.navigate({ to: '/' })
+}
+
+function AndroidDevelopHeaderInjector({
+  activeTab,
+  normalizedPathname,
+  standardHeaderTransition,
+  fallback,
+}: {
+  activeTab: AndroidShellTab
+  normalizedPathname: string
+  standardHeaderTransition?: AndroidTabTransitionSnapshot
+  fallback: ReactNode
+}) {
+  const { t } = useTranslation()
+  const store = useAndroidCodingHeaderStore()
+  const codingSlot = useAndroidCodingHeaderCurrentSlot()
+  const isDevelop = activeTab === 'develop'
+
+  const setPortalHost = useCallback(
+    (node: HTMLDivElement | null) => {
+      store?.setHostElement(node)
+    },
+    [store]
+  )
+
+  const handleBack = useCallback(() => {
+    void (async () => {
+      if (hasActiveAndroidDirtyGuard('back')) {
+        const allowed = await confirmAndroidDirtyGuards({
+          reason: 'back',
+          fromPathname: normalizedPathname,
+        })
+        if (!allowed) return
+      }
+      if (codingSlot?.onBack) {
+        codingSlot.onBack()
+      } else {
+        await router.navigate({ to: '/develop', search: {}, replace: true })
+      }
+    })()
+  }, [codingSlot, normalizedPathname])
+
+  const useInjectedSlot = isDevelop && Boolean(codingSlot) && !standardHeaderTransition
+
+  return (
+    <>
+      {useInjectedSlot && codingSlot ? (
+        codingSlot.customContent ? (
+          <div className="yachiyo-coding-header-row" data-coding-header-mode={codingSlot.mode}>
+            {codingSlot.customContent}
+          </div>
+        ) : (
+          <div className="yachiyo-coding-header-row" data-coding-header-mode={codingSlot.mode}>
+            {codingSlot.leading ??
+              (codingSlot.mode === 'project' || codingSlot.onBack ? (
+                <ActionIcon
+                  className="yachiyo-coding-header-back"
+                  variant="subtle"
+                  color="gray"
+                  size={44}
+                  aria-label={codingSlot.backAriaLabel || String(t('返回'))}
+                  onClick={handleBack}
+                >
+                  <IconChevronLeft size={22} />
+                </ActionIcon>
+              ) : (
+                <YachiyoMark size={36} />
+              ))}
+            <div className="yachiyo-mobile-title yachiyo-coding-header-title">
+              <strong>{codingSlot.title}</strong>
+              {(codingSlot.subtitle || codingSlot.statusTone) && (
+                <span className="yachiyo-mobile-title-meta yachiyo-coding-header-subtitle">
+                  {codingSlot.statusTone && (
+                    <i
+                      className="yachiyo-connection-indicator yachiyo-coding-header-status"
+                      data-status-tone={codingSlot.statusTone}
+                      data-connected={codingSlot.statusTone === 'ready' || codingSlot.statusTone === 'running' ? 'true' : 'false'}
+                      aria-hidden="true"
+                    />
+                  )}
+                  {codingSlot.subtitle}
+                </span>
+              )}
+            </div>
+            {codingSlot.actions && <div className="yachiyo-coding-header-actions">{codingSlot.actions}</div>}
+          </div>
+        )
+      ) : (
+        fallback
+      )}
+      {isDevelop && <div ref={setPortalHost} className="yachiyo-coding-header-portal-host" />}
+    </>
+  )
 }
 
 export function AndroidNativeLiquidGlassRegionSync({
@@ -233,10 +386,11 @@ export function AndroidAppShell({ children }: { children: ReactNode }) {
   const lastTabLocation = useRef(new Map<AndroidShellTab, { pathname: string; search: Record<string, unknown> }>())
   const conversationSettingsReturnRef = useRef<{ pathname: string; search: Record<string, unknown> }>()
   const tabNavigationTransactionRef = useRef(0)
+  const agentToggleInFlightRef = useRef(false)
   const settingsStackRef = useRef<AndroidSettingsStackHandle>(null)
   const [historyOpened, setHistoryOpened] = useState(false)
   const [conversationHeaderCollapsed, setConversationHeaderCollapsed] = useState(true)
-  const reduceMotion = useReducedMotion()
+  const reduceMotion = Boolean(useReducedMotion())
   const [pagerTransition, setPagerTransition] = useState<AndroidTabTransitionSnapshot>()
   const [shellElement, setShellElement] = useState<HTMLDivElement | null>(null)
   const [sharedChromeHost, setSharedChromeHost] = useState<HTMLElement | null>(null)
@@ -266,6 +420,7 @@ export function AndroidAppShell({ children }: { children: ReactNode }) {
   )
   const hasProvider = useMemo(() => hasConfiguredModelProvider(settings), [settings])
   const yachiyoApiKey = providers?.[ModelProviderEnum.Yachiyo]?.apiKey?.trim()
+
   useEffect(() => {
     if (!yachiyoApiKey) return
     let cancelled = false
@@ -277,6 +432,7 @@ export function AndroidAppShell({ children }: { children: ReactNode }) {
       cancelled = true
     }
   }, [yachiyoApiKey, t])
+
   const enabledFeatureIds = useMemo(() => getEnabledFeatureIds('android', featureOverrides), [featureOverrides])
   const shellTabs = useMemo(() => {
     const core = getAndroidShellTabs(featureOverrides)
@@ -296,10 +452,12 @@ export function AndroidAppShell({ children }: { children: ReactNode }) {
     const availablePluginSlots = Math.max(0, 5 - core.length)
     return [...core, ...pluginTabs.slice(0, availablePluginSlots)].sort((a, b) => a.order - b.order)
   }, [contributionPluginIds, enabledFeatureIds, featureOverrides, installedPlugins])
+
   const shellOverlays = useMemo(() => {
     registerBuiltinFeatureOverlays()
     return getOverlays({ platform: 'android', enabledFeatureIds })
   }, [enabledFeatureIds])
+
   const activePlugin = installedPlugins.find(
     (record) =>
       location.pathname === `/plugin/${record.manifest.id}` ||
@@ -308,8 +466,8 @@ export function AndroidAppShell({ children }: { children: ReactNode }) {
   const activePluginTabId = activePlugin ? `plugin-${activePlugin.manifest.id}` : undefined
   const activePluginHasShellTab = Boolean(activePluginTabId && shellTabs.some((tab) => tab.id === activePluginTabId))
   const activeTab = activePlugin
-    ? activePluginHasShellTab
-      ? activePluginTabId!
+    ? activePluginHasShellTab && activePluginTabId
+      ? activePluginTabId
       : 'settings'
     : resolveAndroidShellTab(location.pathname)
   const activeTabLabel = t(
@@ -329,9 +487,11 @@ export function AndroidAppShell({ children }: { children: ReactNode }) {
   const dockHistory = layout === 'wide' && (isInteractive || (activeTab === 'chat' && (hasProvider || isAgentTaskPath)))
   const [historyDock, setHistoryDock] = useState<HTMLElement | null>(null)
   const showChatHistory = activeTab === 'chat' && (historyOpened || (dockHistory && Boolean(historyDock)))
+
   useEffect(() => {
     if (dockHistory) setHistoryOpened(false)
   }, [dockHistory])
+
   const settingsHeaderTitle =
     activePlugin && !activePluginHasShellTab
       ? activePlugin.manifest.displayName
@@ -361,6 +521,8 @@ export function AndroidAppShell({ children }: { children: ReactNode }) {
     setGlassQuality(getLiquidGlassQualitySnapshot())
     const unsubscribe = subscribeLiquidGlassQuality(setGlassQuality)
     let disposed = false
+    let stateListenerHandle: { remove: () => Promise<void> } | undefined
+
     void getNativeLiquidGlassCapabilities()
       .then((caps) => {
         if (disposed) return
@@ -368,10 +530,25 @@ export function AndroidAppShell({ children }: { children: ReactNode }) {
         setNativeLiquidGlassCapabilities(caps)
       })
       .catch(() => undefined)
+
+    void onNativeLiquidGlassStateChanged((event) => {
+      if (disposed) return
+      if (event.capabilities) {
+        setNativeGlassCapabilitiesState(event.capabilities)
+        setNativeLiquidGlassCapabilities(event.capabilities)
+      }
+    })
+      .then((handle) => {
+        if (disposed) void handle.remove().catch(() => undefined)
+        else stateListenerHandle = handle
+      })
+      .catch(() => undefined)
+
     return () => {
       disposed = true
       unsubscribe()
       stopObserving()
+      if (stateListenerHandle) void stateListenerHandle.remove().catch(() => undefined)
       void clearNativeLiquidGlassRegions().catch(() => undefined)
     }
   }, [])
@@ -496,6 +673,40 @@ export function AndroidAppShell({ children }: { children: ReactNode }) {
     }
   }, [])
 
+  useEffect(() => {
+    // Tapping a Live Island / Hyper Island notification routes directly to its chat/task/download/build target.
+    if (platform.type !== 'mobile') return
+    let disposed = false
+    const consumePendingIslandTap = async () => {
+      const target = await consumePendingLiveIslandTapTarget()
+      if (!disposed && target) {
+        void navigateToLiveIslandTarget(target).catch(() => undefined)
+      }
+    }
+    void consumePendingIslandTap()
+    const handles: Array<{ remove: () => Promise<void> }> = []
+    const register = (promise: Promise<{ remove: () => Promise<void> }>) => {
+      void promise
+        .then((handle) => {
+          if (disposed) void handle.remove().catch(() => undefined)
+          else handles.push(handle)
+        })
+        .catch(() => undefined)
+    }
+    register(App.addListener('resume', () => void consumePendingIslandTap()))
+    register(
+      addLiveIslandTapListener((target) => {
+        if (disposed) return
+        void consumePendingLiveIslandTapTarget().catch(() => undefined)
+        void navigateToLiveIslandTarget(target).catch(() => undefined)
+      })
+    )
+    return () => {
+      disposed = true
+      for (const handle of handles) void handle.remove().catch(() => undefined)
+    }
+  }, [])
+
   const navigateBackToConversation = useCallback(async () => {
     const savedTaskMatch = lastConversationPathname.current.match(/^\/task\/([^/]+)$/)
     if (savedTaskMatch?.[1]) {
@@ -570,10 +781,22 @@ export function AndroidAppShell({ children }: { children: ReactNode }) {
         return
       }
 
+      if (hasActiveAndroidDirtyGuard('back')) {
+        const allowed = await confirmAndroidDirtyGuards({
+          reason: 'back',
+          fromPathname: normalizedPathname,
+        })
+        if (!allowed) return
+      }
+
       if (normalizedPathname === '/settings/chat' && (await returnToConversationSettingsSource())) return
       if (activeTab === 'settings' && (await settingsStackRef.current?.pop())) return
       if (layout === 'wide' && activeTab === 'settings' && normalizedPathname === '/settings/themes') {
         await navigateBackToConversation()
+        return
+      }
+      if (normalizedPathname.startsWith('/develop/') && normalizedPathname !== '/develop') {
+        await router.navigate({ to: '/develop', search: {}, replace: true })
         return
       }
 
@@ -617,6 +840,18 @@ export function AndroidAppShell({ children }: { children: ReactNode }) {
       void router.navigate({ to: '/', replace: true })
     }
   }, [isAllowedPath, location.pathname])
+
+  const handleBeforeTabChange = useCallback(
+    (targetTab: AndroidShellTab): boolean | Promise<boolean> => {
+      if (!hasActiveAndroidDirtyGuard('tab-switch')) return true
+      return confirmAndroidDirtyGuards({
+        reason: 'tab-switch',
+        fromPathname: normalizedPathname,
+        targetTab,
+      })
+    },
+    [normalizedPathname]
+  )
 
   const handleTabChange = async (tab: AndroidShellTab) => {
     const transactionId = ++tabNavigationTransactionRef.current
@@ -704,6 +939,16 @@ export function AndroidAppShell({ children }: { children: ReactNode }) {
         settingsStackRef.current?.reset()
         lastTabLocation.current.set('settings', { pathname: '/settings', search: {} })
         await router.navigate({ to: '/settings', search: {}, replace: true })
+      } else if (tab === 'develop' && normalizedPathname !== '/develop') {
+        if (hasActiveAndroidDirtyGuard('back')) {
+          const allowed = await confirmAndroidDirtyGuards({
+            reason: 'back',
+            fromPathname: normalizedPathname,
+          })
+          if (!allowed) return
+        }
+        lastTabLocation.current.set('develop', { pathname: '/develop', search: {} })
+        await router.navigate({ to: '/develop', search: {}, replace: true })
       }
     },
     [normalizedPathname]
@@ -720,6 +965,45 @@ export function AndroidAppShell({ children }: { children: ReactNode }) {
   const interactiveSearch = location.search as Record<string, unknown>
   const interactiveSessionId = typeof interactiveSearch.sessionId === 'string' ? interactiveSearch.sessionId : undefined
 
+  const handleAgentToggle = useCallback(
+    async (enabled: boolean) => {
+      if (agentToggleInFlightRef.current) return
+      agentToggleInFlightRef.current = true
+      try {
+        if (enabled) {
+          let chatSessionId = chatMatch?.[1]
+          if (!chatSessionId) {
+            const session = await createEmpty('chat')
+            chatSessionId = session.id
+            copyAgentSessionConfig('new', session.id)
+          }
+          const task = await ensureAgentTaskForChat(chatSessionId)
+          copyAgentSessionConfig(chatSessionId, task.id)
+          saveAgentSessionConfig(task.id, { enabled: true, configured: true })
+          taskSessionStore.getState().setCurrentTaskId(task.id)
+          setConversationHeaderCollapsed(true)
+          await router.navigate({ to: '/task/$taskId', params: { taskId: task.id } })
+          return
+        }
+
+        if (!taskMatch?.[1]) return
+        const task = await getTaskSession(taskMatch[1])
+        const sessionId = await ensureChatSessionForTask(taskMatch[1])
+        copyAgentSessionConfig(taskMatch[1], sessionId)
+        saveAgentSessionConfig(sessionId, { enabled: false, allowDangerousForConversation: false })
+        setConversationHeaderCollapsed(true)
+        if (task?.linkedSessionId) switchCurrentSession(task.linkedSessionId)
+        else switchCurrentSession(sessionId)
+      } catch (error) {
+        const detail = error instanceof Error && error.message ? `：${error.message}` : ''
+        addToast(t('切换 Agent 模式失败{{detail}}', { detail }))
+      } finally {
+        agentToggleInFlightRef.current = false
+      }
+    },
+    [chatMatch, t, taskMatch]
+  )
+
   const headerActions = useMemo<AdaptiveActionDescriptor[]>(() => {
     if (!showConversationTools) return []
     const startNewTopic = () => {
@@ -735,6 +1019,15 @@ export function AndroidAppShell({ children }: { children: ReactNode }) {
       }
       void router.navigate({ to: '/settings/chat', search: {} })
     }
+    const toggleAgentDirect = () => {
+      void handleAgentToggle(!isAgentTaskPath)
+    }
+    const agentStatusPill = (
+      <span className="yachiyo-menu-status-pill" data-active={isAgentTaskPath ? 'true' : 'false'}>
+        {t(isAgentTaskPath ? '已开启' : '未开启')}
+      </span>
+    )
+
     const actions: AdaptiveActionDescriptor[] = [
       {
         id: 'search',
@@ -803,9 +1096,11 @@ export function AndroidAppShell({ children }: { children: ReactNode }) {
             <>
               <Menu.Item
                 leftSection={<IconBolt size={18} />}
+                rightSection={agentStatusPill}
+                data-active={isAgentTaskPath ? 'true' : 'false'}
                 onClick={() => {
                   closeMenu()
-                  setConversationHeaderCollapsed((value) => !value)
+                  toggleAgentDirect()
                 }}
               >
                 {t('Agent 模式')}
@@ -838,7 +1133,9 @@ export function AndroidAppShell({ children }: { children: ReactNode }) {
             <Menu.Dropdown className="yachiyo-header-more-menu">
               <Menu.Item
                 leftSection={<IconBolt size={18} />}
-                onClick={() => setConversationHeaderCollapsed((value) => !value)}
+                rightSection={agentStatusPill}
+                data-active={isAgentTaskPath ? 'true' : 'false'}
+                onClick={toggleAgentDirect}
               >
                 {t('Agent 模式')}
               </Menu.Item>
@@ -851,34 +1148,17 @@ export function AndroidAppShell({ children }: { children: ReactNode }) {
       },
     ]
     return dockHistory ? actions.filter((action) => action.id !== 'history') : actions
-  }, [dockHistory, location.pathname, location.search, setOpenSearchDialog, showConversationTools, t, toolbarSessionId])
-
-  const handleAgentToggle = async (enabled: boolean) => {
-    if (enabled) {
-      setConversationHeaderCollapsed(true)
-      let chatSessionId = chatMatch?.[1]
-      if (!chatSessionId) {
-        const session = await createEmpty('chat')
-        chatSessionId = session.id
-        copyAgentSessionConfig('new', session.id)
-      }
-      const task = await ensureAgentTaskForChat(chatSessionId)
-      copyAgentSessionConfig(chatSessionId, task.id)
-      saveAgentSessionConfig(task.id, { enabled: true, configured: true })
-      taskSessionStore.getState().setCurrentTaskId(task.id)
-      await router.navigate({ to: '/task/$taskId', params: { taskId: task.id } })
-      return
-    }
-
-    if (!taskMatch?.[1]) return
-    setConversationHeaderCollapsed(true)
-    const task = await getTaskSession(taskMatch[1])
-    const sessionId = await ensureChatSessionForTask(taskMatch[1])
-    copyAgentSessionConfig(taskMatch[1], sessionId)
-    saveAgentSessionConfig(sessionId, { enabled: false, allowDangerousForConversation: false })
-    if (task?.linkedSessionId) switchCurrentSession(task.linkedSessionId)
-    else switchCurrentSession(sessionId)
-  }
+  }, [
+    dockHistory,
+    handleAgentToggle,
+    isAgentTaskPath,
+    location.pathname,
+    location.search,
+    setOpenSearchDialog,
+    showConversationTools,
+    t,
+    toolbarSessionId,
+  ])
 
   const handleApiKeySubmit = async (apiKey: string) => {
     try {
@@ -888,6 +1168,10 @@ export function AndroidAppShell({ children }: { children: ReactNode }) {
       throw new Error('settings_persist_failed')
     }
   }
+
+  const handleReturnToChatFromError = useCallback(() => {
+    void router.navigate({ to: '/', replace: true })
+  }, [])
 
   const renderTabPreview = (tab: AndroidShellTab) => {
     const descriptor = shellTabs.find((candidate) => candidate.id === tab)
@@ -958,216 +1242,222 @@ export function AndroidAppShell({ children }: { children: ReactNode }) {
       </AndroidRetainedTabSurface>
     )
   }
+
   const standardHeaderTransition = pagerTransition?.targetId === 'interactive' ? undefined : pagerTransition
   const showAgentDisclosureBar = activeTab === 'chat' && (isAgentTaskPath || !conversationHeaderCollapsed)
   const nativeGlassSyncKey = `${normalizedPathname}|${activeTab}|${layout}|${dockHistory ? 'dock' : 'float'}|${conversationHeaderCollapsed ? '1' : '0'}|${headerActions.length}|${shellTabs.length}|${isSettingsDetail ? '1' : '0'}|${realTheme}`
   const nativeGlassSuspended = historyOpened || openSearchDialog || openAboutDialog || hasPictureShow
+  const disclosureTransition = resolveMobileTransition(SPRING_SNAPPY, reduceMotion)
+
+  const defaultStandardHeaderContent = (
+    <>
+      {activeTab === 'settings' ? (
+        <AndroidSettingsChromeTransition pathname={location.pathname} className="yachiyo-settings-chrome-leading">
+          {isSettingsDetail ? (
+            <ActionIcon
+              variant="subtle"
+              color="gray"
+              size={44}
+              aria-label={String(t('返回设置'))}
+              onClick={() => {
+                if (normalizedPathname === '/settings/chat') {
+                  void returnToConversationSettingsSource().then((returned) => {
+                    if (returned) return
+                    return router.navigate({ to: '/settings', search: {}, replace: true })
+                  })
+                  return
+                }
+                void settingsStackRef.current?.pop().then((handled) => {
+                  if (handled) return
+                  if (layout === 'wide' && normalizedPathname === '/settings/themes') {
+                    return navigateBackToConversation()
+                  }
+                  return router.navigate({
+                    to: (resolveAndroidShellParentPath(normalizedPathname) || '/settings') as '/',
+                    search: {},
+                    replace: true,
+                  })
+                })
+              }}
+            >
+              <IconChevronLeft size={22} />
+            </ActionIcon>
+          ) : (
+            <YachiyoMark size={36} />
+          )}
+        </AndroidSettingsChromeTransition>
+      ) : (
+        <YachiyoMark size={36} />
+      )}
+      {activeTab === 'settings' ? (
+        <AndroidSettingsChromeTransition pathname={location.pathname} className="yachiyo-settings-chrome-title">
+          <AndroidPagerHeaderTitle
+            title={settingsHeaderTitle}
+            subtitle={String(t('Settings'))}
+            targetTitle="Yachiyo Claw"
+            targetSubtitle={pagerTargetLabel}
+            connected={hasProvider}
+            transition={standardHeaderTransition}
+          />
+        </AndroidSettingsChromeTransition>
+      ) : (
+        <AndroidPagerHeaderTitle
+          title={conversationTitle || 'Yachiyo Claw'}
+          subtitle={String(isAgentTaskPath ? t('Agent 对话') : activeTabLabel)}
+          targetTitle="Yachiyo Claw"
+          targetSubtitle={pagerTargetLabel}
+          connected={hasProvider}
+          transition={standardHeaderTransition}
+        />
+      )}
+      {headerActions.length > 0 && (
+        <AndroidPagerHeaderActions transition={standardHeaderTransition}>
+          <AdaptiveActionCluster
+            className="yachiyo-mobile-conversation-tools"
+            ariaLabel={String(t('会话操作'))}
+            actions={headerActions}
+          />
+        </AndroidPagerHeaderActions>
+      )}
+    </>
+  )
 
   return (
     <AndroidAppShellContext.Provider value={true}>
-      <AndroidPagerGestureLockProvider>
-        <AndroidSharedChromeHostProvider host={sharedChromeHost}>
-          <AndroidNativeLiquidGlassRegionSync
-            shellElement={shellElement}
-            activeAppearance={activeAppearance}
-            quality={glassQuality.quality}
-            capabilities={nativeGlassCapabilities}
-            suspended={nativeGlassSuspended}
-            transitioning={Boolean(pagerTransition)}
-            syncKey={nativeGlassSyncKey}
-          />
-          <div
-            ref={setShellElement}
-            className="yachiyo-mobile-shell"
-            data-active-tab={activeTab}
-            data-shell-layout={layout}
-            data-history-docked={dockHistory}
-          >
-            <AndroidFlowGlassEnvironment pathname={location.pathname} />
-            {pagerTransition && pagerTargetPath && (
-              <AndroidFlowGlassEnvironment pathname={pagerTargetPath} transitionOpacity={pagerTransition.progress} />
-            )}
-            <FlowGlassFilterDefinitions />
-            {shellOverlays.map((Overlay, index) => (
-              <Overlay key={`${Overlay.displayName || Overlay.name || 'feature-overlay'}-${index}`} />
-            ))}
-            {dockHistory && <div ref={setHistoryDock} className="yachiyo-history-dock" />}
-            {showChatHistory && <AndroidConversationHistory
-              opened={historyOpened || dockHistory}
-              dock={dockHistory ? historyDock : null}
-              mode={isAgentTaskPath ? 'agent' : 'chat'}
-              currentId={location.pathname.split('/').at(-1)}
-              onClose={() => setHistoryOpened(false)}
-            />}
-            <div className="yachiyo-mobile-header-drawer">
-              <div className="yachiyo-mobile-header-drawer-inner">
-                <header className="yachiyo-mobile-header" data-shell-tab={activeTab}>
-                  <div className="yachiyo-mobile-header-primary">
-                    <AndroidStandardChromeLayer activeInteractive={isInteractive} transition={pagerTransition}>
-                      {activeTab === 'settings' ? (
-                        <AndroidSettingsChromeTransition
-                          pathname={location.pathname}
-                          className="yachiyo-settings-chrome-leading"
-                        >
-                          {isSettingsDetail ? (
-                            <ActionIcon
-                              variant="subtle"
-                              color="gray"
-                              size={44}
-                              aria-label={String(t('返回设置'))}
-                              onClick={() => {
-                                if (normalizedPathname === '/settings/chat') {
-                                  void returnToConversationSettingsSource().then((returned) => {
-                                    if (returned) return
-                                    return router.navigate({ to: '/settings', search: {}, replace: true })
-                                  })
-                                  return
-                                }
-                                void settingsStackRef.current?.pop().then((handled) => {
-                                  if (handled) return
-                                  if (layout === 'wide' && normalizedPathname === '/settings/themes') {
-                                    return navigateBackToConversation()
-                                  }
-                                  return router.navigate({
-                                    to: (resolveAndroidShellParentPath(normalizedPathname) || '/settings') as '/',
-                                    search: {},
-                                    replace: true,
-                                  })
-                                })
-                              }}
-                            >
-                              <IconChevronLeft size={22} />
-                            </ActionIcon>
-                          ) : (
-                            <YachiyoMark size={36} />
-                          )}
-                        </AndroidSettingsChromeTransition>
-                      ) : (
-                        <YachiyoMark size={36} />
-                      )}
-                      {activeTab === 'settings' ? (
-                        <AndroidSettingsChromeTransition
-                          pathname={location.pathname}
-                          className="yachiyo-settings-chrome-title"
-                        >
-                          <AndroidPagerHeaderTitle
-                            title={settingsHeaderTitle}
-                            subtitle={String(t('Settings'))}
-                            targetTitle="Yachiyo Claw"
-                            targetSubtitle={pagerTargetLabel}
-                            connected={hasProvider}
-                            transition={standardHeaderTransition}
-                          />
-                        </AndroidSettingsChromeTransition>
-                      ) : (
-                        <AndroidPagerHeaderTitle
-                          title={conversationTitle || 'Yachiyo Claw'}
-                          subtitle={String(isAgentTaskPath ? t('Agent 对话') : activeTabLabel)}
-                          targetTitle="Yachiyo Claw"
-                          targetSubtitle={pagerTargetLabel}
-                          connected={hasProvider}
-                          transition={standardHeaderTransition}
-                        />
-                      )}
-                      {headerActions.length > 0 && (
-                        <AndroidPagerHeaderActions transition={standardHeaderTransition}>
-                          <AdaptiveActionCluster
-                            className="yachiyo-mobile-conversation-tools"
-                            ariaLabel={String(t('会话操作'))}
-                            actions={headerActions}
-                          />
-                        </AndroidPagerHeaderActions>
-                      )}
-                    </AndroidStandardChromeLayer>
-                    <div
-                      ref={setSharedChromeHost}
-                      className="yachiyo-shared-interactive-chrome-host"
-                      aria-live="polite"
-                    />
-                  </div>
-                  {showAgentDisclosureBar && (
-                    <div className="yachiyo-agent-disclosure" data-collapsed={conversationHeaderCollapsed || undefined}>
-                      <button
-                        type="button"
-                        className="yachiyo-agent-disclosure-trigger"
-                        aria-expanded={!conversationHeaderCollapsed}
-                        onClick={() => setConversationHeaderCollapsed((value) => !value)}
-                      >
-                        <IconBolt size={18} aria-hidden />
-                        <span>{describeAgentMode(conversationConfigId, isAgentTaskPath, (key) => String(t(key)))}</span>
-                        <motion.span
-                          className="yachiyo-mobile-header-collapse-glyph"
-                          aria-hidden="true"
-                          animate={{ rotate: conversationHeaderCollapsed ? 180 : 0 }}
-                          transition={
-                            reduceMotion
-                              ? { duration: 0.18, ease: [0.2, 0.8, 0.2, 1] }
-                              : { type: 'spring', mass: 1, stiffness: 420, damping: 40 }
-                          }
-                        >
-                          <IconChevronUp size={18} />
-                        </motion.span>
-                      </button>
-                      <AnimatePresence initial={false}>
-                        {!conversationHeaderCollapsed && (
-                          <motion.div
-                            key="conversation-agent-controls"
-                            className="yachiyo-mobile-header-collapsible"
-                            data-state="expanded"
-                            initial={reduceMotion ? { height: 0, opacity: 0 } : { height: 0, opacity: 0, y: -8 }}
-                            animate={
-                              reduceMotion ? { height: 'auto', opacity: 1 } : { height: 'auto', opacity: 1, y: 0 }
-                            }
-                            exit={reduceMotion ? { height: 0, opacity: 0 } : { height: 0, opacity: 0, y: -8 }}
-                            transition={
-                              reduceMotion
-                                ? { duration: 0.18, ease: [0.2, 0.8, 0.2, 1] }
-                                : { type: 'spring', mass: 1, stiffness: 420, damping: 40 }
-                            }
-                          >
-                            <motion.div
-                              className="yachiyo-mobile-header-collapsible-inner"
-                              initial={reduceMotion ? false : { scale: 0.99, opacity: 0 }}
-                              animate={{ scale: 1, opacity: 1 }}
-                              exit={reduceMotion ? { opacity: 0 } : { scale: 0.99, opacity: 0 }}
-                              transition={
-                                reduceMotion
-                                  ? { duration: 0.18, ease: 'easeOut' }
-                                  : { type: 'spring', mass: 1, stiffness: 420, damping: 40 }
-                              }
-                            >
-                              <AgentSessionControls
-                                sessionId={conversationConfigId}
-                                enabled={isAgentTaskPath}
-                                onToggle={handleAgentToggle}
-                                showStatus={false}
-                              />
-                            </motion.div>
-                          </motion.div>
-                        )}
-                      </AnimatePresence>
-                    </div>
-                  )}
-                </header>
-              </div>
-            </div>
-
-            <AndroidMainTabPager
-              activeTab={activeTab}
-              items={shellTabs}
-              renderPreview={renderTabPreview}
-              renderSource={renderSourceContent}
-              onChange={handleTabChange}
-              onReselectTab={handleTabReselect}
-              onTransitionChange={setPagerTransition}
-              interactionState={interactionState}
-              verticalNavigation={layout !== 'portrait'}
+      <AndroidCodingHeaderProvider>
+        <AndroidPagerGestureLockProvider>
+          <AndroidSharedChromeHostProvider host={sharedChromeHost}>
+            <AndroidNativeLiquidGlassRegionSync
+              shellElement={shellElement}
+              activeAppearance={activeAppearance}
+              quality={glassQuality.quality}
+              capabilities={nativeGlassCapabilities}
+              suspended={nativeGlassSuspended}
+              transitioning={Boolean(pagerTransition)}
+              syncKey={nativeGlassSyncKey}
+            />
+            <div
+              ref={setShellElement}
+              className="yachiyo-mobile-shell"
+              data-active-tab={activeTab}
+              data-shell-layout={layout}
+              data-history-docked={dockHistory}
             >
-              {content}
-            </AndroidMainTabPager>
-          </div>
-        </AndroidSharedChromeHostProvider>
-      </AndroidPagerGestureLockProvider>
+              <AndroidFlowGlassEnvironment pathname={location.pathname} />
+              {pagerTransition && pagerTargetPath && (
+                <AndroidFlowGlassEnvironment pathname={pagerTargetPath} transitionOpacity={pagerTransition.progress} />
+              )}
+              <FlowGlassFilterDefinitions />
+              {shellOverlays.map((Overlay, index) => (
+                <Overlay key={`${Overlay.displayName || Overlay.name || 'feature-overlay'}-${index}`} />
+              ))}
+              {dockHistory && <div ref={setHistoryDock} className="yachiyo-history-dock" />}
+              {showChatHistory && (
+                <AndroidConversationHistory
+                  opened={historyOpened || dockHistory}
+                  dock={dockHistory ? historyDock : null}
+                  mode={isAgentTaskPath ? 'agent' : 'chat'}
+                  currentId={location.pathname.split('/').at(-1)}
+                  onClose={() => setHistoryOpened(false)}
+                />
+              )}
+              <div className="yachiyo-mobile-header-drawer">
+                <div className="yachiyo-mobile-header-drawer-inner">
+                  <header className="yachiyo-mobile-header" data-shell-tab={activeTab}>
+                    <div className="yachiyo-mobile-header-primary">
+                      <AndroidStandardChromeLayer activeInteractive={isInteractive} transition={pagerTransition}>
+                        <AndroidDevelopHeaderInjector
+                          activeTab={activeTab}
+                          normalizedPathname={normalizedPathname}
+                          standardHeaderTransition={standardHeaderTransition}
+                          fallback={defaultStandardHeaderContent}
+                        />
+                      </AndroidStandardChromeLayer>
+                      <div
+                        ref={setSharedChromeHost}
+                        className="yachiyo-shared-interactive-chrome-host"
+                        aria-live="polite"
+                      />
+                    </div>
+                    {showAgentDisclosureBar && (
+                      <div
+                        className="yachiyo-agent-disclosure"
+                        data-glass="chrome"
+                        data-collapsed={conversationHeaderCollapsed || undefined}
+                      >
+                        <button
+                          type="button"
+                          className="yachiyo-agent-disclosure-trigger"
+                          aria-expanded={!conversationHeaderCollapsed}
+                          onClick={() => setConversationHeaderCollapsed((value) => !value)}
+                        >
+                          <IconBolt size={18} aria-hidden />
+                          <span>{describeAgentMode(conversationConfigId, isAgentTaskPath, (key) => String(t(key)))}</span>
+                          <motion.span
+                            className="yachiyo-mobile-header-collapse-glyph"
+                            aria-hidden="true"
+                            animate={{ rotate: conversationHeaderCollapsed ? 180 : 0 }}
+                            transition={disclosureTransition}
+                          >
+                            <IconChevronUp size={18} />
+                          </motion.span>
+                        </button>
+                        <AnimatePresence initial={false}>
+                          {!conversationHeaderCollapsed && (
+                            <motion.div
+                              key="conversation-agent-controls"
+                              className="yachiyo-mobile-header-collapsible"
+                              data-state="expanded"
+                              initial={reduceMotion ? { height: 0, opacity: 0 } : { height: 0, opacity: 0, y: -6 }}
+                              animate={
+                                reduceMotion ? { height: 'auto', opacity: 1 } : { height: 'auto', opacity: 1, y: 0 }
+                              }
+                              exit={reduceMotion ? { height: 0, opacity: 0 } : { height: 0, opacity: 0, y: -6 }}
+                              transition={disclosureTransition}
+                            >
+                              <motion.div
+                                className="yachiyo-mobile-header-collapsible-inner"
+                                initial={reduceMotion ? false : { scale: 0.99, opacity: 0 }}
+                                animate={{ scale: 1, opacity: 1 }}
+                                exit={reduceMotion ? { opacity: 0 } : { scale: 0.99, opacity: 0 }}
+                                transition={disclosureTransition}
+                              >
+                                <AgentSessionControls
+                                  sessionId={conversationConfigId}
+                                  enabled={isAgentTaskPath}
+                                  onToggle={handleAgentToggle}
+                                  showStatus={false}
+                                />
+                              </motion.div>
+                            </motion.div>
+                          )}
+                        </AnimatePresence>
+                      </div>
+                    )}
+                  </header>
+                </div>
+              </div>
+
+              <AndroidMainTabPager
+                activeTab={activeTab}
+                items={shellTabs}
+                renderPreview={renderTabPreview}
+                renderSource={renderSourceContent}
+                onChange={handleTabChange}
+                beforeChange={handleBeforeTabChange}
+                onReselectTab={handleTabReselect}
+                onTransitionChange={setPagerTransition}
+                onReturnToChat={handleReturnToChatFromError}
+                sourceResetKey={`${activeTab}:${normalizedPathname}`}
+                interactionState={interactionState}
+                verticalNavigation={layout !== 'portrait'}
+              >
+                {content}
+              </AndroidMainTabPager>
+            </div>
+          </AndroidSharedChromeHostProvider>
+        </AndroidPagerGestureLockProvider>
+      </AndroidCodingHeaderProvider>
     </AndroidAppShellContext.Provider>
   )
 }

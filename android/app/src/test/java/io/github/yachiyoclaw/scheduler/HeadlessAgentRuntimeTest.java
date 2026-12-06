@@ -1,8 +1,10 @@
 package io.github.yachiyoclaw.scheduler;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 import org.junit.Test;
 
 public final class HeadlessAgentRuntimeTest {
@@ -49,5 +51,20 @@ public final class HeadlessAgentRuntimeTest {
         assertNull(HeadlessAgentRuntime.parseCheckpointStreamEvent("{\"streamId\":\"exec-9\",\"eventType\":\"delta\",\"data\":{\"text\":\"hi\"}}"));
         assertNull(HeadlessAgentRuntime.parseCheckpointStreamEvent(""));
         assertNull(HeadlessAgentRuntime.parseCheckpointStreamEvent(null));
+    }
+
+    @Test public void avoidsDuplicateBuiltinInstructionsAndForbidsMidRunFallbackReexecution() {
+        String custom = HeadlessAgentRuntime.rustSystemPrompt("  Check daily weather.  ");
+        assertEquals("Check daily weather.", custom);
+        assertFalse(custom.contains("headless Android Agent"));
+        assertEquals("", HeadlessAgentRuntime.rustSystemPrompt(null));
+
+        // Only allow fallback when native bridge is unavailable before execution starts.
+        assertTrue(HeadlessAgentRuntime.shouldFallbackToLegacyJavaLoop("unavailable", false));
+        // Never fall back after Rust loop progressed or on internal_error (prevents duplicate tool writes/billing).
+        assertFalse(HeadlessAgentRuntime.shouldFallbackToLegacyJavaLoop("unavailable", true));
+        assertFalse(HeadlessAgentRuntime.shouldFallbackToLegacyJavaLoop("internal_error", false));
+        assertFalse(HeadlessAgentRuntime.shouldFallbackToLegacyJavaLoop("internal_error", true));
+        assertFalse(HeadlessAgentRuntime.shouldFallbackToLegacyJavaLoop("timeout", true));
     }
 }

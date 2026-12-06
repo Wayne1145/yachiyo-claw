@@ -123,9 +123,17 @@ function ensureNativeModelCompletionSyncBound(): void {
     })
 }
 
+let syncChain: Promise<unknown> = Promise.resolve()
+
 /** Runs at Android shell startup so old downloads are usable before opening the model center. */
-export async function syncInstalledLocalModelsIntoSettings(nativeJobs?: DownloadJob[]): Promise<boolean> {
+export function syncInstalledLocalModelsIntoSettings(nativeJobs?: DownloadJob[]): Promise<boolean> {
   if (!nativeJobs) ensureNativeModelCompletionSyncBound()
+  const run = syncChain.then(() => runSyncInstalledLocalModelsIntoSettings(nativeJobs))
+  syncChain = run.catch(() => undefined)
+  return run
+}
+
+async function runSyncInstalledLocalModelsIntoSettings(nativeJobs?: DownloadJob[]): Promise<boolean> {
   const jobs = nativeJobs || (await listNativeModelJobs()).jobs
   const settings = settingsStore.getState()
   const providers = settings.providers || {}

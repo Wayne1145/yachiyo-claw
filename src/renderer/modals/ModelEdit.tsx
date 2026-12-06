@@ -1,6 +1,7 @@
 import NiceModal, { useModal } from '@ebay/nice-modal-react'
-import { Button, Checkbox, Flex, NumberInput, Stack, Text, TextInput, Tooltip } from '@mantine/core'
+import { ActionIcon, Button, Checkbox, Flex, NumberInput, Stack, Text, TextInput, Tooltip } from '@mantine/core'
 import { ModelProviderEnum, type ProviderModelInfo } from '@shared/types'
+import { IconAlertCircle } from '@tabler/icons-react'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { createModelDependencies } from '@/adapters'
@@ -97,6 +98,7 @@ const ModelEdit = NiceModal.create((props: { model?: ProviderModelInfo; provider
       title={t('Edit Model')}
       centered={true}
       w={456}
+      className="settings-surface"
     >
       <Stack gap="md">
         {/* Model ID & NickName */}
@@ -120,7 +122,6 @@ const ModelEdit = NiceModal.create((props: { model?: ProviderModelInfo; provider
           <Text fw="600">{t('Model Type')}</Text>
           <AdaptiveSelect
             classNames={{ dropdown: 'pointer-events-auto' }}
-            comboboxProps={{ withinPortal: false }}
             allowDeselect={false}
             styles={{
               label: {
@@ -135,9 +136,8 @@ const ModelEdit = NiceModal.create((props: { model?: ProviderModelInfo; provider
 
         {props.providerId === ModelProviderEnum.Yachiyo && type === 'chat' && (
           <Stack gap="xs">
-            <Text fw="600">API 协议</Text>
+            <Text fw="600">{t('API 协议')}</Text>
             <AdaptiveSelect
-              comboboxProps={{ withinPortal: false }}
               allowDeselect={false}
               data={[
                 { value: 'openai', label: 'OpenAI Chat Completions' },
@@ -148,7 +148,7 @@ const ModelEdit = NiceModal.create((props: { model?: ProviderModelInfo; provider
               onChange={(value) => setApiStyle(value as ProviderModelInfo['apiStyle'])}
             />
             <Text size="xs" c="dimmed">
-              Yachiyo API 会按所选协议调用同一模型；主机地址保持固定。
+              {t('Yachiyo API 会按所选协议调用同一模型；主机地址保持固定。')}
             </Text>
           </Stack>
         )}
@@ -234,18 +234,40 @@ const ModelEdit = NiceModal.create((props: { model?: ProviderModelInfo; provider
           </Flex>
         </Stack>
 
-        <AdaptiveModal.Actions>
-          {testState.basicTest?.status === 'success' ? (
-            <Text c="chatbox-success" className="text-center">
+        {testState.basicTest?.status === 'success' ? (
+          <div className="settings-callout" data-tone="success">
+            <Text size="sm" c="chatbox-success">
               {t('Test successful')}
             </Text>
-          ) : testState.basicTest?.status === 'error' ? (
-            <Tooltip label={testState.basicTest.error} multiline maw={300}>
-              <Text c="chatbox-error" style={{ cursor: 'help' }} className="text-center">
+          </div>
+        ) : testState.basicTest?.status === 'error' ? (
+          <div className="settings-callout" data-tone="error">
+            <Flex align="center" gap="xs" justify="space-between">
+              <Text size="sm" c="chatbox-error" style={{ overflowWrap: 'anywhere' }}>
                 {t('Test failed')}
               </Text>
-            </Tooltip>
-          ) : null}
+              {testState.basicTest.error && (
+                <Tooltip
+                  label={testState.basicTest.error}
+                  multiline
+                  maw={300}
+                  events={{ hover: true, focus: true, touch: true }}
+                >
+                  <ActionIcon
+                    variant="subtle"
+                    color="red"
+                    size="sm"
+                    aria-label={String(testState.basicTest.error)}
+                  >
+                    <IconAlertCircle size={16} />
+                  </ActionIcon>
+                </Tooltip>
+              )}
+            </Flex>
+          </div>
+        ) : null}
+
+        <AdaptiveModal.Actions>
           <AdaptiveModal.CloseButton onClick={handleCancel} />
           <Button
             variant="light"

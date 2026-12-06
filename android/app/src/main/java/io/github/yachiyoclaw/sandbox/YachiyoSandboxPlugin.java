@@ -285,9 +285,10 @@ public final class YachiyoSandboxPlugin extends Plugin {
         }
         executor.execute(() -> {
             try {
-                requireReady();
+                requireInstalled();
+                File targetWorkspace = resolveCallWorkspace(call, true);
                 String jobId = createJobId();
-                jobStore.create(jobId, command, workspace.getCanonicalPath(), timeout, System.currentTimeMillis());
+                jobStore.create(jobId, command, targetWorkspace.getCanonicalPath(), timeout, System.currentTimeMillis());
                 activeJobId.set(jobId);
                 YachiyoSandboxService.start(getContext(), jobId);
                 CommandResult result = awaitJob(jobId, timeout + 10_000L);
@@ -309,9 +310,10 @@ public final class YachiyoSandboxPlugin extends Plugin {
             return;
         }
         try {
-            requireReady();
+            requireInstalled();
+            File targetWorkspace = resolveCallWorkspace(call, true);
             String jobId = createJobId();
-            jobStore.create(jobId, command, workspace.getCanonicalPath(), timeout, System.currentTimeMillis());
+            jobStore.create(jobId, command, targetWorkspace.getCanonicalPath(), timeout, System.currentTimeMillis());
             YachiyoSandboxService.start(getContext(), jobId);
             call.resolve(new JSObject().put("accepted", true).put("jobId", jobId));
         } catch (Exception error) {
@@ -400,14 +402,19 @@ public final class YachiyoSandboxPlugin extends Plugin {
     @PluginMethod
     public void installAndroidToolchain(PluginCall call) {
         try {
-            requireReady();
+            requireInstalled();
             if (!isAndroidSdkHostSupported()) {
                 call.resolve(new JSObject().put("accepted", false).put("reason", "android_sdk_host_tools_unsupported"));
                 return;
             }
+            String requested = call.getString("workingDirectory", null);
+            File targetWorkspace = workspaceFor(requested != null && !requested.trim().isEmpty() ? requested.trim() : "default");
+            if (!targetWorkspace.isDirectory() && !targetWorkspace.mkdirs()) {
+                throw new IOException("sandbox_workspace_unavailable");
+            }
             String command = androidToolchainInstallCommand();
             String jobId = createJobId();
-            jobStore.create(jobId, command, workspace.getCanonicalPath(), 3_600_000, System.currentTimeMillis());
+            jobStore.create(jobId, command, targetWorkspace.getCanonicalPath(), 3_600_000, System.currentTimeMillis());
             YachiyoSandboxService.start(getContext(), jobId);
             call.resolve(new JSObject().put("accepted", true).put("jobId", jobId));
         } catch (Exception error) {
@@ -427,7 +434,7 @@ public final class YachiyoSandboxPlugin extends Plugin {
     @PluginMethod
     public void read(PluginCall call) {
         try {
-            File target = resolveWorkspace(call.getString("filePath", ""));
+            File target = resolveWorkspace(call, call.getString("filePath", ""), false);
             if (!target.isFile() || Files.isSymbolicLink(target.toPath())) throw new IOException("sandbox_file_not_found");
             if (target.length() > MAX_FILE_BYTES) throw new IOException("sandbox_file_too_large");
             byte[] raw = Files.readAllBytes(target.toPath());
@@ -442,7 +449,7 @@ public final class YachiyoSandboxPlugin extends Plugin {
     @PluginMethod
     public void write(PluginCall call) {
         try {
-            File target = resolveWorkspace(call.getString("filePath", ""));
+            File target = resolveWorkspace(call, call.getString("filePath", ""), true);
             String content = call.getString("content", "");
             byte[] bytes = content.getBytes(StandardCharsets.UTF_8);
             if (bytes.length > MAX_FILE_BYTES) throw new IOException("sandbox_file_too_large");
@@ -463,7 +470,7 @@ public final class YachiyoSandboxPlugin extends Plugin {
     @PluginMethod
     public void delete(PluginCall call) {
         try {
-            File target = resolveWorkspace(call.getString("filePath", ""));
+            File target = resolveWorkspace(call, call.getString("filePath", ""), false);
             if (!target.isFile() || Files.isSymbolicLink(target.toPath())) {
                 throw new IOException("sandbox_file_not_found");
             }
@@ -548,17 +555,25 @@ public final class YachiyoSandboxPlugin extends Plugin {
         }
     }
 
-    /** Stops active jobs and removes the on-disk directory for a deleted coding project workspace. */
+    /** Stops active jobs and removes the on-disk directory for a deleted coding project workspace (internal or SAF mirror). */
     @PluginMethod
     public void deleteWorkspace(PluginCall call) {
-        String requested = call.getString("workingDirectory", "");
-        if (requested == null || !requested.startsWith("coding:") || requested.length() > 128) {
+        String rawRequested = call.getString("workingDirectory", "");
+        String requested = rawRequested == null ? "" : rawRequested.trim();
+        boolean validCoding = requested.startsWith("coding:") && requested.length() <= 128;
+        boolean validSafMirror = requested.startsWith("content://") && requested.length() <= 2048;
+        if ((!validCoding && !validSafMirror) || requested.indexOf('\0') >= 0) {
             call.reject("sandbox_workspace_key_invalid");
             return;
         }
         executor.execute(() -> {
             try {
+                File defaultRoot = workspaceFor("default").getCanonicalFile();
                 File target = workspaceFor(requested).getCanonicalFile();
+                if (target.equals(defaultRoot)) {
+                    call.reject("sandbox_workspace_key_invalid");
+                    return;
+                }
                 List<String> jobIds = jobStore == null
                     ? java.util.Collections.emptyList()
                     : SandboxJobStore.jobIdsForWorkspace(jobStore.list(), target.getCanonicalPath());
@@ -578,7 +593,7 @@ public final class YachiyoSandboxPlugin extends Plugin {
                 if (jobStore != null && !jobIds.isEmpty()) jobStore.removeJobs(jobIds);
                 File currentWorkspace = workspace;
                 if (currentWorkspace != null && currentWorkspace.getCanonicalFile().equals(target)) {
-                    workspace = workspaceFor("default");
+                    workspace = defaultRoot;
                 }
                 call.resolve(new JSObject()
                     .put("success", true)
@@ -593,7 +608,7 @@ public final class YachiyoSandboxPlugin extends Plugin {
     @PluginMethod
     public void edit(PluginCall call) {
         try {
-            File target = resolveWorkspace(call.getString("filePath", ""));
+            File target = resolveWorkspace(call, call.getString("filePath", ""), false);
             if (!target.isFile() || Files.isSymbolicLink(target.toPath()) || target.length() > MAX_FILE_BYTES) {
                 throw new IOException("sandbox_file_unavailable");
             }
@@ -616,7 +631,7 @@ public final class YachiyoSandboxPlugin extends Plugin {
     @PluginMethod
     public void list(PluginCall call) {
         try {
-            File directory = resolveWorkspace(call.getString("dirPath", "."));
+            File directory = resolveWorkspace(call, call.getString("dirPath", "."), false);
             if (!directory.isDirectory()) throw new IOException("sandbox_directory_not_found");
             StringBuilder output = new StringBuilder();
             File[] children = directory.listFiles();
@@ -642,9 +657,11 @@ public final class YachiyoSandboxPlugin extends Plugin {
             Pattern pattern = Pattern.compile(patternText);
             String include = call.getString("include");
             Pattern includePattern = include == null || include.trim().isEmpty() ? null : globPattern(include);
-            File directory = resolveWorkspace(call.getString("dirPath", "."));
+            requireInstalled();
+            File workspaceRoot = resolveCallWorkspace(call, false);
+            File directory = SandboxPathPolicy.resolveWorkspace(workspaceRoot, call.getString("dirPath", "."));
             StringBuilder output = new StringBuilder();
-            walkFiles(directory, (file, relative) -> {
+            walkFiles(workspaceRoot, directory, false, (file, relative) -> {
                 if (includePattern != null && !includePattern.matcher(file.getName()).matches()) return;
                 if (file.length() > MAX_FILE_BYTES) return;
                 List<String> lines = Files.readAllLines(file.toPath(), StandardCharsets.UTF_8);
@@ -666,9 +683,11 @@ public final class YachiyoSandboxPlugin extends Plugin {
             String rawPattern = call.getString("pattern", "*");
             boolean apkScan = rawPattern != null && rawPattern.toLowerCase(Locale.ROOT).endsWith(".apk");
             Pattern pattern = globPattern(rawPattern);
-            File directory = resolveWorkspace(call.getString("dirPath", "."));
+            requireInstalled();
+            File workspaceRoot = resolveCallWorkspace(call, false);
+            File directory = SandboxPathPolicy.resolveWorkspace(workspaceRoot, call.getString("dirPath", "."));
             StringBuilder output = new StringBuilder();
-            walkFiles(directory, apkScan, (file, relative) -> {
+            walkFiles(workspaceRoot, directory, apkScan, (file, relative) -> {
                 if (pattern.matcher(file.getName()).matches() && output.length() < MAX_OUTPUT_BYTES) output.append(relative).append('\n');
             });
             call.resolve(new JSObject().put("success", true).put("content", output.toString()));
@@ -855,9 +874,33 @@ public final class YachiyoSandboxPlugin extends Plugin {
         return SandboxPathPolicy.resolveWorkspace(root, path);
     }
 
-    private File resolveWorkspace(String path) throws Exception {
-        requireReady();
-        return SandboxPathPolicy.resolveWorkspace(workspace, path);
+    private File resolveCallWorkspace(PluginCall call, boolean createIfMissing) throws Exception {
+        String requested = call == null ? null : call.getString("workingDirectory", null);
+        if (requested != null && !requested.trim().isEmpty()) {
+            File target = workspaceFor(requested.trim());
+            if (createIfMissing && !target.isDirectory() && !target.mkdirs()) {
+                throw new IOException("sandbox_workspace_unavailable");
+            }
+            return target;
+        }
+        File current = workspace;
+        if (current == null) {
+            throw new IOException("sandbox_not_initialized");
+        }
+        if (createIfMissing && !current.isDirectory() && !current.mkdirs()) {
+            throw new IOException("sandbox_workspace_unavailable");
+        }
+        return current;
+    }
+
+    private File resolveWorkspace(PluginCall call, String path, boolean createIfMissing) throws Exception {
+        requireInstalled();
+        File root = resolveCallWorkspace(call, createIfMissing);
+        return SandboxPathPolicy.resolveWorkspace(root, path);
+    }
+
+    private void requireInstalled() throws IOException {
+        if (installer == null || !installer.isInstalled()) throw new IOException("sandbox_not_ready");
     }
 
     private static void deleteTree(File root) throws IOException {
@@ -1091,13 +1134,9 @@ public final class YachiyoSandboxPlugin extends Plugin {
         }
     }
 
-    private void walkFiles(File directory, FileConsumer consumer) throws Exception {
-        walkFiles(directory, false, consumer);
-    }
-
-    private void walkFiles(File directory, boolean apkScan, FileConsumer consumer) throws Exception {
+    private void walkFiles(File workspaceRoot, File directory, boolean apkScan, FileConsumer consumer) throws Exception {
         if (!directory.isDirectory()) throw new IOException("sandbox_directory_not_found");
-        Path root = workspace.getCanonicalFile().toPath();
+        Path root = workspaceRoot.getCanonicalFile().toPath();
         Path startPath = directory.getCanonicalFile().toPath();
         int[] entries = {0};
         Files.walkFileTree(startPath, new SimpleFileVisitor<>() {

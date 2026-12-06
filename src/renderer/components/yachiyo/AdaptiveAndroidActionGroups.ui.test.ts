@@ -37,18 +37,17 @@ describe('Android adaptive action group contracts', () => {
     expect(workspaceDeliverySource).toContain("collapseStrategy: 'overflow'")
   })
 
-  it('keeps Android local-model cards to one primary action plus semantic overflow', () => {
-    expect(localModelSource).toContain('className="local-model-queue-actions"')
-    expect(localModelSource).toContain('className="local-model-detail-actions"')
-    expect(localModelSource).toContain("collapseStrategy: 'overflow' as const")
-    expect(localModelSource).toContain("collapseStrategy: 'keep' as const")
+  it('keeps Android local-model cards to clean single-row actions without legacy dead download queues', () => {
+    expect(localModelSource).not.toContain('local-model-queue-actions')
+    expect(localModelSource).toContain('className="local-model-installed-actions-row"')
+    expect(localModelSource).toContain('className="local-model-detail-actions-row"')
   })
 
-  it('uses the Android adaptive sheet for updates while preserving the non-Android Modal branch', () => {
-    expect(updateSource).toContain('shouldUseAndroidAppShell')
-    expect(updateSource).toContain('<AndroidAppShellContext.Provider value>')
+  it('uses AdaptiveModal directly for updates without bare Mantine Modal or nested shell Provider', () => {
+    expect(updateSource).toContain('<AdaptiveModal opened={opened}')
     expect(updateSource).toContain('<AdaptiveModal.Actions>')
-    expect(updateSource).toContain('<Modal opened={opened}')
+    expect(updateSource).not.toContain('<AndroidAppShellContext.Provider')
+    expect(updateSource).not.toContain('<Modal opened={opened}')
   })
 
   it('measures action-bearing status rows and retains safe permission geometry', () => {
@@ -75,20 +74,16 @@ describe('Android adaptive action group contracts', () => {
   })
 
   it('does not rely on flex gap for Android 11 action spacing', () => {
-    expect(adaptiveStyles).toMatch(
-      /\.yachiyo-adaptive-action-cluster > \* \+ \*\s*\{[^}]*margin-inline-start:\s*8px;/s
-    )
-    expect(adaptiveStyles).toMatch(
-      /\.yachiyo-adaptive-modal-actions > \* \+ \*\s*\{[^}]*margin-inline-start:\s*8px;/s
-    )
+    expect(adaptiveStyles).toMatch(/\.yachiyo-adaptive-action-cluster > \* \+ \*\s*\{[^}]*margin-inline-start:\s*8px;/s)
+    expect(adaptiveStyles).toMatch(/\.yachiyo-adaptive-modal-actions > \* \+ \*\s*\{[^}]*margin-inline-start:\s*8px;/s)
     expect(adaptiveStyles).toMatch(
       /\.yachiyo-adaptive-modal-actions\[data-density=['"]overflow['"]\] > \* \+ \*\s*\{[^}]*margin-block-end:\s*8px;[^}]*margin-inline-start:\s*0;/s
     )
   })
 
-  it('keeps a visible model icon when no interactive conversation model is selected', () => {
+  it('keeps a visible model icon and label when interactive conversation settings open on portrait phones', () => {
     expect(interactiveSource).toContain('<IconBrain size={18} aria-hidden="true" />')
-    expect(shellStyles).toMatch(
+    expect(shellStyles).not.toMatch(
       /\.yachiyo-interactive-llm-selector span,\s*\.yachiyo-interactive-llm-selector > svg:last-child\s*\{[^}]*display:\s*none;/s
     )
   })

@@ -205,11 +205,14 @@ class DeviceControlIslandBridge(context: Context) {
             val locale = resolveContextLocale(appContext)
             val copy = resolveCopy(locale)
             val startMs = sessionStartMillis.takeIf { it > 0L } ?: System.currentTimeMillis()
+            val stopPendingIntent = buildStopPendingIntent(appContext)
             val spec = buildLiveIslandSpec(
                 detailText = text,
                 isInitialShow = isInitialShow,
                 sessionStartMillis = startMs,
                 locale = locale,
+            ).copy(
+                actionIntent = stopPendingIntent,
             )
 
             val launchIntent = Intent(appContext, MainActivity::class.java).apply {
@@ -232,7 +235,7 @@ class DeviceControlIslandBridge(context: Context) {
             val stopAction = Notification.Action.Builder(
                 stopIcon,
                 copy.stopActionLabel,
-                buildStopPendingIntent(appContext),
+                stopPendingIntent,
             ).build()
 
             val smallIconRes = XiaomiHyperIslandPayload.resolveStatusBarSmallIconRes(appContext)
@@ -251,6 +254,7 @@ class DeviceControlIslandBridge(context: Context) {
                 .setUsesChronometer(true)
                 .setWhen(startMs)
                 .addAction(stopAction)
+            XiaomiHyperIslandPayload.resolveLargeAppIcon(appContext)?.let { builder.setLargeIcon(it) }
 
             LiveIslandNotificationEnhancer.enhance(
                 context = appContext,
@@ -482,6 +486,8 @@ class DeviceControlIslandBridge(context: Context) {
                 showChronometer = true,
                 whenMillis = sessionStartMillis,
                 ticker = "${copy.title} · $shortText",
+                categoryOverride = Notification.CATEGORY_SERVICE,
+                actionLabel = copy.stopActionLabel,
             )
         }
 

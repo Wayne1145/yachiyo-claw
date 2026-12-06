@@ -45,7 +45,8 @@ class XiaomiHyperIslandPayloadTest {
         val progressInfo = asObj(paramV2["progressInfo"])
         assertEquals(68L, progressInfo["progress"])
         assertEquals("#0EA5A4", progressInfo["colorProgress"])
-        assertEquals(false, progressInfo["isCCW"])
+        assertNull(progressInfo["isCCW"])
+        assertNull(paramV2["actions"])
 
         val island = asObj(paramV2["param_island"])
         assertEquals(1L, island["islandProperty"])
@@ -66,6 +67,7 @@ class XiaomiHyperIslandPayloadTest {
         assertEquals(68L, islandProgress["progress"])
         assertEquals("#0EA5A4", islandProgress["colorReach"])
         assertEquals("#33FFFFFF", islandProgress["colorUnReach"])
+        assertNull(islandProgress["isCCW"])
         assertEquals("68%", asObj(progressTextInfo["textInfo"])["title"])
 
         val small = asObj(island["smallIslandArea"])
@@ -108,6 +110,10 @@ class XiaomiHyperIslandPayloadTest {
         assertEquals("1234567", XiaomiHyperIslandPayload.clampShortText("1234567890"))
         assertEquals("正在生成回复内", XiaomiHyperIslandPayload.clampShortText("正在生成回复内容啊"))
         assertEquals("Yachiyo", XiaomiHyperIslandPayload.clampShortText("   \n\t  "))
+        assertEquals("正在生成", XiaomiHyperIslandPayload.clampSmallIslandText("正在生成回复内容"))
+        assertEquals("操控中", XiaomiHyperIslandPayload.clampSmallIslandText("操控中"))
+        assertEquals("SuperL", XiaomiHyperIslandPayload.clampSmallIslandText("SuperLongChipLabel"))
+        assertEquals("68%", XiaomiHyperIslandPayload.clampSmallIslandText("68%"))
 
         val emojis = "\uD83D\uDE80".repeat(8)
         val clampedEmoji = XiaomiHyperIslandPayload.clampShortText(emojis)
@@ -124,10 +130,38 @@ class XiaomiHyperIslandPayloadTest {
         )
         val paramV2 = asObj(parseJsonObject(overMaxJson)["param_v2"])
         assertEquals(100L, asObj(paramV2["progressInfo"])["progress"])
+        val island = asObj(paramV2["param_island"])
         assertEquals(
             "SuperLo",
-            asObj(asObj(paramV2["param_island"])["smallIslandArea"]).let { asObj(it["textInfo"])["title"] },
+            asObj(asObj(island["bigIslandArea"])["progressTextInfo"]).let { asObj(it["textInfo"])["title"] },
         )
+        assertEquals(
+            "SuperL",
+            asObj(island["smallIslandArea"]).let { asObj(it["textInfo"])["title"] },
+        )
+    }
+
+    @Test
+    fun includesHyperOsFocusActionButtonWhenActionTitleProvided() {
+        val json = XiaomiHyperIslandPayload.buildFocusParamJson(
+            XiaomiHyperIslandPayload.FocusPayloadInput(
+                title = "Yachiyo 正在操控设备",
+                content = "点击设置",
+                shortText = "操控中",
+                indeterminate = true,
+                accentColor = "#2563EB",
+                actionTitle = "停止接管",
+            ),
+        )
+        val paramV2 = asObj(parseJsonObject(json)["param_v2"])
+        val actions = paramV2["actions"] as? List<*>
+        assertTrue("Expected actions array", actions != null && actions.size == 1)
+        val action = asObj(actions!![0])
+        assertEquals(2L, action["type"])
+        assertEquals(XiaomiHyperIslandPayload.ACTION_KEY_PRIMARY, action["action"])
+        assertEquals("停止接管", action["actionTitle"])
+        assertEquals("#2563EB", action["actionBgColor"])
+        assertEquals("#FFFFFF", action["actionTitleColor"])
     }
 
     @Test

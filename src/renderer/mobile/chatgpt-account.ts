@@ -12,7 +12,6 @@ import {
   type ChatGptAuthMode,
   chatGptAccountNative,
 } from '@/platform/native/yachiyo_chatgpt_account'
-import { isRustCoreAvailable, yachiyoRustCoreNative } from '@/platform/native/yachiyo_rust_core'
 import { handleMobileRequest } from '@/utils/mobile-request'
 
 export const CODEX_ACCOUNT_API_HOST = 'https://chatgpt.com/backend-api/codex'
@@ -196,7 +195,6 @@ function normalizeResponsesBody(parsed: Record<string, unknown>, authMode: ChatG
 }
 
 const PINNED_UPSTREAM_HOSTS = new Set(['api.openai.com', 'chatgpt.com'])
-const UPSTREAM_ALLOWED_HOSTS = ['api.openai.com', 'chatgpt.com']
 
 function isAllowedUpstreamUrlLocally(targetUrl: string): boolean {
   try {
@@ -214,31 +212,9 @@ function isAllowedUpstreamUrlLocally(targetUrl: string): boolean {
   }
 }
 
-async function assertUpstreamUrlSsrf(targetUrl: string, rustNetAvailable: boolean): Promise<void> {
+function assertPinnedUpstreamUrl(targetUrl: string): void {
   if (!isAllowedUpstreamUrlLocally(targetUrl)) {
     throw new Error('chatgpt_account_endpoint_denied')
-  }
-  if (!rustNetAvailable || typeof yachiyoRustCoreNative.validateUrlSsrf !== 'function') {
-    return
-  }
-  try {
-    const check = await yachiyoRustCoreNative.validateUrlSsrf({
-      url: targetUrl,
-      policy: {
-        allowLocalhost: false,
-        allowPrivateLan: false,
-        allowHttp: false,
-        allowedHosts: [...UPSTREAM_ALLOWED_HOSTS],
-      },
-    })
-    if (check && check.allowed === false) {
-      throw new Error('chatgpt_account_endpoint_denied')
-    }
-  } catch (error) {
-    if (error instanceof Error && error.message === 'chatgpt_account_endpoint_denied') {
-      throw error
-    }
-    // Fall back seamlessly to local pinned-endpoint validation when the native bridge errors.
   }
 }
 
@@ -332,14 +308,6 @@ async function bufferResponsesEventStream(response: Response): Promise<Response>
   })
 }
 
-async function checkRustNetAvailable(): Promise<boolean> {
-  try {
-    return (await isRustCoreAvailable('net')) === true
-  } catch {
-    return false
-  }
-}
-
 async function sendUpstreamRequest(
   models: boolean,
   method: string,
@@ -347,9 +315,8 @@ async function sendUpstreamRequest(
   auth: ChatGptAccessTokenResult,
   signal: AbortSignal | undefined
 ): Promise<{ response: Response; authMode: ChatGptAuthMode }> {
-  const rustNetAvailable = await checkRustNetAvailable()
   const target = buildUpstreamRequest(models, parsedBody, auth)
-  await assertUpstreamUrlSsrf(target.url, rustNetAvailable)
+  assertPinnedUpstreamUrl(target.url)
   let response: Response
   try {
     response = await handleMobileRequest(target.url, method, target.headers, target.body, {

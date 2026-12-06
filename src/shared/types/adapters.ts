@@ -72,6 +72,7 @@ export interface LocalInferenceAdapter {
   >
   prewarm?(modelId: string, options?: { maxContextTokens?: number }): Promise<void>
   unload?(modelId?: string): Promise<void>
+  getDeviceRamBytes?(): Promise<number | undefined>
   repairToolCallOutput?(input: {
     rawOutput: string
     allowedTools?: string[]

@@ -121,7 +121,11 @@ export default class LocalNativeModel implements ModelInterface {
       throw new Error(`local_model_not_available:${availability.reason || 'local_model_health_check_failed'}`)
     }
 
-    const promptBudgetTokens = resolveLocalPromptBudgetTokens(this.model)
+    const deviceRamBytes = await adapter.getDeviceRamBytes?.().catch(() => undefined)
+    const promptBudgetTokens = clampLocalContextTokensByDeviceRam(
+      resolveLocalPromptBudgetTokens(this.model),
+      deviceRamBytes,
+    )
     const explicitMaxContextTokens = resolveExplicitLocalContextTokens(this.model)
     const enableThinking = resolveLocalEnableThinking(options.providerOptions)
     const requestedSteps = options.maxSteps ?? (options.agentMode ? 24 : 8)
@@ -406,6 +410,16 @@ function resolveExplicitLocalContextTokens(model: ProviderModelInfo): number | u
     if (Number.isFinite(parsed) && parsed >= 512) return Math.min(parsed, 8192)
   }
   return undefined
+}
+
+const GIB = 1024 * 1024 * 1024
+
+export function clampLocalContextTokensByDeviceRam(tokens: number, deviceRamBytes?: number): number {
+  if (typeof deviceRamBytes !== 'number' || !Number.isFinite(deviceRamBytes) || deviceRamBytes <= 0) {
+    return tokens
+  }
+  const ramCeiling = deviceRamBytes < 6 * GIB ? 2048 : deviceRamBytes < 8 * GIB ? 4096 : 8192
+  return Math.min(tokens, ramCeiling)
 }
 
 function resolveLocalPromptBudgetTokens(model: ProviderModelInfo): number {

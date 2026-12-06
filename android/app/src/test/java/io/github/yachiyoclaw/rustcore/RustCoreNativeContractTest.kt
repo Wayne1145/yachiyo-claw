@@ -179,10 +179,20 @@ class RustCoreNativeContractTest {
             )
         }
 
-        // Verify local and network/IO thread pools are split to prevent slow HTTP/MCP calls starving SQLite.
+        // Verify local and network/IO thread pools are split AND networkIoExecutor actually scales to 8 threads
+        // with core thread timeout enabled (no fake scaling behind a 64-item queue).
         val declaredFieldNames = YachiyoRustCorePlugin::class.java.declaredFields.map { it.name }.toSet()
         assertTrue(declaredFieldNames.contains("fastLocalExecutor"))
         assertTrue(declaredFieldNames.contains("networkIoExecutor"))
+        val pluginInstance = YachiyoRustCorePlugin()
+        try {
+            assertEquals(8, pluginInstance.networkIoExecutor.corePoolSize)
+            assertEquals(8, pluginInstance.networkIoExecutor.maximumPoolSize)
+            assertTrue(pluginInstance.networkIoExecutor.allowsCoreThreadTimeOut())
+        } finally {
+            pluginInstance.fastLocalExecutor.shutdownNow()
+            pluginInstance.networkIoExecutor.shutdownNow()
+        }
     }
 
     @Test

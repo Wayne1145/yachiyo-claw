@@ -142,8 +142,8 @@ export const ScrollToBottomButton = memo(
         }
       >
         <Button
-          w={inAndroidAppShell ? 42 : 36}
-          h={inAndroidAppShell ? 42 : 36}
+          w={inAndroidAppShell ? 44 : 36}
+          h={inAndroidAppShell ? 44 : 36}
           radius="xl"
           p={0}
           bg="var(--chatbox-background-primary)"

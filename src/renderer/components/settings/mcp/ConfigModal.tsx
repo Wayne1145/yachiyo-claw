@@ -209,10 +209,15 @@ const ConfigForm: FC<{
         )}
         {form.values.transport.type === 'http' && (
           <>
-            <TextInput label="URL" required placeholder="https://..." {...form.getInputProps('transport.url')} />
+            <TextInput
+              label={t('URL')}
+              required
+              placeholder="https://..."
+              {...form.getInputProps('transport.url')}
+            />
             {!isNative && (
               <Textarea
-                label="HTTP Header"
+                label={t('HTTP Header')}
                 placeholder="NAME=VALUE"
                 autosize
                 minRows={3}
@@ -222,23 +227,23 @@ const ConfigForm: FC<{
             {isNative && (
               <>
                 <Switch
-                  label="OAuth 2.1 (PKCE)"
+                  label={t('OAuth 2.1 (PKCE)')}
                   {...form.getInputProps('transport.oauthEnabled', { type: 'checkbox' })}
                 />
                 {form.values.transport.oauthEnabled && (
                   <Stack gap="sm">
                     <TextInput
-                      label="Client ID"
-                      placeholder="Leave blank for dynamic registration"
+                      label={t('Client ID')}
+                      placeholder={String(t('Leave blank for dynamic registration'))}
                       {...form.getInputProps('transport.oauthClientId')}
                     />
                     <TextInput
-                      label="Scopes"
+                      label={t('Scopes')}
                       placeholder="mcp:tools mcp:resources"
                       {...form.getInputProps('transport.oauthScopes')}
                     />
                     <TextInput
-                      label="Resource metadata URL"
+                      label={t('Resource metadata URL')}
                       placeholder="https://.../.well-known/oauth-protected-resource"
                       {...form.getInputProps('transport.oauthResourceMetadataUrl')}
                     />
@@ -248,33 +253,29 @@ const ConfigForm: FC<{
             )}
           </>
         )}
-        <Group justify="space-between" align="center" wrap="wrap" gap="sm">
-          {props.mode === 'edit' ? (
+        <AdaptiveModal.Actions>
+          {props.mode === 'edit' && (
             <Button variant="subtle" color="red" onClick={() => props.onDelete(props.config.id)}>
               {t('Delete')}
             </Button>
-          ) : (
-            <span />
           )}
-          <Group justify="flex-end" gap="xs" wrap="wrap">
-            {isNative && form.values.transport.type === 'http' && form.values.transport.oauthEnabled && (
-              <Button variant="light" onClick={startOAuth} loading={authorizing} disabled={testing}>
-                {t('Login with OAuth')}
-              </Button>
-            )}
-            {testing && (
-              <Button variant="subtle" color="red" onClick={cancelTesting}>
-                {t('Cancel')}
-              </Button>
-            )}
-            <Button variant="default" onClick={testConnection} loading={testing} disabled={testing || !canSave}>
-              {t('Test')}
+          {isNative && form.values.transport.type === 'http' && form.values.transport.oauthEnabled && (
+            <Button variant="light" onClick={startOAuth} loading={authorizing} disabled={testing}>
+              {t('Login with OAuth')}
             </Button>
-            <Button type="submit" disabled={!canSave}>
-              {t('Save')}
+          )}
+          {testing && (
+            <Button variant="subtle" color="red" onClick={cancelTesting}>
+              {t('Cancel')}
             </Button>
-          </Group>
-        </Group>
+          )}
+          <Button variant="default" onClick={testConnection} loading={testing} disabled={testing || !canSave}>
+            {t('Test')}
+          </Button>
+          <Button type="submit" disabled={!canSave}>
+            {t('Save')}
+          </Button>
+        </AdaptiveModal.Actions>
         {testingResult && <TestingResult result={testingResult} />}
       </Stack>
     </form>

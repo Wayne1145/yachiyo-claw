@@ -1,4 +1,5 @@
 import { Loader, Text, Title } from '@mantine/core'
+import { IconSparkles } from '@tabler/icons-react'
 import { getMessageText } from '@shared/utils/message'
 import { lazy, type ReactNode, Suspense } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -9,15 +10,21 @@ import { AndroidSettingsHome } from './AndroidSettingsHome'
 import { AndroidSettingsStackSurface } from './AndroidSettingsStackSurface'
 import { YachiyoChatLanding } from './YachiyoChatLanding'
 
-const LazyAndroidInteractive = lazy(() =>
-  import('./AndroidInteractive').then((module) => ({ default: module.AndroidInteractive }))
-)
 const LazyAndroidTasksWorkspace = lazy(() =>
   import('./AndroidWorkspaceHome').then((module) => ({ default: module.AndroidTasksWorkspace }))
 )
 const LazyPluginPageHost = lazy(() =>
   import('@/plugins/PluginPageHost').then((module) => ({ default: module.PluginPageHost }))
 )
+
+/**
+ * Optional warm-up preloader for the interactive route chunk.
+ * IMPORTANT: Never mount AndroidInteractive inside tab preview — mounting a second
+ * Live2D/Realtime stage revokes backdrop blob URLs and stops active TTS playback.
+ */
+export function preloadAndroidInteractiveChunk(): Promise<unknown> {
+  return import('./AndroidInteractive')
+}
 
 export interface AndroidSavedTabLocation {
   pathname: string
@@ -163,16 +170,58 @@ function SavedDestinationPreview({
   )
 }
 
+/**
+ * Mirrors the clean-room CodingHome vertical rhythm exactly:
+ * 2-column 48px actions -> grouped project list -> single-row horizontal template strip.
+ */
 function DevelopTabPreview() {
   const { t } = useTranslation()
   return (
     <main className="coding-tab-preview">
-      <div>
-        <h2>{t('手机开发')}</h2>
-        <p>{t('在本机创建、审查、运行并交付 Web 与 Android 项目。')}</p>
+      <div className="coding-tab-preview-actions" aria-hidden="true">
+        <span className="coding-tab-preview-action-primary" />
+        <span className="coding-tab-preview-action-secondary" />
       </div>
-      <div className="coding-tab-preview-actions" aria-hidden="true"><span /><span /></div>
-      <div className="coding-tab-preview-status" aria-hidden="true"><span /><span /><span /></div>
+      <section className="coding-tab-preview-section">
+        <h2>{t('最近项目')}</h2>
+        <div className="coding-tab-preview-projects" data-glass="card" aria-hidden="true">
+          <span />
+          <span />
+          <span />
+        </div>
+      </section>
+      <div className="coding-tab-preview-templates" aria-hidden="true">
+        <span />
+        <span />
+        <span />
+      </div>
+    </main>
+  )
+}
+
+/**
+ * Side-effect-free visual preview shell for the Interactive (Live2D + Voice) tab.
+ * Never instantiates Pixi/Live2D, audio contexts, blob URLs, or TTS teardown hooks.
+ */
+function InteractiveTabPreview() {
+  const { t } = useTranslation()
+  return (
+    <main className="yachiyo-interactive-tab-preview" data-testid="preview-interactive-shell">
+      <div className="yachiyo-interactive-preview-top" aria-hidden="true">
+        <span className="yachiyo-interactive-preview-pill" />
+        <span className="yachiyo-interactive-preview-orb" />
+      </div>
+      <div className="yachiyo-interactive-preview-stage">
+        <div className="yachiyo-interactive-preview-badge" data-glass="chrome">
+          <IconSparkles size={20} aria-hidden="true" />
+          <span>{t('交互式对话')}</span>
+        </div>
+      </div>
+      <div className="yachiyo-interactive-preview-dock" data-glass="chrome" aria-hidden="true">
+        <span className="yachiyo-interactive-preview-dock-orb" />
+        <span className="yachiyo-interactive-preview-dock-input" />
+        <span className="yachiyo-interactive-preview-dock-orb" />
+      </div>
     </main>
   )
 }
@@ -247,19 +296,9 @@ export function AndroidTabPagePreview({
     case 'develop':
       content = <DevelopTabPreview />
       break
-    case 'interactive': {
-      const sessionId = resolution.search.sessionId
-      content = (
-        <Suspense fallback={<SavedDestinationPreview title={String(t('交互式对话'))} />}>
-          <LazyAndroidInteractive
-            sessionId={typeof sessionId === 'string' ? sessionId : undefined}
-            onSessionChange={() => undefined}
-            activity="preview"
-          />
-        </Suspense>
-      )
+    case 'interactive':
+      content = <InteractiveTabPreview />
       break
-    }
     case 'settings-home':
       content = <AndroidSettingsHome />
       break

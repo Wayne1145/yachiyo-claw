@@ -19,6 +19,7 @@ import * as chatStore from '../chatStore'
 import { ensureMessageFileSessionAttachment } from '../sessionAttachmentRagIndexing'
 import * as settingActions from '../settingActions'
 import { settingsStore } from '../settingsStore'
+import { generate } from './generation'
 import { getSessionWebBrowsing } from './utils'
 
 const log = getLogger('session-messages')
@@ -186,10 +187,6 @@ export async function submitNewUserMessage(
   sessionId: string,
   params: { newUserMsg: Message; needGenerating: boolean; onUserMessageReady?: () => void }
 ) {
-  // Import generate lazily to avoid circular dependency
-  // generate will be moved to generation.ts in US-006, then this import will change
-  const { generate } = await import('../sessionActions.js')
-
   const session = await chatStore.getSession(sessionId)
   const settings = await chatStore.getSessionSettings(sessionId)
   if (!session || !settings) {

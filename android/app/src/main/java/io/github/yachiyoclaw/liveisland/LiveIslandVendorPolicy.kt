@@ -224,10 +224,14 @@ object LiveIslandVendorPolicy {
             LiveIslandVendor.XIAOMI -> {
                 val hyperOsProp = prop(signals.systemProperties, PROP_XIAOMI_HYPEROS_VERSION)
                 val miuiProp = prop(signals.systemProperties, PROP_XIAOMI_MIUI_VERSION)
-                val isHyperOs = hyperOsProp.isNotEmpty() ||
+                val hasExplicitHyperOsMarker = hyperOsProp.isNotEmpty() ||
                     miuiProp.contains("816", ignoreCase = true) ||
-                    miuiProp.startsWith("OS", ignoreCase = true) ||
-                    safeApiLevel >= API_ANDROID_14
+                    miuiProp.startsWith("OS", ignoreCase = true)
+                // Require Android 14+ (API 34+) AND explicit HyperOS marker so MIUI 14 (V140 on API 34)
+                // or older MIUI 13/14 devices are never misclassified as HyperOS Super Island.
+                // Only fall back to API-only detection on API 35+ when hidden-API blocked SystemProperties.
+                val isHyperOs = (safeApiLevel >= API_ANDROID_14 && hasExplicitHyperOsMarker) ||
+                    (safeApiLevel >= 35 && miuiProp.isEmpty())
                 when {
                     isHyperOs -> LiveIslandProtocol.XIAOMI_HYPER_ISLAND
                     supportsAndroidLiveUpdates -> LiveIslandProtocol.ANDROID_LIVE_UPDATES
@@ -284,8 +288,10 @@ object LiveIslandVendorPolicy {
                     requiresAndroid16Upgrade = false
                     fallbackReason = null
                 } else {
-                    supportTier = LiveIslandSupportTier.NATIVE_PROTOCOL
-                    supported = true
+                    // Honest downgrade: pre-Android 16 OriginOS requires signed partner whitelist;
+                    // sideloaded extras are best-effort only and must not show a native-protocol badge.
+                    supportTier = LiveIslandSupportTier.OEM_BEST_EFFORT
+                    supported = false
                     supportsPromotedOngoing = false
                     requiresRomWhitelist = true
                     requiresAndroid16Upgrade = true
@@ -293,8 +299,10 @@ object LiveIslandVendorPolicy {
                 }
             }
             LiveIslandProtocol.HUAWEI_LIVE_VIEW -> {
-                supportTier = LiveIslandSupportTier.NATIVE_PROTOCOL
-                supported = true
+                // Honest downgrade: HarmonyOS 3/4 Live Window requires HMS Push Kit + AGC approval,
+                // and HarmonyOS NEXT does not run Android APKs.
+                supportTier = LiveIslandSupportTier.OEM_BEST_EFFORT
+                supported = false
                 supportsPromotedOngoing = false
                 requiresRomWhitelist = true
                 requiresAndroid16Upgrade = false
@@ -309,11 +317,11 @@ object LiveIslandVendorPolicy {
                     requiresAndroid16Upgrade = false
                     fallbackReason = null
                 } else {
-                    supportTier = LiveIslandSupportTier.NATIVE_PROTOCOL
-                    supported = true
+                    supportTier = LiveIslandSupportTier.OEM_BEST_EFFORT
+                    supported = false
                     supportsPromotedOngoing = false
                     requiresRomWhitelist = true
-                    requiresAndroid16Upgrade = false
+                    requiresAndroid16Upgrade = true
                     fallbackReason = "meizu_flyme_whitelist_required"
                 }
             }

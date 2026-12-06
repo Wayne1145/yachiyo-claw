@@ -22,6 +22,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.time.Instant;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -160,7 +161,9 @@ final class HeadlessAgentRuntime {
         );
         JSONObject request = buildRustHeadlessRequest(prompt, providerKind, rustRuntime.getDbPath());
         AtomicReference<Exception> checkpointFailure = new AtomicReference<>();
+        AtomicBoolean rustLoopProgressed = new AtomicBoolean(false);
         DeviceToolDelegate scopedDelegate = requestJson -> {
+            rustLoopProgressed.set(true);
             try {
                 JSONObject call = new JSONObject(requestJson);
                 String name = call.optString("toolName", "");
@@ -189,6 +192,9 @@ final class HeadlessAgentRuntime {
             }
         };
         StreamEventListener scopedStreamListener = eventJson -> {
+            if (eventJson != null && !eventJson.isEmpty()) {
+                rustLoopProgressed.set(true);
+            }
             CheckpointEvent cp = parseCheckpointStreamEvent(eventJson);
             if (cp == null) return;
             try {
@@ -226,14 +232,14 @@ final class HeadlessAgentRuntime {
                 if ("ssrf_blocked".equals(code) || "policy_denied".equals(code)) {
                     throw new IOException("headless_" + code);
                 }
-                if ("unavailable".equals(code) || ("openaiChat".equals(providerKind) && "internal_error".equals(code))) {
+                if (shouldFallbackToLegacyJavaLoop(code, rustLoopProgressed.get())) {
                     return null;
                 }
                 throw new IOException("headless_rust_" + (code.isEmpty() ? "failed" : code));
             }
             String dataJson = callResult.getDataJson();
             if (dataJson == null || dataJson.isBlank()) {
-                return null;
+                throw new IOException("headless_empty_rust_response");
             }
             JSONObject data = new JSONObject(dataJson);
             String stopReason = data.optString("stopReason", "");
@@ -282,7 +288,7 @@ final class HeadlessAgentRuntime {
             .put("conversationId", runtime.optString("conversationId", "headless:" + executionId))
             .put("workspaceDir", workspace.getAbsolutePath())
             .put("prompt", prompt)
-            .put("systemPrompt", runtime.optString("systemPrompt", "") + "\n\n" + BUILTIN_INSTRUCTIONS)
+            .put("systemPrompt", rustSystemPrompt(runtime.optString("systemPrompt", "")))
             .put("provider", providerKind)
             .put("apiHost", runtime.optString("apiHost", ""))
             .put("apiKey", runtime.optString("apiKey", ""))
@@ -309,6 +315,26 @@ final class HeadlessAgentRuntime {
             request.put("resumeFrom", resumeFrom);
         }
         return request;
+    }
+
+    /**
+     * Rust `yachiyo-agent/src/headless.rs` appends `BUILTIN_HEADLESS_INSTRUCTIONS` itself;
+     * forward only the caller's custom system prompt so instructions are never duplicated.
+     */
+    static String rustSystemPrompt(String customSystemPrompt) {
+        return customSystemPrompt == null ? "" : customSystemPrompt.trim();
+    }
+
+    /**
+     * Only permits falling back to the legacy Java OpenAI loop when the native Rust bridge is
+     * unavailable before execution starts. Never re-runs from Step 0 on `internal_error` or
+     * after any tool/stream progress (preventing duplicate side effects and double billing).
+     */
+    static boolean shouldFallbackToLegacyJavaLoop(String errorCode, boolean rustLoopProgressed) {
+        if (rustLoopProgressed) {
+            return false;
+        }
+        return "unavailable".equals(errorCode);
     }
 
     /**

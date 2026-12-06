@@ -18,6 +18,7 @@ import { getSpeechSettings, parseSpeechHeaders, resolveSpeechEndpoint } from './
 export interface SpeechPlaybackCallbacks {
   onStart?: () => void
   onEnd?: () => void
+  onAudioLevel?: (level: number) => void
 }
 
 export interface SpeechRecognitionCallbacks {
@@ -395,6 +396,105 @@ function stopActiveWebAudio(): void {
   else if (url) URL.revokeObjectURL(url)
 }
 
+let sharedAudioContext: AudioContext | undefined
+
+async function getSharedAudioContext(): Promise<AudioContext | null> {
+  if (typeof window === 'undefined') return null
+  const AudioCtx =
+    window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+  if (typeof AudioCtx !== 'function') return null
+  try {
+    if (!sharedAudioContext || sharedAudioContext.state === 'closed') {
+      sharedAudioContext = new AudioCtx()
+    }
+    if (sharedAudioContext.state === 'suspended' && typeof sharedAudioContext.resume === 'function') {
+      await sharedAudioContext.resume().catch(() => undefined)
+    }
+    return sharedAudioContext
+  } catch {
+    return null
+  }
+}
+
+async function extractAudioLevelEnvelope(blob: Blob, sampleRateHz = 25): Promise<Float32Array | null> {
+  if (typeof window === 'undefined' || typeof blob.arrayBuffer !== 'function') return null
+  try {
+    const raw = await blob.arrayBuffer()
+    if (raw.byteLength === 0) return null
+    const ctx = await getSharedAudioContext()
+    if (!ctx) return null
+    const decoded = await ctx.decodeAudioData(raw.slice(0))
+    const channel = decoded.getChannelData(0)
+    if (!channel || channel.length === 0) return null
+    const windowSize = Math.max(1, Math.floor(decoded.sampleRate / sampleRateHz))
+    const frameCount = Math.max(1, Math.ceil(channel.length / windowSize))
+    const envelope = new Float32Array(frameCount)
+    for (let frame = 0; frame < frameCount; frame += 1) {
+      const start = frame * windowSize
+      const end = Math.min(channel.length, start + windowSize)
+      let squares = 0
+      for (let i = start; i < end; i += 1) {
+        const sample = channel[i]
+        squares += sample * sample
+      }
+      const rms = Math.sqrt(squares / Math.max(1, end - start))
+      const db = 20 * Math.log10(Math.max(rms, 0.000001))
+      envelope[frame] = Math.max(0, Math.min(1, (db + 54) / 54))
+    }
+    return envelope
+  } catch {
+    return null
+  }
+}
+
+function attachAudioLevelEnvelope(
+  audio: HTMLAudioElement,
+  blob: Blob,
+  onAudioLevel?: (level: number) => void
+): { start: () => void; stop: () => void } {
+  if (!onAudioLevel || typeof requestAnimationFrame !== 'function') {
+    return { start: () => undefined, stop: () => undefined }
+  }
+  const sampleRateHz = 25
+  let disposed = false
+  let running = false
+  let emitted = false
+  let rafId = 0
+  let lastEmitAt = 0
+  let envelope: Float32Array | null = null
+
+  void extractAudioLevelEnvelope(blob, sampleRateHz).then((result) => {
+    if (!disposed) envelope = result
+  })
+
+  const tick = (now: number) => {
+    if (disposed || !running) return
+    if (envelope && now - lastEmitAt >= 40) {
+      lastEmitAt = now
+      const index = Math.floor(Math.max(0, audio.currentTime || 0) * sampleRateHz)
+      const level = index >= 0 && index < envelope.length ? envelope[index] : 0
+      emitted = true
+      onAudioLevel(level)
+    }
+    rafId = requestAnimationFrame(tick)
+  }
+
+  return {
+    start: () => {
+      if (disposed || running) return
+      running = true
+      rafId = requestAnimationFrame(tick)
+    },
+    stop: () => {
+      if (disposed) return
+      disposed = true
+      running = false
+      if (rafId) cancelAnimationFrame(rafId)
+      if (emitted) onAudioLevel(0)
+    },
+  }
+}
+
 async function speakWithBing(text: string, voice: string, callbacks: SpeechPlaybackCallbacks, generation: number) {
   const chunks = await synthesizeWithBing(text, voice)
   if (generation !== playbackGeneration || chunks.length === 0) return
@@ -405,6 +505,7 @@ async function speakWithBing(text: string, voice: string, callbacks: SpeechPlayb
   const audio = new Audio(url)
   activeAudio = audio
   activeAudioUrl = url
+  const levelTracker = attachAudioLevelEnvelope(audio, blob, callbacks.onAudioLevel)
 
   await new Promise<void>((resolve, reject) => {
     let started = false
@@ -412,6 +513,7 @@ async function speakWithBing(text: string, voice: string, callbacks: SpeechPlayb
     const finish = (error?: Error) => {
       if (finished) return
       finished = true
+      levelTracker.stop()
       if (activeAudio === audio) activeAudio = undefined
       if (activeAudioUrl === url) activeAudioUrl = undefined
       if (activeAudioCancel === cancel) activeAudioCancel = undefined
@@ -422,6 +524,7 @@ async function speakWithBing(text: string, voice: string, callbacks: SpeechPlayb
     const cancel = () => finish()
     activeAudioCancel = cancel
     audio.onplaying = () => {
+      levelTracker.start()
       if (!started) {
         started = true
         callbacks.onStart?.()
@@ -486,12 +589,14 @@ async function playAudioBlob(blob: Blob, callbacks: SpeechPlaybackCallbacks) {
   const audio = new Audio(url)
   activeAudio = audio
   activeAudioUrl = url
+  const levelTracker = attachAudioLevelEnvelope(audio, blob, callbacks.onAudioLevel)
   await new Promise<void>((resolve, reject) => {
     let started = false
     let finished = false
     const finish = (error?: Error) => {
       if (finished) return
       finished = true
+      levelTracker.stop()
       if (activeAudio === audio) activeAudio = undefined
       if (activeAudioUrl === url) activeAudioUrl = undefined
       if (activeAudioCancel === cancel) activeAudioCancel = undefined
@@ -502,6 +607,7 @@ async function playAudioBlob(blob: Blob, callbacks: SpeechPlaybackCallbacks) {
     const cancel = () => finish()
     activeAudioCancel = cancel
     audio.onplaying = () => {
+      levelTracker.start()
       if (!started) {
         started = true
         callbacks.onStart?.()

@@ -12,6 +12,7 @@ import { useAtomValue } from 'jotai'
 import { memo, useCallback, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useCopied } from '@/hooks/useCopied'
+import { useIsSmallScreen } from '@/hooks/useScreenChange'
 import { runCompactionWithUIState } from '@/packages/context-management/compaction'
 import { compactionUIStateMapAtom, setCompactionUIState } from '@/stores/atoms'
 import { ScalableIcon } from '../common/ScalableIcon'
@@ -42,6 +43,7 @@ interface CompactionStatusProps {
 
 export const CompactionStatus = memo(function CompactionStatus({ sessionId }: CompactionStatusProps) {
   const { t } = useTranslation()
+  const isSmallScreen = useIsSmallScreen()
   const compactionStateMap = useAtomValue(compactionUIStateMapAtom)
   const [expanded, setExpanded] = useState(false)
 
@@ -94,13 +96,25 @@ export const CompactionStatus = memo(function CompactionStatus({ sessionId }: Co
               {isTruncated && !expanded ? getTruncatedText(errorText) : errorText}
             </Text>
           </Flex>
-          <Flex align="flex-start" gap="xs" className="flex-shrink-0">
-            <Button size="xs" variant="light" color="red" onClick={handleRetry}>
+          <Flex align="center" gap="xs" className="flex-shrink-0">
+            <Button
+              size={isSmallScreen ? 'sm' : 'xs'}
+              mih={isSmallScreen ? 44 : undefined}
+              variant="light"
+              color="red"
+              onClick={handleRetry}
+            >
               {t('Retry')}
             </Button>
-            <Tooltip label={t('Dismiss')}>
-              <ActionIcon size="xs" variant="subtle" color="red" onClick={handleDismiss}>
-                <IconX size={14} />
+            <Tooltip label={t('Dismiss')} disabled={isSmallScreen}>
+              <ActionIcon
+                size={isSmallScreen ? 44 : 'xs'}
+                variant="subtle"
+                color="red"
+                aria-label={String(t('Dismiss'))}
+                onClick={handleDismiss}
+              >
+                <IconX size={isSmallScreen ? 18 : 14} />
               </ActionIcon>
             </Tooltip>
           </Flex>
@@ -108,17 +122,18 @@ export const CompactionStatus = memo(function CompactionStatus({ sessionId }: Co
         {(expanded || !isTruncated) && (
           <Collapse in={expanded || !isTruncated}>
             <Flex justify="flex-end" mt="xs">
-              <Tooltip label={t('Copy')} withArrow openDelay={1000}>
+              <Tooltip label={t('Copy')} withArrow openDelay={1000} disabled={isSmallScreen}>
                 <ActionIcon
                   variant="subtle"
-                  size="sm"
+                  size={isSmallScreen ? 44 : 'sm'}
                   color="red"
+                  aria-label={String(t('Copy'))}
                   onClick={(e) => {
                     e.stopPropagation()
                     copy()
                   }}
                 >
-                  {copied ? <IconCheck size={14} /> : <IconCopy size={14} />}
+                  {copied ? <IconCheck size={isSmallScreen ? 18 : 14} /> : <IconCopy size={isSmallScreen ? 18 : 14} />}
                 </ActionIcon>
               </Tooltip>
             </Flex>

@@ -1050,6 +1050,24 @@ mod tests {
             assert!(!legacy_raw.contains("astronomy"));
         }
 
+        // Verify PRAGMA secure_delete = ON, cached plaintext migration flag is false (zero per-query
+        // full-table scan), and raw SQLite file bytes contain ZERO legacy plaintext residue!
+        assert!(!engine.has_legacy_plaintext_memories());
+        assert!(engine.is_encryption_required());
+        {
+            let conn = engine.conn.lock();
+            let secure_delete: i64 = conn
+                .query_row("PRAGMA secure_delete", [], |row| row.get(0))
+                .expect("read secure_delete");
+            assert_eq!(secure_delete, 1);
+        }
+        let raw_db_bytes = std::fs::read(temp_db.as_str()).expect("read raw sqlite file");
+        let needle = b"astronomy";
+        assert!(
+            !raw_db_bytes.windows(needle.len()).any(|w| w == needle),
+            "raw sqlite file must not retain legacy plaintext pages after secure_delete + VACUUM"
+        );
+
         // Blind-indexed CJK search + category + tag filter work transparently!
         let mut q = search_q("小米旗舰夜间模式");
         q.category = Some("display".into());
@@ -1104,10 +1122,23 @@ mod tests {
 
         let no_ks = StorageEngine::open(temp_db.as_str()).expect("open without keystore");
         assert!(!no_ks.is_memory_encryption_active());
+        assert!(no_ks.is_encryption_required());
         let err = no_ks
             .memory_get("locked-row")
             .expect_err("must fail without keystore");
         assert!(err.to_string().contains("memory_encrypted_keystore_required"));
+
+        // Attempting to write new memories into an encrypted DB without Keystore MUST fail closed
+        // instead of silently downgrading to plaintext rows on disk.
+        let write_err = no_ks
+            .memory_upsert(MemoryUpsertRequest {
+                content: "Must never downgrade to plaintext".into(),
+                ..Default::default()
+            })
+            .expect_err("must refuse plaintext upsert when encryption is required");
+        assert!(write_err
+            .to_string()
+            .contains("memory_encrypted_keystore_required"));
     }
 
     #[test]

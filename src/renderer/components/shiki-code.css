@@ -1,4 +1,7 @@
-/* Studio code block styling — Chromium 83 safe flat selectors (no flex gap, no logical shorthands) */
+/* Studio code block styling — Chromium 83 safe flat selectors (no flex gap, no Cr90+ clip overflow, no logical shorthands).
+ * Corner clipping is delegated to .yachiyo-code-header (top radius) and .yachiyo-code-body (bottom radius + overflow: hidden)
+ * so .yachiyo-code-card stays overflow: visible and position: sticky works cleanly on Android 11 / Cr83 and newer WebViews.
+ */
 
 .yachiyo-code-card {
   --yachiyo-code-surface: var(--flow-content-fill, var(--chatbox-background-primary));
@@ -7,23 +10,31 @@
   border: 1px solid var(--flow-divider, var(--chatbox-border-primary));
   background-color: var(--yachiyo-code-surface, var(--chatbox-background-primary));
   overflow: visible;
-  /* biome-ignore lint/suspicious/noDuplicateProperties: Chromium 83 fallback (visible) before overflow: clip so position: sticky works everywhere */
-  overflow: clip;
 }
 
 .yachiyo-code-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  min-height: 44px;
-  padding: 6px 8px 6px 12px;
-  border-top-left-radius: var(--yachiyo-r-control, 14px);
-  border-top-right-radius: var(--yachiyo-r-control, 14px);
+  min-height: 46px;
+  padding: 5px 8px 5px 12px;
+  border-radius: 14px 14px 0 0;
   background-color: var(--flow-field-fill, var(--chatbox-background-secondary));
   border-bottom: 1px solid var(--flow-divider, var(--chatbox-border-primary));
   overflow: visible;
   user-select: none;
   -webkit-user-select: none;
+}
+
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-code-header {
+  background-color: var(--flow-group-fill, rgba(247, 250, 254, 0.94));
+  background-image: var(--flow-glass-sheen, linear-gradient(180deg, rgba(255, 255, 255, 0.16) 0%, rgba(255, 255, 255, 0) 56%));
+  box-shadow: inset 0 1px 0 var(--flow-edge-light, rgba(255, 255, 255, 0.82));
+}
+
+html[data-yachiyo-appearance="flow-glass"][data-theme="dark"] .yachiyo-code-header {
+  background-color: var(--flow-group-fill, rgba(30, 36, 46, 0.94));
+  box-shadow: inset 0 1px 0 var(--flow-edge-light, rgba(255, 255, 255, 0.2));
 }
 
 .yachiyo-code-header-sticky {
@@ -70,8 +81,9 @@
   margin-left: 8px;
 }
 
+/* 36px visual button + +-4px hit expansion = 44x44px touch target; 10px spacing keeps 2px clearance (zero overlap). */
 .yachiyo-code-actions > * + * {
-  margin-left: 8px;
+  margin-left: 10px;
 }
 
 .yachiyo-code-btn {
@@ -79,38 +91,54 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  height: 28px;
+  height: 36px;
   min-width: 36px;
-  padding: 0 7px;
+  padding: 0 9px;
   border: 1px solid transparent;
-  border-radius: var(--yachiyo-r-xs, 6px);
+  border-radius: 10px;
   background: transparent;
-  color: var(--chatbox-tint-tertiary);
-  font-size: 11px;
-  font-weight: 500;
+  color: var(--chatbox-tint-secondary);
+  font-size: 11.5px;
+  font-weight: 560;
   line-height: 1;
   cursor: pointer;
   white-space: nowrap;
-  transition: color 140ms ease, background-color 140ms ease, border-color 140ms ease;
+  -webkit-tap-highlight-color: transparent;
+  transition: color 140ms ease, background-color 140ms ease, border-color 140ms ease, transform 110ms ease;
 }
 
 .yachiyo-code-btn > * + * {
   margin-left: 4px;
 }
 
-/* Expand touch target to >=44x44px while preserving compact visual chrome */
+/* Expand touch target to >=44x44px with zero overlap against 10px sibling spacing */
 .yachiyo-code-btn::after {
   content: "";
   position: absolute;
-  top: -8px;
+  top: -4px;
   right: -4px;
-  bottom: -8px;
+  bottom: -4px;
   left: -4px;
 }
 
 .yachiyo-code-btn:hover {
   color: var(--chatbox-tint-primary);
   background-color: var(--chatbox-background-primary);
+}
+
+.yachiyo-code-btn:active {
+  transform: scale(0.95);
+}
+
+.yachiyo-code-btn:focus:not(:focus-visible),
+.yachiyo-code-expand-pill:focus:not(:focus-visible) {
+  outline: none;
+}
+
+.yachiyo-code-btn:focus-visible,
+.yachiyo-code-expand-pill:focus-visible {
+  outline: 2px solid var(--chatbox-tint-brand, #007aff);
+  outline-offset: 2px;
 }
 
 .yachiyo-code-btn[data-active="true"] {
@@ -127,8 +155,8 @@
 .yachiyo-code-body {
   position: relative;
   background-color: transparent;
-  border-bottom-left-radius: var(--yachiyo-r-control, 14px);
-  border-bottom-right-radius: var(--yachiyo-r-control, 14px);
+  border-radius: 0 0 14px 14px;
+  overflow: hidden;
 }
 
 .yachiyo-code-body-collapsed {
@@ -141,13 +169,12 @@
   right: 0;
   bottom: 0;
   left: 0;
-  height: 4.25rem;
+  height: 4.5rem;
   display: flex;
   align-items: flex-end;
   justify-content: center;
-  padding-bottom: 8px;
-  border-bottom-left-radius: var(--yachiyo-r-control, 14px);
-  border-bottom-right-radius: var(--yachiyo-r-control, 14px);
+  padding-bottom: 10px;
+  border-radius: 0 0 14px 14px;
   background: linear-gradient(
     to bottom,
     rgba(0, 0, 0, 0),
@@ -159,17 +186,26 @@
   position: relative;
   display: inline-flex;
   align-items: center;
-  height: 28px;
-  padding: 0 12px;
+  min-height: 34px;
+  padding: 0 14px;
   border-radius: var(--yachiyo-r-pill, 999px);
   border: 1px solid var(--flow-divider, var(--chatbox-border-primary));
   background-color: var(--chatbox-background-secondary);
   color: var(--chatbox-tint-secondary);
   font-size: 12px;
-  font-weight: 500;
+  font-weight: 580;
   cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
-  transition: color 140ms ease, background-color 140ms ease, border-color 140ms ease;
+  transition: color 140ms ease, background-color 140ms ease, border-color 140ms ease, transform 110ms ease;
+}
+
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-code-expand-pill {
+  background-color: var(--flow-group-fill, rgba(255, 255, 255, 0.94));
+  border-color: var(--flow-divider, rgba(20, 32, 48, 0.12));
+  box-shadow:
+    inset 0 1px 0 var(--flow-edge-light, rgba(255, 255, 255, 0.85)),
+    var(--flow-shadow-control, 0 4px 12px -4px rgba(15, 28, 46, 0.12));
 }
 
 .yachiyo-code-expand-pill > * + * {
@@ -179,15 +215,19 @@
 .yachiyo-code-expand-pill::after {
   content: "";
   position: absolute;
-  top: -8px;
+  top: -5px;
   right: -6px;
-  bottom: -8px;
+  bottom: -5px;
   left: -6px;
 }
 
 .yachiyo-code-expand-pill:hover {
   color: var(--chatbox-tint-primary);
   border-color: var(--chatbox-border-brand);
+}
+
+.yachiyo-code-expand-pill:active {
+  transform: scale(0.96);
 }
 
 /* Plain text fallback while shiki loads or while streaming */
@@ -258,15 +298,37 @@
 
 @media (max-width: 390px) {
   .yachiyo-code-header {
-    padding: 6px 6px 6px 10px;
+    padding: 5px 6px 5px 10px;
   }
 
   .yachiyo-code-actions > * + * {
-    margin-left: 6px;
+    margin-left: 10px;
   }
 
   .yachiyo-code-btn {
-    min-width: 34px;
-    padding: 0 5px;
+    min-width: 36px;
+    height: 36px;
+    padding: 0 7px;
+  }
+}
+
+html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-quality="reduced"] .yachiyo-code-header,
+html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-quality="reduced"] .yachiyo-code-expand-pill {
+  background-image: none;
+  background-color: var(--flow-field-fill, var(--chatbox-background-secondary));
+}
+
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  html[data-yachiyo-appearance="flow-glass"] .yachiyo-code-header,
+  html[data-yachiyo-appearance="flow-glass"] .yachiyo-code-expand-pill {
+    background-image: none;
+    background-color: var(--flow-field-fill, var(--chatbox-background-secondary));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .yachiyo-code-btn,
+  .yachiyo-code-expand-pill {
+    transition-duration: 0ms;
   }
 }

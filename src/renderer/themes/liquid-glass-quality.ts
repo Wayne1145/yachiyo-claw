@@ -53,6 +53,7 @@ export interface LiquidGlassQualityDecision {
 export interface LiquidGlassQualitySnapshot extends LiquidGlassQualityDecision {
   preference: LiquidGlassQuality
   hardwareTier: NativeLiquidGlassTier
+  thermalThrottled: boolean
   shaderVersion?: string
 }
 
@@ -60,6 +61,7 @@ const qualityListeners = new Set<(snapshot: LiquidGlassQualitySnapshot) => void>
 let currentPreference: LiquidGlassQuality | undefined
 let currentSnapshot: LiquidGlassQualitySnapshot | undefined
 let cachedNativeCapabilities: NativeLiquidGlassCapabilities | undefined
+let thermalThrottledOverride: boolean | undefined
 
 function hardwareTierToDataAttribute(tier: NativeLiquidGlassTier): string | undefined {
   if (tier === 'HARDWARE_AGSL') return 'hardware-agsl'
@@ -109,6 +111,7 @@ export function getLiquidGlassQualitySnapshot(
     preference,
     ...decision,
     hardwareTier: effectiveCapabilities.nativeHardwareTier ?? 'NOT_ANDROID',
+    thermalThrottled: effectiveCapabilities.nativeThermalThrottled === true,
     ...(effectiveCapabilities.nativeShaderVersion ? { shaderVersion: effectiveCapabilities.nativeShaderVersion } : {}),
   }
 }
@@ -222,6 +225,9 @@ export function detectLiquidGlassCapabilities(): LiquidGlassCapabilities {
   const parsedAndroidMajor = androidMatch?.[1] ? Number.parseInt(androidMatch[1], 10) : undefined
   const nativeCaps = cachedNativeCapabilities && cachedNativeCapabilities.tier !== 'NOT_ANDROID' ? cachedNativeCapabilities : undefined
 
+  const effectiveThermalThrottled =
+    thermalThrottledOverride !== undefined ? thermalThrottledOverride : nativeCaps?.thermalThrottled
+
   return {
     supportsBackdropFilter,
     supportsSvgDisplacement,
@@ -233,13 +239,14 @@ export function detectLiquidGlassCapabilities(): LiquidGlassCapabilities {
     androidMajorVersion: parsedAndroidMajor ?? (nativeCaps ? apiLevelToAndroidMajorVersion(nativeCaps.apiLevel) : undefined),
     deviceMemoryGb: runtimeNavigator?.deviceMemory,
     hardwareConcurrency: runtimeNavigator?.hardwareConcurrency,
+    ...(effectiveThermalThrottled !== undefined ? { nativeThermalThrottled: effectiveThermalThrottled } : {}),
     ...(nativeCaps
       ? {
           nativeHardwareTier: nativeCaps.tier,
           nativeSupportsAgsl: nativeCaps.supportsAgsl,
           nativeSupportsRenderEffect: nativeCaps.supportsRenderEffect,
           nativePowerSaveMode: nativeCaps.powerSaveMode,
-          nativeThermalThrottled: nativeCaps.thermalThrottled,
+          nativeThermalThrottled: effectiveThermalThrottled === true,
           nativeShaderVersion: nativeCaps.shaderVersion,
         }
       : {}),
@@ -253,19 +260,21 @@ export function applyLiquidGlassQuality(
   const decision = resolveLiquidGlassQualityDecision(preference, capabilities)
   const resolved = decision.quality
   const hardwareTier = capabilities.nativeHardwareTier ?? 'NOT_ANDROID'
-  const decisionKey = `${resolved}:${decision.reason}:${hardwareTier}`
+  const thermalThrottled = capabilities.nativeThermalThrottled === true
+  const decisionKey = `${resolved}:${decision.reason}:${hardwareTier}:${thermalThrottled ? 'throttled' : 'nominal'}`
   currentPreference = preference
   const snapshot: LiquidGlassQualitySnapshot = {
     preference,
     ...decision,
     hardwareTier,
+    thermalThrottled,
     ...(capabilities.nativeShaderVersion ? { shaderVersion: capabilities.nativeShaderVersion } : {}),
   }
   currentSnapshot = snapshot
 
   if (decisionKey !== lastLoggedDecision) {
     lastLoggedDecision = decisionKey
-    log.info(`quality=${resolved} fallback=${decision.reason} hardware=${hardwareTier}`)
+    log.info(`quality=${resolved} fallback=${decision.reason} hardware=${hardwareTier} thermal=${thermalThrottled ? 'throttled' : 'nominal'}`)
   }
 
   if (typeof document !== 'undefined') {
@@ -275,6 +284,8 @@ export function applyLiquidGlassQuality(
     const hardwareAttr = hardwareTierToDataAttribute(hardwareTier)
     if (hardwareAttr) document.documentElement.dataset.yachiyoLiquidGlassHardware = hardwareAttr
     else delete document.documentElement.dataset.yachiyoLiquidGlassHardware
+    if (thermalThrottled) document.documentElement.dataset.yachiyoLiquidGlassThermal = 'throttled'
+    else delete document.documentElement.dataset.yachiyoLiquidGlassThermal
   }
 
   try {
@@ -292,7 +303,17 @@ export function setNativeLiquidGlassCapabilities(
   capabilities: NativeLiquidGlassCapabilities | undefined
 ): ResolvedLiquidGlassQuality {
   cachedNativeCapabilities = capabilities && capabilities.tier !== 'NOT_ANDROID' ? capabilities : undefined
-  return applyLiquidGlassQuality(currentPreference ?? readLiquidGlassQualityPreference())
+  thermalThrottledOverride = undefined
+  const preference = readLiquidGlassQualityPreference()
+  currentPreference = preference
+  return applyLiquidGlassQuality(preference)
+}
+
+export function setLiquidGlassThermalThrottled(throttled: boolean): ResolvedLiquidGlassQuality {
+  thermalThrottledOverride = throttled
+  const preference = readLiquidGlassQualityPreference()
+  currentPreference = preference
+  return applyLiquidGlassQuality(preference)
 }
 
 export function setLiquidGlassQualityPreference(

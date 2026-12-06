@@ -32,5 +32,9 @@ export interface RealtimeNative {
     name: 'realtimeLevel',
     callback: (event: { connectionId: string; level: number }) => void
   ): Promise<PluginListenerHandle>
+  addListener(
+    name: 'realtimeOutputLevel',
+    callback: (event: { connectionId: string; level: number }) => void
+  ): Promise<PluginListenerHandle>
 }
 export const yachiyoRealtimeNative = registerPlugin<RealtimeNative>('YachiyoRealtime')

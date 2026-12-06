@@ -1,21 +1,28 @@
-import { Avatar, Badge, Flex, Loader, Text } from '@mantine/core'
-import { createSpotlight, Spotlight, type SpotlightActionData, type SpotlightActionGroupData } from '@mantine/spotlight'
+import { Avatar, Badge, Button, Flex, Loader, Stack, Text } from '@mantine/core'
 import type { MarketplaceSkill } from '@shared/types/skills'
-import { IconDownload, IconSearch, IconWorld } from '@tabler/icons-react'
+import { IconDownload, IconSearch, IconWorld, IconX } from '@tabler/icons-react'
 import { useInfiniteQuery } from '@tanstack/react-query'
 import { type FC, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
+import { AdaptiveModal } from '@/components/common/AdaptiveModal'
 import { ScalableIcon } from '@/components/common/ScalableIcon'
-import { useOverlayManager } from '@/components/layout/Overlay'
 import { skillsController } from '@/packages/skills/controller'
 import { toastError } from '@/packages/toast'
 import { translateTexts } from '@/packages/translation'
 import { settingsStore, useLanguage, useSettingsStore } from '@/stores/settingsStore'
 import { SKILLS_POPULAR, type SkillRegistryEntry } from './registries'
 
-// Dedicated spotlight store so Skills and MCP spotlights don't interfere
-export const [skillsSpotlightStore, skillsSpotlight] = createSpotlight()
+const spotlightListeners = new Set<(opened: boolean) => void>()
+
+export const skillsSpotlight = {
+  open: () => {
+    for (const listener of spotlightListeners) listener(true)
+  },
+  close: () => {
+    for (const listener of spotlightListeners) listener(false)
+  },
+}
 
 const SEARCH_PAGE_SIZE = 20
 const SEARCH_MAX_LIMIT = 200
@@ -37,15 +44,27 @@ const SkillsSpotlight: FC<{
   const { t } = useTranslation()
   const language = useLanguage()
   const translationEnabled = useSettingsStore((state) => state.skills?.translationEnabled ?? true)
+  const [opened, setOpened] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
   const [debouncedSearchQuery, setDebouncedSearchQuery] = useState('')
   const [installing, setInstalling] = useState<string | null>(null)
   const searchDebounceRef = useRef<ReturnType<typeof setTimeout>>()
+  const listRef = useRef<HTMLDivElement | null>(null)
   const translatedSearchRef = useRef<Map<string, { name: string; description: string }>>(new Map())
 
-  // Register in overlay stack so ESC only closes the topmost layer
-  const [opened, setOpened] = useState(false)
-  useOverlayManager(opened)
+  useEffect(() => {
+    const listener = (nextOpened: boolean) => {
+      setOpened(nextOpened)
+      if (!nextOpened) {
+        setSearchQuery('')
+        setDebouncedSearchQuery('')
+      }
+    }
+    spotlightListeners.add(listener)
+    return () => {
+      spotlightListeners.delete(listener)
+    }
+  }, [])
 
   const [translatedPopular, setTranslatedPopular] = useState<Map<string, { title: string; description: string }>>(
     new Map()
@@ -96,7 +115,7 @@ const SkillsSpotlight: FC<{
     },
     getNextPageParam: (lastPage) => lastPage.nextCursor,
     initialPageParam: 0,
-    enabled: debouncedSearchQuery.length > 0,
+    enabled: opened && debouncedSearchQuery.length > 0,
     staleTime: 5 * 60 * 1000,
     gcTime: 15 * 60 * 1000,
     maxPages: 5,
@@ -125,7 +144,7 @@ const SkillsSpotlight: FC<{
   }, [debouncedSearchQuery, searchData])
 
   useEffect(() => {
-    if (!translationEnabled || language === 'en') {
+    if (!opened || !translationEnabled || language === 'en') {
       setTranslatedPopular(new Map())
       return
     }
@@ -150,10 +169,10 @@ const SkillsSpotlight: FC<{
     return () => {
       cancelled = true
     }
-  }, [translationEnabled, language])
+  }, [opened, translationEnabled, language])
 
   useEffect(() => {
-    if (!translationEnabled || language === 'en' || searchResults.length === 0) {
+    if (!opened || !translationEnabled || language === 'en' || searchResults.length === 0) {
       const cleared = new Map<string, { name: string; description: string }>()
       translatedSearchRef.current = cleared
       setTranslatedSearch(cleared)
@@ -195,11 +214,7 @@ const SkillsSpotlight: FC<{
     return () => {
       cancelled = true
     }
-  }, [translationEnabled, language, searchResults])
-
-  const handleSearch = useCallback((query: string) => {
-    setSearchQuery(query)
-  }, [])
+  }, [opened, translationEnabled, language, searchResults])
 
   const handleLoadMore = useCallback(() => {
     if (!debouncedSearchQuery || !hasNextPage || isFetchingNextPage) {
@@ -217,36 +232,17 @@ const SkillsSpotlight: FC<{
     }
   }, [])
 
-  useEffect(() => {
-    if (!opened) {
+  const handleListScroll = useCallback(() => {
+    const listElement = listRef.current
+    if (!listElement || !debouncedSearchQuery || !hasNextPage || isFetchingNextPage) {
       return
     }
-
-    const listElement = document.querySelector<HTMLElement>('.skills-spotlight-actions-list')
-    if (!listElement) {
-      return
+    const nearBottom =
+      listElement.scrollTop + listElement.clientHeight >= listElement.scrollHeight - SEARCH_SCROLL_THRESHOLD
+    if (nearBottom) {
+      void fetchNextPage()
     }
-
-    const handleActionsScroll = () => {
-      if (!debouncedSearchQuery || !hasNextPage || isFetchingNextPage) {
-        return
-      }
-
-      const nearBottom =
-        listElement.scrollTop + listElement.clientHeight >= listElement.scrollHeight - SEARCH_SCROLL_THRESHOLD
-
-      if (nearBottom) {
-        void fetchNextPage()
-      }
-    }
-
-    listElement.addEventListener('scroll', handleActionsScroll, { passive: true })
-    handleActionsScroll()
-
-    return () => {
-      listElement.removeEventListener('scroll', handleActionsScroll)
-    }
-  }, [debouncedSearchQuery, fetchNextPage, hasNextPage, isFetchingNextPage, opened])
+  }, [debouncedSearchQuery, fetchNextPage, hasNextPage, isFetchingNextPage])
 
   const getPrimarySkillKey = useCallback((entry: SkillRegistryEntry | MarketplaceSkill): string => {
     if ('skillId' in entry && entry.skillId) {
@@ -323,211 +319,248 @@ const SkillsSpotlight: FC<{
     [getPrimarySkillKey, isInstalled, props.onInstallComplete, t]
   )
 
-  const actions: (SpotlightActionGroupData | SpotlightActionData)[] = useMemo(() => {
-    const groups: (SpotlightActionGroupData | SpotlightActionData)[] = []
-
-    groups.push({
-      group: String(t('Popular Skills')),
-      actions: SKILLS_POPULAR.map((entry) => {
-        const entryKey = getPrimarySkillKey(entry)
-        const entryInstalled = isInstalled(entry)
-        const translated = translatedPopular.get(entry.name)
-        const translatedTitle = translated?.title && translated.title !== entry.title ? translated.title : ''
-        const translatedDescription =
-          translated?.description && translated.description !== entry.description ? translated.description : ''
-        const label = translationEnabled && translatedTitle ? `${entry.title} · ${translatedTitle}` : entry.title
-        const details =
-          translationEnabled && translatedDescription
-            ? `${translatedDescription} · ${entry.description} · ${entry.source}`
-            : `${entry.description} · ${entry.source}`
-        return {
-          id: `popular-${entry.name}`,
-          label,
-          description: details,
-          title: `${label}\n${details}`,
-          onClick: () => {
-            void handleInstall(entry)
-          },
-          leftSection: <Avatar name={entry.name} color="initials" size={20} src={entry.icon} />,
-          rightSection: entryInstalled ? (
-            <Badge size="xs" color="green">
-              {t('Installed')}
-            </Badge>
-          ) : installing === entryKey ? (
-            <Badge size="xs" color="chatbox-brand">
-              {t('Installing')}
-            </Badge>
-          ) : (
-            <Flex align="center" gap={4}>
-              <ScalableIcon icon={IconDownload} size={12} />
-              <Text size="xs" c="dimmed">
-                {entry.installs ?? 0}
-              </Text>
-            </Flex>
-          ),
-        }
-      }),
+  const filteredPopular = useMemo(() => {
+    if (!trimmedSearchQuery) return SKILLS_POPULAR
+    const q = trimmedSearchQuery.toLocaleLowerCase()
+    return SKILLS_POPULAR.filter((entry) => {
+      const translated = translatedPopular.get(entry.name)
+      return `${entry.title} ${entry.name} ${entry.description} ${entry.source} ${translated?.title ?? ''} ${translated?.description ?? ''}`
+        .toLocaleLowerCase()
+        .includes(q)
     })
-
-    if (trimmedSearchQuery && trimmedSearchQuery.length < SEARCH_MIN_QUERY_LENGTH) {
-      groups.push({
-        group: String(t('Search Results')),
-        actions: [
-          {
-            id: 'search-query-hint',
-            label: String(t('Type at least 2 characters')),
-            description: String(t('Search starts after a short pause to reduce requests')),
-            leftSection: <ScalableIcon icon={IconSearch} size={12} />,
-          },
-        ],
-      })
-    }
-
-    if (debouncedSearchQuery && searchResults.length > 0) {
-      groups.push({
-        group: String(t('Search Results')),
-        actions: searchResults.map((skill) => {
-          const skillKey = getPrimarySkillKey(skill)
-          const skillInstalled = isInstalled(skill)
-          const translated = translatedSearch.get(getSearchResultKey(skill))
-          const translatedName = translated?.name && translated.name !== skill.name ? translated.name : ''
-          const originalDescription = skill.description || ''
-          const translatedDescription =
-            translated?.description && translated.description !== originalDescription ? translated.description : ''
-          const label = translationEnabled && translatedName ? `${skill.name} · ${translatedName}` : skill.name
-          const details =
-            translationEnabled && translatedDescription
-              ? [translatedDescription, originalDescription, skill.source].filter(Boolean).join(' · ')
-              : [originalDescription, skill.source].filter(Boolean).join(' · ')
-          return {
-            id: `search-${skill.id || skill.name}`,
-            label,
-            description: details,
-            title: `${label}\n${details}`,
-            onClick: () => {
-              void handleInstall(skill)
-            },
-            leftSection: <Avatar name={skill.name} color="initials" size={20} />,
-            rightSection: skillInstalled ? (
-              <Badge size="xs" color="green">
-                {t('Installed')}
-              </Badge>
-            ) : installing === skillKey ? (
-              <Badge size="xs" color="chatbox-brand">
-                {t('Installing')}
-              </Badge>
-            ) : (
-              <Flex align="center" gap={8}>
-                <Flex align="center" gap={2}>
-                  <ScalableIcon icon={IconWorld} size={12} />
-                  <Text size="xs" c="dimmed" lineClamp={1}>
-                    {skill.source}
-                  </Text>
-                </Flex>
-                <Flex align="center" gap={2}>
-                  <ScalableIcon icon={IconDownload} size={12} />
-                  <Text size="xs" c="dimmed">
-                    {skill.installs ?? 0}
-                  </Text>
-                </Flex>
-              </Flex>
-            ),
-          }
-        }),
-      })
-    }
-
-    if (debouncedSearchQuery && isSearchLoading && searchResults.length === 0) {
-      groups.push({
-        group: String(t('Search Results')),
-        actions: [
-          {
-            id: 'search-loading',
-            label: String(t('Searching skills...')),
-            description: String(t('Fetching marketplace results')),
-            leftSection: <Loader size="xs" />,
-            onClick: () => {},
-          },
-        ],
-      })
-    }
-
-    if (debouncedSearchQuery && searchResults.length > 0 && (hasNextPage || isFetchingNextPage)) {
-      groups.push({
-        group: String(t('More')),
-        actions: [
-          {
-            id: 'search-load-more',
-            label: isFetchingNextPage ? String(t('Loading more skills...')) : String(t('Load more skills')),
-            description: String(t('Fetch next batch from marketplace')),
-            leftSection: isFetchingNextPage ? <Loader size="xs" /> : <ScalableIcon icon={IconSearch} size={12} />,
-            onClick: () => {
-              handleLoadMore()
-            },
-          },
-        ],
-      })
-    }
-
-    if (debouncedSearchQuery && searchResults.length > 0) {
-      groups.push({
-        group: String(t('Status')),
-        actions: [
-          {
-            id: 'search-status',
-            label: isFetchingNextPage
-              ? String(t('Loaded {{count}} skills · Loading next batch...', { count: searchResults.length }))
-              : hasNextPage
-                ? String(t('Loaded {{count}} skills · Scroll to load more', { count: searchResults.length }))
-                : String(t('Loaded {{count}} skills · Reached end', { count: searchResults.length })),
-            description: hasNextPage
-              ? String(t('More results will load automatically when you reach the bottom'))
-              : String(t('No more marketplace results for current query')),
-            leftSection: <ScalableIcon icon={IconSearch} size={12} />,
-          },
-        ],
-      })
-    }
-
-    return groups
-  }, [
-    getPrimarySkillKey,
-    handleInstall,
-    installing,
-    isInstalled,
-    handleLoadMore,
-    hasNextPage,
-    isFetchingNextPage,
-    isSearchLoading,
-    debouncedSearchQuery,
-    trimmedSearchQuery,
-    searchResults,
-    translationEnabled,
-    translatedPopular,
-    translatedSearch,
-    t,
-  ])
+  }, [trimmedSearchQuery, translatedPopular])
 
   return (
-    <Spotlight
-      store={skillsSpotlightStore}
-      actions={actions}
-      nothingFound={String(t('Nothing found...'))}
-      scrollable
-      maxHeight="min(540px, calc(100vh - 180px))"
-      shortcut={null}
-      closeOnActionTrigger={false}
-      onQueryChange={handleSearch}
-      onSpotlightOpen={() => setOpened(true)}
-      onSpotlightClose={() => setOpened(false)}
-      classNames={{
-        actionsList: 'skills-spotlight-actions-list',
-      }}
-      searchProps={{
-        leftSection: <ScalableIcon icon={IconSearch} size={20} stroke={1.5} />,
-        placeholder: String(t('Search skills...')),
-      }}
-    />
+    <AdaptiveModal
+      opened={opened}
+      onClose={() => setOpened(false)}
+      title={t('Browse Skills')}
+      size="lg"
+      centered
+      className="settings-surface"
+    >
+      <Stack gap="sm">
+        <div className="settings-search settings-model-search">
+          <IconSearch size={17} aria-hidden="true" />
+          <input
+            type="search"
+            value={searchQuery}
+            placeholder={String(t('Search skills...'))}
+            aria-label={String(t('Search skills...'))}
+            onChange={(event) => setSearchQuery(event.currentTarget.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Escape' && searchQuery) {
+                event.preventDefault()
+                setSearchQuery('')
+              }
+            }}
+          />
+          {searchQuery && (
+            <button type="button" aria-label={String(t('清除搜索'))} onClick={() => setSearchQuery('')}>
+              <IconX size={16} aria-hidden="true" />
+            </button>
+          )}
+        </div>
+
+        <div
+          ref={listRef}
+          onScroll={handleListScroll}
+          style={{ maxHeight: '55vh', overflowY: 'auto', display: 'grid', gap: 12 }}
+        >
+          {filteredPopular.length > 0 && (
+            <Stack gap="xs">
+              <Text size="xs" fw={620} c="chatbox-tertiary">
+                {t('Popular Skills')}
+              </Text>
+              {filteredPopular.map((entry) => {
+                const entryKey = getPrimarySkillKey(entry)
+                const entryInstalled = isInstalled(entry)
+                const translated = translatedPopular.get(entry.name)
+                const translatedTitle = translated?.title && translated.title !== entry.title ? translated.title : ''
+                const translatedDescription =
+                  translated?.description && translated.description !== entry.description ? translated.description : ''
+                const label =
+                  translationEnabled && translatedTitle ? `${entry.title} · ${translatedTitle}` : entry.title
+                const description =
+                  translationEnabled && translatedDescription ? translatedDescription : entry.description
+
+                return (
+                  <button
+                    key={`popular-${entry.name}`}
+                    type="button"
+                    className="settings-subcard"
+                    style={{ textAlign: 'left', cursor: entryInstalled ? 'default' : 'pointer', width: '100%' }}
+                    disabled={entryInstalled || installing === entryKey}
+                    onClick={() => void handleInstall(entry)}
+                  >
+                    <Flex justify="space-between" align="flex-start" gap="xs">
+                      <Flex align="center" gap="xs" style={{ minWidth: 0, flex: 1 }}>
+                        <Avatar name={entry.name} color="initials" size={24} src={entry.icon} />
+                        <Text size="sm" fw={600} lineClamp={1} style={{ minWidth: 0, flex: 1 }}>
+                          {label}
+                        </Text>
+                      </Flex>
+                      {entryInstalled ? (
+                        <Badge size="xs" variant="light" color="teal" style={{ flexShrink: 0 }}>
+                          {t('Installed')}
+                        </Badge>
+                      ) : installing === entryKey ? (
+                        <Badge size="xs" variant="light" color="chatbox-brand" style={{ flexShrink: 0 }}>
+                          {t('Installing')}
+                        </Badge>
+                      ) : (
+                        <Badge size="xs" variant="light" color="chatbox-brand" style={{ flexShrink: 0 }}>
+                          {t('安装')}
+                        </Badge>
+                      )}
+                    </Flex>
+                    {description && (
+                      <Text size="xs" c="chatbox-tertiary" lineClamp={2} mt={6}>
+                        {description}
+                      </Text>
+                    )}
+                    <Flex align="center" gap="xs" wrap="wrap" mt={8}>
+                      <Badge size="xs" variant="light" color="gray" leftSection={<ScalableIcon icon={IconWorld} size={11} />}>
+                        {entry.source}
+                      </Badge>
+                      {entry.installs ? (
+                        <Badge
+                          size="xs"
+                          variant="light"
+                          color="gray"
+                          leftSection={<ScalableIcon icon={IconDownload} size={11} />}
+                        >
+                          {entry.installs.toLocaleString()}
+                        </Badge>
+                      ) : null}
+                    </Flex>
+                  </button>
+                )
+              })}
+            </Stack>
+          )}
+
+          {trimmedSearchQuery && trimmedSearchQuery.length < SEARCH_MIN_QUERY_LENGTH && (
+            <div className="settings-subcard">
+              <Text size="sm" fw={580}>
+                {t('Type at least 2 characters')}
+              </Text>
+              <Text size="xs" c="chatbox-tertiary" mt={2}>
+                {t('Search starts after a short pause to reduce requests')}
+              </Text>
+            </div>
+          )}
+
+          {debouncedSearchQuery && (
+            <Stack gap="xs">
+              <Text size="xs" fw={620} c="chatbox-tertiary">
+                {t('Search Results')}
+              </Text>
+              {isSearchLoading && searchResults.length === 0 ? (
+                <Flex align="center" gap="xs" py="sm">
+                  <Loader size="xs" />
+                  <Text size="sm" c="chatbox-tertiary">
+                    {t('Searching skills...')}
+                  </Text>
+                </Flex>
+              ) : searchResults.length === 0 ? (
+                <Text size="sm" c="chatbox-tertiary" py="xs">
+                  {t('Nothing found...')}
+                </Text>
+              ) : (
+                <>
+                  {searchResults.map((skill) => {
+                    const skillKey = getPrimarySkillKey(skill)
+                    const skillInstalled = isInstalled(skill)
+                    const translated = translatedSearch.get(getSearchResultKey(skill))
+                    const translatedName = translated?.name && translated.name !== skill.name ? translated.name : ''
+                    const originalDescription = skill.description || ''
+                    const translatedDescription =
+                      translated?.description && translated.description !== originalDescription
+                        ? translated.description
+                        : ''
+                    const label =
+                      translationEnabled && translatedName ? `${skill.name} · ${translatedName}` : skill.name
+                    const description =
+                      translationEnabled && translatedDescription ? translatedDescription : originalDescription
+
+                    return (
+                      <button
+                        key={`search-${skill.id || skill.name}`}
+                        type="button"
+                        className="settings-subcard"
+                        style={{ textAlign: 'left', cursor: skillInstalled ? 'default' : 'pointer', width: '100%' }}
+                        disabled={skillInstalled || installing === skillKey}
+                        onClick={() => void handleInstall(skill)}
+                      >
+                        <Flex justify="space-between" align="flex-start" gap="xs">
+                          <Flex align="center" gap="xs" style={{ minWidth: 0, flex: 1 }}>
+                            <Avatar name={skill.name} color="initials" size={24} />
+                            <Text size="sm" fw={600} lineClamp={1} style={{ minWidth: 0, flex: 1 }}>
+                              {label}
+                            </Text>
+                          </Flex>
+                          {skillInstalled ? (
+                            <Badge size="xs" variant="light" color="teal" style={{ flexShrink: 0 }}>
+                              {t('Installed')}
+                            </Badge>
+                          ) : installing === skillKey ? (
+                            <Badge size="xs" variant="light" color="chatbox-brand" style={{ flexShrink: 0 }}>
+                              {t('Installing')}
+                            </Badge>
+                          ) : (
+                            <Badge size="xs" variant="light" color="chatbox-brand" style={{ flexShrink: 0 }}>
+                              {t('安装')}
+                            </Badge>
+                          )}
+                        </Flex>
+                        {description && (
+                          <Text size="xs" c="chatbox-tertiary" lineClamp={2} mt={6}>
+                            {description}
+                          </Text>
+                        )}
+                        <Flex align="center" gap="xs" wrap="wrap" mt={8}>
+                          {skill.source && (
+                            <Badge
+                              size="xs"
+                              variant="light"
+                              color="gray"
+                              leftSection={<ScalableIcon icon={IconWorld} size={11} />}
+                            >
+                              {skill.source}
+                            </Badge>
+                          )}
+                          {skill.installs ? (
+                            <Badge
+                              size="xs"
+                              variant="light"
+                              color="gray"
+                              leftSection={<ScalableIcon icon={IconDownload} size={11} />}
+                            >
+                              {skill.installs.toLocaleString()}
+                            </Badge>
+                          ) : null}
+                        </Flex>
+                      </button>
+                    )
+                  })}
+                  {(hasNextPage || isFetchingNextPage) && (
+                    <Button
+                      variant="light"
+                      size="sm"
+                      loading={isFetchingNextPage}
+                      onClick={handleLoadMore}
+                    >
+                      {isFetchingNextPage ? t('Loading more skills...') : t('Load more skills')}
+                    </Button>
+                  )}
+                </>
+              )}
+            </Stack>
+          )}
+        </div>
+      </Stack>
+    </AdaptiveModal>
   )
 }
 

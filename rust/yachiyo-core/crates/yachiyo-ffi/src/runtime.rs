@@ -242,11 +242,16 @@ impl CoreRuntime {
         let keystore = self.state.read().hosts.keystore.clone();
         let storage = if let Some(ks) = keystore {
             // Wire KeystoreHost genuinely into StorageEngine. If keystore fails (e.g. Direct Boot
-            // locked state), open storage without activating encryption so `keystoreHostAttached`
-            // honestly reports `false` and the frontend refuses plaintext migration.
+            // locked state), open storage for non-memory engines while marking encryption required
+            // so `keystoreHostAttached` honestly reports `false` AND `memory_upsert` fails closed
+            // instead of silently downgrading to plaintext on disk.
             match StorageEngine::open_with_keystore(trimmed, ks) {
                 Ok(engine) => Arc::new(engine),
-                Err(_) => Arc::new(StorageEngine::open(trimmed)?),
+                Err(_) => {
+                    let engine = StorageEngine::open(trimmed)?;
+                    engine.set_encryption_required(true);
+                    Arc::new(engine)
+                }
             }
         } else if trimmed == ":memory:" {
             Arc::new(StorageEngine::open_in_memory()?)
@@ -285,6 +290,7 @@ impl CoreRuntime {
         let existing_storage = self.state.read().storage.clone();
         if let Some(ref storage) = existing_storage {
             if let Some(ref ks) = hosts.keystore {
+                storage.set_encryption_required(true);
                 if storage.attach_keystore(ks.clone()).is_err() {
                     storage.detach_keystore();
                 }

@@ -107,12 +107,21 @@ mod tests {
         let st_no_ks = rt.init(":memory:", None).expect("init without ks");
         assert!(!st_no_ks.keystore_host_attached);
 
-        // 2. Failing keystore MUST still report keystoreHostAttached = false!
+        // 2. Failing keystore MUST report keystoreHostAttached = false AND fail closed on writes!
         rt.set_host_bundle(PlatformHostBundle {
             keystore: Some(Arc::new(FailingKeystore)),
             ..Default::default()
         });
         assert!(!rt.status().keystore_host_attached);
+        let denied_upsert: Value = serde_json::from_str(
+            &rt.dispatch_command("memoryUpsert", r#"{"content":"Must not write plaintext"}"#),
+        )
+        .unwrap();
+        assert_eq!(denied_upsert["ok"], false);
+        assert!(denied_upsert["error"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("memory_encrypted_keystore_required"));
 
         // 3. Working keystore activates encryption and reports keystoreHostAttached = true!
         rt.set_host_bundle(PlatformHostBundle {

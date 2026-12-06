@@ -1,8 +1,12 @@
 import { Text } from '@mantine/core'
 import { useTranslation } from 'react-i18next'
 
-export function Disclaimer() {
+export function Disclaimer({ hidden = false }: { hidden?: boolean }) {
   const { t } = useTranslation()
+
+  if (hidden) {
+    return null
+  }
 
   return (
     <Text className="disclaimer-safe-area" size="xs" c="dimmed" ta="center">

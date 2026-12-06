@@ -1,5 +1,5 @@
 import { SettingsPage } from '@/components/settings/SettingsPage'
-import { Alert, Button, Flex, Group, Paper, Pill, Stack, Text, Tooltip } from '@mantine/core'
+import { ActionIcon, Alert, Button, Flex, Group, Paper, Pill, Stack, Text, Tooltip } from '@mantine/core'
 import { SystemProviders } from '@shared/defaults'
 import type { KnowledgeBase, ProviderModelInfo } from '@shared/types'
 import type { DocumentParserConfig, DocumentParserType } from '@shared/types/settings'
@@ -67,10 +67,23 @@ const ModelPill: React.FC<ModelPillProps> = ({
     )
     if (onUnavailableClick) {
       return (
-        <Tooltip label={unavailableTooltip || t('Provider unavailable')} withArrow multiline maw={200} position="top">
-          <span style={{ cursor: 'pointer' }} onClick={onUnavailableClick}>
+        <Tooltip
+          label={unavailableTooltip || t('Provider unavailable')}
+          withArrow
+          multiline
+          maw={200}
+          position="top"
+          events={{ hover: true, focus: true, touch: true }}
+        >
+          <ActionIcon
+            variant="subtle"
+            color="red"
+            size="xs"
+            aria-label={String(unavailableTooltip || t('Provider unavailable'))}
+            onClick={onUnavailableClick}
+          >
             {icon}
-          </span>
+          </ActionIcon>
         </Tooltip>
       )
     }
@@ -349,7 +362,13 @@ const KnowledgeBasePage: React.FC = () => {
         </Alert>
       )}
 
-      <AdaptiveModal opened={showCreate} onClose={() => setShowCreate(false)} title={t('Create Knowledge Base')} centered>
+      <AdaptiveModal
+        opened={showCreate}
+        onClose={() => setShowCreate(false)}
+        title={t('Create Knowledge Base')}
+        centered
+        className="settings-surface"
+      >
         <Stack gap="md">
           <KnowledgeBaseNameInput value={newKbName} onChange={setNewKbName} autoFocus />
 
@@ -374,7 +393,13 @@ const KnowledgeBasePage: React.FC = () => {
           />
         </Stack>
       </AdaptiveModal>
-      <AdaptiveModal opened={!!editKb} onClose={() => setEditKb(null)} title={t('Edit Knowledge Base')} centered>
+      <AdaptiveModal
+        opened={!!editKb}
+        onClose={() => setEditKb(null)}
+        title={t('Edit Knowledge Base')}
+        centered
+        className="settings-surface"
+      >
         <Stack gap="md">
           <KnowledgeBaseNameInput
             value={editKb?.name || ''}
@@ -419,6 +444,7 @@ const KnowledgeBasePage: React.FC = () => {
         title={t('Delete Knowledge Base')}
         centered
         size="sm"
+        className="settings-surface"
       >
         <Stack gap="md">
           <Text size="sm">
@@ -441,14 +467,12 @@ const KnowledgeBasePage: React.FC = () => {
         <Stack gap="xl">
           {kbList.length === 0 ? (
             <Paper
-              withBorder
               p="xl"
-              radius="lg"
               style={{
                 textAlign: 'center',
-                borderRadius: 'var(--yachiyo-r-surface, 18px)',
-                borderColor: 'var(--yachiyo-border, var(--chatbox-border-primary))',
-                background: 'var(--yachiyo-surface, var(--chatbox-background-primary))',
+                borderRadius: 'var(--yachiyo-r-surface, 22px)',
+                border: '1px solid var(--settings-line, var(--chatbox-border-primary))',
+                background: 'var(--settings-fill, var(--chatbox-background-primary))',
               }}
             >
               <Stack gap="md" align="center" py="sm">
@@ -490,7 +514,15 @@ const KnowledgeBasePage: React.FC = () => {
             </Paper>
           ) : (
             kbList.map((kb) => (
-              <Paper key={kb.id} withBorder p="md" radius="lg">
+              <Paper
+                key={kb.id}
+                p="md"
+                style={{
+                  borderRadius: 'var(--yachiyo-r-surface, 22px)',
+                  border: '1px solid var(--settings-line, var(--chatbox-border-primary))',
+                  background: 'var(--settings-fill, var(--chatbox-background-primary))',
+                }}
+              >
                 <Stack gap="md">
                   <Stack gap="xs">
                     <Group justify="space-between" align="center" wrap="nowrap" gap="sm">

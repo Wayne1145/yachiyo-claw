@@ -31,6 +31,7 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        YachiyoApplication.ensureUnlockedInitialization(this);
         registerPlugin(YachiyoNavigationGuardPlugin.class);
         registerPlugin(YachiyoSecureStoragePlugin.class);
         registerPlugin(YachiyoChatGptOAuthPlugin.class);

@@ -171,102 +171,95 @@ export const ModelItemInDrawer = ({
 
   return (
     <Flex
-      component="button"
-      type="button"
+      component="div"
       key={model.modelId}
       data-selected={isSelected ? 'true' : undefined}
       align="center"
-      gap="xs"
       px="sm"
-      py="xs"
+      py={0}
       c={isRecommended ? 'chatbox-brand' : 'chatbox-secondary'}
       className={clsx(
         'yachiyo-mobile-model-item outline-none rounded-md border-0 min-w-0',
         isSelected ? SELECTED_BG_CLASS : 'bg-transparent active:bg-chatbox-background-brand-secondary-hover',
       )}
-      onClick={() => {
-        onSelect?.()
-      }}
     >
-      <ModelIcon modelId={model.modelId} providerId={providerId} size={20} className="flex-shrink-0" />
+      <button
+        type="button"
+        className="flex min-h-[48px] min-w-0 flex-1 cursor-pointer items-center border-0 bg-transparent py-2 text-left text-inherit outline-none [-webkit-tap-highlight-color:transparent]"
+        onClick={() => {
+          onSelect?.()
+        }}
+      >
+        <ModelIcon modelId={model.modelId} providerId={providerId} size={20} className="mr-2.5 flex-shrink-0" />
 
-      <span className="yachiyo-mobile-model-body">
-        <Text
-          span
-          size="sm"
-          fw={isSelected ? 650 : 500}
-          className="yachiyo-mobile-model-name !text-inherit"
-        >
-          {model.nickname || model.modelId}
-        </Text>
-        {hasMetaRow && (
-          <span className="yachiyo-mobile-model-caps">
-            {providerName && <span className="yachiyo-model-cap yachiyo-model-cap-provider">{providerName}</span>}
-            {isLocal && (
-              <span className="yachiyo-model-cap" data-cap="local">
-                <IconDeviceMobile size={11} aria-hidden="true" />
-                <span>{t('本机')}</span>
-              </span>
-            )}
-            {hasVision && (
-              <span className="yachiyo-model-cap" data-cap="vision">
-                <IconEye size={11} aria-hidden="true" />
-                <span>{t('视觉')}</span>
-              </span>
-            )}
-            {hasReasoning && (
-              <span className="yachiyo-model-cap" data-cap="reasoning">
-                <IconBulb size={11} aria-hidden="true" />
-                <span>{t('推理')}</span>
-              </span>
-            )}
-            {hasTools && (
-              <span className="yachiyo-model-cap" data-cap="tools">
-                <IconTool size={11} aria-hidden="true" />
-                <span>{t('工具')}</span>
-              </span>
-            )}
-            {isChatOnlyLocal && (
-              <span className="yachiyo-model-cap" data-cap="muted">
-                <span>{t('Chat only')}</span>
-              </span>
-            )}
-            {model.labels?.includes('pro') && (
-              <span className="yachiyo-model-cap" data-cap="brand">
-                <span>Pro</span>
-              </span>
-            )}
-            {model.labels?.includes('new') && (
-              <span className="yachiyo-model-cap" data-cap="teal">
-                <span>New</span>
-              </span>
-            )}
-          </span>
-        )}
-      </span>
+        <span className="yachiyo-mobile-model-body">
+          <Text
+            span
+            size="sm"
+            fw={isSelected ? 650 : 500}
+            className="yachiyo-mobile-model-name !text-inherit"
+          >
+            {model.nickname || model.modelId}
+          </Text>
+          {hasMetaRow && (
+            <span className="yachiyo-mobile-model-caps">
+              {providerName && <span className="yachiyo-model-cap yachiyo-model-cap-provider">{providerName}</span>}
+              {isLocal && (
+                <span className="yachiyo-model-cap" data-cap="local">
+                  <IconDeviceMobile size={11} aria-hidden="true" />
+                  <span>{t('本机')}</span>
+                </span>
+              )}
+              {hasVision && (
+                <span className="yachiyo-model-cap" data-cap="vision">
+                  <IconEye size={11} aria-hidden="true" />
+                  <span>{t('视觉')}</span>
+                </span>
+              )}
+              {hasReasoning && (
+                <span className="yachiyo-model-cap" data-cap="reasoning">
+                  <IconBulb size={11} aria-hidden="true" />
+                  <span>{t('推理')}</span>
+                </span>
+              )}
+              {hasTools && (
+                <span className="yachiyo-model-cap" data-cap="tools">
+                  <IconTool size={11} aria-hidden="true" />
+                  <span>{t('工具')}</span>
+                </span>
+              )}
+              {isChatOnlyLocal && (
+                <span className="yachiyo-model-cap" data-cap="muted">
+                  <span>{t('Chat only')}</span>
+                </span>
+              )}
+              {model.labels?.includes('pro') && (
+                <span className="yachiyo-model-cap" data-cap="brand">
+                  <span>Pro</span>
+                </span>
+              )}
+              {model.labels?.includes('new') && (
+                <span className="yachiyo-model-cap" data-cap="teal">
+                  <span>New</span>
+                </span>
+              )}
+            </span>
+          )}
+        </span>
+      </button>
 
       {!hideFavoriteIcon && (
-        <Flex
-          component="span"
-          role="button"
-          tabIndex={0}
+        <button
+          type="button"
           aria-label={String(isFavorited ? t('Remove from favorites') : t('Favorite'))}
-          align="center"
-          justify="center"
+          aria-pressed={Boolean(isFavorited)}
           className={clsx(
-            'ml-auto -mr-2 min-w-[40px] min-h-[40px] flex-shrink-0 rounded-full',
+            'ml-1 -mr-2 flex min-w-[44px] min-h-[44px] flex-shrink-0 cursor-pointer items-center justify-center rounded-full border-0 bg-transparent p-0 outline-none [-webkit-tap-highlight-color:transparent]',
             isFavorited ? 'text-chatbox-tint-brand' : 'text-chatbox-border-secondary',
           )}
           onClick={(e) => {
             e.stopPropagation()
             onToggleFavorited?.()
-          }}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' || e.key === ' ') {
-              e.preventDefault()
-              e.stopPropagation()
-              onToggleFavorited?.()
-            }
           }}
         >
           {isFavorited ? (
@@ -274,7 +267,7 @@ export const ModelItemInDrawer = ({
           ) : (
             <ScalableIcon icon={IconStar} className="text-inherit" />
           )}
-        </Flex>
+        </button>
       )}
     </Flex>
   )

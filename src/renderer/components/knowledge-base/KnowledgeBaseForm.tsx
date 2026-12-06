@@ -1,10 +1,12 @@
-import { Button, Group, Input, PasswordInput, Pill, Radio, Select, Stack, Text } from '@mantine/core'
+import { Button, Group, Input, PasswordInput, Stack, Text } from '@mantine/core'
 import type { DocumentParserConfig, DocumentParserType } from '@shared/types/settings'
 import { IconCheck, IconTrash, IconX } from '@tabler/icons-react'
 import type React from 'react'
 import { useCallback, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
+import { AdaptiveSelect } from '@/components/AdaptiveSelect'
+import { AdaptiveModal } from '@/components/common/AdaptiveModal'
 import { toastError } from '@/packages/toast'
 import platform from '@/platform'
 import { ScalableIcon } from '../common/ScalableIcon'
@@ -41,7 +43,7 @@ export const KnowledgeBaseModelSelectors: React.FC<ModelSelectorsProps> = ({
   return (
     <>
       {showEmbeddingModel && (
-        <Select
+        <AdaptiveSelect
           label={t('Embedding Model')}
           description={t('Used to extract text feature vectors, add in Settings - Provider - Model List')}
           data={embeddingModelList}
@@ -50,11 +52,10 @@ export const KnowledgeBaseModelSelectors: React.FC<ModelSelectorsProps> = ({
           required={!isEmbeddingDisabled}
           disabled={isEmbeddingDisabled}
           searchable
-          comboboxProps={{ withinPortal: false }}
           allowDeselect={false}
         />
       )}
-      <Select
+      <AdaptiveSelect
         label={t('Rerank Model (optional)')}
         description={t('Used to get more accurate search results')}
         data={rerankModelList}
@@ -62,9 +63,8 @@ export const KnowledgeBaseModelSelectors: React.FC<ModelSelectorsProps> = ({
         onChange={onRerankModelChange}
         clearable
         searchable
-        comboboxProps={{ withinPortal: false, position: 'bottom' }}
       />
-      <Select
+      <AdaptiveSelect
         label={t('Vision Model (optional)')}
         description={t('Used to preprocess image files, requires models with vision capabilities enabled')}
         data={visionModelList}
@@ -72,68 +72,8 @@ export const KnowledgeBaseModelSelectors: React.FC<ModelSelectorsProps> = ({
         onChange={onVisionModelChange}
         clearable
         searchable
-        comboboxProps={{ withinPortal: false, position: 'bottom' }}
       />
     </>
-  )
-}
-
-interface KnowledgeBaseChatboxAIInfoProps {
-  showModelsLabel?: boolean
-  hasError?: boolean
-}
-
-export const KnowledgeBaseChatboxAIInfo: React.FC<KnowledgeBaseChatboxAIInfoProps> = ({
-  showModelsLabel = false,
-  hasError = false,
-}) => {
-  const { t } = useTranslation()
-
-  return (
-    <Stack gap="sm">
-      {showModelsLabel && (
-        <Group>
-          {t('Models')}: <Pill>Chatbox AI</Pill>
-        </Group>
-      )}
-      <Text size="sm" c="dimmed">
-        {t(
-          'Chatbox AI provides all the essential model support required for knowledge base processing. Consumes compute points.'
-        )}
-      </Text>
-      {hasError && (
-        <Text size="sm" c="red">
-          {t('Failed to load Chatbox AI models configuration')}
-        </Text>
-      )}
-    </Stack>
-  )
-}
-
-interface KnowledgeBaseProviderModeSelectProps {
-  value: 'chatbox-ai' | 'custom'
-  onChange: (value: 'chatbox-ai' | 'custom') => void
-  isChatboxAIDisabled?: boolean
-}
-
-export const KnowledgeBaseProviderModeSelect: React.FC<KnowledgeBaseProviderModeSelectProps> = ({
-  value,
-  onChange,
-  isChatboxAIDisabled = false,
-}) => {
-  const { t } = useTranslation()
-
-  return (
-    <Radio.Group
-      label={t('Model Provider')}
-      value={value}
-      onChange={(value) => onChange(value as 'chatbox-ai' | 'custom')}
-    >
-      <Group mt="xs">
-        <Radio value="chatbox-ai" label="Chatbox AI" disabled={isChatboxAIDisabled} />
-        <Radio value="custom" label={t('Custom')} />
-      </Group>
-    </Radio.Group>
   )
 }
 
@@ -156,33 +96,26 @@ export const KnowledgeBaseFormActions: React.FC<KnowledgeBaseFormActionsProps> =
 }) => {
   const { t } = useTranslation()
 
-  if (showDelete && onDelete) {
-    return (
-      <Group justify="space-between" wrap="wrap" gap="xs">
-        <Button variant="outline" color="red" leftSection={<IconTrash size={16} />} onClick={onDelete}>
+  return (
+    <AdaptiveModal.Actions>
+      {showDelete && onDelete && (
+        <Button
+          variant="outline"
+          color="red"
+          leftSection={<IconTrash size={16} />}
+          onClick={onDelete}
+          style={{ marginRight: 'auto' }}
+        >
           {t('Delete')}
         </Button>
-        <Group gap="xs" wrap="wrap">
-          <Button variant="default" onClick={onCancel}>
-            {t('Cancel')}
-          </Button>
-          <Button onClick={onConfirm} disabled={isConfirmDisabled}>
-            {confirmText}
-          </Button>
-        </Group>
-      </Group>
-    )
-  }
-
-  return (
-    <Group justify="flex-end" wrap="wrap" gap="xs">
+      )}
       <Button variant="default" onClick={onCancel}>
         {t('Cancel')}
       </Button>
       <Button onClick={onConfirm} disabled={isConfirmDisabled}>
         {confirmText}
       </Button>
-    </Group>
+    </AdaptiveModal.Actions>
   )
 }
 
@@ -221,12 +154,6 @@ const PARSER_OPTIONS: { value: DocumentParserType; label: string; description: s
     label: 'Local',
     description:
       'Uses built-in document parsing feature, supports common file types. Free usage, no compute points will be consumed.',
-  },
-  {
-    value: 'chatbox-ai',
-    label: 'Chatbox AI',
-    description:
-      'Cloud-based document parsing service, supports PDF, Office files, EPUB and many other file types. Consumes compute points.',
   },
   {
     value: 'mineru',
@@ -312,18 +239,17 @@ export const DocumentParserSelector: React.FC<DocumentParserSelectorProps> = ({
 
   return (
     <Stack gap="xs">
-      <Select
+      <AdaptiveSelect
         label={t('Document Parser')}
         description={t('Parser used to process uploaded documents')}
         data={PARSER_OPTIONS.map((opt) => ({
           value: opt.value,
-          label: t(opt.label),
+          label: String(t(opt.label)),
         }))}
         value={parserConfig.type}
         onChange={handleParserTypeChange}
         allowDeselect={false}
         disabled={disabled}
-        comboboxProps={{ withinPortal: false }}
       />
       {selectedOption && !disabled && (
         <Text size="xs" c="dimmed">
@@ -352,8 +278,8 @@ export const DocumentParserSelector: React.FC<DocumentParserSelectorProps> = ({
               <Group gap={4}>
                 {connectionResult.success ? (
                   <>
-                    <ScalableIcon icon={IconCheck} size={16} color="green" />
-                    <Text size="xs" c="green">
+                    <ScalableIcon icon={IconCheck} size={16} color="var(--chatbox-tint-success)" />
+                    <Text size="xs" c="chatbox-success">
                       {t('Connected')}
                     </Text>
                   </>
@@ -383,16 +309,15 @@ export const DocumentParserDisplay: React.FC<DocumentParserDisplayProps> = ({ pa
   const currentType = parserType || 'local'
 
   return (
-    <Select
+    <AdaptiveSelect
       label={t('Document Parser')}
       description={t('Parser used to process uploaded documents')}
       data={PARSER_OPTIONS.map((opt) => ({
         value: opt.value,
-        label: t(opt.label),
+        label: String(t(opt.label)),
       }))}
       value={currentType}
       disabled
-      comboboxProps={{ withinPortal: false }}
     />
   )
 }

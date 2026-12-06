@@ -47,7 +47,8 @@ enum class LiquidGlassRegionRole(val wireValue: String) {
     COMPOSER("composer"),
     CONTROL("control"),
     POPOVER("popover"),
-    SHEET("sheet");
+    SHEET("sheet"),
+    CARD("card");
 
     companion object {
         fun parse(raw: String?): LiquidGlassRegionRole {
@@ -58,6 +59,7 @@ enum class LiquidGlassRegionRole(val wireValue: String) {
                 "control" -> CONTROL
                 "popover" -> POPOVER
                 "sheet" -> SHEET
+                "card" -> CARD
                 else -> NAV
             }
         }
@@ -131,6 +133,82 @@ data class RegionsApplyResult(
     val regionCount: Int,
     val activeTier: LiquidGlassTier,
 )
+
+/** Runtime overlay availability snapshot emitted to JS whenever thermal/power/shader state changes. */
+data class LiquidGlassOverlayStateSnapshot(
+    val nativeOverlayActive: Boolean,
+    val degraded: Boolean,
+    val activeTier: LiquidGlassTier,
+    val effectiveQuality: LiquidGlassQuality,
+    val thermalThrottled: Boolean,
+    val powerSaveMode: Boolean,
+    val capabilities: LiquidGlassCapabilities,
+    val reason: String,
+)
+
+/** Pure-JVM state transition policy shared by `LiquidGlassSurfaceController` and unit tests. */
+object LiquidGlassOverlayStatePolicy {
+    fun resolveEffectiveTier(
+        activeTier: LiquidGlassTier,
+        shaderCompilationFailed: Boolean,
+    ): LiquidGlassTier {
+        return if (shaderCompilationFailed && activeTier == LiquidGlassTier.HARDWARE_AGSL) {
+            LiquidGlassTier.HARDWARE_BLUR
+        } else {
+            activeTier
+        }
+    }
+
+    fun canRenderNativeOverlay(
+        enabled: Boolean,
+        effectiveQuality: LiquidGlassQuality,
+        effectiveTier: LiquidGlassTier,
+    ): Boolean {
+        return enabled &&
+            effectiveQuality != LiquidGlassQuality.REDUCED &&
+            effectiveTier != LiquidGlassTier.SURFACE_FALLBACK
+    }
+
+    fun buildSnapshot(
+        enabled: Boolean,
+        regionCount: Int,
+        activeTier: LiquidGlassTier,
+        effectiveQuality: LiquidGlassQuality,
+        capabilities: LiquidGlassCapabilities,
+        shaderCompilationFailed: Boolean,
+        reason: String,
+    ): LiquidGlassOverlayStateSnapshot {
+        val effectiveTier = resolveEffectiveTier(activeTier, shaderCompilationFailed)
+        val canRender = canRenderNativeOverlay(enabled, effectiveQuality, effectiveTier)
+        val nativeOverlayActive = canRender && regionCount > 0
+        val degraded = enabled && (!canRender || capabilities.thermalThrottled || capabilities.powerSaveMode)
+        return LiquidGlassOverlayStateSnapshot(
+            nativeOverlayActive = nativeOverlayActive,
+            degraded = degraded,
+            activeTier = effectiveTier,
+            effectiveQuality = effectiveQuality,
+            thermalThrottled = capabilities.thermalThrottled,
+            powerSaveMode = capabilities.powerSaveMode,
+            capabilities = capabilities,
+            reason = reason,
+        )
+    }
+
+    fun hasMeaningfulChange(
+        previous: LiquidGlassOverlayStateSnapshot?,
+        next: LiquidGlassOverlayStateSnapshot,
+    ): Boolean {
+        if (previous == null) return true
+        return previous.nativeOverlayActive != next.nativeOverlayActive ||
+            previous.degraded != next.degraded ||
+            previous.activeTier != next.activeTier ||
+            previous.effectiveQuality != next.effectiveQuality ||
+            previous.thermalThrottled != next.thermalThrottled ||
+            previous.powerSaveMode != next.powerSaveMode ||
+            previous.capabilities.recommendedQuality != next.capabilities.recommendedQuality ||
+            previous.capabilities.reducedMotion != next.capabilities.reducedMotion
+    }
+}
 
 /** Pure-JVM validation, WebView-to-overlay coordinate offset, and density conversion for glass regions. */
 object LiquidGlassRegionValidator {
@@ -245,7 +323,10 @@ object LiquidGlassRegionValidator {
  * throttling downgrade, without ever interfering with WebView touch dispatch or leaking Activity/View
  * references.
  */
-class LiquidGlassSurfaceController(activity: Activity) {
+class LiquidGlassSurfaceController(
+    activity: Activity,
+    private val onStateChanged: ((LiquidGlassOverlayStateSnapshot) -> Unit)? = null,
+) {
     private val activityRef = WeakReference(activity)
     private val appContext: Context = activity.applicationContext
     private var anchorWebViewRef: WeakReference<View>? = null
@@ -256,6 +337,8 @@ class LiquidGlassSurfaceController(activity: Activity) {
     private var currentEffectiveQuality: LiquidGlassQuality = LiquidGlassQuality.REDUCED
     private var cachedCapabilities: LiquidGlassCapabilities? = null
     private var cachedThermalStatus: Int = LiquidGlassCapabilityPolicy.THERMAL_STATUS_NONE
+    private var shaderCompilationFailed: Boolean = false
+    private var lastEmittedState: LiquidGlassOverlayStateSnapshot? = null
     private var thermalListener: PowerManager.OnThermalStatusChangedListener? = null
     @Volatile
     private var destroyed: Boolean = false
@@ -333,10 +416,15 @@ class LiquidGlassSurfaceController(activity: Activity) {
         currentActiveTier = resolved.activeTier
         currentEffectiveQuality = resolved.effectiveQuality
         syncOverlayView(activity)
+        notifyStateChangedIfNeeded(capabilities = capabilities, reason = "configure")
 
+        val effectiveTier = LiquidGlassOverlayStatePolicy.resolveEffectiveTier(
+            activeTier = resolved.activeTier,
+            shaderCompilationFailed = shaderCompilationFailed,
+        )
         return OverlayApplyResult(
             applied = true,
-            activeTier = resolved.activeTier,
+            activeTier = effectiveTier,
             crossWindowBlurApplied = false,
         )
     }
@@ -359,10 +447,19 @@ class LiquidGlassSurfaceController(activity: Activity) {
             requestedQuality = currentConfig.quality,
             thermalStatus = cachedThermalStatus,
         )
+        val effectiveTier = LiquidGlassOverlayStatePolicy.resolveEffectiveTier(
+            activeTier = resolved.activeTier,
+            shaderCompilationFailed = shaderCompilationFailed,
+        )
+        val canRender = LiquidGlassOverlayStatePolicy.canRenderNativeOverlay(
+            enabled = currentConfig.enabled,
+            effectiveQuality = resolved.effectiveQuality,
+            effectiveTier = effectiveTier,
+        )
         val unchanged = regions == currentRegions &&
             resolved.activeTier == currentActiveTier &&
             resolved.effectiveQuality == currentEffectiveQuality &&
-            (!currentConfig.enabled || regions.isEmpty() || overlayView?.isAttachedToWindow == true)
+            (!canRender || regions.isEmpty() || overlayView?.isAttachedToWindow == true)
 
         currentRegions = regions
         currentActiveTier = resolved.activeTier
@@ -372,10 +469,11 @@ class LiquidGlassSurfaceController(activity: Activity) {
             syncOverlayView(activity)
         }
 
+        val applied = canRender && currentRegions.isNotEmpty()
         return RegionsApplyResult(
-            applied = true,
-            regionCount = currentRegions.size,
-            activeTier = currentActiveTier,
+            applied = applied,
+            regionCount = if (applied) currentRegions.size else 0,
+            activeTier = effectiveTier,
         )
     }
 
@@ -386,11 +484,11 @@ class LiquidGlassSurfaceController(activity: Activity) {
     }
 
     fun onResume() {
-        refreshCapabilitiesAndSync(thermalStatusOverride = null)
+        refreshCapabilitiesAndSync(thermalStatusOverride = null, reason = "resume")
     }
 
     fun onConfigurationChanged() {
-        onResume()
+        refreshCapabilitiesAndSync(thermalStatusOverride = null, reason = "configuration")
     }
 
     fun destroy() {
@@ -405,6 +503,7 @@ class LiquidGlassSurfaceController(activity: Activity) {
             overlayView = null
             currentRegions = emptyList()
             cachedCapabilities = null
+            lastEmittedState = null
             anchorWebViewRef?.clear()
             anchorWebViewRef = null
             activityRef.clear()
@@ -417,6 +516,7 @@ class LiquidGlassSurfaceController(activity: Activity) {
             overlayView = null
             currentRegions = emptyList()
             cachedCapabilities = null
+            lastEmittedState = null
             anchorWebViewRef?.clear()
             anchorWebViewRef = null
             activityRef.clear()
@@ -432,7 +532,10 @@ class LiquidGlassSurfaceController(activity: Activity) {
             val activity = controller.activeActivity() ?: return@OnThermalStatusChangedListener
             activity.runOnUiThread {
                 if (!controller.destroyed) {
-                    controller.refreshCapabilitiesAndSync(thermalStatusOverride = status)
+                    controller.refreshCapabilitiesAndSync(
+                        thermalStatusOverride = status,
+                        reason = "thermal",
+                    )
                 }
             }
         }
@@ -451,7 +554,7 @@ class LiquidGlassSurfaceController(activity: Activity) {
         }
     }
 
-    private fun refreshCapabilitiesAndSync(thermalStatusOverride: Int?) {
+    private fun refreshCapabilitiesAndSync(thermalStatusOverride: Int?, reason: String) {
         val activity = activeActivity() ?: return
         val signals = collectCapabilitySignals(thermalStatusOverride)
         val capabilities = LiquidGlassCapabilityPolicy.evaluate(signals)
@@ -466,6 +569,36 @@ class LiquidGlassSurfaceController(activity: Activity) {
         currentActiveTier = resolved.activeTier
         currentEffectiveQuality = resolved.effectiveQuality
         syncOverlayView(activity)
+        notifyStateChangedIfNeeded(capabilities = capabilities, reason = reason)
+    }
+
+    private fun notifyStateChangedIfNeeded(
+        capabilities: LiquidGlassCapabilities,
+        reason: String,
+    ) {
+        if (destroyed) return
+        val next = LiquidGlassOverlayStatePolicy.buildSnapshot(
+            enabled = currentConfig.enabled,
+            regionCount = currentRegions.size,
+            activeTier = currentActiveTier,
+            effectiveQuality = currentEffectiveQuality,
+            capabilities = capabilities,
+            shaderCompilationFailed = shaderCompilationFailed,
+            reason = reason,
+        )
+        if (!LiquidGlassOverlayStatePolicy.hasMeaningfulChange(lastEmittedState, next)) {
+            return
+        }
+        lastEmittedState = next
+        onStateChanged?.invoke(next)
+    }
+
+    private fun handleShaderCompilationFallback() {
+        if (destroyed || shaderCompilationFailed) return
+        if (activeActivity() == null) return
+        shaderCompilationFailed = true
+        val capabilities = cachedCapabilities ?: getCapabilities()
+        notifyStateChangedIfNeeded(capabilities = capabilities, reason = "shader-fallback")
     }
 
     private fun activeActivity(): Activity? {
@@ -476,9 +609,15 @@ class LiquidGlassSurfaceController(activity: Activity) {
     }
 
     private fun syncOverlayView(activity: Activity) {
-        val shouldRender = currentConfig.enabled &&
-            currentRegions.isNotEmpty() &&
-            currentEffectiveQuality != LiquidGlassQuality.REDUCED
+        val effectiveTier = LiquidGlassOverlayStatePolicy.resolveEffectiveTier(
+            activeTier = currentActiveTier,
+            shaderCompilationFailed = shaderCompilationFailed,
+        )
+        val shouldRender = LiquidGlassOverlayStatePolicy.canRenderNativeOverlay(
+            enabled = currentConfig.enabled,
+            effectiveQuality = currentEffectiveQuality,
+            effectiveTier = effectiveTier,
+        ) && currentRegions.isNotEmpty()
         if (!shouldRender) {
             overlayView?.clearAndHide()
             return
@@ -489,7 +628,7 @@ class LiquidGlassSurfaceController(activity: Activity) {
         view.updateState(
             config = currentConfig,
             regions = currentRegions,
-            activeTier = currentActiveTier,
+            activeTier = effectiveTier,
             density = density,
         )
     }
@@ -501,7 +640,10 @@ class LiquidGlassSurfaceController(activity: Activity) {
             }
         }
         val contentRoot = activity.findViewById<ViewGroup>(android.R.id.content) ?: return null
-        val created = LiquidGlassOverlayView(activity)
+        val created = LiquidGlassOverlayView(
+            context = activity,
+            onShaderCompilationFailed = { handleShaderCompilationFallback() },
+        )
         created.setAnchorWebView(anchorWebViewRef?.get())
         val params = FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -525,7 +667,10 @@ class LiquidGlassSurfaceController(activity: Activity) {
  * rendering sculpted optical specular rims above declared WebView chrome regions without ever
  * allocating full-screen blur FBOs, intercepting touch dispatch, or blurring WebView text.
  */
-private class LiquidGlassOverlayView(context: Context) : FrameLayout(context) {
+private class LiquidGlassOverlayView(
+    context: Context,
+    private val onShaderCompilationFailed: (() -> Unit)? = null,
+) : FrameLayout(context) {
     private data class CachedRimGradient(
         val key: CanvasRimGradientKey,
         val gradient: LinearGradient,
@@ -536,9 +681,26 @@ private class LiquidGlassOverlayView(context: Context) : FrameLayout(context) {
     private var regions: List<LiquidGlassRegion> = emptyList()
     private var activeTier: LiquidGlassTier = LiquidGlassTier.SURFACE_FALLBACK
     private var density: Float = context.resources.displayMetrics.density
+    private var released: Boolean = false
+    private var shaderFallbackPosted: Boolean = false
+
+    private val deferredShaderFallbackRunnable = Runnable {
+        if (!released) {
+            onShaderCompilationFailed?.invoke()
+        }
+    }
 
     private val agslHost: Any? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        Api33AgslDrawHelper()
+        Api33AgslDrawHelper(
+            onShaderCompilationFailed = {
+                // Never invoke JS bridge (`notifyListeners` / `evaluateJavascript`) synchronously
+                // inside `dispatchDraw`; defer to the next UI looper frame via `View.post`.
+                if (!released && !shaderFallbackPosted) {
+                    shaderFallbackPosted = true
+                    post(deferredShaderFallbackRunnable)
+                }
+            },
+        )
     } else {
         null
     }
@@ -585,6 +747,8 @@ private class LiquidGlassOverlayView(context: Context) : FrameLayout(context) {
         anchorWebViewRef = webView?.let { WeakReference(it) }
     }
 
+    override fun hasOverlappingRendering(): Boolean = false
+
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean = false
 
     override fun onInterceptTouchEvent(ev: MotionEvent): Boolean = false
@@ -615,16 +779,21 @@ private class LiquidGlassOverlayView(context: Context) : FrameLayout(context) {
     }
 
     fun clearAndHide() {
+        val hadRegions = regions.isNotEmpty()
         regions = emptyList()
         // Keep compiled RuntimeShader instances warm across modal/keyboard/route hide cycles;
         // full GPU resource release happens in releaseResources() on Activity destroy.
         if (visibility != GONE) {
             visibility = GONE
+            invalidate()
+        } else if (hadRegions) {
+            invalidate()
         }
-        invalidate()
     }
 
     fun releaseResources() {
+        released = true
+        removeCallbacks(deferredShaderFallbackRunnable)
         clearAndHide()
         rimGradientCache.clear()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -679,7 +848,7 @@ private class LiquidGlassOverlayView(context: Context) : FrameLayout(context) {
     }
 
     private fun drawCanvasSpecularRim(canvas: Canvas, regionId: String, uniforms: ClampedGlassUniforms) {
-        val rimWidthPx = max(1.0f, 1.22f * uniforms.density)
+        val rimWidthPx = max(1.15f, 1.38f * uniforms.density)
         val inset = rimWidthPx * 0.5f
         scratchRect.set(
             uniforms.leftPx + inset,
@@ -690,11 +859,14 @@ private class LiquidGlassOverlayView(context: Context) : FrameLayout(context) {
         if (scratchRect.width() <= 0f || scratchRect.height() <= 0f) return
         val radius = max(0f, uniforms.radiusPx - inset)
 
-        // Subtle outer hairline contour separating light/dark surfaces.
-        val contourAlpha = (uniforms.outlineAlpha * 165f).roundToInt().coerceIn(0, 255)
+        // Cool-tinted refractive hairline contour separating glass edges cleanly in both light & dark modes.
+        val contourAlpha = (uniforms.outlineAlpha * 204f).roundToInt().coerceIn(0, 255)
         if (contourAlpha > 0) {
-            contourPaint.color = Color.argb(contourAlpha, 0, 0, 0)
-            contourPaint.strokeWidth = max(0.75f, 0.5f * uniforms.density)
+            val contourR = (uniforms.contourR * 255f).roundToInt().coerceIn(0, 255)
+            val contourG = (uniforms.contourG * 255f).roundToInt().coerceIn(0, 255)
+            val contourB = (uniforms.contourB * 255f).roundToInt().coerceIn(0, 255)
+            contourPaint.color = Color.argb(contourAlpha, contourR, contourG, contourB)
+            contourPaint.strokeWidth = max(0.85f, 0.72f * uniforms.density)
             canvas.drawRoundRect(scratchRect, radius, radius, contourPaint)
         }
 
@@ -702,18 +874,21 @@ private class LiquidGlassOverlayView(context: Context) : FrameLayout(context) {
         val rimG = (uniforms.rimG * 255f).roundToInt().coerceIn(0, 255)
         val rimB = (uniforms.rimB * 255f).roundToInt().coerceIn(0, 255)
 
-        // Soft zero-FBO inner bevel echo replacing the former full-screen BlurAuraView offscreen pass.
+        // Soft zero-FBO inner bevel echo with subtle cool chromatic lift on balanced/API 31-32 tiers.
         if (activeTier == LiquidGlassTier.HARDWARE_BLUR) {
-            val softAlpha = (uniforms.topSheen * 110f).roundToInt().coerceIn(0, 48)
+            val softAlpha = ((uniforms.topSheen * 135f) + (uniforms.dispersion * 48f)).roundToInt().coerceIn(0, 72)
             if (softAlpha > 0) {
-                val innerInset = rimWidthPx * 1.4f
+                val innerInset = rimWidthPx * 1.45f
                 val innerLeft = uniforms.leftPx + innerInset
                 val innerTop = uniforms.topPx + innerInset
                 val innerRight = uniforms.rightPx - innerInset
                 val innerBottom = uniforms.bottomPx - innerInset
                 if (innerRight > innerLeft && innerBottom > innerTop) {
-                    innerGlowPaint.color = Color.argb(softAlpha, rimR, rimG, rimB)
-                    innerGlowPaint.strokeWidth = max(1.0f, 1.4f * uniforms.density)
+                    val dispR = ((uniforms.rimR * 0.72f + uniforms.dispersionCoolR * 0.28f) * 255f).roundToInt().coerceIn(0, 255)
+                    val dispG = ((uniforms.rimG * 0.72f + uniforms.dispersionCoolG * 0.28f) * 255f).roundToInt().coerceIn(0, 255)
+                    val dispB = ((uniforms.rimB * 0.72f + uniforms.dispersionCoolB * 0.28f) * 255f).roundToInt().coerceIn(0, 255)
+                    innerGlowPaint.color = Color.argb(softAlpha, dispR, dispG, dispB)
+                    innerGlowPaint.strokeWidth = max(1.0f, 1.55f * uniforms.density)
                     val innerRadius = max(0f, uniforms.radiusPx - innerInset)
                     canvas.drawRoundRect(
                         innerLeft,
@@ -730,9 +905,9 @@ private class LiquidGlassOverlayView(context: Context) : FrameLayout(context) {
 
         // Opposing 135-degree diagonal specular catchlight using cached per-region LinearGradient.
         val peakAlpha = (uniforms.rimShine * 255f).roundToInt().coerceIn(0, 255)
-        val midAlpha = (uniforms.rimShine * 72f).roundToInt().coerceIn(0, 255)
-        val quietAlpha = (uniforms.rimShine * 28f).roundToInt().coerceIn(0, 255)
-        val echoAlpha = (uniforms.rimShine * 198f).roundToInt().coerceIn(0, 255)
+        val midAlpha = (uniforms.rimShine * 88f).roundToInt().coerceIn(0, 255)
+        val quietAlpha = (uniforms.rimShine * 36f).roundToInt().coerceIn(0, 255)
+        val echoAlpha = (uniforms.rimShine * 212f).roundToInt().coerceIn(0, 255)
 
         val c0 = Color.argb(peakAlpha, rimR, rimG, rimB)
         val c1 = Color.argb(midAlpha, rimR, rimG, rimB)
@@ -777,7 +952,9 @@ private class LiquidGlassOverlayView(context: Context) : FrameLayout(context) {
     }
 
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
-    private class Api33AgslDrawHelper {
+    private class Api33AgslDrawHelper(
+        private val onShaderCompilationFailed: (() -> Unit)? = null,
+    ) {
         // Warm access-order LRU pool bounded to MAX_REGIONS so rapid resize updates never recompile shaders.
         private val shaderCache = object : LinkedHashMap<String, RuntimeShader>(
             LiquidGlassRegionValidator.MAX_REGIONS,
@@ -796,7 +973,9 @@ private class LiquidGlassOverlayView(context: Context) : FrameLayout(context) {
         }
 
         fun drawRegion(canvas: Canvas, regionId: String, uniforms: ClampedGlassUniforms): Boolean {
-            if (shaderCompilationFailed) return false
+            // Software canvases (e.g. screenshot/accessibility snapshots) cannot execute RuntimeShader;
+            // fall back for this frame only without permanently disabling hardware AGSL.
+            if (shaderCompilationFailed || !canvas.isHardwareAccelerated) return false
             return runCatching {
                 val shader = shaderCache.getOrPut(regionId) {
                     RuntimeShader(LiquidGlassAgslShaders.OVERLAY_SPECULAR_AGSL)
@@ -816,6 +995,7 @@ private class LiquidGlassOverlayView(context: Context) : FrameLayout(context) {
                 shaderCompilationFailed = true
                 shaderCache.clear()
                 shaderPaint.shader = null
+                onShaderCompilationFailed?.invoke()
                 false
             }
         }

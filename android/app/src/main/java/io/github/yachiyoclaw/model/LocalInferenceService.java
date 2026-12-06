@@ -56,6 +56,7 @@ public final class LocalInferenceService extends Service {
     static final String KEY_PERCENT = "percent";
     static final String KEY_INDETERMINATE = "indeterminate";
     private static final String CHANNEL_ID = "yachiyo-local-inference";
+    private static final String IDLE_CHANNEL_ID = "yachiyo-local-inference-idle";
     private static final int NOTIFICATION_ID = 4816;
     private static final long CANCEL_WATCHDOG_MS = 5_000L;
     private static final int MAX_CANCELLED_IDS = 64;
@@ -79,19 +80,29 @@ public final class LocalInferenceService extends Service {
     private volatile long loadedDurationMs = 0L;
     private volatile int latestStartId = -1;
     private volatile JSONObject loadedAcceleration = new JSONObject();
+    private volatile Notification activeIslandNotificationSnapshot = null;
 
     @Override public void onCreate() {
         super.onCreate();
         try {
             NotificationManager manager = getSystemService(NotificationManager.class);
             if (manager != null) {
-                NotificationChannel channel = new NotificationChannel(CHANNEL_ID, "本地模型运行", NotificationManager.IMPORTANCE_DEFAULT);
-                channel.setSound(null, null);
-                channel.enableVibration(false);
-                channel.enableLights(false);
-                channel.setShowBadge(false);
-                channel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
-                manager.createNotificationChannel(channel);
+                NotificationChannel activeChannel = new NotificationChannel(CHANNEL_ID, "本地模型推理", NotificationManager.IMPORTANCE_DEFAULT);
+                activeChannel.setSound(null, null);
+                activeChannel.enableVibration(false);
+                activeChannel.enableLights(false);
+                activeChannel.setShowBadge(false);
+                activeChannel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+                manager.createNotificationChannel(activeChannel);
+
+                // Warm-idle models stay resident quietly on IMPORTANCE_MIN without squatting Super Island.
+                NotificationChannel idleChannel = new NotificationChannel(IDLE_CHANNEL_ID, "本地模型待机", NotificationManager.IMPORTANCE_MIN);
+                idleChannel.setSound(null, null);
+                idleChannel.enableVibration(false);
+                idleChannel.enableLights(false);
+                idleChannel.setShowBadge(false);
+                idleChannel.setLockscreenVisibility(Notification.VISIBILITY_PRIVATE);
+                manager.createNotificationChannel(idleChannel);
             }
         } catch (RuntimeException ignored) {
             // OEM notification restrictions must never prevent isolated inference startup.
@@ -100,8 +111,14 @@ public final class LocalInferenceService extends Service {
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         latestStartId = startId;
-        // Each startForegroundService call must be acknowledged, even after a previous request stopped.
-        promoteToForeground(loadedModelPath.isEmpty() ? "本地模型运行时正在准备" : "本地模型已就绪");
+        // Never extinguish an active Super Island when a secondary startForegroundService (e.g.
+        // op="status" or queued request) arrives mid-loading/inference; only demote to idle when
+        // no runtime is actively executing and no active island notification is live.
+        if (activeRuntime.isEmpty() && activeIslandNotificationSnapshot == null) {
+            demoteToIdleForeground(loadedModelPath.isEmpty() ? "本地模型运行时正在准备" : "本地模型已就绪");
+        } else {
+            acknowledgeActiveForeground();
+        }
         if (intent != null && ACTION_CANCEL.equals(intent.getAction())) {
             String requestId = intent.getStringExtra(EXTRA_REQUEST_ID);
             String normalizedCancelId = requestId == null ? "" : requestId;
@@ -206,10 +223,39 @@ public final class LocalInferenceService extends Service {
         }
     }
 
-    private void promoteToForeground(String text) {
+    private void acknowledgeActiveForeground() {
+        Notification snapshot = activeIslandNotificationSnapshot;
+        if (snapshot == null) return;
         int foregroundType = Build.VERSION.SDK_INT >= 34 ? ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE : 0;
         try {
-            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification(text, "准备中", null, true), foregroundType);
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, snapshot, foregroundType);
+        } catch (RuntimeException ignored) {
+            // Keep existing active foreground notification intact.
+        }
+    }
+
+    private void promoteActiveIsland(String text, String shortText, Integer progress, boolean indeterminate) {
+        Notification notification = activeIslandNotification(text, shortText, progress, indeterminate);
+        activeIslandNotificationSnapshot = notification;
+        int foregroundType = Build.VERSION.SDK_INT >= 34 ? ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE : 0;
+        try {
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, foregroundType);
+        } catch (RuntimeException ignored) {
+            try {
+                NotificationManager manager = getSystemService(NotificationManager.class);
+                if (manager != null) manager.notify(NOTIFICATION_ID, notification);
+            } catch (RuntimeException ignoredAgain) {
+                // Revoked notification permissions or OEM rate limits must never fail inference.
+            }
+        }
+    }
+
+    private void demoteToIdleForeground(String text) {
+        activeIslandNotificationSnapshot = null;
+        LiveIslandNotificationEnhancer.markDismissed("local-model-inference");
+        int foregroundType = Build.VERSION.SDK_INT >= 34 ? ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE : 0;
+        try {
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, idleNotification(text), foregroundType);
         } catch (RuntimeException ignored) {
             // Android 12+ background FGS restrictions or OEM notification quirks must not crash inference.
         }
@@ -285,15 +331,8 @@ public final class LocalInferenceService extends Service {
         super.onDestroy();
     }
 
-    private Notification notification(String text, String shortText, Integer progress, boolean indeterminate) {
-        Intent launch = new Intent(this, MainActivity.class)
-            .setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-        PendingIntent pending = PendingIntent.getActivity(
-            this,
-            NOTIFICATION_ID,
-            launch,
-            PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
-        );
+    private Notification activeIslandNotification(String text, String shortText, Integer progress, boolean indeterminate) {
+        PendingIntent pending = launchPendingIntent();
         String safeText = text == null ? "" : text;
         String safeShort = shortText == null || shortText.isBlank() ? "推理中" : shortText;
         Notification.Builder builder = new Notification.Builder(this, CHANNEL_ID)
@@ -319,17 +358,32 @@ public final class LocalInferenceService extends Service {
         return LiveIslandNotificationEnhancer.buildAndVerify(builder);
     }
 
-    private void updateNotification(String text) {
-        updateNotification(text, "就绪", null, false);
+    private Notification idleNotification(String text) {
+        String safeText = text == null ? "" : text;
+        Notification.Builder builder = new Notification.Builder(this, IDLE_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_launcher_monochrome)
+            .setContentTitle("Yachiyo Claw 本地模型")
+            .setContentText(safeText)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setCategory(Notification.CATEGORY_SERVICE)
+            .setContentIntent(launchPendingIntent());
+        android.graphics.drawable.Icon largeIcon = io.github.yachiyoclaw.liveisland.XiaomiHyperIslandPayload.resolveLargeAppIcon(this);
+        if (largeIcon != null) {
+            builder.setLargeIcon(largeIcon);
+        }
+        return builder.build();
     }
 
-    private void updateNotification(String text, String shortText, Integer progress, boolean indeterminate) {
-        try {
-            NotificationManager manager = getSystemService(NotificationManager.class);
-            if (manager != null) manager.notify(NOTIFICATION_ID, notification(text, shortText, progress, indeterminate));
-        } catch (RuntimeException ignored) {
-            // Revoked notification permissions or OEM rate limits must never fail inference.
-        }
+    private PendingIntent launchPendingIntent() {
+        Intent launch = new Intent(this, MainActivity.class)
+            .setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        return PendingIntent.getActivity(
+            this,
+            NOTIFICATION_ID,
+            launch,
+            PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+        );
     }
 
     private void run(File requestFile, String queuedRequestId, int startId, ResultReceiver eventReceiver) {
@@ -468,7 +522,7 @@ public final class LocalInferenceService extends Service {
                 result = new JSONObject().put("embeddings", vectors);
             } else if ("load".equals(op)) {
                 stage.set("loading");
-                updateNotification("正在加载本地模型…", "加载中", null, true);
+                promoteActiveIsland("正在加载本地模型…", "加载中", null, true);
                 long loadStartedAt = SystemClock.elapsedRealtime();
                 boolean eager = request.optBoolean("eager", false);
                 if (LocalModelFormat.isLiteRtLm("", modelPath)) {
@@ -489,7 +543,7 @@ public final class LocalInferenceService extends Service {
                 loadedResidentBytes = processResidentBytes();
                 loadedAcceleration = accelerationResult(configuration, cpuThreads, loadedResidentBytes, binderTransport);
                 stage.set("ready");
-                updateNotification("本地模型已加载到内存");
+                demoteToIdleForeground("本地模型已加载到内存");
                 result = runtimeResult(true);
             } else if ("status".equals(op)) {
                 boolean loaded = !loadedModelPath.isEmpty() && loadedModelPath.equals(modelPath);
@@ -520,7 +574,7 @@ public final class LocalInferenceService extends Service {
                     activeGenerationId.incrementAndGet();
                     boolean warm = loadedModelPath.equals(modelPath);
                     stage.set(warm ? "generating" : "loading");
-                    updateNotification(
+                    promoteActiveIsland(
                         warm ? "本地模型正在推理生成…" : "正在加载本地模型…",
                         warm ? "推理中" : "加载中",
                         null,
@@ -541,7 +595,7 @@ public final class LocalInferenceService extends Service {
                     prepareGgufRuntime();
                     boolean warm = loadedModelPath.equals(modelPath);
                     stage.set(warm ? "generating" : "loading");
-                    updateNotification(
+                    promoteActiveIsland(
                         warm ? "本地模型正在推理生成…" : "正在加载本地模型…",
                         warm ? "推理中" : "加载中",
                         null,
@@ -597,7 +651,7 @@ public final class LocalInferenceService extends Service {
                         .put("speculativeDecoding", liteRtResult.optBoolean("speculativeDecoding"));
                 }
                 stage.set("ready");
-                updateNotification(loadedEager ? "本地模型已完整加载到内存" : "本地模型已就绪（按需映射）");
+                demoteToIdleForeground(loadedEager ? "本地模型已完整加载到内存" : "本地模型已就绪（按需映射）");
                 result = new JSONObject().put("events", events)
                     .put("acceleration", loadedAcceleration);
             }
@@ -635,6 +689,9 @@ public final class LocalInferenceService extends Service {
             requestFile.delete();
             if (loadedModelPath.isEmpty()) {
                 stopWhenIdle(startId);
+            } else if (pendingRequests.isEmpty()) {
+                // Ensure error/cancel exits never leave the Super Island stuck in active state.
+                demoteToIdleForeground(loadedEager ? "本地模型已完整加载到内存" : "本地模型已就绪");
             }
         }
     }

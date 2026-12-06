@@ -182,15 +182,21 @@ const LiveIslandSettingsSection = () => {
   const [caps, setCaps] = useState<LiveIslandCapabilities | null>(null)
   const [testing, setTesting] = useState(false)
   const [testNotice, setTestNotice] = useState<'sent' | 'failed' | null>(null)
+  const mutationVersionRef = useRef(0)
 
   useEffect(() => {
     if (!isAndroidNative) return
     let active = true
     const refresh = (force: boolean) => {
+      const requestVersion = mutationVersionRef.current
       void getNativeLiveIslandCapabilities({ refresh: force })
         .then((result) => {
           if (!active || result.protocol === 'NOT_ANDROID') return
           setCaps(result)
+          if (requestVersion === mutationVersionRef.current) {
+            setEnabled(Boolean(result.enabled))
+            setBackgroundOnly(Boolean(result.backgroundOnly))
+          }
         })
         .catch(() => undefined)
     }
@@ -224,19 +230,51 @@ const LiveIslandSettingsSection = () => {
     caps.permissions.focusNotificationGranted === false
   const promotedBlocked =
     caps?.supportTier === 'android16_live_updates' && !caps.hasPromotedPermission
+  const permissionBlocked = notificationsBlocked || xiaomiFocusBlocked || promotedBlocked
   const permissionGranted =
     Boolean(caps?.hasNotificationPermission) &&
     (caps?.promotableVerified === true || caps?.canShowXiaomiFocus === true || caps?.hasPromotedPermission === true)
   const brandHint = caps && caps.protocol !== 'NOT_ANDROID' ? resolveLiveIslandBrandHint(caps, t) : null
 
+  const summaryTone: 'positive' | 'warning' | 'neutral' = !enabled
+    ? 'neutral'
+    : permissionBlocked
+      ? 'warning'
+      : permissionGranted
+        ? 'positive'
+        : 'neutral'
+  const summaryText = !enabled
+    ? t('已关闭状态栏与锁屏实时活动展示。')
+    : notificationsBlocked
+      ? t('系统通知权限未开启，实时活动胶囊无法显示。')
+      : xiaomiFocusBlocked
+        ? t('小米焦点通知（超级岛）权限未开启，请在系统通知设置中允许焦点通知。')
+        : promotedBlocked
+          ? t('Android 16 实时更新权限未开启，请在系统设置中允许发布实时活动。')
+          : caps && caps.protocol !== 'NOT_ANDROID'
+            ? `${t(protocolKey)} · ${permissionGranted ? t('已授权') : t(tierKey)}`
+            : t('已启用，将在后台自动展示实时进度。')
+
   const handleToggle = (nextChecked: boolean) => {
+    mutationVersionRef.current += 1
+    const version = mutationVersionRef.current
     setEnabled(nextChecked)
-    void setLiveIslandEnabled(nextChecked)
+    void setLiveIslandEnabled(nextChecked).then((finalEnabled) => {
+      if (version === mutationVersionRef.current) {
+        setEnabled(finalEnabled)
+      }
+    })
   }
 
   const handleBackgroundOnlyToggle = (nextChecked: boolean) => {
+    mutationVersionRef.current += 1
+    const version = mutationVersionRef.current
     setBackgroundOnly(nextChecked)
-    void setLiveIslandBackgroundOnly(nextChecked)
+    void setLiveIslandBackgroundOnly(nextChecked).then((finalValue) => {
+      if (version === mutationVersionRef.current) {
+        setBackgroundOnly(finalValue)
+      }
+    })
   }
 
   const handleSendTest = async () => {
@@ -275,97 +313,98 @@ const LiveIslandSettingsSection = () => {
         />
       </div>
 
-      {caps && caps.protocol !== 'NOT_ANDROID' && (
-        <Stack gap="xs">
-          <Group gap="xs" wrap="wrap">
-            <Badge variant="light" color={isPromotedTier ? 'chatbox-brand' : 'gray'} size="sm">
-              {t(protocolKey)}
-            </Badge>
-            <Badge
-              variant="light"
-              color={
-                caps.supportTier === 'android16_live_updates'
-                  ? 'chatbox-brand'
-                  : caps.supportTier === 'native_protocol'
-                    ? 'teal'
-                    : 'gray'
-              }
-              size="sm"
-            >
-              {t(tierKey)}
-            </Badge>
-            {caps.apiLevel > 0 && (
-              <Badge variant="outline" color="gray" size="sm">
-                {caps.romVersion ? `${caps.romVersion} · API ${caps.apiLevel}` : `API ${caps.apiLevel}`}
-              </Badge>
-            )}
-            {permissionGranted && (
-              <Badge variant="light" color="chatbox-success" size="sm">
-                {t('已授权')}
-              </Badge>
-            )}
-          </Group>
-          {brandHint && (
-            <Text size="xs" c="chatbox-tertiary">
-              {brandHint}
-            </Text>
-          )}
-          {caps.promotableVerified && (
-            <Text size="xs" c="chatbox-success">
-              {t('当前通道已通过系统实时胶囊资格校验。')}
-            </Text>
-          )}
-        </Stack>
-      )}
-
-      {(notificationsBlocked || xiaomiFocusBlocked || promotedBlocked) && (
-        <Alert variant="light" color="yellow" icon={<IconInfoCircle />}>
-          <Stack gap="xs">
-            <Text size="sm">
-              {notificationsBlocked
-                ? t('系统通知权限未开启，实时活动胶囊无法显示。')
-                : xiaomiFocusBlocked
-                  ? t('小米焦点通知（超级岛）权限未开启，请在系统通知设置中允许焦点通知。')
-                  : t('Android 16 实时更新权限未开启，请在系统设置中允许发布实时活动。')}
-            </Text>
-            <div>
-              <Button variant="light" size="xs" color="chatbox-brand" onClick={handleOpenPermissionSettings}>
-                {notificationsBlocked
-                  ? t('前往系统通知设置')
-                  : xiaomiFocusBlocked
-                    ? t('开启超级岛权限')
-                    : t('开启实时活动权限')}
-              </Button>
-            </div>
-          </Stack>
-        </Alert>
-      )}
-
-      <div className="settings-actions">
-        <Button
-          variant="light"
-          size="sm"
-          color="chatbox-brand"
-          onClick={() => void handleSendTest()}
-          loading={testing}
-          disabled={testing || !enabled}
-        >
-          {t('发送测试岛')}
-        </Button>
-        <Button variant="default" size="sm" onClick={handleOpenPermissionSettings}>
-          {t('通知权限设置')}
-        </Button>
-        {testNotice === 'sent' && (
-          <Text size="sm" c="chatbox-success" role="status">
-            {t('已发送 8 秒测试胶囊，请查看顶部状态栏或锁屏。')}
-          </Text>
-        )}
-        {testNotice === 'failed' && (
-          <Text size="sm" c="chatbox-tertiary" role="status">
-            {t('测试通知未发送，请检查系统通知权限。')}
-          </Text>
+      <div className="settings-live-island-summary" data-testid="live-island-status-summary">
+        <div className="settings-live-island-summary-copy">
+          <span className="settings-live-island-summary-dot" data-tone={summaryTone} aria-hidden="true" />
+          <span>{summaryText}</span>
+        </div>
+        {enabled && permissionBlocked && (
+          <Button variant="light" size="xs" color="chatbox-brand" onClick={handleOpenPermissionSettings}>
+            {notificationsBlocked
+              ? t('前往系统通知设置')
+              : xiaomiFocusBlocked
+                ? t('开启超级岛权限')
+                : t('开启实时活动权限')}
+          </Button>
         )}
       </div>
+
+      <details className="settings-inline-disclosure" data-testid="live-island-diagnostics-disclosure">
+        <summary>
+          <span>{t('协议详情与测试')}</span>
+          <IconChevronDown size={16} className="settings-inline-disclosure-chevron" aria-hidden="true" />
+        </summary>
+        <div className="settings-inline-disclosure-body">
+          {caps && caps.protocol !== 'NOT_ANDROID' && (
+            <Stack gap="xs">
+              <Group gap="xs" wrap="wrap">
+                <Badge variant="light" color={isPromotedTier ? 'chatbox-brand' : 'gray'} size="sm">
+                  {t(protocolKey)}
+                </Badge>
+                <Badge
+                  variant="light"
+                  color={
+                    caps.supportTier === 'android16_live_updates'
+                      ? 'chatbox-brand'
+                      : caps.supportTier === 'native_protocol'
+                        ? 'teal'
+                        : 'gray'
+                  }
+                  size="sm"
+                >
+                  {t(tierKey)}
+                </Badge>
+                {caps.apiLevel > 0 && (
+                  <Badge variant="outline" color="gray" size="sm">
+                    {caps.romVersion ? `${caps.romVersion} · Android API ${caps.apiLevel}` : `Android API ${caps.apiLevel}`}
+                  </Badge>
+                )}
+                {permissionGranted && (
+                  <Badge variant="light" color="chatbox-success" size="sm">
+                    {t('已授权')}
+                  </Badge>
+                )}
+              </Group>
+              {brandHint && (
+                <Text size="xs" c="chatbox-tertiary">
+                  {brandHint}
+                </Text>
+              )}
+              {caps.promotableVerified && (
+                <Text size="xs" c="chatbox-success">
+                  {t('当前通道已通过系统实时胶囊资格校验。')}
+                </Text>
+              )}
+            </Stack>
+          )}
+
+          <div className="settings-actions">
+            <Button
+              variant="light"
+              size="sm"
+              color="chatbox-brand"
+              onClick={() => void handleSendTest()}
+              loading={testing}
+              disabled={testing || !enabled}
+            >
+              {t('发送测试岛')}
+            </Button>
+            <Button variant="default" size="sm" onClick={handleOpenPermissionSettings}>
+              {t('通知权限设置')}
+            </Button>
+            {testNotice === 'sent' && (
+              <Text size="sm" c="chatbox-success" role="status">
+                {t('已发送 8 秒测试胶囊，请查看顶部状态栏或锁屏。')}
+              </Text>
+            )}
+            {testNotice === 'failed' && (
+              <Text size="sm" c="chatbox-tertiary" role="status">
+                {t('测试通知未发送，请检查系统通知权限。')}
+              </Text>
+            )}
+          </div>
+        </div>
+      </details>
     </SettingsSection>
   )
 }
@@ -785,18 +824,27 @@ const AndroidRuntimeDiagnosticsBadges = () => {
     ? (['storage', 'net', 'agent', 'localIpc'] as const).filter((engine) => rustStatus.engines[engine]).length
     : 0
   const rustLabel = rustReady
-    ? `${rustStatus?.version ? `Rust Core v${rustStatus.version}` : 'Rust Core'} (${activeEngineCount}/4)`
-    : 'Rust Core · Fallback'
+    ? rustStatus?.version
+      ? t('Rust 本地内核 v{{version}}（{{active}}/4）', { version: rustStatus.version, active: activeEngineCount })
+      : t('Rust 本地内核（{{active}}/4）', { active: activeEngineCount })
+    : t('Rust 本地内核 · 兼容回退')
 
   const shaderSuffix = glassCaps?.shaderVersion ? ` · ${glassCaps.shaderVersion}` : ''
   const glassLabel =
     glassCaps?.tier === 'HARDWARE_AGSL'
-      ? `AGSL Glass · API ${glassCaps.apiLevel}${shaderSuffix}`
+      ? `${t('AGSL 硬件着色器')} · Android API ${glassCaps.apiLevel}${shaderSuffix}`
       : glassCaps?.tier === 'HARDWARE_BLUR'
-        ? `Hardware Blur · API ${glassCaps.apiLevel}${shaderSuffix}`
+        ? `${t('HWUI 硬件模糊')} · Android API ${glassCaps.apiLevel}${shaderSuffix}`
         : glassCaps?.tier === 'SURFACE_FALLBACK'
-          ? `Surface Fallback · API ${glassCaps.apiLevel}`
+          ? `${t('轻量透明层')} · Android API ${glassCaps.apiLevel}`
           : null
+
+  const recommendedQualityLabel =
+    glassCaps?.recommendedQuality === 'full'
+      ? t('极致折射')
+      : glassCaps?.recommendedQuality === 'reduced'
+        ? t('省电轻量')
+        : t('均衡流光')
 
   if (!rustStatus && !glassLabel) return null
 
@@ -826,13 +874,13 @@ const AndroidRuntimeDiagnosticsBadges = () => {
             )}
             {glassCaps && (glassCaps.powerSaveMode || glassCaps.reducedMotion || glassCaps.thermalThrottled) && (
               <Badge variant="outline" color="gray" size="sm">
-                {glassCaps.recommendedQuality}
+                {recommendedQualityLabel}
               </Badge>
             )}
           </Group>
           {rustStatus && !rustReady && rustStatus.error && (
             <Text size="xs" c="chatbox-tertiary">
-              Rust Core: {rustStatus.error}
+              {t('Rust 本地内核异常：{{error}}', { error: rustStatus.error })}
             </Text>
           )}
         </div>

@@ -22,8 +22,10 @@ export function useInteractiveRealtime(options: {
   const { t } = useTranslation()
   const [state, setState] = useState<'disconnected' | 'connecting' | 'connected'>('disconnected')
   const [text, setText] = useState('')
+  const [turnId, setTurnId] = useState('')
   const [speaking, setSpeaking] = useState(false)
   const [inputLevel, setInputLevel] = useState(0)
+  const [outputLevel, setOutputLevel] = useState(0)
   const callRef = useRef<RealtimeCall>()
   const cleanupRef = useRef<() => Promise<void>>()
   const current = useRef(options)
@@ -40,6 +42,8 @@ export function useInteractiveRealtime(options: {
     if (!callRef.current) {
       setSpeaking(false)
       setInputLevel(0)
+      setOutputLevel(0)
+      setTurnId('')
       setState('disconnected')
     }
   }, [])
@@ -48,6 +52,8 @@ export function useInteractiveRealtime(options: {
     const sessionId = options.sessionId
     const settings = getRealtimeSettings()
     setText('')
+    setTurnId('')
+    setOutputLevel(0)
     const call = new RealtimeCall(settings, {
       onState: (next) => {
         if (callRef.current !== call) return
@@ -55,13 +61,22 @@ export function useInteractiveRealtime(options: {
         if (next === 'disconnected') void stop()
       },
       onSpeaking: (value) => {
-        if (callRef.current === call) setSpeaking(value)
+        if (callRef.current === call) {
+          setSpeaking(value)
+          if (!value) setOutputLevel(0)
+        }
       },
       onInputLevel: (value) => {
         if (callRef.current === call) setInputLevel(value)
       },
-      onText: (value) => {
-        if (callRef.current === call) setText(value)
+      onOutputLevel: (value) => {
+        if (callRef.current === call) setOutputLevel(current.current.muted ? 0 : value)
+      },
+      onText: (value, nextTurnId) => {
+        if (callRef.current === call) {
+          setText(value)
+          if (nextTurnId) setTurnId(nextTurnId)
+        }
       },
       onTranscript: async (id, role, transcript, timestamp) => {
         const { saveRealtimeTranscript } = await import('@/mobile/realtime-context')
@@ -137,6 +152,7 @@ export function useInteractiveRealtime(options: {
     identityRef.current = { sessionId: options.sessionId, agentMode: options.agentMode }
   }, [options.active, options.sessionId, options.agentMode, stop])
   useEffect(() => {
+    if (options.muted) setOutputLevel(0)
     void callRef.current?.setMuted(options.muted).catch(() => undefined)
   }, [options.muted])
   useEffect(() => {
@@ -212,8 +228,10 @@ export function useInteractiveRealtime(options: {
   return {
     state,
     text,
+    turnId,
     speaking,
     inputLevel,
+    outputLevel,
     start,
     stop,
     sendText: (value: string) => callRef.current?.sendText(value),

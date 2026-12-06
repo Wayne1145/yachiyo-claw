@@ -70,17 +70,7 @@ export async function syncCodingExternalWorkspace(
   project: Pick<CodingProjectRecord, 'id' | 'workspaceKey'>,
   direction: 'in' | 'out'
 ): Promise<{ success: boolean; error?: string }> {
-  const native = yachiyoWorkspaceNative as unknown as {
-    syncFromExternal?: (opts?: { workspaceKey?: string; projectId?: string }) => Promise<{
-      success: boolean
-      error?: string
-    }>
-    syncToExternal?: (opts?: { workspaceKey?: string; projectId?: string }) => Promise<{
-      success: boolean
-      error?: string
-    }>
-  }
-  const method = direction === 'in' ? native?.syncFromExternal : native?.syncToExternal
+  const method = direction === 'in' ? yachiyoWorkspaceNative?.syncFromExternal : yachiyoWorkspaceNative?.syncToExternal
   if (typeof method === 'function') {
     return runWorkspaceBrokeredAction(
       {
@@ -155,7 +145,11 @@ export async function createCodingProject(input: {
 
   try {
     for (const file of codingTemplateFiles(input.targetId, cleanName, input.packageName)) {
-      const result = await platform.sandboxWrite?.({ filePath: file.path, content: file.content })
+      const result = await platform.sandboxWrite?.({
+        filePath: file.path,
+        content: file.content,
+        workingDirectory: workspaceKey,
+      })
       if (!result?.success) throw new Error(result?.error || `coding_template_write_failed:${file.path}`)
     }
     const command = [profile.installCommand, profile.buildCommand].filter(Boolean).join(' && ')
@@ -204,12 +198,23 @@ export async function deleteCodingProject(projectId: string): Promise<void> {
     }
   }
 
-  if (project?.source.kind === 'template' && project.workspaceKey.startsWith('coding:')) {
-    const nativeSandbox = yachiyoSandboxNative as unknown as {
-      deleteWorkspace?: (opts: { workingDirectory: string }) => Promise<unknown>
-    }
-    if (typeof nativeSandbox?.deleteWorkspace === 'function') {
-      await nativeSandbox.deleteWorkspace({ workingDirectory: project.workspaceKey }).catch(() => undefined)
+  const canDeleteInternalWorkspace = Boolean(
+    project?.workspaceKey &&
+      (project.workspaceKey.startsWith('coding:') ||
+        (project.source.kind === 'saf' && project.workspaceKey.startsWith('content://')))
+  )
+  if (project && canDeleteInternalWorkspace) {
+    const allProjects = await codingProjectStorage.list<CodingProjectRecord>('projects').catch(() => [])
+    const sharedByAnotherProject = allProjects.some(
+      (candidate) => candidate.id !== project.id && candidate.workspaceKey === project.workspaceKey
+    )
+    if (!sharedByAnotherProject) {
+      const nativeSandbox = yachiyoSandboxNative as unknown as {
+        deleteWorkspace?: (opts: { workingDirectory: string }) => Promise<unknown>
+      }
+      if (typeof nativeSandbox?.deleteWorkspace === 'function') {
+        await nativeSandbox.deleteWorkspace({ workingDirectory: project.workspaceKey }).catch(() => undefined)
+      }
     }
   }
 
@@ -226,8 +231,9 @@ export async function deleteCodingProject(projectId: string): Promise<void> {
   notifyCodingProjectDataChanged(projectId)
 }
 
-async function detectImportedTarget(): Promise<BuildTargetId> {
-  const read = async (path: string) => Boolean((await platform.sandboxRead?.({ filePath: path }))?.success)
+async function detectImportedTarget(workingDirectory: string): Promise<BuildTargetId> {
+  const read = async (path: string) =>
+    Boolean((await platform.sandboxRead?.({ filePath: path, workingDirectory }))?.success)
   if ((await read('capacitor.config.ts')) || (await read('capacitor.config.json'))) return 'android-capacitor'
   if ((await read('settings.gradle')) || (await read('settings.gradle.kts'))) return 'android-kotlin'
   if ((await read('vite.config.ts')) || (await read('vite.config.js')) || (await read('vite.config.mts')))
@@ -246,7 +252,7 @@ export async function importCodingProject(): Promise<CodingProjectRecord | null>
   if (!synced?.success) throw new Error(synced?.error || 'coding_workspace_import_failed')
   const initialized = await platform.sandboxInit?.({ workingDirectory: picked.workspaceKey })
   if (!initialized?.success) throw new Error(initialized?.error || 'coding_sandbox_unavailable')
-  const targetId = await detectImportedTarget()
+  const targetId = await detectImportedTarget(picked.workspaceKey)
   const profile = getBuildTargetProfile(targetId)
   const name = picked.displayName || 'Imported project'
   const task = await createTaskSession({

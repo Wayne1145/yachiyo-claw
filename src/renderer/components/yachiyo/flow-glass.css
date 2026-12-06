@@ -1,6 +1,170 @@
+/* Yachiyo Claw — Clean-Room Liquid Glass & Shared Mobile Design System (Android 11 / Chromium 83 safe) */
+
+/* ── 1. Theme-Independent Shared Geometry & Surface Radii ──────────────────── */
+
+:root,
+.yachiyo-mobile-shell {
+  --yachiyo-header-bar-height: 56px;
+  --yachiyo-header-height: calc(var(--yachiyo-header-bar-height) + var(--mobile-safe-area-inset-top, 0px));
+  --yachiyo-dock-bar-height: 64px;
+  --yachiyo-dock-offset-bottom: 10px;
+  --yachiyo-dock-height: calc(var(--yachiyo-dock-bar-height) + var(--yachiyo-dock-offset-bottom) + var(--mobile-safe-area-inset-bottom, 0px));
+  --yachiyo-composer-height: 116px;
+  --flow-header-height: var(--yachiyo-header-height);
+  --flow-nav-height: var(--yachiyo-dock-height);
+  --flow-composer-height: 116px;
+  --yachiyo-r-sheet-top: 26px;
+  --yachiyo-r-select-menu: 18px;
+  --yachiyo-r-select-option: 12px;
+  --yachiyo-focus-ring: rgba(0, 122, 255, 0.44);
+  --yachiyo-focus-halo: rgba(0, 122, 255, 0.14);
+}
+
+.yachiyo-mobile-shell[data-shell-layout="rail"],
+.yachiyo-mobile-shell[data-shell-layout="wide"] {
+  --yachiyo-header-bar-height: 54px;
+  --yachiyo-header-height: calc(var(--yachiyo-header-bar-height) + var(--mobile-safe-area-inset-top, 0px));
+  --yachiyo-dock-height: var(--mobile-safe-area-inset-bottom, 0px);
+  --flow-header-height: var(--yachiyo-header-height);
+  --flow-nav-height: var(--yachiyo-dock-height);
+}
+
+/* ── 2. Global Tap Highlight, Keyboard Focus, Soft Keyboard & Controls ─────── */
+
+html, body, *, *::before, *::after { -webkit-tap-highlight-color: transparent; }
+
+button:focus, a:focus, [role="button"]:focus, [role="combobox"]:focus, [role="option"]:focus,
+[role="tab"]:focus, [role="menuitem"]:focus, .mantine-Button-root:focus, .mantine-ActionIcon-root:focus,
+.mantine-Menu-item:focus, .mantine-Combobox-option:focus, .mantine-SegmentedControl-input:focus { outline: none; }
+
+:focus-visible { outline: 2px solid var(--yachiyo-focus-ring, var(--chatbox-tint-brand, #007aff)); outline-offset: 2px; }
+
+/* Soft keyboard open: reclaim full vertical viewport on Chat & Onboarding (both themes). */
+html[data-yachiyo-keyboard="open"] .yachiyo-mobile-shell[data-active-tab="chat"] .yachiyo-bottom-nav,
+html[data-yachiyo-keyboard="open"] .disclaimer-safe-area,
+html[data-yachiyo-keyboard="open"] .yachiyo-welcome-prompts { display: none; }
+html[data-yachiyo-keyboard="open"] .yachiyo-onboarding {
+  padding-top: calc(var(--yachiyo-header-height) + 8px);
+  padding-bottom: 12px;
+}
+
+/* Flush-bottom rounded-top sheet geometry for AdaptiveModal (both themes). */
+.yachiyo-adaptive-overlay { background: rgba(12, 20, 30, 0.34); backdrop-filter: none; -webkit-backdrop-filter: none; }
+.yachiyo-adaptive-sheet {
+  box-sizing: border-box;
+  top: auto; right: 0; bottom: 0; left: 0;
+  max-height: calc(100vh - var(--mobile-safe-area-inset-top, 0px) - 16px);
+  max-height: calc(100dvh - var(--mobile-safe-area-inset-top, 0px) - 16px);
+  border-radius: var(--yachiyo-r-sheet-top) var(--yachiyo-r-sheet-top) 0 0;
+  border-bottom: 0;
+  overflow: hidden;
+}
+.yachiyo-adaptive-sheet .yachiyo-adaptive-scroll {
+  min-height: 0;
+  max-height: calc(100vh - var(--mobile-safe-area-inset-top, 0px) - 44px);
+  max-height: calc(100dvh - var(--mobile-safe-area-inset-top, 0px) - 44px);
+  flex: 1 1 auto;
+  padding: 6px 18px calc(20px + var(--mobile-safe-area-inset-bottom, 0px));
+  overscroll-behavior: contain;
+}
+.yachiyo-adaptive-title { margin: 0; padding: 2px 4px 4px; letter-spacing: -0.01em; }
+.yachiyo-adaptive-handle { width: 40px; height: 4px; margin: 10px auto 6px; border-radius: var(--yachiyo-r-pill); background: rgba(83, 100, 117, 0.36); }
+
+/* AdaptiveSelect anchored Liquid Glass popover (zero nested drawers, zero blue boxes). */
+.yachiyo-select-wrapper, .yachiyo-select-trigger-box { position: relative; width: 100%; min-width: 0; }
+.yachiyo-select-trigger-box[data-clearable="true"] .yachiyo-select-trigger { padding-right: 64px; }
+.yachiyo-select-trigger {
+  position: relative; box-sizing: border-box; width: 100%; min-height: 44px; padding: 8px 12px;
+  display: flex; align-items: center;
+  border: 1px solid var(--chatbox-border-primary); border-radius: var(--yachiyo-r-control);
+  color: var(--chatbox-tint-primary); background: var(--chatbox-background-secondary);
+  font: inherit; font-size: 14px; font-weight: 520; line-height: 1.35; text-align: left;
+  cursor: pointer; user-select: none;
+  transition: transform 120ms ease-out, border-color 150ms ease, background-color 150ms ease, box-shadow 150ms ease;
+}
+.yachiyo-select-trigger > * + * { margin-left: 8px; }
+.yachiyo-select-trigger:active:not(:disabled) { transform: scale(0.985); }
+.yachiyo-select-trigger[data-opened="true"] { border-color: var(--chatbox-border-brand, var(--chatbox-tint-brand)); box-shadow: 0 0 0 3px var(--yachiyo-focus-halo); }
+.yachiyo-select-trigger:disabled { opacity: 0.56; cursor: not-allowed; }
+.yachiyo-select-section, .yachiyo-select-chevron { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; color: var(--chatbox-tint-secondary); }
+.yachiyo-select-chevron { transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1); }
+.yachiyo-select-trigger[data-opened="true"] .yachiyo-select-chevron { transform: rotate(180deg); }
+.yachiyo-select-value { min-width: 0; flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.yachiyo-select-value[data-placeholder="true"] { color: var(--chatbox-tint-tertiary); font-weight: 450; }
+.yachiyo-select-clear {
+  position: absolute; top: 50%; right: 34px; z-index: 2; width: 26px; height: 26px; margin-top: -13px; padding: 0;
+  display: inline-flex; align-items: center; justify-content: center; border: 0; border-radius: var(--yachiyo-r-pill);
+  color: var(--chatbox-tint-secondary); background: rgba(22, 31, 41, 0.08); cursor: pointer;
+}
+.yachiyo-select-clear::after,
+.yachiyo-select-search-clear::after {
+  position: absolute; top: -9px; right: -9px; bottom: -9px; left: -9px; content: "";
+}
+.yachiyo-select-dropdown.mantine-Popover-dropdown {
+  min-width: min(210px, calc(100vw - 24px)); max-width: calc(100vw - 20px); padding: 6px;
+  border: 1px solid var(--chatbox-border-primary); border-radius: var(--yachiyo-r-select-menu);
+  background: var(--chatbox-background-primary); box-shadow: 0 14px 36px -8px rgba(15, 28, 46, 0.18);
+  overflow: hidden; pointer-events: auto;
+}
+.yachiyo-select-panel { display: flex; flex-direction: column; max-height: min(52vh, 360px); max-height: min(52dvh, 360px); }
+.yachiyo-select-search {
+  display: flex; align-items: center; min-height: 40px; margin-bottom: 6px; padding: 0 10px;
+  border: 1px solid var(--chatbox-border-primary); border-radius: var(--yachiyo-r-select-option); background: var(--chatbox-background-secondary);
+}
+.yachiyo-select-search-icon { flex: 0 0 auto; color: var(--chatbox-tint-tertiary); }
+.yachiyo-select-search-input { min-width: 0; flex: 1 1 auto; margin-left: 8px; border: 0; outline: none; background: transparent; color: var(--chatbox-tint-primary); font: inherit; font-size: 14px; }
+.yachiyo-select-search-clear { position: relative; flex: 0 0 auto; width: 26px; height: 26px; display: inline-flex; align-items: center; justify-content: center; border: 0; border-radius: var(--yachiyo-r-pill); color: var(--chatbox-tint-secondary); background: transparent; cursor: pointer; }
+.yachiyo-select-options { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.yachiyo-select-group + .yachiyo-select-group { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--chatbox-border-primary); }
+.yachiyo-select-group-label { padding: 4px 10px 3px; color: var(--chatbox-tint-tertiary); font-size: 11px; font-weight: 650; letter-spacing: 0.03em; }
+.yachiyo-select-option {
+  box-sizing: border-box; width: 100%; min-height: 44px; padding: 9px 11px;
+  display: flex; align-items: center; justify-content: space-between;
+  border: 0; border-radius: var(--yachiyo-r-select-option); color: var(--chatbox-tint-primary); background: transparent;
+  font: inherit; font-size: 14px; font-weight: 500; line-height: 1.35; text-align: left; cursor: pointer;
+  transition: transform 110ms ease-out, background-color 130ms ease, color 130ms ease;
+}
+.yachiyo-select-option + .yachiyo-select-option { margin-top: 2px; }
+.yachiyo-select-option:active:not(:disabled) { transform: scale(0.98); }
+.yachiyo-select-option[data-highlighted="true"] { background: rgba(22, 31, 41, 0.055); }
+.yachiyo-select-option[data-selected="true"] { color: var(--chatbox-tint-brand); font-weight: 620; background: var(--chatbox-background-brand-secondary); }
+.yachiyo-select-option:disabled { opacity: 0.48; cursor: not-allowed; }
+.yachiyo-select-option-label { min-width: 0; flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.yachiyo-select-option-check { flex: 0 0 auto; margin-left: 10px; color: var(--chatbox-tint-brand); }
+.yachiyo-select-empty { padding: 18px 12px; text-align: center; }
+
+/* Global Mantine interactive polish (both themes). */
+.mantine-Button-root, .mantine-ActionIcon-root, .mantine-Menu-item, .mantine-Combobox-option {
+  transition: transform 120ms cubic-bezier(0.2, 0.8, 0.2, 1), background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+.mantine-Button-root { border-radius: var(--yachiyo-r-control); }
+.mantine-Button-root:active:not(:disabled), .mantine-Menu-item:active:not([data-disabled]), .mantine-Combobox-option:active:not([data-disabled]) { transform: scale(0.98); }
+.mantine-ActionIcon-root:active:not(:disabled) { transform: scale(0.94); }
+.mantine-Select-input, .mantine-Input-input, .mantine-Textarea-input, .mantine-TextInput-input, .mantine-NumberInput-input, .mantine-PasswordInput-input {
+  border-radius: var(--yachiyo-r-control); transition: border-color 150ms ease, background-color 150ms ease, box-shadow 150ms ease;
+}
+.mantine-Input-input:focus, .mantine-Input-input:focus-within, .mantine-Select-input:focus {
+  outline: none; border-color: var(--chatbox-border-brand, var(--chatbox-tint-brand)); box-shadow: 0 0 0 3px var(--yachiyo-focus-halo);
+}
+.mantine-Combobox-dropdown, .mantine-Menu-dropdown, .mantine-Popover-dropdown { border-radius: var(--yachiyo-r-select-menu); }
+.mantine-Combobox-option, .mantine-Menu-item { min-height: 44px; border-radius: var(--yachiyo-r-select-option); }
+.mantine-SegmentedControl-root { padding: 3px; border-radius: var(--yachiyo-r-control); }
+.mantine-SegmentedControl-indicator { border-radius: calc(var(--yachiyo-r-control) - 3px); }
+.mantine-Switch-track { border-radius: var(--yachiyo-r-pill); cursor: pointer; }
+.mantine-Checkbox-input { border-radius: var(--yachiyo-r-xs); }
+.yachiyo-message-list-header-clearance, .yachiyo-message-list-footer-clearance { height: 0; min-height: 0; }
+
+/* Shared chat user bubble alignment & padding across Flow Glass and Moonlit Paper. */
+.yachiyo-android-user-message {
+  padding-right: calc(14px + var(--mobile-safe-area-inset-right, 0px));
+  padding-left: calc(14px + var(--mobile-safe-area-inset-left, 0px));
+}
+.yachiyo-android-user-message > .mantine-Flex-root { justify-content: flex-end; }
+.yachiyo-android-user-message .inline-block.max-w-full { padding: 9px 14px; border-radius: var(--yachiyo-r-surface); text-align: start; }
+
+/* ── 3. Flow Glass Design Tokens (Apple iOS 26 HIG Light & Dark) ───────────── */
+
 html[data-yachiyo-appearance="flow-glass"] {
-  /* iOS-style shape roles: bars and their lens are capsules, icon buttons are
-     circles, containers use the R scale and nest concentrically. */
   --flow-r-nav: var(--yachiyo-r-pill);
   --flow-r-lens: var(--yachiyo-r-pill);
   --flow-r-icon: var(--yachiyo-r-pill);
@@ -15,63 +179,58 @@ html[data-yachiyo-appearance="flow-glass"] {
   --flow-green: #248a3d;
   --flow-orange: #c93400;
   --flow-red: #d70015;
-  --flow-header-height: calc(72px + var(--mobile-safe-area-inset-top, 0px));
-  --flow-nav-height: calc(64px + var(--mobile-safe-area-inset-bottom, 0px));
-  --flow-composer-height: 116px;
+  --yachiyo-focus-ring: rgba(0, 122, 255, 0.44);
+  --yachiyo-focus-halo: rgba(0, 122, 255, 0.13);
 
-  /* Tier 2 — Floating Liquid Glass optical calibration (light, qiyu-diary calm):
-     Clean neutral translucency + subtle frost + crisp single hairline edge + soft lift. */
-  --flow-chrome-fill: rgba(255, 255, 255, 0.52);
-  --flow-control-fill: rgba(255, 255, 255, 0.56);
-  --flow-popover-fill: rgba(255, 255, 255, 0.8);
-  --flow-sheet-fill: rgba(253, 254, 255, 0.84);
-  --flow-inner-fill: rgba(22, 31, 41, 0.08);
-  --flow-glass-sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.14) 0%, rgba(255, 255, 255, 0) 46%);
+  --flow-header-fill: rgba(242, 247, 253, 0.78);
+  --flow-header-border: rgba(15, 30, 52, 0.08);
+  --flow-header-backdrop: blur(20px) saturate(1.7);
+  --flow-chrome-fill: rgba(255, 255, 255, 0.56);
+  --flow-control-fill: rgba(255, 255, 255, 0.62);
+  --flow-popover-fill: rgba(250, 252, 255, 0.84);
+  --flow-sheet-fill: rgba(251, 253, 255, 0.88);
+  --flow-inner-fill: rgba(22, 34, 52, 0.075);
+  --flow-glass-sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.28) 0%, rgba(255, 255, 255, 0) 48%);
   --flow-rim-display: block;
   --flow-rim-width: 1.25px;
-  --flow-rim-gradient: linear-gradient(
-    135deg,
-    rgba(255, 255, 255, 0.88) 0%,
-    rgba(255, 255, 255, 0.24) 30%,
-    rgba(255, 255, 255, 0.08) 60%,
-    rgba(255, 255, 255, 0.54) 100%
-  );
-  --flow-edge-light: rgba(255, 255, 255, 0.88);
-  --flow-edge-mid: rgba(255, 255, 255, 0.58);
-  --flow-edge-dark: rgba(15, 28, 46, 0.09);
-  --flow-glass-backdrop: blur(10px) saturate(1.55);
-  --flow-panel-backdrop: blur(14px) saturate(1.48);
-  --flow-full-frost: blur(4px) saturate(1.55);
-  --flow-full-popover-frost: blur(6px) saturate(1.5);
-  --flow-glass-ring-chrome:
-    inset 0 1px 0 var(--flow-edge-light),
-    inset 0 0 0 1px var(--flow-edge-mid),
-    0 0 0 0.5px var(--flow-edge-dark);
-  --flow-glass-ring-control:
-    inset 0 1px 0 var(--flow-edge-light),
-    inset 0 0 0 1px var(--flow-edge-mid),
-    0 0 0 0.5px var(--flow-edge-dark);
-  --flow-shadow-chrome: 0 8px 24px -6px rgba(15, 28, 46, 0.11);
-  --flow-shadow-control: 0 5px 16px -4px rgba(15, 28, 46, 0.1);
-  --flow-shadow-sheet: 0 -10px 32px -8px rgba(15, 28, 46, 0.16);
+  --flow-rim-gradient: linear-gradient(135deg, rgba(255, 255, 255, 0.94) 0%, rgba(255, 255, 255, 0.28) 32%, rgba(255, 255, 255, 0.08) 60%, rgba(255, 255, 255, 0.62) 100%);
+  --flow-edge-light: rgba(255, 255, 255, 0.92);
+  --flow-edge-mid: rgba(255, 255, 255, 0.64);
+  --flow-edge-dark: rgba(15, 28, 46, 0.1);
+  --flow-glass-backdrop: blur(16px) saturate(1.65);
+  --flow-panel-backdrop: blur(22px) saturate(1.6);
+  --flow-full-frost: blur(5px) saturate(1.65);
+  --flow-full-popover-frost: blur(8px) saturate(1.55);
+  --flow-glass-ring-chrome: inset 0 1px 0 var(--flow-edge-light), inset 0 0 0 1px var(--flow-edge-mid), 0 0 0 0.5px var(--flow-edge-dark);
+  --flow-glass-ring-control: inset 0 1px 0 var(--flow-edge-light), inset 0 0 0 1px var(--flow-edge-mid), 0 0 0 0.5px var(--flow-edge-dark);
+  --flow-shadow-chrome: 0 10px 28px -8px rgba(15, 28, 46, 0.13), 0 2px 6px -2px rgba(15, 28, 46, 0.06);
+  --flow-shadow-control: 0 6px 18px -5px rgba(15, 28, 46, 0.11);
+  --flow-shadow-sheet: 0 -12px 36px -8px rgba(15, 28, 46, 0.18);
 
-  /* Tier 1 — Content layer (crisp editorial surfaces, zero glass smears). */
   --flow-specular: linear-gradient(transparent, transparent);
-  --flow-group-fill: rgba(255, 255, 255, 0.94);
-  --flow-content-fill: rgba(252, 253, 255, 0.97);
-  --flow-field-fill: rgba(242, 245, 249, 0.92);
-  --flow-shadow-card: 0 1px 2px rgba(15, 28, 46, 0.04), 0 4px 12px -4px rgba(15, 28, 46, 0.05);
-  --flow-text: #161f29;
-  --flow-text-secondary: #485666;
-  --flow-divider: rgba(20, 32, 48, 0.09);
+  --flow-group-fill: rgba(255, 255, 255, 0.88);
+  --flow-content-fill: rgba(253, 254, 255, 0.94);
+  --flow-field-fill: rgba(236, 241, 248, 0.88);
+  --flow-shadow-card: inset 0 1px 0 rgba(255, 255, 255, 0.72), 0 1px 2px rgba(15, 28, 46, 0.04), 0 6px 16px -6px rgba(15, 28, 46, 0.06);
+  --flow-text: #141e2a;
+  --flow-text-secondary: #485668;
+  --flow-divider: rgba(20, 34, 52, 0.09);
 
-  /* Tier 0 — Quiet neutral atmospheric ground (zero neon blobs). */
-  --flow-env-color: #ecf1f8;
-  --flow-env-rgb: 236, 241, 248;
-  --flow-env-glow: radial-gradient(120% 56% at 50% 0%, rgba(255, 255, 255, 0.62), transparent 68%);
-  --flow-env-settings-color: #eff2f7;
-  --flow-env-settings-rgb: 239, 242, 247;
-  --flow-env-settings-glow: radial-gradient(120% 52% at 50% 0%, rgba(255, 255, 255, 0.48), transparent 64%);
+  /* Tier 0 atmospheric cool-sky + warm-pearl micro-luminance ground so light glass pops. */
+  --flow-env-color: #e6edf6;
+  --flow-env-rgb: 230, 237, 246;
+  --flow-env-glow: linear-gradient(168deg, #edf3fb 0%, #e5ecf6 52%, #ebe9f2 100%);
+  --flow-env-ambient:
+    radial-gradient(88% 48% at 14% 6%, rgba(132, 182, 238, 0.24) 0%, rgba(132, 182, 238, 0) 68%),
+    radial-gradient(76% 44% at 88% 18%, rgba(255, 244, 230, 0.52) 0%, rgba(255, 244, 230, 0) 66%),
+    radial-gradient(90% 50% at 72% 92%, rgba(164, 198, 236, 0.22) 0%, rgba(164, 198, 236, 0) 70%);
+  --flow-env-settings-color: #e8eef6;
+  --flow-env-settings-rgb: 232, 238, 246;
+  --flow-env-settings-glow: linear-gradient(172deg, #eff4fa 0%, #e7edf6 58%, #ecebf2 100%);
+  --flow-env-settings-ambient:
+    radial-gradient(85% 44% at 18% 4%, rgba(144, 186, 234, 0.19) 0%, rgba(144, 186, 234, 0) 66%),
+    radial-gradient(74% 42% at 86% 22%, rgba(255, 246, 234, 0.44) 0%, rgba(255, 246, 234, 0) 64%),
+    radial-gradient(88% 48% at 64% 94%, rgba(172, 200, 234, 0.16) 0%, rgba(172, 200, 234, 0) 68%);
 }
 
 html[data-yachiyo-appearance="flow-glass"][data-theme="dark"] {
@@ -80,69 +239,62 @@ html[data-yachiyo-appearance="flow-glass"][data-theme="dark"] {
   --flow-green: #30d158;
   --flow-orange: #ff9f0a;
   --flow-red: #ff453a;
+  --yachiyo-focus-ring: rgba(92, 176, 255, 0.56);
+  --yachiyo-focus-halo: rgba(92, 176, 255, 0.18);
 
-  /* Dark mode: calm smoked obsidian crystal with restrained hairline rim. */
-  --flow-chrome-fill: rgba(34, 40, 50, 0.58);
-  --flow-control-fill: rgba(40, 47, 58, 0.6);
-  --flow-popover-fill: rgba(28, 33, 42, 0.82);
-  --flow-sheet-fill: rgba(24, 28, 36, 0.86);
-  --flow-inner-fill: rgba(255, 255, 255, 0.12);
-  --flow-glass-sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.06) 0%, rgba(255, 255, 255, 0) 44%);
-  --flow-rim-gradient: linear-gradient(
-    135deg,
-    rgba(255, 255, 255, 0.44) 0%,
-    rgba(255, 255, 255, 0.12) 32%,
-    rgba(255, 255, 255, 0.04) 60%,
-    rgba(255, 255, 255, 0.22) 100%
-  );
+  --flow-header-fill: rgba(14, 19, 28, 0.78);
+  --flow-header-border: rgba(230, 240, 255, 0.1);
+  --flow-header-backdrop: blur(22px) saturate(1.55);
+  --flow-chrome-fill: rgba(30, 37, 48, 0.6);
+  --flow-control-fill: rgba(36, 44, 56, 0.64);
+  --flow-popover-fill: rgba(24, 30, 40, 0.86);
+  --flow-sheet-fill: rgba(21, 26, 35, 0.9);
+  --flow-inner-fill: rgba(255, 255, 255, 0.11);
+  --flow-glass-sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.08) 0%, rgba(255, 255, 255, 0) 46%);
+  --flow-rim-gradient: linear-gradient(135deg, rgba(255, 255, 255, 0.46) 0%, rgba(255, 255, 255, 0.14) 32%, rgba(255, 255, 255, 0.04) 60%, rgba(202, 226, 255, 0.24) 100%);
   --flow-edge-light: rgba(255, 255, 255, 0.34);
   --flow-edge-mid: rgba(255, 255, 255, 0.16);
-  --flow-edge-dark: rgba(0, 0, 0, 0.42);
-  --flow-glass-backdrop: blur(12px) saturate(1.48);
-  --flow-panel-backdrop: blur(16px) saturate(1.42);
-  --flow-full-frost: blur(4px) saturate(1.48);
-  --flow-full-popover-frost: blur(7px) saturate(1.42);
-  --flow-glass-ring-chrome:
-    inset 0 1px 0 var(--flow-edge-light),
-    inset 0 0 0 1px var(--flow-edge-mid),
-    0 0 0 0.5px var(--flow-edge-dark);
-  --flow-glass-ring-control:
-    inset 0 1px 0 var(--flow-edge-light),
-    inset 0 0 0 1px var(--flow-edge-mid),
-    0 0 0 0.5px var(--flow-edge-dark);
-  --flow-shadow-chrome: 0 12px 32px -6px rgba(0, 0, 0, 0.44);
-  --flow-shadow-control: 0 8px 20px -4px rgba(0, 0, 0, 0.38);
-  --flow-shadow-sheet: 0 -12px 38px -8px rgba(0, 0, 0, 0.52);
+  --flow-edge-dark: rgba(0, 0, 0, 0.46);
+  --flow-glass-backdrop: blur(16px) saturate(1.52);
+  --flow-panel-backdrop: blur(22px) saturate(1.48);
+  --flow-full-frost: blur(5px) saturate(1.52);
+  --flow-full-popover-frost: blur(8px) saturate(1.46);
+  --flow-shadow-chrome: 0 12px 34px -6px rgba(0, 0, 0, 0.48);
+  --flow-shadow-control: 0 8px 22px -4px rgba(0, 0, 0, 0.42);
+  --flow-shadow-sheet: 0 -14px 40px -8px rgba(0, 0, 0, 0.56);
 
-  --flow-specular: linear-gradient(transparent, transparent);
-  --flow-group-fill: rgba(28, 33, 42, 0.92);
-  --flow-content-fill: rgba(23, 27, 35, 0.96);
-  --flow-field-fill: rgba(255, 255, 255, 0.07);
-  --flow-shadow-card: 0 1px 2px rgba(0, 0, 0, 0.26), 0 6px 16px -6px rgba(0, 0, 0, 0.32);
+  --flow-group-fill: rgba(26, 32, 42, 0.86);
+  --flow-content-fill: rgba(22, 27, 36, 0.94);
+  --flow-field-fill: rgba(255, 255, 255, 0.075);
+  --flow-shadow-card: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 1px 2px rgba(0, 0, 0, 0.28), 0 6px 18px -6px rgba(0, 0, 0, 0.36);
   --flow-text: #f3f6fa;
-  --flow-text-secondary: #b4bec9;
+  --flow-text-secondary: #b2becb;
   --flow-divider: rgba(232, 240, 250, 0.11);
 
-  --flow-env-color: #0e131b;
-  --flow-env-rgb: 14, 19, 27;
-  --flow-env-glow: radial-gradient(120% 54% at 50% 0%, rgba(196, 214, 236, 0.08), transparent 68%);
-  --flow-env-settings-color: #0f141c;
-  --flow-env-settings-rgb: 15, 20, 28;
-  --flow-env-settings-glow: radial-gradient(120% 50% at 50% 0%, rgba(196, 214, 236, 0.06), transparent 64%);
+  --flow-env-color: #0b1018;
+  --flow-env-rgb: 11, 16, 24;
+  --flow-env-glow: linear-gradient(168deg, #0d1420 0%, #0b1018 54%, #0f131e 100%);
+  --flow-env-ambient:
+    radial-gradient(86% 48% at 18% 8%, rgba(112, 160, 224, 0.14) 0%, rgba(112, 160, 224, 0) 68%),
+    radial-gradient(76% 44% at 86% 24%, rgba(186, 206, 232, 0.07) 0%, rgba(186, 206, 232, 0) 64%),
+    radial-gradient(88% 50% at 70% 92%, rgba(74, 118, 178, 0.12) 0%, rgba(74, 118, 178, 0) 70%);
+  --flow-env-settings-color: #0c1119;
+  --flow-env-settings-rgb: 12, 17, 25;
+  --flow-env-settings-glow: linear-gradient(172deg, #0e1521 0%, #0c1119 56%, #0f141e 100%);
+  --flow-env-settings-ambient:
+    radial-gradient(82% 44% at 20% 6%, rgba(118, 162, 220, 0.11) 0%, rgba(118, 162, 220, 0) 66%),
+    radial-gradient(86% 46% at 72% 92%, rgba(76, 116, 172, 0.09) 0%, rgba(76, 116, 172, 0) 68%);
 }
 
 @media (min-resolution: 1.5dppx) {
-  html[data-yachiyo-appearance="flow-glass"] {
-    --flow-rim-width: 0.9px;
-  }
+  html[data-yachiyo-appearance="flow-glass"] { --flow-rim-width: 0.9px; }
 }
 
-/* Zero-stutter scheme switch: suppress per-element color transitions during Light/Dark swap. */
 html[data-theme-switch="swap"] *,
 html[data-theme-switch="swap"] *::before,
-html[data-theme-switch="swap"] *::after {
-  transition: none !important;
-}
+html[data-theme-switch="swap"] *::after { transition: none !important; }
+
+/* ── 4. Environment Field & Unified 3-Tier Glass Material Classes ──────────── */
 
 html[data-yachiyo-appearance="flow-glass"] body,
 html[data-yachiyo-appearance="flow-glass"] .App,
@@ -151,10 +303,7 @@ html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-content,
 html[data-yachiyo-appearance="flow-glass"] .yachiyo-task-chat,
 html[data-yachiyo-appearance="flow-glass"] .yachiyo-settings-detail,
 html[data-yachiyo-appearance="flow-glass"] .yachiyo-settings-stack-page,
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-page {
-  color: var(--flow-text);
-  background: transparent;
-}
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-page { color: var(--flow-text); background: transparent; }
 
 html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-shell {
   isolation: isolate;
@@ -170,178 +319,169 @@ html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-shell {
   --yachiyo-text: var(--flow-text);
   --yachiyo-text-muted: var(--flow-text-secondary);
 }
-
-html[data-yachiyo-appearance="flow-glass"][data-theme="dark"] .yachiyo-mobile-shell {
-  --yachiyo-surface-soft: rgba(64, 156, 255, 0.16);
-}
+html[data-yachiyo-appearance="flow-glass"][data-theme="dark"] .yachiyo-mobile-shell { --yachiyo-surface-soft: rgba(64, 156, 255, 0.16); }
 
 .yachiyo-flow-environment {
-  position: absolute;
-  top: 0;
-  right: 0;
-  bottom: 0;
-  left: 0;
-  z-index: -2;
-  overflow: hidden;
-  opacity: 0;
-  pointer-events: none;
-  background-position: center;
-  background-size: cover;
-  background-color: var(--flow-env-color, #eef2f7);
-  background-image: var(--flow-env-glow, none);
+  position: absolute; top: 0; right: 0; bottom: 0; left: 0; z-index: -2;
+  overflow: hidden; opacity: 0; pointer-events: none;
+  background-position: center; background-size: cover;
+  background-color: var(--flow-env-color, #e6edf6); background-image: var(--flow-env-glow, none);
 }
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-flow-environment {
-  opacity: 1;
-}
-
-.yachiyo-flow-environment-target {
-  z-index: -1;
-}
-
-.yachiyo-flow-environment[data-context="settings"] {
-  background-color: var(--flow-env-settings-color, #f3f5f8);
-  background-image: var(--flow-env-settings-glow, none);
-}
-
-/* Semi-transparent progressive scroll-edge veil: gently softens content near
-   display edges without hiding it behind an opaque wall, so scrolling cards
-   and messages visibly refract through the floating Liquid Glass bars. */
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-header-drawer::before,
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-bottom-nav::before {
-  position: absolute;
-  right: 0;
-  left: 0;
-  z-index: -1;
-  content: "";
-  pointer-events: none;
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-header-drawer::before {
-  top: 0;
-  height: calc(var(--flow-header-height) + 12px);
-  background: linear-gradient(
-    to bottom,
-    rgba(var(--flow-env-rgb), 0.22) 0%,
-    rgba(var(--flow-env-rgb), 0.08) 38%,
-    rgba(var(--flow-env-rgb), 0) 64%
-  );
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-bottom-nav::before {
-  bottom: 0;
-  height: calc(var(--flow-nav-height) + 8px);
-  background: linear-gradient(
-    to top,
-    rgba(var(--flow-env-rgb), 0.22) 0%,
-    rgba(var(--flow-env-rgb), 0.08) 38%,
-    rgba(var(--flow-env-rgb), 0) 62%
-  );
-}
-
-html[data-yachiyo-appearance="flow-glass"]
-  .yachiyo-flow-environment[data-context="settings"]
-  ~ .yachiyo-mobile-header-drawer::before {
-  background: linear-gradient(
-    to bottom,
-    rgba(var(--flow-env-settings-rgb), 0.24) 0%,
-    rgba(var(--flow-env-settings-rgb), 0.09) 40%,
-    rgba(var(--flow-env-settings-rgb), 0) 66%
-  );
-}
-
-html[data-yachiyo-appearance="flow-glass"]
-  .yachiyo-flow-environment[data-context="settings"]
-  ~ .yachiyo-bottom-nav::before {
-  background: linear-gradient(
-    to top,
-    rgba(var(--flow-env-settings-rgb), 0.22) 0%,
-    rgba(var(--flow-env-settings-rgb), 0.08) 38%,
-    rgba(var(--flow-env-settings-rgb), 0) 62%
-  );
-}
-
-/* Custom wallpapers and the full-screen Live2D stage remain unobstructed. */
-html[data-yachiyo-appearance="flow-glass"]
-  .yachiyo-flow-environment[data-context="interactive"]
-  ~ .yachiyo-mobile-header-drawer::before,
-html[data-yachiyo-appearance="flow-glass"]
-  .yachiyo-flow-environment[data-context="interactive"]
-  ~ .yachiyo-bottom-nav::before,
-html[data-yachiyo-appearance="flow-glass"]
-  .yachiyo-flow-environment[data-custom-background="true"]
-  ~ .yachiyo-mobile-header-drawer::before,
-html[data-yachiyo-appearance="flow-glass"]
-  .yachiyo-flow-environment[data-custom-background="true"]
-  ~ .yachiyo-bottom-nav::before {
-  display: none;
-}
-
-.yachiyo-flow-environment-image,
-.yachiyo-flow-environment-scrim {
-  position: absolute;
-  top: 0;
-  right: 0;
-  bottom: 0;
-  left: 0;
-}
-
-.yachiyo-flow-environment-image {
-  display: none;
-  background-position: center;
-  background-repeat: no-repeat;
-  background-size: cover;
-}
-
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-flow-environment { opacity: 1; }
+.yachiyo-flow-environment-target { z-index: -1; }
+.yachiyo-flow-environment[data-context="settings"] { background-color: var(--flow-env-settings-color, #e8eef6); background-image: var(--flow-env-settings-glow, none); }
+.yachiyo-flow-environment-ambient, .yachiyo-flow-environment-image, .yachiyo-flow-environment-scrim { position: absolute; top: 0; right: 0; bottom: 0; left: 0; pointer-events: none; }
+.yachiyo-flow-environment-ambient { background-image: var(--flow-env-ambient, none); }
+.yachiyo-flow-environment[data-context="settings"] .yachiyo-flow-environment-ambient { background-image: var(--flow-env-settings-ambient, none); }
+.yachiyo-flow-environment[data-custom-background="true"] .yachiyo-flow-environment-ambient { display: none; }
+.yachiyo-flow-environment-image { display: none; background-position: center; background-repeat: no-repeat; background-size: cover; }
 .yachiyo-flow-environment[data-custom-background="true"] .yachiyo-flow-environment-image {
-  display: block;
-  top: -3%;
-  right: -3%;
-  bottom: -3%;
-  left: -3%;
-  background-image: var(--flow-custom-background-image);
-  filter: blur(10px) saturate(1.12) brightness(1.02);
+  display: block; top: -3%; right: -3%; bottom: -3%; left: -3%;
+  background-image: var(--flow-custom-background-image); filter: blur(10px) saturate(1.12) brightness(1.02);
+}
+html[data-theme="dark"] .yachiyo-flow-environment[data-custom-background="true"] .yachiyo-flow-environment-image { filter: blur(12px) saturate(1.06) brightness(0.58); }
+.yachiyo-flow-environment-scrim { background: rgba(246, 249, 252, 0.02); }
+html[data-theme="dark"] .yachiyo-flow-environment-scrim { background: rgba(5, 9, 14, 0.05); }
+.yachiyo-flow-environment[data-custom-background="true"] .yachiyo-flow-environment-scrim { background: rgba(242, 246, 250, 0.18); }
+html[data-theme="dark"] .yachiyo-flow-environment[data-custom-background="true"] .yachiyo-flow-environment-scrim { background: rgba(5, 9, 14, 0.3); }
+.yachiyo-flow-filter-definitions { position: absolute; width: 0; height: 0; overflow: hidden; }
+
+/* Tier 2 — Floating Glass Chrome (surface-only; never overrides absolute/fixed positioning). */
+html[data-yachiyo-appearance="flow-glass"] [data-glass="chrome"],
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-bottom-nav-grid,
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-chat-composer-surface,
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-task-composer-panel,
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-agent-disclosure,
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-scroll-jump-pill,
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-live2d-move-panel {
+  border: 0;
+  color: var(--flow-text);
+  background-color: var(--flow-chrome-fill);
+  background-image: var(--flow-glass-sheen);
+  box-shadow: var(--flow-glass-ring-chrome), var(--flow-shadow-chrome);
+  backdrop-filter: var(--flow-glass-backdrop);
+  -webkit-backdrop-filter: var(--flow-glass-backdrop);
 }
 
-html[data-theme="dark"] .yachiyo-flow-environment[data-custom-background="true"] .yachiyo-flow-environment-image {
-  filter: blur(12px) saturate(1.06) brightness(0.58);
+/* Tier 2b — Floating Glass Control Pills & HUD Orbs. */
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-conversation-tools,
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-agent-header-controls,
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-header-collapse,
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-scroll-to-bottom,
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-connection-status,
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-chat-landing .yachiyo-model-status,
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-header .mantine-ActionIcon-root,
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-header .yachiyo-character-selector,
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-header .yachiyo-interactive-llm-selector,
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-live-bubble,
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-live-transcript,
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-notice {
+  border: 0;
+  color: var(--flow-text);
+  background-color: var(--flow-control-fill);
+  background-image: var(--flow-glass-sheen);
+  box-shadow: var(--flow-glass-ring-control), var(--flow-shadow-control);
+  backdrop-filter: var(--flow-glass-backdrop);
+  -webkit-backdrop-filter: var(--flow-glass-backdrop);
 }
 
-.yachiyo-flow-environment-scrim {
-  background: rgba(246, 249, 252, 0.03);
+/* Tier 1 — Calm Luminous Content Cards (zero stacked blur smears). */
+html[data-yachiyo-appearance="flow-glass"] [data-glass="card"],
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-settings-list,
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-settings-panel,
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-status-panel,
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-about-brand,
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-onboarding-panel,
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-theme-card,
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-task-toolbar,
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-scheduled-task-list,
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-agent-access-panel,
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-agent-launch-panel,
+html[data-yachiyo-appearance="flow-glass"] .local-model-results,
+html[data-yachiyo-appearance="flow-glass"] .local-model-installed-row,
+html[data-yachiyo-appearance="flow-glass"] .local-model-queue-row,
+html[data-yachiyo-appearance="flow-glass"] .local-model-compatibility:not([data-status]),
+html[data-yachiyo-appearance="flow-glass"] .local-model-download-state,
+html[data-yachiyo-appearance="flow-glass"] .local-model-summary-grid,
+html[data-yachiyo-appearance="flow-glass"] .local-model-metadata {
+  border: 1px solid var(--flow-divider);
+  border-radius: var(--flow-r-panel);
+  color: var(--flow-text);
+  background: var(--flow-group-fill);
+  box-shadow: var(--flow-shadow-card);
 }
 
-html[data-theme="dark"] .yachiyo-flow-environment-scrim {
-  background: rgba(5, 9, 14, 0.06);
-}
-
-.yachiyo-flow-environment[data-custom-background="true"] .yachiyo-flow-environment-scrim {
-  background: rgba(242, 246, 250, 0.18);
-}
-
-html[data-theme="dark"] .yachiyo-flow-environment[data-custom-background="true"] .yachiyo-flow-environment-scrim {
-  background: rgba(5, 9, 14, 0.3);
-}
-
-.yachiyo-flow-filter-definitions {
-  position: absolute;
-  width: 0;
-  height: 0;
+/* Tier 3 — Elevated Frosted Sheets & Anchored Popovers (surface-only; preserves fixed/absolute sheets). */
+html[data-yachiyo-appearance="flow-glass"] [data-glass="sheet"],
+html[data-yachiyo-appearance="flow-glass"] .mantine-Modal-content,
+html[data-yachiyo-appearance="flow-glass"] .mantine-Drawer-content,
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-adaptive-surface,
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-live2d-picker-modal {
   overflow: hidden;
+  border: 0;
+  color: var(--flow-text);
+  background-color: var(--flow-sheet-fill);
+  background-image: var(--flow-glass-sheen);
+  box-shadow: var(--flow-glass-ring-chrome), var(--flow-shadow-sheet);
+  backdrop-filter: var(--flow-panel-backdrop);
+  -webkit-backdrop-filter: var(--flow-panel-backdrop);
 }
 
-/* Opposing 135deg Glisse diagonal specular bevel ring: punches out the interior
-   via mask-composite so translucent glass stays crystal-clear while the outer
-   1px bevel gleams brightly from upper-left with a soft lower-right echo.
-   Guarded behind @supports so older WebViews without mask-composite never paint
-   an unmasked gradient sheet over the control. */
+html[data-yachiyo-appearance="flow-glass"] .mantine-Menu-dropdown,
+html[data-yachiyo-appearance="flow-glass"] .mantine-Popover-dropdown,
+html[data-yachiyo-appearance="flow-glass"] .mantine-Combobox-dropdown {
+  overflow: hidden;
+  border: 0;
+  border-radius: var(--yachiyo-r-select-menu);
+  color: var(--flow-text);
+  background-color: var(--flow-popover-fill);
+  background-image: var(--flow-glass-sheen);
+  box-shadow: var(--flow-glass-ring-chrome), 0 18px 44px -8px rgba(15, 28, 46, 0.22);
+  backdrop-filter: var(--flow-panel-backdrop);
+  -webkit-backdrop-filter: var(--flow-panel-backdrop);
+  transform-origin: var(--popover-transform-origin, center);
+}
+html[data-yachiyo-appearance="flow-glass"][data-theme="dark"] .mantine-Menu-dropdown,
+html[data-yachiyo-appearance="flow-glass"][data-theme="dark"] .mantine-Popover-dropdown,
+html[data-yachiyo-appearance="flow-glass"][data-theme="dark"] .mantine-Combobox-dropdown {
+  box-shadow: var(--flow-glass-ring-chrome), 0 20px 52px -8px rgba(0, 0, 0, 0.58);
+}
+
+/* Establish containing block for 135deg bevel rings ONLY on in-flow glass elements (never fixed/absolute). */
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-bottom-nav-grid,
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-chat-composer-surface,
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-task-composer-panel,
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-agent-disclosure,
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-conversation-tools,
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-agent-header-controls,
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-header-collapse,
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-connection-status,
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-chat-landing .yachiyo-model-status,
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-history-sidebar,
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-header .yachiyo-interactive-chrome-icon,
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-header .yachiyo-interactive-title,
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-live2d-action-tray,
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-preview-badge,
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-preview-dock,
+html[data-yachiyo-appearance="flow-glass"] .coding-fallback-header,
+html[data-yachiyo-appearance="flow-glass"] .coding-home-action-secondary,
+html[data-yachiyo-appearance="flow-glass"] .coding-stream-status,
+html[data-yachiyo-appearance="flow-glass"] .coding-prompt-chip,
+html[data-yachiyo-appearance="flow-glass"] .coding-composer-shell,
+html[data-yachiyo-appearance="flow-glass"] .coding-symbol-bar,
+html[data-yachiyo-appearance="flow-glass"] .coding-sub-segmented,
+html[data-yachiyo-appearance="flow-glass"] .coding-workspace-segmented,
+html[data-yachiyo-appearance="flow-glass"] .schedule-filter-bar { position: relative; }
+
+/* 135deg opposing diagonal specular bevel ring on floating glass chrome & sheets. */
 @supports ((mask-composite: exclude) or (-webkit-mask-composite: xor)) {
+  html[data-yachiyo-appearance="flow-glass"] [data-glass="chrome"]:not(.yachiyo-live2d-action-toggle)::after,
+  html[data-yachiyo-appearance="flow-glass"] [data-glass="sheet"]::after,
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-bottom-nav-grid::after,
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-chat-composer-surface::after,
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-task-composer-panel::after,
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-conversation-tools::after,
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-agent-disclosure::after,
-  html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-header .mantine-ActionIcon-root::after,
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-header .mantine-ActionIcon-root::after,
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-page .yachiyo-interactive-controls::after,
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-live2d-move-panel::after,
@@ -355,1360 +495,413 @@ html[data-theme="dark"] .yachiyo-flow-environment[data-custom-background="true"]
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-live2d-picker-modal::after,
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-scroll-to-bottom::after,
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-scroll-jump-pill::after {
-    position: absolute;
-    top: 0;
-    right: 0;
-    bottom: 0;
-    left: 0;
-    z-index: 2;
-    display: var(--flow-rim-display, block);
-    box-sizing: border-box;
-    content: "";
-    padding: var(--flow-rim-width, 1.25px);
-    border-radius: inherit;
-    background: var(--flow-rim-gradient);
-    -webkit-mask:
-      linear-gradient(#fff 0 0) content-box,
-      linear-gradient(#fff 0 0);
-    -webkit-mask-composite: xor;
-    mask:
-      linear-gradient(#fff 0 0) content-box,
-      linear-gradient(#fff 0 0);
-    mask-composite: exclude;
+    position: absolute; top: 0; right: 0; bottom: 0; left: 0; z-index: 2;
+    display: var(--flow-rim-display, block); box-sizing: border-box; content: "";
+    padding: var(--flow-rim-width, 1.25px); border-radius: inherit; background: var(--flow-rim-gradient);
+    -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0); -webkit-mask-composite: xor;
+    mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0); mask-composite: exclude;
     pointer-events: none;
   }
-
-  /* Controls inside a floating glass capsule never draw a second bevel ring. */
-  html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-conversation-tools .mantine-ActionIcon-root::after {
-    display: none;
-  }
+  html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-conversation-tools .mantine-ActionIcon-root::after { display: none; }
 }
 
-/* Floating spatial chrome: content owns the full viewport and scrolls behind these layers. */
+/* ── 5. Fixed Full-Width Frosted Top Header & Floating Concentric Dock ─────── */
+
 html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-content {
-  position: absolute;
-  top: 0;
-  right: 0;
-  bottom: 0;
-  left: 0;
-  z-index: 1;
-  isolation: auto;
-  padding: 0;
-  overflow: hidden;
-  animation: none;
+  position: absolute; top: 0; right: 0; bottom: 0; left: 0; z-index: 1; isolation: auto; padding: 0; overflow: hidden; animation: none;
 }
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-main-tab-page { padding: 0; background: transparent; }
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-header-drawer { position: absolute; top: 0; right: 0; bottom: auto; left: 0; z-index: 30; contain: layout style; }
 
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-main-tab-page {
-  padding: 0;
-  background: transparent;
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-header-drawer {
-  position: absolute;
-  top: 0;
-  right: 0;
-  bottom: auto;
-  left: 0;
-  z-index: 30;
-  contain: layout style;
-  pointer-events: none;
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-header-drawer-inner,
+/* Fixed full-width frosted Liquid Glass header covering safe-area + 56px bar. */
 html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-header {
-  pointer-events: none;
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-header {
-  min-height: 0;
-  border: 0;
-  background: transparent;
-  box-shadow: none;
-  backdrop-filter: none;
-}
-
-/* Settings header shares the same floating Liquid Glass chrome language as chat:
-   the circular back orb floats cleanly over scrolling settings cards framed by the subtle edge veil. */
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-header[data-shell-tab="settings"] {
-  border: 0;
-  background: transparent;
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
-  box-shadow: none;
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-header-primary,
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-header-collapsible-inner {
+  box-sizing: border-box;
+  min-height: var(--yachiyo-header-height);
+  border-bottom: 1px solid var(--flow-header-border);
+  background-color: var(--flow-header-fill);
+  background-image: var(--flow-glass-sheen);
+  box-shadow: inset 0 -1px 0 rgba(255, 255, 255, 0.35), 0 4px 18px -6px rgba(15, 28, 46, 0.08);
+  backdrop-filter: var(--flow-header-backdrop);
+  -webkit-backdrop-filter: var(--flow-header-backdrop);
   pointer-events: auto;
 }
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-header-collapsible {
-  overflow: hidden;
-  transform-origin: top right;
+html[data-yachiyo-appearance="flow-glass"][data-theme="dark"] .yachiyo-mobile-header {
+  box-shadow: inset 0 -1px 0 rgba(255, 255, 255, 0.05), 0 6px 22px -6px rgba(0, 0, 0, 0.42);
 }
 
+/* Only Interactive Live2D keeps a transparent full-screen stage header. */
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-header[data-shell-tab="interactive"] {
+  border-bottom-color: transparent; background-color: transparent; background-image: none;
+  box-shadow: none; backdrop-filter: none; -webkit-backdrop-filter: none; pointer-events: none;
+}
 html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-header-primary {
-  min-height: calc(60px + var(--mobile-safe-area-inset-top, 0px));
-  padding: calc(8px + var(--mobile-safe-area-inset-top, 0px)) calc(12px + var(--mobile-safe-area-inset-right, 0px)) 6px
-    calc(12px + var(--mobile-safe-area-inset-left, 0px));
-  gap: 8px;
+  box-sizing: border-box; min-height: var(--yachiyo-header-height);
+  padding: calc(6px + var(--mobile-safe-area-inset-top, 0px)) calc(12px + var(--mobile-safe-area-inset-right, 0px)) 6px calc(12px + var(--mobile-safe-area-inset-left, 0px));
+  gap: 8px; pointer-events: auto;
 }
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-title strong {
-  color: var(--flow-text);
-  font-size: 17px;
-  font-weight: 680;
-  text-shadow: 0 1px 10px rgba(255, 255, 255, 0.42);
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-header[data-shell-tab="interactive"] .yachiyo-mobile-header-primary { pointer-events: none; }
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-header-collapsible { overflow: hidden; transform-origin: top right; }
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-header-collapsible-inner {
+  padding: 0 calc(12px + var(--mobile-safe-area-inset-right, 0px)) 7px calc(12px + var(--mobile-safe-area-inset-left, 0px)); pointer-events: auto;
 }
-
-html[data-yachiyo-appearance="flow-glass"][data-theme="dark"] .yachiyo-mobile-title strong {
-  text-shadow: 0 1px 10px rgba(0, 0, 0, 0.46);
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-title-meta {
-  color: var(--flow-text-secondary);
-  font-weight: 560;
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-conversation-tools,
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-agent-header-controls {
-  position: relative;
-  border: 0;
-  border-radius: var(--flow-r-popover);
-  background: var(--flow-control-fill);
-  background-image: var(--flow-glass-sheen);
-  box-shadow: var(--flow-glass-ring-control), var(--flow-shadow-control);
-  backdrop-filter: var(--flow-glass-backdrop);
-  -webkit-backdrop-filter: var(--flow-glass-backdrop);
-  contain: layout style;
-}
-
-/* A capsule of circular buttons: 2px inset keeps the 22px circles concentric. */
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-conversation-tools {
-  padding: 2px;
-  border-radius: var(--flow-r-nav);
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-pager-header-actions {
-  width: auto;
-  min-width: 0;
-  max-width: min(52%, 230px);
-  flex: 0 1 auto;
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-pager-header-actions > .yachiyo-mobile-conversation-tools {
-  width: fit-content;
-  min-width: 0;
-  max-width: 100%;
-}
-
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-title strong { color: var(--flow-text); font-size: 16.5px; font-weight: 680; letter-spacing: -0.01em; }
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-title-meta { color: var(--flow-text-secondary); font-weight: 550; }
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-conversation-tools { padding: 2px; border-radius: var(--flow-r-nav); contain: layout style; }
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-pager-header-actions { width: auto; min-width: 0; max-width: min(52%, 230px); flex: 0 1 auto; }
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-pager-header-actions > .yachiyo-mobile-conversation-tools { width: fit-content; min-width: 0; max-width: 100%; }
 html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-header .mantine-ActionIcon-root,
 html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-header .mantine-ActionIcon-root,
 html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-header-collapse {
-  position: relative;
-  width: 44px;
-  min-width: 44px;
-  height: 44px;
-  min-height: 44px;
-  border: 0;
-  border-radius: var(--flow-r-icon);
-  color: var(--flow-text);
-  background: var(--flow-control-fill);
-  background-image: var(--flow-glass-sheen);
-  box-shadow: var(--flow-glass-ring-control), var(--flow-shadow-control);
-  backdrop-filter: var(--flow-glass-backdrop);
-  -webkit-backdrop-filter: var(--flow-glass-backdrop);
+  width: 44px; min-width: 44px; height: 44px; min-height: 44px; border-radius: var(--flow-r-icon); color: var(--flow-text);
 }
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-header-collapse {
-  display: inline-flex;
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-header:not([data-shell-tab="interactive"]) .mantine-ActionIcon-root {
+  border: 0; background: rgba(22, 34, 52, 0.055); box-shadow: none;
 }
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-header-collapse-glyph {
-  color: inherit;
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-agent-disclosure {
-  position: relative;
-  border: 0;
-  border-radius: var(--flow-r-popover);
-  color: var(--flow-text);
-  background: var(--flow-chrome-fill);
-  background-image: var(--flow-glass-sheen);
-  box-shadow: var(--flow-glass-ring-control), var(--flow-shadow-control);
-  backdrop-filter: var(--flow-glass-backdrop);
-  -webkit-backdrop-filter: var(--flow-glass-backdrop);
-  contain: layout style;
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-agent-disclosure-trigger {
-  color: var(--flow-text-secondary);
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-agent-disclosure-trigger > svg {
-  flex: 0 0 auto;
-  color: var(--flow-blue);
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-agent-disclosure-trigger:active {
-  background: rgba(0, 122, 255, 0.1);
-  background: color-mix(in srgb, var(--flow-blue) 10%, transparent);
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-agent-disclosure[data-collapsed] {
-  background: var(--flow-control-fill);
-  background: color-mix(in srgb, var(--flow-blue) 4%, var(--flow-control-fill));
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-agent-disclosure .yachiyo-agent-header-controls {
-  min-height: 0;
-  padding: 2px 4px 4px;
-  border: 0;
-  border-radius: var(--yachiyo-r-control);
-  background: transparent;
-  box-shadow: none;
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-header-new-topic {
-  color: var(--flow-blue);
-  background: transparent;
-  box-shadow: none;
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-header-new-topic:active:not(:disabled) {
-  background: rgba(0, 122, 255, 0.12);
-  background: color-mix(in srgb, var(--flow-blue) 12%, transparent);
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-header-more-menu {
-  min-width: 176px;
-  padding: 7px;
-  transform-origin: top right;
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-header-more-menu .mantine-Menu-item {
-  min-height: 44px;
-  border-radius: var(--yachiyo-r-control);
-  color: var(--flow-text);
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-header-more-menu .mantine-Menu-item[data-hovered],
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-header-more-menu .mantine-Menu-item:active {
-  color: var(--flow-text);
-  background: rgba(0, 122, 255, 0.11);
-  background: color-mix(in srgb, var(--flow-blue) 11%, transparent);
-}
-
-/* Controls inside a floating glass capsule never paint a second layer of glass. */
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-conversation-tools .mantine-ActionIcon-root {
-  width: 44px;
-  min-width: 44px;
-  height: 44px;
-  min-height: 44px;
-  border: 0;
-  border-radius: var(--flow-r-icon);
-  background: transparent;
-  box-shadow: none;
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-header-collapsible-inner {
-  padding: 0 calc(12px + var(--mobile-safe-area-inset-right, 0px)) 7px
-    calc(12px + var(--mobile-safe-area-inset-left, 0px));
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-agent-header-controls {
-  min-height: 52px;
-  padding: 4px;
-  gap: 3px;
-}
-
+html[data-yachiyo-appearance="flow-glass"][data-theme="dark"] .yachiyo-mobile-header:not([data-shell-tab="interactive"]) .mantine-ActionIcon-root { background: rgba(255, 255, 255, 0.08); }
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-conversation-tools .mantine-ActionIcon-root { background: transparent; box-shadow: none; backdrop-filter: none; -webkit-backdrop-filter: none; }
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-header-new-topic { color: var(--flow-blue); }
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-agent-disclosure { border-radius: var(--flow-r-popover); contain: layout style; }
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-agent-disclosure-trigger { color: var(--flow-text-secondary); }
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-agent-disclosure-trigger > svg { flex: 0 0 auto; color: var(--flow-blue); }
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-agent-disclosure .yachiyo-agent-header-controls { min-height: 0; padding: 2px 4px 4px; background: transparent; box-shadow: none; backdrop-filter: none; -webkit-backdrop-filter: none; }
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-agent-header-controls { min-height: 52px; padding: 4px; border-radius: var(--flow-r-popover); }
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-agent-header-controls > * + * { margin-left: 3px; }
 html[data-yachiyo-appearance="flow-glass"] .yachiyo-agent-header-controls .mantine-Button-root,
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-agent-header-controls .mantine-ActionIcon-root {
-  min-height: 44px;
-  border: 0;
-  border-radius: calc(var(--flow-r-popover) - 5px);
-  background: transparent;
-  box-shadow: none;
-}
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-agent-header-controls .mantine-ActionIcon-root { min-height: 44px; border: 0; border-radius: calc(var(--flow-r-popover) - 5px); background: transparent; box-shadow: none; }
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-agent-header-controls[data-enabled="true"] .yachiyo-agent-toggle { color: #fff; background: var(--flow-blue); }
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-connection-status { min-height: 44px; color: var(--flow-text-secondary); }
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-connection-status[data-connected="true"] > span { background: var(--flow-green); }
 
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-agent-header-controls[data-enabled="true"] .yachiyo-agent-toggle {
-  color: #fff;
-  background: var(--flow-blue);
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-connection-status {
-  min-height: 44px;
-  border: 0;
-  color: var(--flow-text-secondary);
-  background: var(--flow-control-fill);
-  box-shadow: var(--flow-glass-ring-control);
-  backdrop-filter: var(--flow-glass-backdrop);
-  -webkit-backdrop-filter: var(--flow-glass-backdrop);
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-connection-status[data-connected="true"] > span {
-  background: var(--flow-green);
-}
-
-/* One shared concentric capsule lens moves inside the floating Liquid Glass navigation pill. */
+/* Floating bottom dock + Framer Motion layoutId active lens inside active item. */
 html[data-yachiyo-appearance="flow-glass"] .yachiyo-bottom-nav {
-  position: absolute;
-  top: auto;
-  right: 0;
-  bottom: 0;
-  left: 0;
-  z-index: 40;
-  min-height: var(--flow-nav-height);
-  padding: 0 calc(10px + var(--mobile-safe-area-inset-right, 0px)) var(--mobile-safe-area-inset-bottom, 0px)
-    calc(10px + var(--mobile-safe-area-inset-left, 0px));
-  contain: layout style;
-  pointer-events: none;
+  position: absolute; top: auto; right: 0; bottom: 0; left: 0; z-index: 40;
+  min-height: var(--yachiyo-dock-height);
+  padding: 0 calc(10px + var(--mobile-safe-area-inset-right, 0px)) calc(var(--yachiyo-dock-offset-bottom) + var(--mobile-safe-area-inset-bottom, 0px)) calc(10px + var(--mobile-safe-area-inset-left, 0px));
+  contain: layout style; pointer-events: none;
 }
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-bottom-nav::before {
+  position: absolute; right: 0; bottom: 0; left: 0; z-index: -1; height: calc(var(--yachiyo-dock-height) + 14px);
+  content: ""; pointer-events: none;
+  background: linear-gradient(to top, rgba(var(--flow-env-rgb), 0.34) 0%, rgba(var(--flow-env-rgb), 0.12) 45%, rgba(var(--flow-env-rgb), 0) 100%);
+}
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-flow-environment[data-context="interactive"] ~ .yachiyo-bottom-nav::before,
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-flow-environment[data-custom-background="true"] ~ .yachiyo-bottom-nav::before { display: none; }
 
 html[data-yachiyo-appearance="flow-glass"] .yachiyo-bottom-nav-grid {
-  --yachiyo-tab-count: 4;
-  position: relative;
-  height: 64px;
-  padding: 5px;
-  display: grid;
-  grid-template-columns: repeat(var(--yachiyo-tab-count), minmax(0, 1fr));
-  grid-auto-flow: initial;
-  grid-auto-columns: initial;
-  overflow: hidden;
-  border: 0;
-  border-radius: var(--flow-r-nav);
-  background: var(--flow-chrome-fill);
-  background-image: var(--flow-glass-sheen);
-  box-shadow: var(--flow-glass-ring-chrome), var(--flow-shadow-chrome);
-  backdrop-filter: var(--flow-glass-backdrop);
-  -webkit-backdrop-filter: var(--flow-glass-backdrop);
-  contain: layout style;
-  pointer-events: auto;
+  --yachiyo-tab-count: 5;
+  height: 64px; padding: 5px; display: grid; grid-template-columns: repeat(var(--yachiyo-tab-count), minmax(0, 1fr));
+  grid-auto-flow: initial; grid-auto-columns: initial; overflow: hidden; border-radius: var(--flow-r-nav);
+  contain: layout style; pointer-events: auto;
 }
-
-.yachiyo-bottom-nav-lens {
-  display: none;
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-bottom-nav-lens {
-  position: absolute;
-  top: 5px;
-  left: 5px;
-  z-index: 0;
-  display: block;
-  width: calc((100% - 10px) / var(--yachiyo-tab-count));
-  height: 54px;
-  border-radius: var(--flow-r-lens);
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
-}
-
-/* Flat translucent active indicator inside the floating nav capsule (no nested glass-on-glass). */
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-bottom-nav-lens-inner {
-  position: absolute;
-  top: 0;
-  right: 0;
-  bottom: 0;
-  left: 0;
-  display: block;
-  border: 0;
-  border-radius: inherit;
-  background: var(--flow-inner-fill);
-  background: color-mix(in srgb, var(--flow-blue) 11%, var(--flow-inner-fill));
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.52);
-  transform-origin: center;
-  transition:
-    background-color 180ms ease,
-    box-shadow 180ms ease;
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-bottom-nav[data-transitioning="true"] .yachiyo-bottom-nav-lens,
-html[data-yachiyo-appearance="flow-glass"]
-  .yachiyo-bottom-nav[data-transitioning="true"]
-  .yachiyo-bottom-nav-lens-inner {
-  will-change: transform;
-}
-
-/* During live tab motion, slightly lift the active indicator for tactile feedback. */
-html[data-yachiyo-appearance="flow-glass"]
-  .yachiyo-bottom-nav[data-transitioning="true"]
-  .yachiyo-bottom-nav-lens-inner {
-  background: rgba(255, 255, 255, 0.42);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.85),
-    0 4px 12px -2px rgba(15, 28, 46, 0.14);
-}
-
-html[data-yachiyo-appearance="flow-glass"][data-theme="dark"] .yachiyo-bottom-nav-lens-inner {
-  background: var(--flow-inner-fill);
-  background: color-mix(in srgb, var(--flow-blue) 14%, var(--flow-inner-fill));
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
-}
-
-html[data-yachiyo-appearance="flow-glass"][data-theme="dark"]
-  .yachiyo-bottom-nav[data-transitioning="true"]
-  .yachiyo-bottom-nav-lens-inner {
-  background: rgba(255, 255, 255, 0.2);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.32),
-    0 4px 14px -2px rgba(0, 0, 0, 0.4);
-}
-
-[dir="rtl"] .yachiyo-bottom-nav-lens {
-  right: 5px;
-  left: auto;
-}
-
 html[data-yachiyo-appearance="flow-glass"] .yachiyo-bottom-nav-item {
   --yachiyo-tab-idle-color: var(--flow-text-secondary);
   --yachiyo-tab-active-label-color: var(--flow-nav-active-label);
   --yachiyo-tab-active-icon-color: var(--flow-blue);
-  z-index: 1;
-  min-height: 54px;
-  padding: 4px 2px 3px;
-  border-radius: var(--flow-r-lens);
-  color: var(--flow-text-secondary);
-  background: transparent;
-  gap: 0;
-  transition:
-    color 180ms ease,
-    opacity 180ms ease;
+  position: relative; z-index: 1; min-height: 54px; padding: 4px 2px 3px; border-radius: var(--flow-r-lens);
+  color: var(--flow-text-secondary); background: transparent; transition: color 180ms ease, opacity 180ms ease;
 }
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-bottom-nav-item::before {
-  display: none;
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-bottom-nav-item::before { display: none; }
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-bottom-nav-item[data-active="true"] { color: var(--flow-nav-active-label); background: transparent; }
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-bottom-nav-item[data-active="true"] svg { color: var(--flow-blue); fill: rgba(0, 122, 255, 0.18); fill: color-mix(in srgb, var(--flow-blue) 18%, transparent); }
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-bottom-nav-item-content { position: relative; z-index: 1; }
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-bottom-nav-label,
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-bottom-nav-item-content > span:last-child { max-width: calc(100% - 2px); font-size: 10.5px; font-weight: 610; }
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-bottom-nav-item > .yachiyo-bottom-nav-lens {
+  position: absolute; top: 0; right: 0; bottom: 0; left: 0; z-index: 0; display: block; border-radius: var(--flow-r-lens); pointer-events: none;
 }
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-bottom-nav-item[data-active="true"] {
-  color: var(--flow-nav-active-label);
-  background: transparent;
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-bottom-nav-lens-inner {
+  position: absolute; top: 0; right: 0; bottom: 0; left: 0; display: block; border-radius: inherit;
+  background: rgba(0, 122, 255, 0.13); background: color-mix(in srgb, var(--flow-blue) 13%, var(--flow-inner-fill));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.68), inset 0 0 0 1px rgba(255, 255, 255, 0.44);
+  transition: background-color 180ms ease, box-shadow 180ms ease;
 }
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-bottom-nav-item[data-active="true"] svg {
-  color: var(--flow-blue);
-  fill: rgba(0, 122, 255, 0.18);
-  fill: color-mix(in srgb, var(--flow-blue) 18%, transparent);
-  transform: none;
+html[data-yachiyo-appearance="flow-glass"][data-theme="dark"] .yachiyo-bottom-nav-lens-inner {
+  background: rgba(64, 156, 255, 0.22); background: color-mix(in srgb, var(--flow-blue) 18%, var(--flow-inner-fill));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2), inset 0 0 0 1px rgba(255, 255, 255, 0.12);
 }
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-shell[data-shell-layout="rail"] .yachiyo-bottom-nav-grid,
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-shell[data-shell-layout="wide"] .yachiyo-bottom-nav-grid { padding: 4px; box-shadow: var(--flow-glass-ring-chrome), var(--flow-shadow-control); }
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-shell[data-shell-layout="rail"] .yachiyo-bottom-nav-item > .yachiyo-bottom-nav-lens,
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-shell[data-shell-layout="wide"] .yachiyo-bottom-nav-item > .yachiyo-bottom-nav-lens { border-radius: calc(var(--yachiyo-r-surface) - 4px); }
 
-/* Landscape split-rail keeps concentric outer/inner capsule radii and balanced shadow lift. */
-html[data-yachiyo-appearance="flow-glass"]
-  .yachiyo-mobile-shell[data-shell-layout="rail"]
-  .yachiyo-bottom-nav-grid,
-html[data-yachiyo-appearance="flow-glass"]
-  .yachiyo-mobile-shell[data-shell-layout="wide"]
-  .yachiyo-bottom-nav-grid {
-  padding: 4px;
-  box-shadow: var(--flow-glass-ring-chrome), var(--flow-shadow-control);
-}
+/* ── 6. Chat Surface, Welcome Capsule, Composer & Messages ─────────────────── */
 
-html[data-yachiyo-appearance="flow-glass"]
-  .yachiyo-mobile-shell[data-shell-layout="rail"]
-  .yachiyo-bottom-nav-lens,
-html[data-yachiyo-appearance="flow-glass"]
-  .yachiyo-mobile-shell[data-shell-layout="wide"]
-  .yachiyo-bottom-nav-lens {
-  border-radius: calc(var(--yachiyo-r-surface) - 4px);
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-bottom-nav-item:active {
-  transform: none;
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-bottom-nav-item span {
-  max-width: calc(100% - 2px);
-  font-size: 10.5px;
-  font-weight: 610;
-}
-
-/* Floating composers use concentric corners; full-bleed chat messages glide & refract behind both composer and nav. */
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-chat-route,
 html[data-yachiyo-appearance="flow-glass"] .yachiyo-task-chat,
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-chat-session-shell {
-  position: relative;
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-chat-composer-wrapper {
-  position: absolute;
-  top: auto;
-  right: 0;
-  bottom: 0;
-  left: 0;
-  z-index: 24;
-  pointer-events: none;
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-chat-composer-wrapper .yachiyo-mobile-input-box-root {
-  pointer-events: none;
-}
-
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-chat-session-shell { position: relative; }
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-chat-landing-slot { padding-top: calc(var(--yachiyo-header-height) + 12px); min-height: 0; overflow-y: auto; }
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-chat-landing .yachiyo-model-status { max-width: 100%; overflow: hidden; border-radius: var(--yachiyo-r-pill); }
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-chat-landing .yachiyo-model-status > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-chat-composer-wrapper { position: absolute; top: auto; right: 0; bottom: 0; left: 0; z-index: 24; pointer-events: none; }
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-chat-composer-wrapper .yachiyo-mobile-input-box-root { pointer-events: none; }
 html[data-yachiyo-appearance="flow-glass"] .yachiyo-chat-composer-wrapper .yachiyo-chat-composer-surface,
 html[data-yachiyo-appearance="flow-glass"] .yachiyo-chat-composer-wrapper .yachiyo-composer-attachments,
 html[data-yachiyo-appearance="flow-glass"] .yachiyo-chat-composer-wrapper [role="status"],
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-chat-composer-wrapper button {
-  pointer-events: auto;
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-chat-composer-dock,
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-chat-composer-wrapper button { pointer-events: auto; }
 html[data-yachiyo-appearance="flow-glass"] .yachiyo-task-composer {
-  position: absolute;
-  right: 0;
-  bottom: calc(var(--flow-nav-height) + 9px);
-  left: 0;
-  z-index: 24;
-  padding: 0 calc(12px + var(--mobile-safe-area-inset-right, 0px)) 0
-    calc(12px + var(--mobile-safe-area-inset-left, 0px));
-  contain: layout style;
-  pointer-events: none;
+  position: absolute; right: 0; bottom: calc(var(--yachiyo-dock-height) + 6px); left: 0; z-index: 24;
+  padding: 0 calc(12px + var(--mobile-safe-area-inset-right, 0px)) 0 calc(12px + var(--mobile-safe-area-inset-left, 0px));
+  contain: layout style; pointer-events: none;
 }
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-chat-composer-dock > *,
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-task-composer > * {
-  pointer-events: auto;
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-shell .yachiyo-mobile-input-box-root {
-  box-sizing: border-box;
-  padding-bottom: calc(var(--flow-nav-height) + 16px) !important;
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-shell .yachiyo-task-composer .yachiyo-mobile-input-box-root {
-  padding-bottom: 0 !important;
-}
-
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-task-composer > * { pointer-events: auto; }
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-shell .yachiyo-mobile-input-box-root { box-sizing: border-box; padding-bottom: calc(var(--yachiyo-dock-height) + 8px) !important; }
+html[data-yachiyo-appearance="flow-glass"][data-yachiyo-keyboard="open"] .yachiyo-mobile-shell .yachiyo-mobile-input-box-root { padding-bottom: 8px !important; }
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-shell .yachiyo-task-composer .yachiyo-mobile-input-box-root { padding-bottom: 0 !important; }
 html[data-yachiyo-appearance="flow-glass"] .yachiyo-chat-composer-surface,
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-task-composer-panel {
-  position: relative;
-  isolation: isolate;
-  overflow: hidden;
-  border: 0;
-  border-radius: var(--flow-r-composer);
-  color: var(--flow-text);
-  background: var(--flow-chrome-fill);
-  background-image: var(--flow-glass-sheen);
-  box-shadow: var(--flow-glass-ring-chrome), var(--flow-shadow-chrome);
-  backdrop-filter: var(--flow-glass-backdrop);
-  -webkit-backdrop-filter: var(--flow-glass-backdrop);
-  contain: layout style;
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-chat-composer-surface > * {
-  position: relative;
-  z-index: 1;
-}
-
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-task-composer-panel { isolation: isolate; overflow: hidden; border-radius: var(--flow-r-composer); contain: layout style; }
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-chat-composer-surface > * { position: relative; z-index: 1; }
 html[data-yachiyo-appearance="flow-glass"] .yachiyo-chat-composer-surface:focus-within {
-  box-shadow:
-    var(--flow-glass-ring-chrome),
-    0 0 0 2px rgba(0, 122, 255, 0.18),
-    var(--flow-shadow-chrome);
-  box-shadow:
-    var(--flow-glass-ring-chrome),
-    0 0 0 2px color-mix(in srgb, var(--flow-blue) 18%, transparent),
-    var(--flow-shadow-chrome);
+  box-shadow: var(--flow-glass-ring-chrome), 0 0 0 2px rgba(0, 122, 255, 0.2), var(--flow-shadow-chrome);
+  box-shadow: var(--flow-glass-ring-chrome), 0 0 0 2px color-mix(in srgb, var(--flow-blue) 20%, transparent), var(--flow-shadow-chrome);
 }
-
-html[data-yachiyo-appearance="flow-glass"]
-  .yachiyo-task-composer-panel
-  > .yachiyo-mobile-input-box-root
-  .yachiyo-chat-composer-surface {
-  border: 0;
-  background: transparent;
-  box-shadow: none;
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
-}
-
-html[data-yachiyo-appearance="flow-glass"]
-  .yachiyo-task-composer-panel
-  > .yachiyo-mobile-input-box-root
-  .yachiyo-chat-composer-surface::after {
-  display: none;
-}
-
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-task-composer-panel > .yachiyo-mobile-input-box-root .yachiyo-chat-composer-surface { border: 0; background: transparent; box-shadow: none; backdrop-filter: none; -webkit-backdrop-filter: none; }
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-task-composer-panel > .yachiyo-mobile-input-box-root .yachiyo-chat-composer-surface::after { display: none; }
 html[data-yachiyo-appearance="flow-glass"] .yachiyo-chat-composer-surface .mantine-Textarea-input,
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-chat-composer-surface .mantine-Input-input {
-  border-color: transparent;
-  border-radius: calc(var(--flow-r-composer) - var(--yachiyo-r-sm));
-  color: var(--flow-text);
-  background: transparent;
-  box-shadow: none;
-  backdrop-filter: none;
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-chat-composer-surface .mantine-ActionIcon-root {
-  min-width: 44px;
-  min-height: 44px;
-  border-radius: var(--flow-r-icon);
-}
-
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-chat-composer-surface .mantine-Input-input { border-color: transparent; border-radius: calc(var(--flow-r-composer) - var(--yachiyo-r-sm)); color: var(--flow-text); background: transparent; box-shadow: none; }
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-chat-composer-surface .mantine-ActionIcon-root { min-width: 44px; min-height: 44px; border-radius: var(--flow-r-icon); }
 html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-composer-row .yachiyo-composer-add,
 html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-composer-row .yachiyo-composer-model,
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-composer-row .yachiyo-composer-reasoning {
-  border: 0;
-  color: var(--flow-text-secondary);
-  background: transparent;
-  box-shadow: none;
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
-}
-
-/* Interior pill uses flat neutral fill (no glass nested inside glass). */
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-composer-row .yachiyo-composer-model {
-  border-radius: var(--flow-r-nav);
-  background: var(--flow-inner-fill);
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-composer-row .yachiyo-composer-add:active:not(:disabled),
-html[data-yachiyo-appearance="flow-glass"]
-  .yachiyo-mobile-composer-row
-  .yachiyo-composer-reasoning:active:not(:disabled) {
-  transform: scale(0.95);
-  color: var(--flow-blue);
-  background: rgba(0, 122, 255, 0.12);
-  background: color-mix(in srgb, var(--flow-blue) 12%, transparent);
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-composer-row .yachiyo-composer-model:active {
-  transform: scale(0.97);
-  background: rgba(0, 122, 255, 0.12);
-  background: color-mix(in srgb, var(--flow-blue) 12%, transparent);
-}
-
-/* Primary send control uses Apple HIG tinted Liquid Glass in both color schemes. */
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-composer-row .yachiyo-composer-reasoning { border: 0; color: var(--flow-text-secondary); background: transparent; box-shadow: none; backdrop-filter: none; -webkit-backdrop-filter: none; }
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-composer-row .yachiyo-composer-model { border-radius: var(--flow-r-nav); background: var(--flow-inner-fill); }
 html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-composer-row .yachiyo-composer-primary {
-  border: 1px solid rgba(255, 255, 255, 0.28);
-  color: #fff;
-  background: var(--flow-blue);
+  border: 1px solid rgba(255, 255, 255, 0.28); color: #fff; background: var(--flow-blue);
   background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.22) 0%, rgba(255, 255, 255, 0) 58%);
-  box-shadow:
-    inset 0 1px 0.5px rgba(255, 255, 255, 0.44),
-    0 4px 14px rgba(0, 122, 255, 0.34);
-  box-shadow:
-    inset 0 1px 0.5px rgba(255, 255, 255, 0.44),
-    0 4px 14px color-mix(in srgb, var(--flow-blue) 36%, transparent);
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
+  box-shadow: inset 0 1px 0.5px rgba(255, 255, 255, 0.44), 0 4px 14px rgba(0, 122, 255, 0.34);
+  box-shadow: inset 0 1px 0.5px rgba(255, 255, 255, 0.44), 0 4px 14px color-mix(in srgb, var(--flow-blue) 36%, transparent);
+  backdrop-filter: none; -webkit-backdrop-filter: none;
 }
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-composer-row .yachiyo-composer-primary[data-mode="stop"] { border-color: rgba(22, 31, 41, 0.16); color: #fff; background: #1c2430; background-image: none; }
+html[data-yachiyo-appearance="flow-glass"][data-theme="dark"] .yachiyo-mobile-composer-row .yachiyo-composer-primary[data-mode="stop"] { border-color: rgba(255, 255, 255, 0.26); color: #161f29; background: #f3f6fa; }
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-composer-row .yachiyo-composer-primary:disabled { border-color: transparent; color: rgba(255, 255, 255, 0.78); background: rgba(104, 119, 134, 0.52); background-image: none; box-shadow: none; }
+html[data-yachiyo-appearance="flow-glass"][data-theme="dark"] .yachiyo-mobile-composer-row .yachiyo-composer-primary:disabled { color: rgba(255, 255, 255, 0.52); background: rgba(255, 255, 255, 0.14); }
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-message-list-header-clearance { height: var(--yachiyo-message-header-clearance, calc(var(--yachiyo-header-height) + 10px)); min-height: var(--yachiyo-message-header-clearance, calc(var(--yachiyo-header-height) + 10px)); }
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-message-list-footer-clearance { height: var(--yachiyo-message-footer-clearance, calc(var(--yachiyo-composer-height) + var(--yachiyo-dock-height) + 22px)); min-height: var(--yachiyo-message-footer-clearance, calc(var(--yachiyo-composer-height) + var(--yachiyo-dock-height) + 22px)); }
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-scroll-to-bottom { overflow: hidden; width: 44px; min-width: 44px; height: 44px; min-height: 44px; border-radius: var(--flow-r-icon); }
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-scroll-jump-pill { overflow: hidden; border-radius: var(--flow-r-nav); }
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-message-action-bar { padding: 2px 4px; border: 1px solid var(--flow-divider); border-radius: var(--flow-r-nav); color: var(--flow-text); background-color: var(--flow-content-fill); box-shadow: var(--flow-shadow-control); }
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-task-message-list { padding-top: calc(var(--yachiyo-header-height) + 14px); padding-bottom: calc(var(--yachiyo-composer-height) + var(--yachiyo-dock-height) + 20px); }
 
-html[data-yachiyo-appearance="flow-glass"][data-theme="dark"] .yachiyo-mobile-composer-row .yachiyo-composer-primary {
-  border-color: rgba(255, 255, 255, 0.24);
-  color: #fff;
-  background: var(--flow-blue);
-  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.18) 0%, rgba(255, 255, 255, 0) 58%);
-  box-shadow:
-    inset 0 1px 0.5px rgba(255, 255, 255, 0.34),
-    0 4px 16px rgba(64, 156, 255, 0.38);
-  box-shadow:
-    inset 0 1px 0.5px rgba(255, 255, 255, 0.34),
-    0 4px 16px color-mix(in srgb, var(--flow-blue) 40%, transparent);
-}
-
-html[data-yachiyo-appearance="flow-glass"]
-  .yachiyo-mobile-composer-row
-  .yachiyo-composer-primary[data-mode="stop"] {
-  border-color: rgba(22, 31, 41, 0.16);
-  color: #fff;
-  background: #1c2430;
-  background-image: none;
-  box-shadow:
-    inset 0 1px 0.5px rgba(255, 255, 255, 0.24),
-    0 4px 12px rgba(15, 28, 46, 0.22);
-}
-
-html[data-yachiyo-appearance="flow-glass"][data-theme="dark"]
-  .yachiyo-mobile-composer-row
-  .yachiyo-composer-primary[data-mode="stop"] {
-  border-color: rgba(255, 255, 255, 0.26);
-  color: #161f29;
-  background: #f3f6fa;
-  background-image: none;
-  box-shadow:
-    inset 0 1px 0.5px rgba(255, 255, 255, 0.9),
-    0 4px 14px rgba(0, 0, 0, 0.38);
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-composer-row .yachiyo-composer-primary:disabled {
-  border-color: transparent;
-  color: rgba(255, 255, 255, 0.78);
-  background: rgba(104, 119, 134, 0.56);
-  background: color-mix(in srgb, var(--flow-blue) 36%, var(--flow-text-secondary));
-  background-image: none;
-  box-shadow: none;
-}
-
-html[data-yachiyo-appearance="flow-glass"][data-theme="dark"]
-  .yachiyo-mobile-composer-row
-  .yachiyo-composer-primary:disabled {
-  color: rgba(255, 255, 255, 0.56);
-  background: rgba(255, 255, 255, 0.14);
-  background-image: none;
-  box-shadow: none;
-}
-
-html[data-yachiyo-appearance="flow-glass"]
-  .yachiyo-mobile-composer-row
-  .yachiyo-composer-primary:active:not(:disabled) {
-  transform: scale(0.94);
-  box-shadow:
-    inset 0 2px 0 rgba(255, 255, 255, 0.32),
-    0 2px 8px rgba(0, 122, 255, 0.28);
-  box-shadow:
-    inset 0 2px 0 rgba(255, 255, 255, 0.32),
-    0 2px 8px color-mix(in srgb, var(--flow-blue) 28%, transparent);
-}
-
-.yachiyo-message-list-header-clearance,
-.yachiyo-message-list-footer-clearance {
-  height: 0;
-  min-height: 0;
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-message-list-header-clearance {
-  height: var(--yachiyo-message-header-clearance, calc(var(--flow-header-height) + 10px));
-  min-height: var(--yachiyo-message-header-clearance, calc(var(--flow-header-height) + 10px));
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-message-list-footer-clearance {
-  height: var(--yachiyo-message-footer-clearance, calc(var(--flow-composer-height) + var(--flow-nav-height) + 28px));
-  min-height: var(--yachiyo-message-footer-clearance, calc(var(--flow-composer-height) + var(--flow-nav-height) + 28px));
-}
-
-/* Floating Liquid Glass chat HUD overlays: singleton scroll-to-bottom orb & jump pill. */
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-scroll-to-bottom {
-  position: relative;
-  overflow: hidden;
-  width: 44px;
-  min-width: 44px;
-  height: 44px;
-  min-height: 44px;
-  border: 0;
-  border-radius: var(--flow-r-icon) !important;
-  color: var(--flow-text);
-  background-color: var(--flow-control-fill) !important;
-  background-image: var(--flow-glass-sheen) !important;
-  box-shadow: var(--flow-glass-ring-control), var(--flow-shadow-control);
-  backdrop-filter: var(--flow-glass-backdrop);
-  -webkit-backdrop-filter: var(--flow-glass-backdrop);
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-scroll-jump-pill {
-  overflow: hidden;
-  border: 0;
-  border-radius: var(--flow-r-nav) !important;
-  color: var(--flow-text);
-  background-color: var(--flow-chrome-fill) !important;
-  background-image: var(--flow-glass-sheen) !important;
-  box-shadow: var(--flow-glass-ring-control), var(--flow-shadow-control);
-  backdrop-filter: var(--flow-glass-backdrop);
-  -webkit-backdrop-filter: var(--flow-glass-backdrop);
-}
-
-/* Per-row message action capsule stays lightweight (no backdrop-filter or ::after bevel inside virtualized rows). */
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-message-action-bar {
-  padding: 2px 4px;
-  border: 1px solid var(--flow-divider);
-  border-radius: var(--flow-r-nav) !important;
-  color: var(--flow-text);
-  background-color: var(--flow-content-fill) !important;
-  box-shadow: var(--flow-shadow-control);
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-task-message-list {
-  padding-top: calc(var(--flow-header-height) + 14px) !important;
-  padding-bottom: calc(var(--flow-composer-height) + var(--flow-nav-height) + 24px) !important;
-}
-
-/* Message hierarchy: assistant prose is flat; user content is a crisp tinted bubble. */
+/* Keep assistant prose clean while preserving explicit error-bubble borders/fills. */
 html[data-yachiyo-appearance="flow-glass"] .assistant-msg > .mantine-Grid-root,
 html[data-yachiyo-appearance="flow-glass"] .assistant-msg .msg-content,
-html[data-yachiyo-appearance="flow-glass"] .assistant-msg .inline-block.max-w-full {
-  border-color: transparent !important;
-  background: transparent !important;
-  box-shadow: none !important;
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
+html[data-yachiyo-appearance="flow-glass"] .assistant-msg .inline-block.max-w-full:not(.border-chatbox-border-error) {
+  border-color: transparent; background: transparent; box-shadow: none; backdrop-filter: none; -webkit-backdrop-filter: none;
 }
-
 html[data-yachiyo-appearance="flow-glass"] .bubble-user-msg .inline-block.max-w-full,
 html[data-yachiyo-appearance="flow-glass"] .yachiyo-agent-user-message {
-  border: 1px solid rgba(0, 122, 255, 0.16);
-  border-radius: var(--flow-r-panel) !important;
-  color: var(--flow-text);
-  background: rgba(226, 240, 255, 0.72) !important;
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.72),
-    0 2px 8px -2px rgba(24, 62, 102, 0.07);
+  border: 1px solid rgba(0, 122, 255, 0.16); border-radius: var(--flow-r-panel); color: var(--flow-text);
+  background: rgba(218, 236, 255, 0.78); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.76), 0 2px 8px -2px rgba(24, 62, 102, 0.08);
+}
+html[data-yachiyo-appearance="flow-glass"][data-theme="dark"] .bubble-user-msg .inline-block.max-w-full,
+html[data-yachiyo-appearance="flow-glass"][data-theme="dark"] .yachiyo-agent-user-message {
+  border-color: rgba(92, 176, 255, 0.26); background: rgba(18, 76, 134, 0.56);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 2px 10px -2px rgba(0, 0, 0, 0.3);
 }
 
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-android-user-message {
-  padding-right: calc(14px + var(--mobile-safe-area-inset-right, 0px));
-  padding-left: calc(14px + var(--mobile-safe-area-inset-left, 0px));
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-android-user-message > .mantine-Flex-root {
-  justify-content: flex-end;
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-android-user-message .inline-block.max-w-full {
-  padding: 9px 14px;
-  border-radius: var(--flow-r-panel) !important;
-  text-align: start;
-}
-
-/* Compositor-safe streaming token reveal: zero filter blur and zero per-grapheme
-   will-change layer explosion so 30-80 tok/s streaming stays locked at 120Hz. */
+/* Inline opacity reveal preserves CJK punctuation kinsoku & whitespace collapsing. */
 html[data-yachiyo-appearance="flow-glass"] .yachiyo-stream-token {
-  display: inline-block;
   animation: yachiyo-stream-token-materialize 140ms cubic-bezier(0.16, 1, 0.3, 1) both;
   animation-delay: calc(var(--yachiyo-stream-order, 0) * 6ms);
 }
-
-@keyframes yachiyo-stream-token-materialize {
-  from {
-    opacity: 0.32;
-    transform: translate3d(0, 1.5px, 0);
-  }
-  to {
-    opacity: 1;
-    transform: translate3d(0, 0, 0);
-  }
-}
-
-@keyframes yachiyo-stream-token-reduced {
-  from {
-    opacity: 0.55;
-  }
-  to {
-    opacity: 1;
-  }
-}
-
-html[data-yachiyo-appearance="flow-glass"][data-theme="dark"] .bubble-user-msg .inline-block.max-w-full,
-html[data-yachiyo-appearance="flow-glass"][data-theme="dark"] .yachiyo-agent-user-message {
-  border-color: rgba(92, 176, 255, 0.24);
-  background: rgba(18, 76, 134, 0.54) !important;
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.14),
-    0 2px 10px -2px rgba(0, 0, 0, 0.28);
-}
+@keyframes yachiyo-stream-token-materialize { from { opacity: 0.35; } to { opacity: 1; } }
+@keyframes yachiyo-stream-token-reduced { from { opacity: 0.55; } to { opacity: 1; } }
 
 html[data-yachiyo-appearance="flow-glass"] .yachiyo-code-card,
 html[data-yachiyo-appearance="flow-glass"] .yachiyo-md-table-scroll,
 html[data-yachiyo-appearance="flow-glass"] .yachiyo-approval-detail,
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-agent-config-panel,
-html[data-yachiyo-appearance="flow-glass"] .local-model-queue-row {
-  --yachiyo-code-surface: var(--flow-content-fill);
-  border-color: var(--flow-divider);
-  border-radius: var(--flow-r-content);
-  color: var(--flow-text);
-  background: var(--flow-content-fill);
-  box-shadow: var(--flow-shadow-card);
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-agent-config-panel {
+  --yachiyo-code-surface: var(--flow-content-fill); border-color: var(--flow-divider); border-radius: var(--flow-r-content);
+  color: var(--flow-text); background: var(--flow-content-fill); box-shadow: var(--flow-shadow-card);
 }
-
-/* Never stack nested borders or mismatched backgrounds inside semantic code/table cards. */
 html[data-yachiyo-appearance="flow-glass"] .yachiyo-code-card .shiki-code-wrapper,
 html[data-yachiyo-appearance="flow-glass"] .yachiyo-code-card pre,
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-md-table-scroll table {
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  box-shadow: none;
-}
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-md-table-scroll table { border: 0; border-radius: 0; background: transparent; box-shadow: none; }
 
-/* Apple-style grouped settings remain crisp Tier-1 paper cards, never stacked glass. */
+/* ── 7. Settings, Tasks, Develop, History & Popover Controls (Flow Glass) ─── */
+
 html[data-yachiyo-appearance="flow-glass"] .yachiyo-settings-home,
 html[data-yachiyo-appearance="flow-glass"] .yachiyo-workspace,
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-onboarding {
-  padding-top: calc(var(--flow-header-height) + 18px);
-  padding-bottom: calc(var(--flow-nav-height) + 28px);
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-settings-detail {
-  box-sizing: border-box;
-  padding-top: calc(var(--flow-header-height) + 10px);
-  padding-bottom: calc(var(--flow-nav-height) + 12px);
-}
-
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-onboarding { padding-top: calc(var(--yachiyo-header-height) + 16px); padding-bottom: calc(var(--yachiyo-dock-height) + 24px); }
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-settings-detail { box-sizing: border-box; padding-top: calc(var(--yachiyo-header-height) + 10px); padding-bottom: calc(var(--yachiyo-dock-height) + 14px); }
 html[data-yachiyo-appearance="flow-glass"] .yachiyo-settings-subpage,
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-settings-detail .local-model-center {
-  padding-top: 18px;
-  padding-bottom: 20px;
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-plugin-page-host {
-  box-sizing: border-box;
-  min-height: 100%;
-  padding-top: calc(var(--flow-header-height) + 18px);
-  padding-bottom: calc(var(--flow-nav-height) + 32px);
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-settings-list {
-  border: 1px solid var(--flow-divider);
-  border-radius: var(--flow-r-panel);
-  background: var(--flow-group-fill);
-  box-shadow: var(--flow-shadow-card);
-  contain: layout paint style;
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-settings-item {
-  min-height: 68px;
-  background: transparent;
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-settings-item:not(:last-child)::after {
-  background: var(--flow-divider);
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-settings-item:active {
-  background: rgba(0, 122, 255, 0.08);
-  transform: none;
-}
-
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-settings-detail .local-model-center { padding-top: 16px; padding-bottom: 20px; }
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-plugin-page-host,
+html[data-yachiyo-appearance="flow-glass"] .coding-tab-preview { box-sizing: border-box; min-height: 100%; padding-top: calc(var(--yachiyo-header-height) + 16px); padding-bottom: calc(var(--yachiyo-dock-height) + 24px); }
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-settings-list,
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-theme-card,
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-status-panel,
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-scheduled-task-list,
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-history-list { contain: layout paint style; }
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-settings-item { min-height: 64px; background: transparent; }
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-settings-item:not(:last-child)::after { background: var(--flow-divider); }
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-settings-item:active { background: rgba(0, 122, 255, 0.08); }
 html[data-yachiyo-appearance="flow-glass"] .yachiyo-settings-icon,
 html[data-yachiyo-appearance="flow-glass"] .yachiyo-subpage-icon,
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-workspace-icon {
-  color: var(--flow-blue);
-  background: rgba(0, 122, 255, 0.12);
-  background: color-mix(in srgb, var(--flow-blue) 12%, transparent);
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-settings-panel,
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-status-panel,
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-about-brand,
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-onboarding-panel,
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-theme-card,
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-task-toolbar,
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-scheduled-task-list,
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-agent-access-panel,
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-agent-launch-panel,
-html[data-yachiyo-appearance="flow-glass"] .local-model-results,
-html[data-yachiyo-appearance="flow-glass"] .local-model-installed-row,
-html[data-yachiyo-appearance="flow-glass"] .local-model-compatibility,
-html[data-yachiyo-appearance="flow-glass"] .local-model-download-state,
-html[data-yachiyo-appearance="flow-glass"] .local-model-summary-grid,
-html[data-yachiyo-appearance="flow-glass"] .local-model-device-metrics,
-html[data-yachiyo-appearance="flow-glass"] .local-model-metadata {
-  border-color: var(--flow-divider);
-  border-radius: var(--flow-r-panel);
-  color: var(--flow-text);
-  background: var(--flow-group-fill);
-  box-shadow: var(--flow-shadow-card);
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-theme-card,
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-status-panel,
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-scheduled-task-list {
-  contain: layout paint style;
-}
-
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-workspace-icon { color: var(--flow-blue); background: rgba(0, 122, 255, 0.12); background: color-mix(in srgb, var(--flow-blue) 12%, transparent); }
 html[data-yachiyo-appearance="flow-glass"] .yachiyo-scheduled-task-row,
-html[data-yachiyo-appearance="flow-glass"] .local-model-row {
-  border-color: var(--flow-divider);
-  background: transparent;
+html[data-yachiyo-appearance="flow-glass"] .local-model-row { border-color: var(--flow-divider); background: transparent; }
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-about-release-action { color: var(--flow-blue); background: transparent; box-shadow: none; }
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-theme-card[data-active="true"],
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-theme-card[data-previewing="true"],
+html[data-yachiyo-appearance="flow-glass"] .local-model-row[data-selected="true"] {
+  border-color: rgba(0, 122, 255, 0.48); border-color: color-mix(in srgb, var(--flow-blue) 48%, transparent);
+  box-shadow: inset 0 0 0 1px rgba(0, 122, 255, 0.16), var(--flow-shadow-card);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--flow-blue) 16%, transparent), var(--flow-shadow-card);
 }
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-history-item { border-radius: var(--flow-r-content); background: rgb(249, 251, 255); transition: background-color 150ms ease, box-shadow 150ms ease; touch-action: pan-y; }
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-history-item[data-active="true"] { color: var(--flow-nav-active-label); background: rgb(225, 238, 255); background: color-mix(in srgb, rgb(249, 251, 255) 88%, var(--flow-blue) 12%); box-shadow: inset 0 0 0 1px rgba(0, 122, 255, 0.18); }
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-history-swipe { background: rgb(236, 241, 248); }
+html[data-yachiyo-appearance="flow-glass"][data-theme="dark"] .yachiyo-history-swipe { background: rgb(15, 20, 28); }
+html[data-yachiyo-appearance="flow-glass"][data-theme="dark"] .yachiyo-history-item { background: rgb(26, 32, 42); }
+html[data-yachiyo-appearance="flow-glass"][data-theme="dark"] .yachiyo-history-item[data-active="true"] { color: var(--flow-nav-active-label); background: rgb(32, 52, 76); background: color-mix(in srgb, rgb(26, 32, 42) 84%, var(--flow-blue) 16%); box-shadow: inset 0 0 0 1px rgba(92, 176, 255, 0.24); }
 
-html[data-yachiyo-appearance="flow-glass"] .coding-tab-preview {
-  padding-top: calc(var(--flow-header-height) + 18px);
-  padding-bottom: calc(var(--flow-nav-height) + 24px);
-  color: var(--flow-text);
-}
-
-html[data-yachiyo-appearance="flow-glass"] .coding-tab-preview-actions span,
-html[data-yachiyo-appearance="flow-glass"] .coding-tab-preview-status span {
-  border-color: var(--flow-divider);
-  background: var(--flow-group-fill);
-  box-shadow: var(--flow-shadow-card);
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-about-release-action {
-  color: var(--flow-blue);
-  background: transparent;
-  box-shadow: none;
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-about-release-action:active {
-  background: rgba(0, 122, 255, 0.1);
-  background: color-mix(in srgb, var(--flow-blue) 10%, transparent);
-}
-
-/* Popovers and sheets live in portals, so selectors intentionally start at the document root. */
-html[data-yachiyo-appearance="flow-glass"] .mantine-Menu-dropdown,
-html[data-yachiyo-appearance="flow-glass"] .mantine-Popover-dropdown,
-html[data-yachiyo-appearance="flow-glass"] .mantine-Combobox-dropdown {
-  overflow: hidden;
-  border: 0;
-  border-radius: var(--flow-r-popover);
-  color: var(--flow-text);
-  background: var(--flow-popover-fill);
-  background-image: var(--flow-glass-sheen);
-  box-shadow: var(--flow-glass-ring-chrome), 0 18px 44px -8px rgba(15, 28, 46, 0.22);
-  backdrop-filter: var(--flow-panel-backdrop);
-  -webkit-backdrop-filter: var(--flow-panel-backdrop);
-  transform-origin: var(--popover-transform-origin, center);
-}
-
-html[data-yachiyo-appearance="flow-glass"][data-theme="dark"] .mantine-Menu-dropdown,
-html[data-yachiyo-appearance="flow-glass"][data-theme="dark"] .mantine-Popover-dropdown,
-html[data-yachiyo-appearance="flow-glass"][data-theme="dark"] .mantine-Combobox-dropdown {
-  box-shadow: var(--flow-glass-ring-chrome), 0 20px 50px -8px rgba(0, 0, 0, 0.56);
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-composer-popover {
-  box-sizing: border-box;
-  max-width: calc(100vw - 24px);
-  padding: 8px;
-  border: 0;
-  background: var(--flow-popover-fill);
-  box-shadow: var(--flow-glass-ring-chrome), 0 20px 48px -8px rgba(15, 28, 46, 0.24);
-  transform-origin: bottom left;
-}
-
-html[data-yachiyo-appearance="flow-glass"][data-theme="dark"] .yachiyo-composer-popover {
-  box-shadow: var(--flow-glass-ring-chrome), 0 22px 54px -8px rgba(0, 0, 0, 0.58);
-}
-
-html[dir="rtl"][data-yachiyo-appearance="flow-glass"] .yachiyo-composer-popover,
-html[data-yachiyo-appearance="flow-glass"] [dir="rtl"].yachiyo-composer-popover {
-  transform-origin: bottom right;
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-composer-popover .mantine-Menu-item {
-  min-height: 44px;
-  margin-top: 2px;
-  margin-bottom: 2px;
-  padding: 9px 10px;
-  border: 1px solid transparent;
-  border-radius: var(--yachiyo-r-control);
-  color: var(--flow-text);
-  background: transparent;
-  transition:
-    color 120ms ease-out,
-    background-color 120ms ease-out;
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-composer-popover .mantine-Menu-item[data-hovered],
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-composer-popover .mantine-Menu-item:active {
-  color: var(--flow-text);
-  background: rgba(0, 122, 255, 0.12);
-  background: color-mix(in srgb, var(--flow-blue) 12%, transparent);
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-composer-popover .mantine-Menu-item[data-disabled] {
-  color: var(--flow-text-secondary);
-  background: transparent;
-  opacity: 0.62;
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-composer-popover .mantine-Menu-itemSection[data-position="left"] {
-  color: var(--flow-blue);
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-composer-popover .mantine-Menu-itemSection[data-position="right"] {
-  color: var(--flow-text-secondary);
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-composer-popover .mantine-Menu-label {
-  padding: 7px 10px 5px;
-  color: var(--flow-text-secondary);
-  font-size: 12px;
-  font-weight: 650;
-  letter-spacing: 0;
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-composer-popover .mantine-Menu-divider {
-  margin: 6px 8px;
-  border-color: var(--flow-divider);
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-composer-popover .mantine-Switch-track {
-  border-color: var(--flow-divider);
-  background: rgba(22, 31, 41, 0.1);
-  background: color-mix(in srgb, var(--flow-text) 10%, transparent);
-}
-
-html[data-yachiyo-appearance="flow-glass"]
-  .yachiyo-composer-popover
-  .mantine-Switch-input:checked
-  + .mantine-Switch-track {
-  border-color: rgba(0, 122, 255, 0.56);
-  border-color: color-mix(in srgb, var(--flow-blue) 56%, transparent);
-  background: var(--flow-blue);
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-composer-popover .mantine-Menu-arrow {
-  border-color: var(--flow-divider);
-  background: var(--flow-popover-fill);
-}
-
-/* Form fields sit on the glass palette in both schemes instead of Mantine's neutral greys. */
-html[data-yachiyo-appearance="flow-glass"] .mantine-Input-input {
-  border-color: var(--flow-divider);
-  color: var(--flow-text);
-  background-color: var(--flow-field-fill);
-}
-
+/* Flow Glass select, menus, switches, segmented controls & sheets. */
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-select-trigger { border-color: var(--flow-divider); color: var(--flow-text); background: var(--flow-field-fill); }
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-select-trigger[data-opened="true"] { border-color: rgba(0, 122, 255, 0.42); border-color: color-mix(in srgb, var(--flow-blue) 42%, transparent); background: var(--flow-content-fill); }
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-select-option[data-highlighted="true"] { background: rgba(22, 34, 52, 0.06); }
+html[data-yachiyo-appearance="flow-glass"][data-theme="dark"] .yachiyo-select-option[data-highlighted="true"] { background: rgba(255, 255, 255, 0.08); }
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-select-option[data-selected="true"] { color: var(--flow-nav-active-label); background: rgba(0, 122, 255, 0.12); background: color-mix(in srgb, var(--flow-blue) 12%, transparent); }
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-select-option-check { color: var(--flow-blue); }
+html[data-yachiyo-appearance="flow-glass"] .mantine-Menu-item,
+html[data-yachiyo-appearance="flow-glass"] .mantine-Combobox-option { color: var(--flow-text); background: transparent; }
+html[data-yachiyo-appearance="flow-glass"] .mantine-Menu-item[data-hovered],
+html[data-yachiyo-appearance="flow-glass"] .mantine-Menu-item:active,
+html[data-yachiyo-appearance="flow-glass"] .mantine-Combobox-option[data-combobox-active="true"],
+html[data-yachiyo-appearance="flow-glass"] .mantine-Combobox-option[data-combobox-selected="true"] { color: var(--flow-text); background: rgba(0, 122, 255, 0.12); background: color-mix(in srgb, var(--flow-blue) 12%, transparent); }
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-header-more-menu { min-width: 176px; padding: 6px; transform-origin: top right; }
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-composer-popover { box-sizing: border-box; max-width: calc(100vw - 24px); padding: 6px; transform-origin: bottom left; }
+html[dir="rtl"][data-yachiyo-appearance="flow-glass"] .yachiyo-composer-popover { transform-origin: bottom right; }
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-composer-popover .mantine-Menu-itemSection[data-position="left"] { color: var(--flow-blue); }
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-composer-popover .mantine-Menu-divider { margin: 5px 8px; border-color: var(--flow-divider); }
+html[data-yachiyo-appearance="flow-glass"] .mantine-Switch-track { border-color: var(--flow-divider); background: rgba(22, 34, 52, 0.12); background: color-mix(in srgb, var(--flow-text) 12%, transparent); }
+html[data-yachiyo-appearance="flow-glass"] .mantine-Switch-input:checked + .mantine-Switch-track { border-color: rgba(0, 122, 255, 0.56); border-color: color-mix(in srgb, var(--flow-blue) 56%, transparent); background: var(--flow-blue); }
+html[data-yachiyo-appearance="flow-glass"] .mantine-SegmentedControl-root { border: 1px solid var(--flow-divider); background: var(--flow-field-fill); }
+html[data-yachiyo-appearance="flow-glass"] .mantine-SegmentedControl-indicator { background: rgba(255, 255, 255, 0.9); box-shadow: 0 2px 8px -2px rgba(15, 28, 46, 0.14); }
+html[data-yachiyo-appearance="flow-glass"][data-theme="dark"] .mantine-SegmentedControl-indicator { background: rgba(255, 255, 255, 0.15); box-shadow: 0 2px 10px -2px rgba(0, 0, 0, 0.4); }
+html[data-yachiyo-appearance="flow-glass"] .mantine-Input-input { border-color: var(--flow-divider); color: var(--flow-text); background-color: var(--flow-field-fill); }
 html[data-yachiyo-appearance="flow-glass"] .mantine-Input-input:focus,
-html[data-yachiyo-appearance="flow-glass"] .mantine-Input-input:focus-within {
-  border-color: rgba(0, 122, 255, 0.55);
-  border-color: color-mix(in srgb, var(--flow-blue) 55%, transparent);
-}
-
-html[data-yachiyo-appearance="flow-glass"] .mantine-Input-input::placeholder {
-  color: var(--flow-text-secondary);
-  color: color-mix(in srgb, var(--flow-text-secondary) 72%, transparent);
-}
-
-html[data-yachiyo-appearance="flow-glass"] .mantine-Tooltip-tooltip {
-  border: 0;
-  border-radius: var(--yachiyo-r-sm);
-  color: var(--flow-text);
-  background: var(--flow-popover-fill);
-  box-shadow: var(--flow-glass-ring-control), var(--flow-shadow-control);
-  backdrop-filter: var(--flow-glass-backdrop);
-  -webkit-backdrop-filter: var(--flow-glass-backdrop);
-}
-
+html[data-yachiyo-appearance="flow-glass"] .mantine-Input-input:focus-within { border-color: rgba(0, 122, 255, 0.44); border-color: color-mix(in srgb, var(--flow-blue) 44%, transparent); }
+html[data-yachiyo-appearance="flow-glass"] .mantine-Input-input::placeholder { color: var(--flow-text-secondary); color: color-mix(in srgb, var(--flow-text-secondary) 70%, transparent); }
 html[data-yachiyo-appearance="flow-glass"] .mantine-Modal-content,
-html[data-yachiyo-appearance="flow-glass"] .mantine-Drawer-content {
-  position: relative;
+html[data-yachiyo-appearance="flow-glass"] .mantine-Drawer-content { border-radius: var(--flow-r-popover); }
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-adaptive-sheet { border-radius: var(--yachiyo-r-sheet-top) var(--yachiyo-r-sheet-top) 0 0; }
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-adaptive-handle { background: rgba(83, 100, 117, 0.42); background: color-mix(in srgb, var(--flow-text-secondary) 42%, transparent); }
+
+/* ── 8. Interactive Live2D Stage (Ambient Backdrop Only; Layout Owned by interactive-layout.css) ── */
+
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-backdrop { background-color: transparent; }
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-backdrop::after { display: none; }
+
+/* ── 9. ThemeCenter Flow Preset & Compact Live Quality Specimen ────────────── */
+
+.yachiyo-theme-card.yachiyo-theme-preset { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-content: start; gap: 10px 8px; text-align: start; color: var(--chatbox-tint-primary); font: inherit; cursor: pointer; }
+.yachiyo-preset-sample {
+  grid-column: 1 / -1; position: relative; display: flex; flex-direction: column; justify-content: space-between;
+  isolation: isolate; overflow: hidden; height: 112px; padding: 10px; border-radius: var(--yachiyo-r-control);
+  border: 1px solid rgba(20, 34, 52, 0.09);
+  background: radial-gradient(90% 56% at 16% 6%, rgba(132, 182, 238, 0.24), transparent 68%), radial-gradient(76% 50% at 86% 20%, rgba(255, 244, 230, 0.52), transparent 66%), linear-gradient(160deg, #edf3fb, #e5ecf6 54%, #ebe9f2);
+}
+html[data-theme="dark"] .yachiyo-theme-preset[data-material="glass"] .yachiyo-preset-sample {
+  border-color: rgba(255, 255, 255, 0.14);
+  background: radial-gradient(90% 56% at 18% 8%, rgba(112, 160, 224, 0.18), transparent 68%), linear-gradient(160deg, #0d1420, #0b1018 54%, #0f131e);
+}
+.yachiyo-preset-sample::before, .yachiyo-preset-sample::after { content: ""; position: absolute; pointer-events: none; }
+.yachiyo-preset-glass-top { position: relative; z-index: 2; display: flex; align-items: center; justify-content: space-between; }
+.yachiyo-preset-glass-title { width: 44%; height: 7px; border-radius: var(--yachiyo-r-pill); background: rgba(20, 30, 42, 0.52); }
+html[data-theme="dark"] .yachiyo-preset-glass-title { background: rgba(243, 246, 250, 0.6); }
+.yachiyo-preset-glass-orb { width: 20px; height: 20px; border-radius: 50%; background: rgba(255, 255, 255, 0.6); backdrop-filter: blur(10px) saturate(1.6); -webkit-backdrop-filter: blur(10px) saturate(1.6); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.92), inset 0 0 0 1px rgba(255, 255, 255, 0.62); }
+html[data-theme="dark"] .yachiyo-preset-glass-orb { background: rgba(36, 44, 56, 0.64); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.36), inset 0 0 0 1px rgba(255, 255, 255, 0.18); }
+.yachiyo-preset-glass-chat { position: relative; z-index: 1; display: flex; flex-direction: column; padding: 2px; }
+.yachiyo-preset-glass-chat i { display: block; width: 58%; height: 6px; margin-bottom: 6px; border-radius: var(--yachiyo-r-pill); background: rgba(34, 48, 66, 0.32); }
+html[data-theme="dark"] .yachiyo-preset-glass-chat i { background: rgba(226, 236, 248, 0.3); }
+.yachiyo-preset-glass-chat b { display: block; width: 48%; height: 15px; margin-left: auto; border: 1px solid rgba(0, 122, 255, 0.18); border-radius: var(--yachiyo-r-sm); background: rgba(218, 236, 255, 0.8); }
+html[data-theme="dark"] .yachiyo-preset-glass-chat b { border-color: rgba(92, 176, 255, 0.28); background: rgba(18, 76, 134, 0.58); }
+.yachiyo-preset-glass-nav { position: relative; z-index: 2; height: 26px; padding: 3px; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); align-items: center; border-radius: var(--yachiyo-r-pill); background: rgba(255, 255, 255, 0.58); backdrop-filter: blur(12px) saturate(1.65); -webkit-backdrop-filter: blur(12px) saturate(1.65); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.92), inset 0 0 0 1px rgba(255, 255, 255, 0.62); }
+html[data-theme="dark"] .yachiyo-preset-glass-nav { background: rgba(30, 37, 48, 0.62); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.34), inset 0 0 0 1px rgba(255, 255, 255, 0.16); }
+.yachiyo-preset-glass-lens { position: absolute; top: 3px; bottom: 3px; left: 3px; width: calc((100% - 6px) / 4); border-radius: var(--yachiyo-r-pill); background: rgba(0, 122, 255, 0.16); }
+html[data-theme="dark"] .yachiyo-preset-glass-lens { background: rgba(92, 176, 255, 0.24); }
+.yachiyo-preset-glass-nav i { position: relative; z-index: 1; width: 5px; height: 5px; margin: auto; border-radius: 50%; background: rgba(48, 65, 82, 0.45); }
+.yachiyo-preset-glass-nav i[data-active="true"] { background: #007aff; }
+html[data-theme="dark"] .yachiyo-preset-glass-nav i { background: rgba(226, 236, 248, 0.4); }
+html[data-theme="dark"] .yachiyo-preset-glass-nav i[data-active="true"] { background: #5cb0ff; }
+.yachiyo-preset-sample[data-glass-quality="reduced"] .yachiyo-preset-glass-orb,
+.yachiyo-preset-sample[data-glass-quality="reduced"] .yachiyo-preset-glass-nav { background: rgba(248, 251, 254, 0.96); backdrop-filter: none; -webkit-backdrop-filter: none; box-shadow: inset 0 0 0 1px rgba(46, 64, 81, 0.2); }
+html[data-theme="dark"] .yachiyo-preset-sample[data-glass-quality="reduced"] .yachiyo-preset-glass-orb,
+html[data-theme="dark"] .yachiyo-preset-sample[data-glass-quality="reduced"] .yachiyo-preset-glass-nav { background: rgba(28, 33, 42, 0.96); box-shadow: inset 0 0 0 1px rgba(231, 237, 244, 0.2); }
+.yachiyo-preset-caption { display: grid; gap: 3px; min-width: 0; }
+.yachiyo-preset-caption strong { font-size: 0.95rem; letter-spacing: -0.01em; }
+.yachiyo-preset-caption small { color: var(--chatbox-tint-secondary); line-height: 1.4; }
+.yachiyo-preset-selected { color: var(--chatbox-tint-brand); align-self: center; }
+
+.yachiyo-glass-quality-panel { display: grid; gap: 10px; margin-bottom: 16px; }
+.yachiyo-glass-quality-header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+.yachiyo-glass-live-stage {
+  position: relative; height: 76px; padding: 8px 14px; display: flex; align-items: center; justify-content: center;
+  isolation: isolate; overflow: hidden; border: 1px solid var(--flow-divider); border-radius: var(--yachiyo-r-control);
+  background: radial-gradient(88% 58% at 16% 8%, rgba(132, 182, 238, 0.24), transparent 68%), linear-gradient(158deg, #edf3fb 0%, #e5ecf6 54%, #ebe9f2 100%);
+}
+html[data-theme="dark"] .yachiyo-glass-live-stage { border-color: rgba(255, 255, 255, 0.14); background: radial-gradient(88% 58% at 18% 8%, rgba(112, 160, 224, 0.16), transparent 68%), linear-gradient(158deg, #0d1420 0%, #0b1018 54%, #0f131e 100%); }
+.yachiyo-glass-stage-backdrop { position: absolute; top: 10px; right: 14px; bottom: 10px; left: 14px; z-index: 0; display: flex; flex-direction: column; justify-content: space-between; pointer-events: none; }
+.yachiyo-glass-stage-line { display: block; width: 68%; height: 6px; border-radius: var(--yachiyo-r-pill); background: rgba(20, 30, 42, 0.18); }
+.yachiyo-glass-stage-line-short { width: 40%; background: rgba(0, 122, 255, 0.24); }
+html[data-theme="dark"] .yachiyo-glass-stage-line { background: rgba(243, 246, 250, 0.2); }
+html[data-theme="dark"] .yachiyo-glass-stage-line-short { background: rgba(92, 176, 255, 0.3); }
+.yachiyo-glass-stage-bubble { display: block; width: 40%; height: 16px; margin-left: auto; border-radius: var(--yachiyo-r-sm); background: rgba(20, 124, 244, 0.18); }
+.yachiyo-glass-stage-chrome { position: relative; z-index: 1; width: 100%; max-width: 268px; display: flex; align-items: center; justify-content: center; }
+.yachiyo-glass-specimen-pill, .yachiyo-glass-specimen-orb {
+  position: relative; display: inline-flex; align-items: center; overflow: hidden; border: 0; border-radius: var(--yachiyo-r-pill);
+  background: var(--flow-chrome-fill); background-image: var(--flow-glass-sheen); box-shadow: var(--flow-glass-ring-chrome), var(--flow-shadow-control);
+  backdrop-filter: var(--flow-glass-backdrop); -webkit-backdrop-filter: var(--flow-glass-backdrop);
+}
+.yachiyo-glass-specimen-pill { flex: 1 1 auto; height: 40px; padding: 4px 12px 4px 5px; justify-content: space-between; }
+.yachiyo-glass-specimen-orb { width: 40px; min-width: 40px; height: 40px; margin-left: 10px; justify-content: center; }
+.yachiyo-glass-specimen-lens { position: absolute; top: 4px; bottom: 4px; left: 4px; width: 52px; border-radius: var(--yachiyo-r-pill); background: rgba(0, 122, 255, 0.14); }
+.yachiyo-glass-specimen-glyph { position: relative; z-index: 1; width: 50px; text-align: center; color: var(--flow-nav-active-label); font-size: 12.5px; font-weight: 700; }
+.yachiyo-glass-specimen-dots { position: relative; z-index: 1; display: inline-flex; align-items: center; }
+.yachiyo-glass-specimen-dots i { display: block; width: 5px; height: 5px; border-radius: 50%; background: var(--flow-text-secondary); opacity: 0.6; }
+.yachiyo-glass-specimen-dots i + i { margin-left: 10px; }
+.yachiyo-glass-specimen-orb i { display: block; width: 10px; height: 10px; border-radius: 50%; background: var(--flow-blue); }
+.yachiyo-glass-live-stage[data-quality="full"] .yachiyo-glass-specimen-pill { backdrop-filter: var(--flow-full-frost) url("#yachiyo-flow-nav-refraction"); -webkit-backdrop-filter: var(--flow-full-frost) url("#yachiyo-flow-nav-refraction"); }
+.yachiyo-glass-live-stage[data-quality="full"] .yachiyo-glass-specimen-orb { backdrop-filter: var(--flow-full-frost) url("#yachiyo-flow-control-refraction"); -webkit-backdrop-filter: var(--flow-full-frost) url("#yachiyo-flow-control-refraction"); }
+.yachiyo-glass-live-stage[data-quality="reduced"] .yachiyo-glass-specimen-pill,
+.yachiyo-glass-live-stage[data-quality="reduced"] .yachiyo-glass-specimen-orb { background: rgba(248, 251, 254, 0.96); background-image: none; box-shadow: inset 0 0 0 1px rgba(46, 64, 81, 0.22); backdrop-filter: none; -webkit-backdrop-filter: none; }
+html[data-theme="dark"] .yachiyo-glass-live-stage[data-quality="reduced"] .yachiyo-glass-specimen-pill,
+html[data-theme="dark"] .yachiyo-glass-live-stage[data-quality="reduced"] .yachiyo-glass-specimen-orb { background: rgba(28, 32, 39, 0.96); box-shadow: inset 0 0 0 1px rgba(231, 237, 244, 0.22); }
+.yachiyo-glass-quality-options { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; padding: 4px; border-radius: var(--yachiyo-r-pill); background: var(--flow-field-fill); }
+.yachiyo-glass-quality-option { min-width: 0; min-height: 44px; padding: 6px 8px; border: 0; border-radius: var(--yachiyo-r-pill); color: var(--flow-text-secondary); background: transparent; font: inherit; font-size: 12.5px; font-weight: 560; cursor: pointer; transition: color 150ms ease, background-color 150ms ease, transform 120ms ease; }
+.yachiyo-glass-quality-option:active { transform: scale(0.98); }
+.yachiyo-glass-quality-option[data-active="true"] { color: var(--flow-nav-active-label); font-weight: 650; background: rgba(255, 255, 255, 0.92); box-shadow: 0 2px 6px -1px rgba(15, 28, 46, 0.1); }
+html[data-theme="dark"] .yachiyo-glass-quality-option[data-active="true"] { background: rgba(255, 255, 255, 0.14); box-shadow: 0 2px 8px -1px rgba(0, 0, 0, 0.36); }
+@media (max-width: 420px) {
+  .yachiyo-glass-quality-options { grid-template-columns: repeat(2, minmax(0, 1fr)); border-radius: var(--yachiyo-r-surface); }
+  .yachiyo-glass-quality-option { border-radius: var(--yachiyo-r-control); }
 }
 
-html[data-yachiyo-appearance="flow-glass"] .mantine-Modal-content,
-html[data-yachiyo-appearance="flow-glass"] .mantine-Drawer-content,
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-adaptive-surface {
-  overflow: hidden;
-  border: 0;
-  border-radius: var(--flow-r-sheet);
-  color: var(--flow-text);
-  background: var(--flow-sheet-fill);
-  background-image: var(--flow-glass-sheen);
-  box-shadow: var(--flow-glass-ring-chrome), var(--flow-shadow-sheet);
-  backdrop-filter: var(--flow-panel-backdrop);
-  -webkit-backdrop-filter: var(--flow-panel-backdrop);
-}
+/* ── 10. Full SVG Refraction, AGSL Coordination & Thermal Border Fallback ──── */
 
-/* Sheets float inset from the display edges, as on iOS, so every corner is an
-   R corner instead of a rounded edge pressed against a square screen edge. */
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-adaptive-sheet {
-  box-sizing: border-box;
-  right: calc(8px + var(--mobile-safe-area-inset-right, 0px));
-  bottom: calc(8px + var(--mobile-safe-area-inset-bottom, 0px));
-  left: calc(8px + var(--mobile-safe-area-inset-left, 0px));
-  max-height: calc(100vh - var(--mobile-safe-area-inset-top, 0px) - var(--mobile-safe-area-inset-bottom, 0px) - 16px);
-  max-height: calc(100dvh - var(--mobile-safe-area-inset-top, 0px) - var(--mobile-safe-area-inset-bottom, 0px) - 16px);
-  border-radius: var(--flow-r-sheet);
-}
-
-/* Collapse redundant inner bottom safe-area spacer since the sheet itself clears the inset. */
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-adaptive-sheet > .min-h-4:last-child {
-  height: 6px;
-  min-height: 6px;
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-adaptive-sheet .yachiyo-adaptive-scroll {
-  min-height: 0;
-  max-height: none;
-  flex: 1 1 auto;
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-adaptive-drawer {
-  width: min(88vw, 420px);
-  padding-top: var(--mobile-safe-area-inset-top, 0px);
-  padding-right: var(--mobile-safe-area-inset-right, 0px);
-  border-radius: var(--flow-r-sheet);
-}
-
-html[dir="rtl"][data-yachiyo-appearance="flow-glass"] .yachiyo-adaptive-drawer,
-html[data-yachiyo-appearance="flow-glass"] [dir="rtl"].yachiyo-adaptive-drawer {
-  right: auto;
-  left: 0;
-  padding-right: 0;
-  padding-left: var(--mobile-safe-area-inset-left, 0px);
-  border-radius: var(--flow-r-sheet);
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-adaptive-scroll {
-  max-height: min(88vh, 100%);
-  padding: 18px;
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-adaptive-drawer .yachiyo-adaptive-scroll {
-  max-height: 100%;
-  flex: 1;
-  padding-top: 18px;
-}
-
-/* Sheets dim what is behind them; a full-screen backdrop blur is the costliest layer there is. */
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-adaptive-overlay {
-  background: rgba(12, 20, 30, 0.3);
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-adaptive-handle {
-  background: rgba(83, 100, 117, 0.42);
-  background: color-mix(in srgb, var(--flow-text-secondary) 42%, transparent);
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-history-list {
-  contain: layout paint style;
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-history-item {
-  border-radius: var(--flow-r-content);
-  background: rgb(250, 252, 255);
-  transition:
-    background-color 160ms ease,
-    box-shadow 160ms ease;
-  touch-action: pan-y;
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-history-item[data-active="true"] {
-  color: var(--flow-nav-active-label);
-  background: rgb(225, 238, 255);
-  background: color-mix(in srgb, rgb(250, 252, 255) 88%, var(--flow-blue) 12%);
-  box-shadow: inset 0 0 0 1px rgba(0, 122, 255, 0.18);
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-history-swipe {
-  background: rgb(238, 242, 247);
-}
-
-html[data-yachiyo-appearance="flow-glass"][data-theme="dark"] .yachiyo-history-swipe {
-  background: rgb(16, 20, 26);
-}
-
-html[data-yachiyo-appearance="flow-glass"][data-theme="dark"] .yachiyo-history-item {
-  background: rgb(28, 33, 41);
-}
-
-html[data-yachiyo-appearance="flow-glass"][data-theme="dark"] .yachiyo-history-item[data-active="true"] {
-  color: var(--flow-nav-active-label);
-  background: rgb(32, 52, 76);
-  background: color-mix(in srgb, rgb(28, 33, 41) 84%, var(--flow-blue) 16%);
-  box-shadow: inset 0 0 0 1px rgba(92, 176, 255, 0.24);
-}
-
-/* Press feedback changes material weight cleanly on pointer-down. */
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-header .mantine-ActionIcon-root:active:not(:disabled),
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-header .mantine-ActionIcon-root:active:not(:disabled) {
-  transform: scale(0.93);
-  background-color: var(--flow-control-fill);
-  background-color: color-mix(in srgb, var(--flow-control-fill) 84%, var(--flow-blue) 16%);
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-header-new-topic.mantine-ActionIcon-root,
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-agent-settings-button.mantine-ActionIcon-root {
-  position: relative;
-  isolation: isolate;
-  overflow: hidden;
-  border-radius: var(--flow-r-icon);
-  transition:
-    transform 120ms ease-out,
-    color 140ms ease,
-    background-color 140ms ease;
-}
-
-html[data-yachiyo-appearance="flow-glass"]
-  .yachiyo-mobile-header-new-topic.mantine-ActionIcon-root:active:not(:disabled),
-html[data-yachiyo-appearance="flow-glass"]
-  .yachiyo-agent-settings-button.mantine-ActionIcon-root:active:not(:disabled) {
-  transform: scale(0.95);
-  color: var(--flow-blue);
-  background: rgba(0, 122, 255, 0.12);
-  background: color-mix(in srgb, var(--flow-blue) 12%, transparent);
-}
-
-html[data-yachiyo-appearance="flow-glass"]
-  .yachiyo-agent-settings-button.mantine-ActionIcon-root[aria-expanded="true"] {
-  color: var(--flow-blue);
-  background: rgba(0, 122, 255, 0.1);
-  background: color-mix(in srgb, var(--flow-blue) 10%, transparent);
-}
-
-html[data-yachiyo-appearance="flow-glass"]
-  .yachiyo-chat-composer-surface
-  .mantine-ActionIcon-root:active:not(:disabled) {
-  transform: scale(0.9);
-}
-
-html[data-yachiyo-appearance="flow-glass"] .mantine-Button-root,
-html[data-yachiyo-appearance="flow-glass"] .mantine-ActionIcon-root,
-html[data-yachiyo-appearance="flow-glass"] button,
-html[data-yachiyo-appearance="flow-glass"] [role="button"] {
-  -webkit-tap-highlight-color: transparent;
-}
-
-html[data-yachiyo-appearance="flow-glass"] :focus-visible {
-  outline: 2px solid var(--flow-blue);
-  outline-offset: 2px;
-}
-
-/* Full quality runs micro-frost BEFORE Glisse convex bevel displacement strictly on
-   floating foreground chrome so curved edges visibly bend passing content while the
-   flat interior stays tack-sharp. Never stack nested backdrop-filter inside the nav pill. */
 html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-quality="full"] .yachiyo-bottom-nav-grid,
-html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-quality="full"]
-  .yachiyo-mobile-conversation-tools,
+html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-quality="full"] .yachiyo-mobile-conversation-tools,
 html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-quality="full"] .yachiyo-scroll-jump-pill {
-  filter: none;
-  backdrop-filter: var(--flow-full-frost) url("#yachiyo-flow-nav-refraction");
-  -webkit-backdrop-filter: var(--flow-full-frost) url("#yachiyo-flow-nav-refraction");
+  filter: none; backdrop-filter: var(--flow-full-frost) url("#yachiyo-flow-nav-refraction"); -webkit-backdrop-filter: var(--flow-full-frost) url("#yachiyo-flow-nav-refraction");
 }
-
-/* Landscape vertical rails use the rounded-rect bevel map instead of the horizontal capsule map. */
-html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-quality="full"]
-  .yachiyo-mobile-shell[data-shell-layout="rail"]
-  .yachiyo-bottom-nav-grid,
-html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-quality="full"]
-  .yachiyo-mobile-shell[data-shell-layout="wide"]
-  .yachiyo-bottom-nav-grid {
-  backdrop-filter: var(--flow-full-frost) url("#yachiyo-flow-composer-refraction");
-  -webkit-backdrop-filter: var(--flow-full-frost) url("#yachiyo-flow-composer-refraction");
+html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-quality="full"] .yachiyo-mobile-shell[data-shell-layout="rail"] .yachiyo-bottom-nav-grid,
+html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-quality="full"] .yachiyo-mobile-shell[data-shell-layout="wide"] .yachiyo-bottom-nav-grid {
+  backdrop-filter: var(--flow-full-frost) url("#yachiyo-flow-composer-refraction"); -webkit-backdrop-filter: var(--flow-full-frost) url("#yachiyo-flow-composer-refraction");
 }
-
-/* Suspend SVG displacement during live horizontal tab drags to stay locked at 120Hz. */
-html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-quality="full"]
-  .yachiyo-bottom-nav[data-transitioning="true"]
-  .yachiyo-bottom-nav-grid {
-  backdrop-filter: var(--flow-glass-backdrop);
-  -webkit-backdrop-filter: var(--flow-glass-backdrop);
+html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-quality="full"] .yachiyo-bottom-nav[data-transitioning="true"] .yachiyo-bottom-nav-grid {
+  backdrop-filter: var(--flow-glass-backdrop); -webkit-backdrop-filter: var(--flow-glass-backdrop);
 }
-
-html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-quality="full"]
-  .yachiyo-mobile-header
-  .mantine-ActionIcon-root,
-html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-quality="full"]
-  .yachiyo-interactive-header
-  .mantine-ActionIcon-root,
+html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-quality="full"] .yachiyo-interactive-header .mantine-ActionIcon-root,
 html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-quality="full"] .yachiyo-mobile-header-collapse,
 html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-quality="full"] .yachiyo-scroll-to-bottom {
-  filter: none;
-  backdrop-filter: var(--flow-full-frost) url("#yachiyo-flow-control-refraction");
-  -webkit-backdrop-filter: var(--flow-full-frost) url("#yachiyo-flow-control-refraction");
+  filter: none; backdrop-filter: var(--flow-full-frost) url("#yachiyo-flow-control-refraction"); -webkit-backdrop-filter: var(--flow-full-frost) url("#yachiyo-flow-control-refraction");
 }
-
-html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-quality="full"]
-  .yachiyo-mobile-conversation-tools
-  .mantine-ActionIcon-root {
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
-}
-
 html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-quality="full"] .yachiyo-chat-composer-surface,
 html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-quality="full"] .yachiyo-task-composer-panel,
 html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-quality="full"] .yachiyo-agent-disclosure,
-html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-quality="full"]
-  .yachiyo-interactive-page
-  .yachiyo-interactive-controls,
+html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-quality="full"] .yachiyo-interactive-page .yachiyo-interactive-controls,
 html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-quality="full"] .yachiyo-live2d-move-panel {
-  backdrop-filter: var(--flow-full-frost) url("#yachiyo-flow-composer-refraction");
-  -webkit-backdrop-filter: var(--flow-full-frost) url("#yachiyo-flow-composer-refraction");
+  backdrop-filter: var(--flow-full-frost) url("#yachiyo-flow-composer-refraction"); -webkit-backdrop-filter: var(--flow-full-frost) url("#yachiyo-flow-composer-refraction");
 }
-
 html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-quality="full"] .mantine-Menu-dropdown,
 html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-quality="full"] .mantine-Popover-dropdown,
 html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-quality="full"] .mantine-Combobox-dropdown,
@@ -1717,233 +910,137 @@ html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-quality="fu
 html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-quality="full"] .yachiyo-adaptive-surface,
 html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-quality="full"] .yachiyo-mobile-model-surface,
 html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-quality="full"] .yachiyo-live2d-picker-modal {
-  backdrop-filter: var(--flow-full-popover-frost) url("#yachiyo-flow-popover-refraction");
-  -webkit-backdrop-filter: var(--flow-full-popover-frost) url("#yachiyo-flow-popover-refraction");
+  backdrop-filter: var(--flow-full-popover-frost) url("#yachiyo-flow-popover-refraction"); -webkit-backdrop-filter: var(--flow-full-popover-frost) url("#yachiyo-flow-popover-refraction");
 }
 
-/* Android 13+ native AGSL hardware coordination: harmonize interior frost contrast and suppress
-   duplicate WebView outer bevel rings on actively tracked floating chrome so the GPU AGSL specular
-   rim never double-stacks into muddy borders. Untracked popovers/sheets keep their CSS bevels. */
-html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-hardware="hardware-agsl"]:not(
-    [data-yachiyo-liquid-glass-quality="reduced"]
-  ) {
-  --flow-chrome-fill: rgba(255, 255, 255, 0.48);
-  --flow-control-fill: rgba(255, 255, 255, 0.52);
+/* Android 13+ native AGSL hardware coordination: suppress duplicate CSS bevels only when not thermally throttled. */
+html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-hardware="hardware-agsl"]:not([data-yachiyo-liquid-glass-quality="reduced"]):not([data-yachiyo-liquid-glass-thermal="throttled"]) {
+  --flow-chrome-fill: rgba(255, 255, 255, 0.5);
+  --flow-control-fill: rgba(255, 255, 255, 0.56);
   --flow-agsl-ring-chrome: inset 0 0 0 1px rgba(255, 255, 255, 0.16);
   --flow-agsl-ring-control: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
 }
-
-html[data-yachiyo-appearance="flow-glass"][data-theme="dark"][data-yachiyo-liquid-glass-hardware="hardware-agsl"]:not(
-    [data-yachiyo-liquid-glass-quality="reduced"]
-  ) {
-  --flow-chrome-fill: rgba(34, 40, 50, 0.54);
-  --flow-control-fill: rgba(40, 47, 58, 0.56);
+html[data-yachiyo-appearance="flow-glass"][data-theme="dark"][data-yachiyo-liquid-glass-hardware="hardware-agsl"]:not([data-yachiyo-liquid-glass-quality="reduced"]):not([data-yachiyo-liquid-glass-thermal="throttled"]) {
+  --flow-chrome-fill: rgba(32, 39, 50, 0.56);
+  --flow-control-fill: rgba(38, 46, 58, 0.6);
   --flow-agsl-ring-chrome: inset 0 0 0 1px rgba(180, 215, 255, 0.08);
   --flow-agsl-ring-control: inset 0 0 0 1px rgba(180, 215, 255, 0.06);
 }
-
-html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-hardware="hardware-agsl"][data-yachiyo-native-glass-regions="active"]:not(
-    [data-yachiyo-liquid-glass-quality="reduced"]
-  )
-  .yachiyo-bottom-nav-grid,
-html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-hardware="hardware-agsl"][data-yachiyo-native-glass-regions="active"]:not(
-    [data-yachiyo-liquid-glass-quality="reduced"]
-  )
-  .yachiyo-chat-composer-surface,
-html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-hardware="hardware-agsl"][data-yachiyo-native-glass-regions="active"]:not(
-    [data-yachiyo-liquid-glass-quality="reduced"]
-  )
-  .yachiyo-task-composer-panel,
-html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-hardware="hardware-agsl"][data-yachiyo-native-glass-regions="active"]:not(
-    [data-yachiyo-liquid-glass-quality="reduced"]
-  )
-  .yachiyo-mobile-conversation-tools,
-html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-hardware="hardware-agsl"][data-yachiyo-native-glass-regions="active"]:not(
-    [data-yachiyo-liquid-glass-quality="reduced"]
-  )
-  .yachiyo-agent-disclosure,
-html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-hardware="hardware-agsl"][data-yachiyo-native-glass-regions="active"]:not(
-    [data-yachiyo-liquid-glass-quality="reduced"]
-  )
-  .yachiyo-mobile-header
-  .mantine-ActionIcon-root,
-html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-hardware="hardware-agsl"][data-yachiyo-native-glass-regions="active"]:not(
-    [data-yachiyo-liquid-glass-quality="reduced"]
-  )
-  .yachiyo-interactive-header
-  .mantine-ActionIcon-root,
-html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-hardware="hardware-agsl"][data-yachiyo-native-glass-regions="active"]:not(
-    [data-yachiyo-liquid-glass-quality="reduced"]
-  )
-  .yachiyo-interactive-header
-  .yachiyo-character-selector,
-html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-hardware="hardware-agsl"][data-yachiyo-native-glass-regions="active"]:not(
-    [data-yachiyo-liquid-glass-quality="reduced"]
-  )
-  .yachiyo-interactive-header
-  .yachiyo-interactive-llm-selector,
-html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-hardware="hardware-agsl"][data-yachiyo-native-glass-regions="active"]:not(
-    [data-yachiyo-liquid-glass-quality="reduced"]
-  )
-  .yachiyo-interactive-header
-  .yachiyo-interactive-mode-control {
+html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-hardware="hardware-agsl"][data-yachiyo-native-glass-regions="active"]:not([data-yachiyo-liquid-glass-quality="reduced"]):not([data-yachiyo-liquid-glass-thermal="throttled"]) .yachiyo-bottom-nav-grid,
+html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-hardware="hardware-agsl"][data-yachiyo-native-glass-regions="active"]:not([data-yachiyo-liquid-glass-quality="reduced"]):not([data-yachiyo-liquid-glass-thermal="throttled"]) .yachiyo-chat-composer-surface,
+html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-hardware="hardware-agsl"][data-yachiyo-native-glass-regions="active"]:not([data-yachiyo-liquid-glass-quality="reduced"]):not([data-yachiyo-liquid-glass-thermal="throttled"]) .yachiyo-task-composer-panel,
+html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-hardware="hardware-agsl"][data-yachiyo-native-glass-regions="active"]:not([data-yachiyo-liquid-glass-quality="reduced"]):not([data-yachiyo-liquid-glass-thermal="throttled"]) .yachiyo-mobile-conversation-tools,
+html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-hardware="hardware-agsl"][data-yachiyo-native-glass-regions="active"]:not([data-yachiyo-liquid-glass-quality="reduced"]):not([data-yachiyo-liquid-glass-thermal="throttled"]) .yachiyo-agent-disclosure,
+html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-hardware="hardware-agsl"][data-yachiyo-native-glass-regions="active"]:not([data-yachiyo-liquid-glass-quality="reduced"]):not([data-yachiyo-liquid-glass-thermal="throttled"]) .yachiyo-interactive-header .mantine-ActionIcon-root {
   --flow-glass-ring-chrome: var(--flow-agsl-ring-chrome);
   --flow-glass-ring-control: var(--flow-agsl-ring-control);
 }
-
-html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-hardware="hardware-agsl"][data-yachiyo-native-glass-regions="active"]:not(
-    [data-yachiyo-liquid-glass-quality="reduced"]
-  )
-  .yachiyo-bottom-nav-grid::after,
-html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-hardware="hardware-agsl"][data-yachiyo-native-glass-regions="active"]:not(
-    [data-yachiyo-liquid-glass-quality="reduced"]
-  )
-  .yachiyo-chat-composer-surface::after,
-html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-hardware="hardware-agsl"][data-yachiyo-native-glass-regions="active"]:not(
-    [data-yachiyo-liquid-glass-quality="reduced"]
-  )
-  .yachiyo-task-composer-panel::after,
-html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-hardware="hardware-agsl"][data-yachiyo-native-glass-regions="active"]:not(
-    [data-yachiyo-liquid-glass-quality="reduced"]
-  )
-  .yachiyo-mobile-conversation-tools::after,
-html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-hardware="hardware-agsl"][data-yachiyo-native-glass-regions="active"]:not(
-    [data-yachiyo-liquid-glass-quality="reduced"]
-  )
-  .yachiyo-agent-disclosure::after,
-html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-hardware="hardware-agsl"][data-yachiyo-native-glass-regions="active"]:not(
-    [data-yachiyo-liquid-glass-quality="reduced"]
-  )
-  .yachiyo-mobile-header
-  .mantine-ActionIcon-root::after,
-html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-hardware="hardware-agsl"][data-yachiyo-native-glass-regions="active"]:not(
-    [data-yachiyo-liquid-glass-quality="reduced"]
-  )
-  .yachiyo-interactive-header
-  .mantine-ActionIcon-root::after {
+html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-hardware="hardware-agsl"][data-yachiyo-native-glass-regions="active"]:not([data-yachiyo-liquid-glass-quality="reduced"]):not([data-yachiyo-liquid-glass-thermal="throttled"]) .yachiyo-bottom-nav-grid::after,
+html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-hardware="hardware-agsl"][data-yachiyo-native-glass-regions="active"]:not([data-yachiyo-liquid-glass-quality="reduced"]):not([data-yachiyo-liquid-glass-thermal="throttled"]) .yachiyo-chat-composer-surface::after,
+html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-hardware="hardware-agsl"][data-yachiyo-native-glass-regions="active"]:not([data-yachiyo-liquid-glass-quality="reduced"]):not([data-yachiyo-liquid-glass-thermal="throttled"]) .yachiyo-task-composer-panel::after,
+html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-hardware="hardware-agsl"][data-yachiyo-native-glass-regions="active"]:not([data-yachiyo-liquid-glass-quality="reduced"]):not([data-yachiyo-liquid-glass-thermal="throttled"]) .yachiyo-mobile-conversation-tools::after,
+html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-hardware="hardware-agsl"][data-yachiyo-native-glass-regions="active"]:not([data-yachiyo-liquid-glass-quality="reduced"]):not([data-yachiyo-liquid-glass-thermal="throttled"]) .yachiyo-agent-disclosure::after,
+html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-hardware="hardware-agsl"][data-yachiyo-native-glass-regions="active"]:not([data-yachiyo-liquid-glass-quality="reduced"]):not([data-yachiyo-liquid-glass-thermal="throttled"]) .yachiyo-interactive-header .mantine-ActionIcon-root::after {
   display: none;
 }
+
+/* Thermal throttling border fallback: restore crisp CSS edges immediately when AGSL pauses. */
+html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-thermal="throttled"] {
+  --flow-rim-display: block;
+  --flow-chrome-fill: rgba(252, 254, 255, 0.84);
+  --flow-control-fill: rgba(250, 252, 255, 0.86);
+  --flow-glass-backdrop: blur(10px) saturate(1.35);
+  --flow-panel-backdrop: blur(12px) saturate(1.32);
+  --flow-glass-ring-chrome: inset 0 1px 0 rgba(255, 255, 255, 0.88), inset 0 0 0 1px rgba(20, 34, 52, 0.14);
+  --flow-glass-ring-control: inset 0 1px 0 rgba(255, 255, 255, 0.88), inset 0 0 0 1px rgba(20, 34, 52, 0.14);
+}
+html[data-yachiyo-appearance="flow-glass"][data-theme="dark"][data-yachiyo-liquid-glass-thermal="throttled"] {
+  --flow-chrome-fill: rgba(26, 32, 42, 0.86);
+  --flow-control-fill: rgba(32, 38, 48, 0.86);
+  --flow-glass-ring-chrome: inset 0 1px 0 rgba(255, 255, 255, 0.24), inset 0 0 0 1px rgba(232, 240, 250, 0.18);
+  --flow-glass-ring-control: inset 0 1px 0 rgba(255, 255, 255, 0.24), inset 0 0 0 1px rgba(232, 240, 250, 0.18);
+}
+
+/* ── 11. Reduced Quality, No-Backdrop Fallback & Accessibility Overrides ──── */
 
 /* Balanced retains stable blur; reduced turns off blur, sheen, and bevel rims via root tokens. */
 html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-quality="reduced"] {
   --flow-glass-backdrop: none;
   --flow-panel-backdrop: none;
+  --flow-header-backdrop: none;
   --flow-full-frost: none;
   --flow-full-popover-frost: none;
   --flow-glass-sheen: none;
   --flow-rim-display: none;
+  --flow-header-fill: rgba(246, 249, 253, 0.96);
   --flow-chrome-fill: rgba(249, 251, 254, 0.95);
   --flow-control-fill: rgba(247, 249, 252, 0.93);
   --flow-popover-fill: rgba(250, 252, 254, 0.96);
   --flow-sheet-fill: rgba(248, 250, 253, 0.96);
-  --flow-group-fill: rgba(255, 255, 255, 0.92);
+  --flow-group-fill: rgba(255, 255, 255, 0.94);
   --flow-content-fill: rgba(250, 252, 254, 0.96);
-  --flow-edge-mid: rgba(46, 64, 81, 0.24);
-  --flow-divider: rgba(46, 64, 81, 0.22);
+  --flow-edge-mid: rgba(46, 64, 81, 0.22);
+  --flow-divider: rgba(46, 64, 81, 0.2);
 }
-
 html[data-yachiyo-appearance="flow-glass"][data-theme="dark"][data-yachiyo-liquid-glass-quality="reduced"] {
+  --flow-header-fill: rgba(17, 22, 30, 0.96);
   --flow-chrome-fill: rgba(28, 32, 39, 0.95);
   --flow-control-fill: rgba(35, 40, 48, 0.93);
   --flow-popover-fill: rgba(29, 34, 42, 0.96);
   --flow-sheet-fill: rgba(25, 29, 36, 0.96);
-  --flow-group-fill: rgba(30, 34, 41, 0.92);
+  --flow-group-fill: rgba(30, 34, 41, 0.94);
   --flow-content-fill: rgba(25, 30, 37, 0.96);
   --flow-edge-mid: rgba(231, 237, 244, 0.22);
   --flow-divider: rgba(231, 237, 244, 0.2);
 }
-
-html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-quality="reduced"] .yachiyo-bottom-nav-lens-inner,
-html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-quality="reduced"]
-  .bubble-user-msg
-  .inline-block.max-w-full,
-html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-quality="reduced"] .yachiyo-agent-user-message {
-  border-color: var(--flow-edge-mid);
-  background: var(--flow-control-fill);
-  background: color-mix(in srgb, var(--flow-control-fill) 90%, var(--flow-blue) 10%);
-}
-
-html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-quality="reduced"] .yachiyo-theme-preview-chrome,
-html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-quality="reduced"] .yachiyo-theme-preview-nav {
-  border-color: var(--flow-edge-mid);
-  background: var(--flow-control-fill);
-}
-
-/* Reduced mode turns off per-token entry animation completely for low-memory WebViews. */
-html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-quality="reduced"] .yachiyo-stream-token {
-  animation: none !important;
-  filter: none !important;
-  transform: none !important;
-  will-change: auto;
-}
-
-/* Reduced glass never blurs a full-screen custom wallpaper bitmap. */
-html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-quality="reduced"]
-  .yachiyo-flow-environment-image {
-  filter: none !important;
-  transform: none !important;
-}
+html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-quality="reduced"] .yachiyo-flow-environment-ambient { display: none; }
+html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-quality="reduced"] .yachiyo-stream-token { animation: none !important; filter: none !important; transform: none !important; will-change: auto; }
+html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-quality="reduced"] .yachiyo-flow-environment-image { filter: none !important; transform: none !important; }
 
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   html[data-yachiyo-appearance="flow-glass"] {
-    --flow-chrome-fill: rgba(248, 251, 254, 0.92);
-    --flow-control-fill: rgba(246, 249, 252, 0.88);
-    --flow-popover-fill: rgba(250, 252, 254, 0.94);
-    --flow-sheet-fill: rgba(248, 250, 253, 0.94);
-    --flow-group-fill: rgba(252, 253, 255, 0.92);
-    --flow-content-fill: rgba(250, 252, 254, 0.95);
+    --flow-header-fill: rgba(246, 249, 253, 0.96);
+    --flow-chrome-fill: rgba(248, 251, 254, 0.94);
+    --flow-control-fill: rgba(246, 249, 252, 0.92);
+    --flow-popover-fill: rgba(250, 252, 254, 0.96);
+    --flow-sheet-fill: rgba(248, 250, 253, 0.96);
+    --flow-group-fill: rgba(252, 253, 255, 0.94);
+    --flow-content-fill: rgba(250, 252, 254, 0.96);
   }
-
   html[data-yachiyo-appearance="flow-glass"][data-theme="dark"] {
-    --flow-chrome-fill: rgba(27, 32, 39, 0.92);
-    --flow-control-fill: rgba(33, 39, 47, 0.88);
-    --flow-popover-fill: rgba(29, 35, 43, 0.94);
-    --flow-sheet-fill: rgba(25, 30, 37, 0.94);
-    --flow-group-fill: rgba(27, 33, 41, 0.92);
-    --flow-content-fill: rgba(25, 30, 37, 0.95);
+    --flow-header-fill: rgba(17, 22, 30, 0.96);
+    --flow-chrome-fill: rgba(27, 32, 39, 0.94);
+    --flow-control-fill: rgba(33, 39, 47, 0.92);
+    --flow-popover-fill: rgba(29, 35, 43, 0.96);
+    --flow-sheet-fill: rgba(25, 30, 37, 0.96);
+    --flow-group-fill: rgba(27, 33, 41, 0.94);
+    --flow-content-fill: rgba(25, 30, 37, 0.96);
   }
 }
 
 /* Accessibility preferences override full-quality SVG displacement and ordinary blur via root tokens. */
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
   html[data-yachiyo-appearance="flow-glass"] {
-    --flow-glass-backdrop: none;
-    --flow-panel-backdrop: none;
-    --flow-full-frost: none;
-    --flow-full-popover-frost: none;
-    --flow-glass-sheen: none;
-    --flow-rim-display: none;
-    --flow-chrome-fill: rgb(248, 251, 254);
-    --flow-control-fill: rgb(246, 249, 252);
-    --flow-popover-fill: rgb(250, 252, 254);
-    --flow-sheet-fill: rgb(248, 250, 253);
-    --flow-group-fill: rgb(250, 252, 254);
-    --flow-content-fill: rgb(250, 252, 254);
-    --flow-edge-mid: rgba(37, 54, 70, 0.4);
-    --flow-divider: rgba(37, 54, 70, 0.36);
+    --flow-glass-backdrop: none; --flow-panel-backdrop: none; --flow-header-backdrop: none;
+    --flow-full-frost: none; --flow-full-popover-frost: none; --flow-glass-sheen: none; --flow-rim-display: none;
+    --flow-header-fill: rgb(246, 249, 253); --flow-chrome-fill: rgb(248, 251, 254); --flow-control-fill: rgb(246, 249, 252);
+    --flow-popover-fill: rgb(250, 252, 254); --flow-sheet-fill: rgb(248, 250, 253); --flow-group-fill: rgb(250, 252, 254); --flow-content-fill: rgb(250, 252, 254);
+    --flow-edge-mid: rgba(37, 54, 70, 0.4); --flow-divider: rgba(37, 54, 70, 0.36);
   }
-
   html[data-yachiyo-appearance="flow-glass"][data-theme="dark"] {
-    --flow-chrome-fill: rgb(25, 30, 37);
-    --flow-control-fill: rgb(31, 37, 45);
-    --flow-popover-fill: rgb(28, 34, 42);
-    --flow-sheet-fill: rgb(24, 29, 36);
-    --flow-group-fill: rgb(26, 32, 40);
-    --flow-content-fill: rgb(24, 29, 36);
-    --flow-edge-mid: rgba(238, 243, 248, 0.36);
-    --flow-divider: rgba(238, 243, 248, 0.3);
+    --flow-header-fill: rgb(18, 23, 30); --flow-chrome-fill: rgb(25, 30, 37); --flow-control-fill: rgb(31, 37, 45);
+    --flow-popover-fill: rgb(28, 34, 42); --flow-sheet-fill: rgb(24, 29, 36); --flow-group-fill: rgb(26, 32, 40); --flow-content-fill: rgb(24, 29, 36);
+    --flow-edge-mid: rgba(238, 243, 248, 0.36); --flow-divider: rgba(238, 243, 248, 0.3);
   }
-
-  /* Clear explicit url(#yachiyo-flow-*) displacement rules active in full quality. */
+  html[data-yachiyo-appearance="flow-glass"] .yachiyo-flow-environment-ambient { display: none; }
+  html[data-yachiyo-appearance="flow-glass"] [data-glass="chrome"],
+  html[data-yachiyo-appearance="flow-glass"] [data-glass="sheet"],
+  html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-header,
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-bottom-nav-grid,
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-conversation-tools,
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-scroll-jump-pill,
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-scroll-to-bottom,
-  html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-header .mantine-ActionIcon-root,
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-header .mantine-ActionIcon-root,
-  html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-header .yachiyo-character-selector,
-  html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-header .yachiyo-interactive-llm-selector,
-  html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-header .yachiyo-interactive-mode-control,
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-header-collapse,
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-chat-composer-surface,
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-task-composer-panel,
@@ -1958,1093 +1055,86 @@ html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-quality="re
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-adaptive-surface,
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-model-surface,
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-live2d-picker-modal,
-  .yachiyo-glass-specimen-pill,
-  .yachiyo-glass-specimen-orb {
-    backdrop-filter: none !important;
-    -webkit-backdrop-filter: none !important;
-    filter: none !important;
-  }
-
-  html[data-yachiyo-appearance="flow-glass"] .yachiyo-bottom-nav-lens-inner,
-  html[data-yachiyo-appearance="flow-glass"] .bubble-user-msg .inline-block.max-w-full,
-  html[data-yachiyo-appearance="flow-glass"] .yachiyo-agent-user-message {
-    border-color: var(--flow-edge-mid);
-    background: var(--flow-control-fill);
-    background: color-mix(in srgb, var(--flow-control-fill) 90%, var(--flow-blue) 10%);
-  }
-
-  html[data-yachiyo-appearance="flow-glass"] .yachiyo-theme-preview-chrome,
-  html[data-yachiyo-appearance="flow-glass"] .yachiyo-theme-preview-nav {
-    border-color: var(--flow-edge-mid);
-    background: var(--flow-control-fill);
-  }
+  .yachiyo-glass-specimen-pill, .yachiyo-glass-specimen-orb { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; filter: none !important; }
 }
 
 @media (prefers-contrast: more) {
   html[data-yachiyo-appearance="flow-glass"] {
-    --flow-edge-light: transparent;
-    --flow-edge-mid: var(--flow-text-secondary);
-    --flow-edge-dark: transparent;
-    --flow-divider: var(--flow-text-secondary);
-    --flow-glass-ring-chrome: inset 0 0 0 2px var(--flow-text-secondary);
-    --flow-glass-ring-control: inset 0 0 0 2px var(--flow-text-secondary);
-    --flow-shadow-chrome: none;
-    --flow-shadow-control: none;
-    --flow-shadow-sheet: none;
-    --flow-shadow-card: none;
+    --flow-edge-light: transparent; --flow-edge-mid: var(--flow-text-secondary); --flow-edge-dark: transparent; --flow-divider: var(--flow-text-secondary);
+    --flow-glass-ring-chrome: inset 0 0 0 2px var(--flow-text-secondary); --flow-glass-ring-control: inset 0 0 0 2px var(--flow-text-secondary);
+    --flow-shadow-chrome: none; --flow-shadow-control: none; --flow-shadow-sheet: none; --flow-shadow-card: none;
   }
-
+  html[data-yachiyo-appearance="flow-glass"] [data-glass="card"],
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-code-card,
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-md-table-scroll,
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-settings-list,
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-settings-panel,
-  html[data-yachiyo-appearance="flow-glass"] .yachiyo-status-panel,
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-theme-card,
-  html[data-yachiyo-appearance="flow-glass"] .yachiyo-onboarding-panel,
-  html[data-yachiyo-appearance="flow-glass"] .yachiyo-approval-detail,
-  html[data-yachiyo-appearance="flow-glass"] .yachiyo-agent-config-panel,
-  html[data-yachiyo-appearance="flow-glass"] .yachiyo-message-action-bar,
-  html[data-yachiyo-appearance="flow-glass"] .yachiyo-live2d-model-row,
-  html[data-yachiyo-appearance="flow-glass"] .yachiyo-live2d-quality-control .mantine-Select-input,
-  html[data-yachiyo-appearance="flow-glass"] .yachiyo-live2d-quality-control .mantine-Input-input,
-  html[data-yachiyo-appearance="flow-glass"] .yachiyo-live2d-import-button.mantine-Button-root,
-  html[data-yachiyo-appearance="flow-glass"] .yachiyo-live2d-background-button.mantine-Button-root,
-  html[data-yachiyo-appearance="flow-glass"] .bubble-user-msg .inline-block.max-w-full,
-  html[data-yachiyo-appearance="flow-glass"] .yachiyo-agent-user-message,
-  .yachiyo-glass-specimen-pill,
-  .yachiyo-glass-specimen-orb {
-    border: 2px solid var(--flow-text-secondary);
-    box-shadow: none;
-  }
-
-  .yachiyo-glass-quality-option[data-active="true"] {
-    border: 2px solid var(--flow-blue);
-    box-shadow: none;
-  }
+  html[data-yachiyo-appearance="flow-glass"] .yachiyo-select-trigger,
+  .yachiyo-glass-specimen-pill, .yachiyo-glass-specimen-orb { border: 2px solid var(--flow-text-secondary); box-shadow: none; }
+  .yachiyo-glass-quality-option[data-active="true"] { border: 2px solid var(--flow-blue); box-shadow: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {
   html[data-yachiyo-appearance="flow-glass"] *,
   html[data-yachiyo-appearance="flow-glass"] *::before,
-  html[data-yachiyo-appearance="flow-glass"] *::after {
-    scroll-behavior: auto !important;
-    animation-duration: 180ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 180ms !important;
-  }
-
-  html[data-yachiyo-appearance="flow-glass"] .yachiyo-stream-token {
-    animation-name: yachiyo-stream-token-reduced !important;
-    animation-duration: 120ms !important;
-    animation-delay: 0ms !important;
-    filter: none !important;
-    transform: none !important;
-  }
+  html[data-yachiyo-appearance="flow-glass"] *::after { scroll-behavior: auto !important; animation-duration: 140ms !important; animation-iteration-count: 1 !important; transition-duration: 140ms !important; }
+  html[data-yachiyo-appearance="flow-glass"] .yachiyo-stream-token { animation-name: yachiyo-stream-token-reduced !important; animation-duration: 120ms !important; animation-delay: 0ms !important; }
 }
 
 @media (max-width: 440px) {
-  html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-header-primary {
-    gap: 5px;
-  }
-
-  html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-title strong {
-    font-size: 15px;
-  }
-
-  html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-title-meta,
-  html[data-yachiyo-appearance="flow-glass"] .yachiyo-connection-status {
-    display: none;
-  }
-
-  html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-conversation-tools {
-    padding: 1px;
-    border-radius: var(--flow-r-nav);
-  }
-
-  html[data-yachiyo-appearance="flow-glass"] .yachiyo-pager-header-actions {
-    width: auto;
-    max-width: min(176px, calc(100% - 120px));
-    flex: 0 1 auto;
-  }
-
-  html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-conversation-tools .mantine-ActionIcon-root,
-  html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-header-collapse {
-    width: 44px;
-    min-width: 44px;
-    height: 44px;
-    min-height: 44px;
-  }
+  html[data-yachiyo-appearance] .yachiyo-mobile-header-primary { gap: 5px; }
+  html[data-yachiyo-appearance] .yachiyo-mobile-title strong { font-size: 15px; }
+  html[data-yachiyo-appearance] .yachiyo-mobile-header:not([data-shell-tab="develop"]) .yachiyo-mobile-title-meta,
+  html[data-yachiyo-appearance] .yachiyo-connection-status { display: none; }
+  html[data-yachiyo-appearance] .yachiyo-pager-header-actions { width: auto; max-width: min(176px, calc(100% - 120px)); flex: 0 1 auto; }
 }
 
 @media (forced-colors: active) {
   html[data-yachiyo-appearance="flow-glass"] {
-    --flow-text: CanvasText;
-    --flow-text-secondary: CanvasText;
-    --flow-divider: CanvasText;
-    --flow-edge-light: transparent;
-    --flow-edge-mid: CanvasText;
-    --flow-edge-dark: transparent;
-    --flow-chrome-fill: Canvas;
-    --flow-control-fill: Canvas;
-    --flow-popover-fill: Canvas;
-    --flow-sheet-fill: Canvas;
-    --flow-group-fill: Canvas;
-    --flow-content-fill: Canvas;
-    --flow-field-fill: Canvas;
-    --flow-glass-ring-chrome: inset 0 0 0 1px CanvasText;
-    --flow-glass-ring-control: inset 0 0 0 1px CanvasText;
-    --flow-shadow-chrome: none;
-    --flow-shadow-control: none;
-    --flow-shadow-sheet: none;
-    --flow-shadow-card: none;
+    --flow-text: CanvasText; --flow-text-secondary: CanvasText; --flow-divider: CanvasText;
+    --flow-header-fill: Canvas; --flow-chrome-fill: Canvas; --flow-control-fill: Canvas; --flow-popover-fill: Canvas;
+    --flow-sheet-fill: Canvas; --flow-group-fill: Canvas; --flow-content-fill: Canvas; --flow-field-fill: Canvas;
+    --flow-glass-ring-chrome: inset 0 0 0 1px CanvasText; --flow-glass-ring-control: inset 0 0 0 1px CanvasText;
+    --flow-shadow-chrome: none; --flow-shadow-control: none; --flow-shadow-sheet: none; --flow-shadow-card: none;
   }
-
-  html[data-yachiyo-appearance="flow-glass"] .yachiyo-flow-environment {
-    display: none;
-  }
-
-  html[data-yachiyo-appearance="flow-glass"] .yachiyo-about-release-action {
-    color: LinkText;
-    background: transparent;
-    forced-color-adjust: auto;
-  }
-
+  html[data-yachiyo-appearance="flow-glass"] .yachiyo-flow-environment { display: none; }
+  html[data-yachiyo-appearance="flow-glass"] .yachiyo-about-release-action { color: LinkText; background: transparent; forced-color-adjust: auto; }
+  html[data-yachiyo-appearance="flow-glass"] [data-glass="chrome"],
+  html[data-yachiyo-appearance="flow-glass"] [data-glass="card"],
+  html[data-yachiyo-appearance="flow-glass"] [data-glass="sheet"],
+  html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-header,
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-bottom-nav-grid,
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-bottom-nav-lens-inner,
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-chat-composer-surface,
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-task-composer-panel,
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-agent-disclosure,
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-conversation-tools,
-  html[data-yachiyo-appearance="flow-glass"] .yachiyo-agent-header-controls,
-  html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-header .mantine-ActionIcon-root,
-  html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-header .mantine-ActionIcon-root,
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-header .yachiyo-character-selector,
-  html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-header .yachiyo-interactive-llm-selector,
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-header .yachiyo-interactive-mode-control,
-  html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-header .mantine-SegmentedControl-indicator,
-  html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-header-collapse,
-  html[data-yachiyo-appearance="flow-glass"] .yachiyo-connection-status,
-  html[data-yachiyo-appearance="flow-glass"] .bubble-user-msg .inline-block.max-w-full,
-  html[data-yachiyo-appearance="flow-glass"] .yachiyo-agent-user-message,
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-code-card,
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-md-table-scroll,
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-settings-list,
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-settings-panel,
-  html[data-yachiyo-appearance="flow-glass"] .yachiyo-status-panel,
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-theme-card,
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-adaptive-surface,
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-model-surface,
-  html[data-yachiyo-appearance="flow-glass"] .mantine-Menu-dropdown,
-  html[data-yachiyo-appearance="flow-glass"] .mantine-Popover-dropdown,
-  html[data-yachiyo-appearance="flow-glass"] .mantine-Combobox-dropdown,
-  html[data-yachiyo-appearance="flow-glass"] .mantine-Modal-content,
-  html[data-yachiyo-appearance="flow-glass"] .mantine-Drawer-content,
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-live2d-picker-modal,
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-live2d-move-panel,
-  html[data-yachiyo-appearance="flow-glass"] .yachiyo-live2d-model-row,
-  html[data-yachiyo-appearance="flow-glass"] .yachiyo-live2d-quality-control .mantine-Select-input,
-  html[data-yachiyo-appearance="flow-glass"] .yachiyo-live2d-quality-control .mantine-Input-input,
-  html[data-yachiyo-appearance="flow-glass"] .yachiyo-live2d-import-button.mantine-Button-root,
-  html[data-yachiyo-appearance="flow-glass"] .yachiyo-live2d-background-button.mantine-Button-root,
-  html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-round-button,
-  html[data-yachiyo-appearance="flow-glass"] .yachiyo-live-bubble,
-  html[data-yachiyo-appearance="flow-glass"] .yachiyo-live-transcript,
-  html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-notice,
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-scroll-to-bottom,
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-scroll-jump-pill,
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-message-action-bar,
-  .yachiyo-glass-live-stage,
-  .yachiyo-glass-specimen-pill,
-  .yachiyo-glass-specimen-orb {
-    border: 1px solid CanvasText !important;
-    color: CanvasText !important;
-    background: Canvas !important;
-    box-shadow: none !important;
-    backdrop-filter: none !important;
-    -webkit-backdrop-filter: none !important;
-    filter: none !important;
-    forced-color-adjust: auto;
+  html[data-yachiyo-appearance="flow-glass"] .yachiyo-select-trigger,
+  html[data-yachiyo-appearance="flow-glass"] .yachiyo-select-dropdown,
+  .yachiyo-glass-live-stage, .yachiyo-glass-specimen-pill, .yachiyo-glass-specimen-orb {
+    border: 1px solid CanvasText !important; color: CanvasText !important; background: Canvas !important;
+    box-shadow: none !important; backdrop-filter: none !important; -webkit-backdrop-filter: none !important; filter: none !important; forced-color-adjust: auto;
   }
-
-  .yachiyo-glass-quality-option[data-active="true"] {
-    border: 1px solid Highlight !important;
-    outline: 2px solid Highlight;
-    outline-offset: -2px;
-    forced-color-adjust: auto;
-  }
+  .yachiyo-glass-quality-option[data-active="true"] { border: 1px solid Highlight !important; outline: 2px solid Highlight; outline-offset: -2px; forced-color-adjust: auto; }
 }
 
 @media (orientation: landscape) and (max-height: 540px) {
-  html[data-yachiyo-appearance="flow-glass"] .yachiyo-agent-header-controls {
-    display: none;
-  }
-
+  html[data-yachiyo-appearance="flow-glass"] .yachiyo-agent-header-controls { display: none; }
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-shell[data-shell-layout="portrait"] .yachiyo-bottom-nav,
-  html[data-yachiyo-appearance="flow-glass"] .yachiyo-chat-composer-dock,
-  html[data-yachiyo-appearance="flow-glass"] .yachiyo-task-composer {
-    right: max(0px, var(--mobile-safe-area-inset-right, 0px));
-    left: max(0px, var(--mobile-safe-area-inset-left, 0px));
-  }
-}
-
-.yachiyo-glass-quality-panel {
-  display: grid;
-  gap: 10px;
-  margin-bottom: 18px;
-}
-
-.yachiyo-glass-quality-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-
-.yachiyo-glass-quality-badges {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
-/* Interactive live optical specimen stage inside ThemeCenter: makes full vs balanced vs reduced
-   refraction, specular catchlights, and legibility differences immediately tangible. */
-.yachiyo-glass-live-stage {
-  position: relative;
-  height: 92px;
-  padding: 10px 14px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  isolation: isolate;
-  overflow: hidden;
-  border: 1px solid var(--flow-divider);
-  border-radius: var(--yachiyo-r-control);
-  background:
-    radial-gradient(110% 76% at 50% 0%, rgba(255, 255, 255, 0.78), transparent 68%),
-    linear-gradient(155deg, #f3f5f8 0%, #e7ecf3 54%, #edf0f5 100%);
-}
-
-html[data-theme="dark"] .yachiyo-glass-live-stage {
-  border-color: rgba(255, 255, 255, 0.14);
-  background:
-    radial-gradient(110% 76% at 50% 0%, rgba(188, 208, 232, 0.14), transparent 68%),
-    linear-gradient(155deg, #0f141c 0%, #161d28 54%, #111720 100%);
-}
-
-.yachiyo-glass-stage-backdrop {
-  position: absolute;
-  top: 10px;
-  right: 14px;
-  bottom: 10px;
-  left: 14px;
-  z-index: 0;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  pointer-events: none;
-}
-
-.yachiyo-glass-stage-line {
-  display: block;
-  width: 72%;
-  height: 7px;
-  border-radius: var(--yachiyo-r-pill);
-  background: rgba(22, 31, 41, 0.24);
-}
-
-.yachiyo-glass-stage-line-short {
-  width: 44%;
-  background: rgba(0, 122, 255, 0.38);
-}
-
-html[data-theme="dark"] .yachiyo-glass-stage-line {
-  background: rgba(243, 246, 250, 0.24);
-}
-
-html[data-theme="dark"] .yachiyo-glass-stage-line-short {
-  background: rgba(92, 176, 255, 0.48);
-}
-
-.yachiyo-glass-stage-bubble {
-  display: block;
-  width: 46%;
-  height: 20px;
-  margin-left: auto;
-  border-radius: var(--yachiyo-r-sm);
-  background: rgba(18, 128, 255, 0.28);
-}
-
-html[data-theme="dark"] .yachiyo-glass-stage-bubble {
-  background: rgba(64, 156, 255, 0.34);
-}
-
-.yachiyo-glass-stage-chrome {
-  position: relative;
-  z-index: 1;
-  width: 100%;
-  max-width: 284px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 10px;
-}
-
-.yachiyo-glass-specimen-pill,
-.yachiyo-glass-specimen-orb {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  overflow: hidden;
-  border: 0;
-  border-radius: var(--yachiyo-r-pill);
-  background: var(--flow-chrome-fill);
-  background-image: var(--flow-glass-sheen);
-  box-shadow: var(--flow-glass-ring-chrome), var(--flow-shadow-control);
-  -webkit-backdrop-filter: var(--flow-glass-backdrop);
-  backdrop-filter: var(--flow-glass-backdrop);
-  transition:
-    background-color 180ms ease,
-    box-shadow 180ms ease;
-}
-
-.yachiyo-glass-specimen-pill {
-  flex: 1 1 auto;
-  height: 44px;
-  padding: 4px 12px 4px 5px;
-  justify-content: space-between;
-  gap: 10px;
-}
-
-.yachiyo-glass-specimen-lens {
-  position: absolute;
-  top: 4px;
-  bottom: 4px;
-  left: 4px;
-  width: 56px;
-  border-radius: var(--yachiyo-r-pill);
-  background: rgba(255, 255, 255, 0.86);
-  background: color-mix(in srgb, var(--flow-blue) 9%, rgba(255, 255, 255, 0.86));
-  box-shadow:
-    inset 0 1px 0.5px rgba(255, 255, 255, 0.98),
-    inset 0 0 0 1px rgba(255, 255, 255, 0.78),
-    0 2px 8px -2px rgba(15, 28, 46, 0.16);
-}
-
-html[data-theme="dark"] .yachiyo-glass-specimen-lens {
-  background: rgba(255, 255, 255, 0.18);
-  background: color-mix(in srgb, var(--flow-blue) 18%, rgba(255, 255, 255, 0.16));
-  box-shadow:
-    inset 0 1px 0.5px rgba(255, 255, 255, 0.34),
-    inset 0 0 0 1px rgba(126, 190, 255, 0.28),
-    0 3px 10px -2px rgba(0, 0, 0, 0.44);
-}
-
-.yachiyo-glass-specimen-glyph {
-  position: relative;
-  z-index: 1;
-  width: 54px;
-  text-align: center;
-  color: var(--flow-nav-active-label);
-  font-size: 13px;
-  font-weight: 700;
-  letter-spacing: -0.01em;
-}
-
-.yachiyo-glass-specimen-dots {
-  position: relative;
-  z-index: 1;
-  display: inline-flex;
-  align-items: center;
-  gap: 12px;
-  padding-right: 4px;
-}
-
-.yachiyo-glass-specimen-dots i {
-  display: block;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--flow-text-secondary);
-  opacity: 0.65;
-}
-
-.yachiyo-glass-specimen-orb {
-  width: 44px;
-  min-width: 44px;
-  height: 44px;
-  justify-content: center;
-}
-
-.yachiyo-glass-specimen-orb i {
-  position: relative;
-  z-index: 1;
-  display: block;
-  width: 12px;
-  height: 12px;
-  border-radius: 50%;
-  background: var(--flow-blue);
-  box-shadow: 0 2px 8px rgba(0, 122, 255, 0.38);
-}
-
-@supports ((mask-composite: exclude) or (-webkit-mask-composite: xor)) {
-  .yachiyo-glass-live-stage:not([data-quality="reduced"]) .yachiyo-glass-specimen-pill::after,
-  .yachiyo-glass-live-stage:not([data-quality="reduced"]) .yachiyo-glass-specimen-orb::after {
-    position: absolute;
-    top: 0;
-    right: 0;
-    bottom: 0;
-    left: 0;
-    z-index: 2;
-    display: var(--flow-rim-display, block);
-    box-sizing: border-box;
-    content: "";
-    padding: var(--flow-rim-width, 1.25px);
-    border-radius: inherit;
-    background: var(--flow-rim-gradient);
-    -webkit-mask:
-      linear-gradient(#fff 0 0) content-box,
-      linear-gradient(#fff 0 0);
-    -webkit-mask-composite: xor;
-    mask:
-      linear-gradient(#fff 0 0) content-box,
-      linear-gradient(#fff 0 0);
-    mask-composite: exclude;
-    pointer-events: none;
-  }
-}
-
-.yachiyo-glass-live-stage[data-quality="full"] .yachiyo-glass-specimen-pill {
-  -webkit-backdrop-filter: var(--flow-full-frost) url("#yachiyo-flow-nav-refraction");
-  backdrop-filter: var(--flow-full-frost) url("#yachiyo-flow-nav-refraction");
-}
-
-.yachiyo-glass-live-stage[data-quality="full"] .yachiyo-glass-specimen-orb {
-  -webkit-backdrop-filter: var(--flow-full-frost) url("#yachiyo-flow-control-refraction");
-  backdrop-filter: var(--flow-full-frost) url("#yachiyo-flow-control-refraction");
-}
-
-.yachiyo-glass-live-stage[data-quality="reduced"] .yachiyo-glass-specimen-pill,
-.yachiyo-glass-live-stage[data-quality="reduced"] .yachiyo-glass-specimen-orb {
-  background: rgba(249, 251, 254, 0.95);
-  background-image: none;
-  box-shadow:
-    inset 0 0 0 1px rgba(46, 64, 81, 0.22),
-    0 4px 12px -4px rgba(15, 28, 46, 0.14);
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
-}
-
-html[data-theme="dark"] .yachiyo-glass-live-stage[data-quality="reduced"] .yachiyo-glass-specimen-pill,
-html[data-theme="dark"] .yachiyo-glass-live-stage[data-quality="reduced"] .yachiyo-glass-specimen-orb {
-  background: rgba(28, 32, 39, 0.95);
-  box-shadow:
-    inset 0 0 0 1px rgba(231, 237, 244, 0.22),
-    0 4px 14px -4px rgba(0, 0, 0, 0.44);
-}
-
-.yachiyo-glass-quality-options {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 4px;
-  padding: 4px;
-  border-radius: var(--yachiyo-r-pill);
-  background: var(--flow-field-fill);
-}
-
-.yachiyo-glass-quality-option {
-  min-width: 0;
-  min-height: 44px;
-  padding: 6px 8px;
-  border: 0;
-  border-radius: var(--yachiyo-r-pill);
-  color: var(--flow-text-secondary);
-  background: transparent;
-  font: inherit;
-  font-size: 12.5px;
-  font-weight: 560;
-  line-height: 1.2;
-  cursor: pointer;
-  transition:
-    color 160ms ease,
-    background-color 160ms ease,
-    box-shadow 160ms ease;
-}
-
-.yachiyo-glass-quality-option[data-active="true"] {
-  color: var(--flow-nav-active-label);
-  font-weight: 650;
-  background: rgba(255, 255, 255, 0.92);
-  box-shadow:
-    inset 0 1px 0.5px rgba(255, 255, 255, 0.98),
-    0 2px 6px -1px rgba(15, 28, 46, 0.1);
-}
-
-html[data-theme="dark"] .yachiyo-glass-quality-option[data-active="true"] {
-  background: rgba(255, 255, 255, 0.14);
-  box-shadow:
-    inset 0 1px 0.5px rgba(255, 255, 255, 0.24),
-    0 2px 8px -1px rgba(0, 0, 0, 0.34);
-}
-
-@media (max-width: 420px) {
-  .yachiyo-glass-quality-options {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    border-radius: var(--yachiyo-r-surface);
-  }
-
-  .yachiyo-glass-quality-option {
-    border-radius: var(--yachiyo-r-control);
-  }
-}
-
-.yachiyo-glass-quality-panel .mantine-SegmentedControl-root {
-  max-width: 100%;
-  overflow-x: auto;
-  border-radius: var(--yachiyo-r-pill);
-  scrollbar-width: none;
-}
-
-.yachiyo-glass-quality-panel .mantine-SegmentedControl-control {
-  min-width: max(68px, 5.2em);
-  min-height: 44px;
-}
-
-.yachiyo-glass-quality-panel .mantine-SegmentedControl-label {
-  white-space: normal;
-  overflow-wrap: anywhere;
-  line-height: 1.2;
-}
-
-.yachiyo-glass-quality-panel .mantine-SegmentedControl-root::-webkit-scrollbar {
-  display: none;
-}
-
-.yachiyo-theme-card-preview-flow {
-  position: relative;
-  min-height: 156px;
-  padding: 12px;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  background:
-    radial-gradient(110% 72% at 50% 0%, rgba(255, 255, 255, 0.68), transparent 68%),
-    #ecf1f8;
-}
-
-html[data-theme="dark"] .yachiyo-theme-card-preview-flow {
-  background:
-    radial-gradient(110% 72% at 50% 0%, rgba(188, 208, 232, 0.12), transparent 68%),
-    #0e131b;
-}
-
-.yachiyo-theme-card-preview-flow::after {
-  position: absolute;
-  top: 0;
-  right: 0;
-  bottom: 0;
-  left: 0;
-  content: "";
-  background: rgba(245, 249, 253, 0.03);
-  pointer-events: none;
-}
-
-.yachiyo-theme-preview-chrome,
-.yachiyo-theme-preview-nav {
-  position: relative;
-  z-index: 1;
-  border: 0;
-  background: rgba(255, 255, 255, 0.44);
-  box-shadow:
-    inset 0 1px 0.5px rgba(255, 255, 255, 0.96),
-    inset 0 0 0 1px rgba(255, 255, 255, 0.68),
-    0 0 0 0.5px rgba(15, 28, 46, 0.09),
-    0 6px 18px -4px rgba(15, 28, 46, 0.14);
-}
-
-html[data-theme="dark"] .yachiyo-theme-preview-chrome,
-html[data-theme="dark"] .yachiyo-theme-preview-nav {
-  background: rgba(34, 40, 50, 0.56);
-  box-shadow:
-    inset 0 1px 0.5px rgba(255, 255, 255, 0.42),
-    inset 0 0 0 1px rgba(255, 255, 255, 0.22),
-    0 0 0 0.5px rgba(0, 0, 0, 0.48),
-    0 8px 20px -4px rgba(0, 0, 0, 0.5);
-}
-
-.yachiyo-theme-preview-chrome {
-  width: 54px;
-  height: 25px;
-  margin-left: auto;
-  padding: 3px;
-  display: flex;
-  justify-content: flex-end;
-  gap: 3px;
-  border-radius: var(--yachiyo-r-sm);
-}
-
-.yachiyo-theme-preview-chrome span {
-  width: 17px;
-  height: 17px;
-  border-radius: 50%;
-  background: rgba(255, 255, 255, 0.54);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85);
-}
-
-html[data-theme="dark"] .yachiyo-theme-preview-chrome span {
-  background: rgba(255, 255, 255, 0.14);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.3);
-}
-
-.yachiyo-theme-preview-messages {
-  position: relative;
-  z-index: 1;
-  flex: 1;
-  padding: 12px 7px 8px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.yachiyo-theme-preview-messages i,
-.yachiyo-theme-preview-messages b {
-  display: block;
-  height: 7px;
-  border-radius: 4px;
-}
-
-.yachiyo-theme-preview-messages i {
-  width: 56%;
-  background: rgba(42, 59, 76, 0.56);
-}
-
-html[data-theme="dark"] .yachiyo-theme-preview-messages i {
-  background: rgba(226, 236, 248, 0.36);
-}
-
-.yachiyo-theme-preview-messages i:last-child {
-  width: 44%;
-}
-
-.yachiyo-theme-preview-messages b {
-  width: 48%;
-  height: 20px;
-  margin-left: auto;
-  border: 1px solid rgba(0, 122, 255, 0.16);
-  border-radius: var(--yachiyo-r-sm);
-  background: rgba(226, 241, 255, 0.72);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.7);
-}
-
-html[data-theme="dark"] .yachiyo-theme-preview-messages b {
-  border-color: rgba(92, 176, 255, 0.28);
-  background: rgba(18, 76, 134, 0.58);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
-}
-
-.yachiyo-theme-preview-nav {
-  height: 34px;
-  padding: 3px;
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  align-items: center;
-  border-radius: var(--yachiyo-r-control);
-}
-
-.yachiyo-theme-preview-nav i {
-  z-index: 1;
-  width: 6px;
-  height: 6px;
-  margin: auto;
-  border-radius: 50%;
-  background: rgba(48, 65, 82, 0.54);
-}
-
-html[data-theme="dark"] .yachiyo-theme-preview-nav i {
-  background: rgba(226, 236, 248, 0.44);
-}
-
-.yachiyo-theme-preview-lens {
-  position: absolute;
-  top: 3px;
-  bottom: 3px;
-  left: 3px;
-  width: calc((100% - 6px) / 4);
-  border: 0;
-  border-radius: var(--yachiyo-r-control);
-  background: rgba(236, 246, 255, 0.9);
-  box-shadow:
-    inset 0 1px 0.5px rgba(255, 255, 255, 0.98),
-    0 2px 6px rgba(15, 28, 46, 0.14);
-}
-
-html[data-theme="dark"] .yachiyo-theme-preview-lens {
-  background: rgba(92, 176, 255, 0.24);
-  box-shadow:
-    inset 0 1px 0.5px rgba(255, 255, 255, 0.34),
-    0 2px 8px rgba(0, 0, 0, 0.44);
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-header {
-  position: absolute;
-  top: 0;
-  right: 0;
-  bottom: auto;
-  left: 0;
-  z-index: 30;
-  min-height: calc(60px + var(--mobile-safe-area-inset-top, 0px));
-  padding: calc(8px + var(--mobile-safe-area-inset-top, 0px)) calc(12px + var(--mobile-safe-area-inset-right, 0px)) 6px
-    calc(12px + var(--mobile-safe-area-inset-left, 0px));
-  border: 0;
-  background: transparent;
-  box-shadow: none;
-  backdrop-filter: none;
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-shared-interactive-chrome-host > .yachiyo-interactive-header {
-  position: relative;
-  top: auto;
-  right: auto;
-  bottom: auto;
-  left: auto;
-  min-height: 44px;
-  padding: 0;
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-header .mantine-ActionIcon-root,
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-header .yachiyo-character-selector,
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-header .yachiyo-interactive-llm-selector {
-  border: 0;
-  color: var(--flow-text);
-  background: var(--flow-control-fill);
-  box-shadow: var(--flow-glass-ring-control), var(--flow-shadow-control);
-  backdrop-filter: var(--flow-glass-backdrop);
-  -webkit-backdrop-filter: var(--flow-glass-backdrop);
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-header .yachiyo-character-selector,
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-header .yachiyo-interactive-llm-selector {
-  position: relative;
-  border-radius: var(--yachiyo-r-surface);
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-header .mantine-ActionIcon-root[data-active="true"] {
-  color: var(--flow-blue);
-  background: var(--flow-control-fill);
-  background: color-mix(in srgb, var(--flow-control-fill) 84%, var(--flow-blue) 16%);
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-mode-control.mantine-SegmentedControl-root {
-  min-height: 48px;
-  padding: 3px;
-  overflow: hidden;
-  border: 0;
-  border-radius: var(--yachiyo-r-shell);
-  color: var(--flow-text-secondary);
-  background: var(--flow-control-fill);
-  box-shadow: var(--flow-glass-ring-control), var(--flow-shadow-control);
-  backdrop-filter: var(--flow-glass-backdrop);
-  -webkit-backdrop-filter: var(--flow-glass-backdrop);
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-mode-control .mantine-SegmentedControl-control {
-  flex: 1 1 50%;
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-mode-control .mantine-SegmentedControl-indicator {
-  border: 0;
-  border-radius: var(--yachiyo-r-surface);
-  background: rgba(255, 255, 255, 0.8);
-  box-shadow:
-    inset 0 1px 0.5px rgba(255, 255, 255, 0.96),
-    0 2px 6px rgba(15, 28, 46, 0.1);
-}
-
-html[data-yachiyo-appearance="flow-glass"][data-theme="dark"]
-  .yachiyo-interactive-mode-control
-  .mantine-SegmentedControl-indicator {
-  background: rgba(255, 255, 255, 0.14);
-  box-shadow:
-    inset 0 1px 0.5px rgba(255, 255, 255, 0.24),
-    0 2px 8px rgba(0, 0, 0, 0.32);
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-mode-control .mantine-SegmentedControl-label {
-  position: relative;
-  z-index: 1;
-  min-height: 40px;
-  width: 100%;
-  padding-right: 10px;
-  padding-left: 10px;
-  display: grid;
-  place-items: center;
-  color: var(--flow-text-secondary);
-  font-weight: 560;
-}
-
-html[data-yachiyo-appearance="flow-glass"]
-  .yachiyo-interactive-mode-control
-  .mantine-SegmentedControl-label[data-active] {
-  color: var(--flow-text);
-  font-weight: 650;
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-header .mantine-ActionIcon-root:active,
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-header .yachiyo-character-selector:active,
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-header .yachiyo-interactive-llm-selector:active {
-  transform: scale(0.95);
-  background-color: var(--flow-control-fill);
-  background-color: color-mix(in srgb, var(--flow-control-fill) 84%, var(--flow-blue) 12%);
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-scene {
-  flex: 1 1 100%;
-}
-
-/* Fit the character between the actual toolbar and composer, including large text. */
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-page {
-  display: flex;
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-live2d-stage {
-  top: var(--interactive-stage-top, var(--flow-header-height));
-  bottom: var(--interactive-stage-bottom, calc(var(--flow-nav-height) + 84px));
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-backdrop {
-  background-color: transparent;
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-backdrop::after {
-  display: none;
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-controls {
-  position: absolute;
-  right: 0;
-  bottom: calc(var(--flow-nav-height) + 9px);
-  left: 0;
-  z-index: 24;
-  min-height: 64px;
-  padding: 6px calc(12px + var(--mobile-safe-area-inset-right, 0px)) 0
-    calc(12px + var(--mobile-safe-area-inset-left, 0px));
-  background: transparent;
-  box-shadow: none;
-}
-
-/* The flow theme floats the composer over the scene, so edit controls must clear it. */
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-live2d-move-panel {
-  bottom: calc(var(--flow-nav-height) + 84px);
-  border: 0;
-  color: var(--flow-text);
-  background: var(--flow-chrome-fill);
-  background-image: var(--flow-glass-sheen);
-  box-shadow: var(--flow-glass-ring-chrome), var(--flow-shadow-chrome);
-  backdrop-filter: var(--flow-glass-backdrop);
-  -webkit-backdrop-filter: var(--flow-glass-backdrop);
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-round-button,
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-llm-selector,
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-keyboard-input .mantine-Textarea-input,
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-live-bubble,
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-live-transcript,
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-notice,
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-live2d-model-row {
-  border: 0;
-  color: var(--flow-text);
-  background: var(--flow-control-fill);
-  box-shadow: var(--flow-glass-ring-control), var(--flow-shadow-control);
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-round-button,
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-llm-selector,
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-keyboard-input .mantine-Textarea-input {
-  backdrop-filter: var(--flow-glass-backdrop);
-  -webkit-backdrop-filter: var(--flow-glass-backdrop);
-}
-
-/* Live2D floating HUD bubbles & notices use Clear Liquid Glass over the stage. */
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-live-bubble,
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-live-transcript,
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-notice {
-  border: 0;
-  color: var(--flow-text);
-  background: var(--flow-control-fill);
-  background-image: var(--flow-glass-sheen);
-  box-shadow: var(--flow-glass-ring-control), var(--flow-shadow-control);
-  backdrop-filter: var(--flow-glass-backdrop);
-  -webkit-backdrop-filter: var(--flow-glass-backdrop);
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-live-bubble::before {
-  display: none;
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-live-bubble > div {
-  text-shadow: none;
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-live2d-model-row {
-  border: 1px solid var(--flow-divider);
-  background: var(--flow-content-fill);
-  box-shadow: var(--flow-shadow-card);
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-round-button {
-  min-width: 52px;
-  min-height: 52px;
-  border-radius: var(--yachiyo-r-shell);
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-llm-selector,
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-live-transcript,
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-notice {
-  min-height: 44px;
-  border-radius: var(--yachiyo-r-surface);
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-live2d-model-row {
-  border-radius: var(--flow-r-content);
-}
-
-/* Live2D picker uses a stable sheet/control/content hierarchy over the interactive scene. */
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-live2d-picker-modal {
-  border: 0;
-  background: var(--flow-sheet-fill);
-  background-image: var(--flow-glass-sheen);
-  box-shadow: var(--flow-glass-ring-chrome), var(--flow-shadow-sheet);
-  backdrop-filter: var(--flow-panel-backdrop);
-  -webkit-backdrop-filter: var(--flow-panel-backdrop);
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-live2d-picker-modal .mantine-Modal-header,
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-live2d-picker-modal .mantine-Modal-body {
-  color: var(--flow-text);
-  background: transparent;
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-live2d-picker {
-  gap: 12px;
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-live2d-picker-description,
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-live2d-quality-control .mantine-InputWrapper-label {
-  color: var(--flow-text-secondary);
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-live2d-quality-control .mantine-Select-input,
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-live2d-quality-control .mantine-Input-input {
-  min-height: 48px;
-  border: 1px solid var(--flow-divider);
-  border-radius: var(--flow-r-content);
-  color: var(--flow-text);
-  background: var(--flow-field-fill);
-  box-shadow: none;
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-live2d-model-row {
-  min-height: 68px;
-  border-color: var(--flow-divider);
-  background: var(--flow-content-fill);
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-live2d-model-row[data-selected="true"] {
-  border-color: rgba(0, 122, 255, 0.44);
-  border-color: color-mix(in srgb, var(--flow-blue) 44%, transparent);
-  color: var(--flow-text);
-  background: var(--flow-content-fill);
-  background: color-mix(in srgb, var(--flow-content-fill) 86%, var(--flow-blue) 14%);
-  box-shadow: inset 0 0 0 1px rgba(0, 122, 255, 0.16);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--flow-blue) 16%, transparent);
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-live2d-import-button.mantine-Button-root,
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-live2d-background-button.mantine-Button-root {
-  min-height: 48px;
-  border: 1px solid var(--flow-divider);
-  border-radius: var(--yachiyo-r-shell);
-  color: var(--flow-text);
-  box-shadow: var(--flow-shadow-card);
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-live2d-import-button.mantine-Button-root {
-  border-color: rgba(0, 122, 255, 0.36);
-  border-color: color-mix(in srgb, var(--flow-blue) 36%, transparent);
-  color: var(--flow-nav-active-label);
-  background: var(--flow-content-fill);
-  background: color-mix(in srgb, var(--flow-content-fill) 84%, var(--flow-blue) 16%);
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-live2d-background-button.mantine-Button-root {
-  background: var(--flow-content-fill);
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-live2d-import-button.mantine-Button-root:active,
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-live2d-background-button.mantine-Button-root:active {
-  transform: scale(0.98);
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-camera-preview {
-  border-color: var(--flow-edge-light);
-  border-radius: var(--flow-r-content);
-  box-shadow:
-    inset 0 1px 0 var(--flow-edge-light),
-    var(--flow-shadow-control);
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-mic {
-  border-color: var(--flow-blue);
-  border-color: color-mix(in srgb, var(--flow-blue) 68%, transparent);
-  color: #fff;
-  background: var(--flow-blue);
-  background: color-mix(in srgb, var(--flow-blue) 86%, transparent);
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-live-bubble {
-  top: calc(var(--flow-header-height) + 10px);
-  border-radius: var(--flow-r-panel);
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-live-transcript {
-  bottom: calc(var(--flow-nav-height) + 86px);
-  border-radius: var(--flow-r-popover);
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-theme-card[data-active="true"],
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-theme-card[data-previewing="true"],
-html[data-yachiyo-appearance="flow-glass"] .local-model-row[data-selected="true"] {
-  border-color: rgba(0, 122, 255, 0.52);
-  border-color: color-mix(in srgb, var(--flow-blue) 52%, transparent);
-  box-shadow:
-    inset 0 0 0 1px rgba(0, 122, 255, 0.18),
-    var(--flow-shadow-card);
-  box-shadow:
-    inset 0 0 0 1px color-mix(in srgb, var(--flow-blue) 18%, transparent),
-    var(--flow-shadow-card);
-}
-
-/* The model picker floats like every other sheet. */
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-model-sheet {
-  right: calc(8px + var(--mobile-safe-area-inset-right, 0px));
-  bottom: calc(8px + var(--mobile-safe-area-inset-bottom, 0px));
-  left: calc(8px + var(--mobile-safe-area-inset-left, 0px));
-  max-height: calc(100vh - var(--mobile-safe-area-inset-top, 0px) - var(--mobile-safe-area-inset-bottom, 0px) - 16px);
-  max-height: calc(100dvh - var(--mobile-safe-area-inset-top, 0px) - var(--mobile-safe-area-inset-bottom, 0px) - 16px);
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-mobile-model-surface {
-  position: relative;
-  padding-bottom: 0;
-  border: 0;
-  border-radius: var(--flow-r-sheet);
-  color: var(--flow-text);
-  background: var(--flow-sheet-fill);
-  background-image: var(--flow-glass-sheen);
-  box-shadow: var(--flow-glass-ring-chrome), var(--flow-shadow-sheet);
-  backdrop-filter: var(--flow-panel-backdrop);
-  -webkit-backdrop-filter: var(--flow-panel-backdrop);
+  html[data-yachiyo-appearance="flow-glass"] .yachiyo-task-composer { right: max(0px, var(--mobile-safe-area-inset-right, 0px)); left: max(0px, var(--mobile-safe-area-inset-left, 0px)); }
 }

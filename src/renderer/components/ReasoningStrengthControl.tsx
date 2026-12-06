@@ -7,6 +7,8 @@ import {
   mapReasoningStrength,
   REASONING_STRENGTHS,
 } from '@shared/utils/reasoning-strength'
+import { useInAndroidAppShell } from '@/components/yachiyo/AndroidAppShellContext'
+import { useIsSmallScreen } from '@/hooks/useScreenChange'
 
 const LABELS: Record<ReasoningStrength, string> = {
   off: '不思考',
@@ -29,6 +31,9 @@ export function ReasoningStrengthControl({
   display?: 'icon' | 'label'
 }) {
   const { t } = useTranslation()
+  const isSmallScreen = useIsSmallScreen()
+  const inAndroidAppShell = useInAndroidAppShell()
+  const disableTooltip = isSmallScreen || inAndroidAppShell
   const value = getSessionReasoningStrength(settings) || 'medium'
   const mapping = mapReasoningStrength(value, settings?.provider, settings?.modelId)
   const label = t(LABELS[value])
@@ -37,7 +42,11 @@ export function ReasoningStrengthControl({
   return (
     <Menu withinPortal position="top-end" shadow="md">
       <Menu.Target>
-        <Tooltip label={t('推理强度：{{label}}{{mappingNote}}', { label, mappingNote })} withArrow>
+        <Tooltip
+          label={t('推理强度：{{label}}{{mappingNote}}', { label, mappingNote })}
+          withArrow
+          disabled={disableTooltip}
+        >
           {display === 'label' ? (
             <button
               type="button"

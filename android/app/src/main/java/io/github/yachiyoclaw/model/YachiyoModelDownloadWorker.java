@@ -1,7 +1,6 @@
 package io.github.yachiyoclaw.model;
 
 import android.content.Context;
-import android.os.Build;
 import android.os.StatFs;
 import androidx.annotation.NonNull;
 import androidx.work.Data;
@@ -19,7 +18,6 @@ import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.security.DigestInputStream;
 import java.security.MessageDigest;
-import java.util.concurrent.TimeUnit;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import io.github.yachiyoclaw.download.YachiyoDownloadSettingsPlugin;
@@ -48,16 +46,16 @@ public final class YachiyoModelDownloadWorker extends Worker {
             long total = validateJob(job);
             String title = job.optString("repository", "本地模型");
             DownloadTaskStore.update(getApplicationContext(), jobId, "model", title, "downloading", completedBytes(job), total, 0, null);
-            ensureFreeSpace(total - job.optLong("bytesDownloaded", 0));
+            ensureFreeSpace(remainingBytesOnDisk(job));
             if (!store.updateIfWorkerActive(jobId, "downloading", completedBytes(job), null, null)) return Result.success();
-            try {
-                // Await WorkManager ListenableFuture so async ForegroundServiceStartNotAllowedException
-                // is caught safely and degrades cleanly to a standard progress notification.
-                setForegroundAsync(DownloadNotifications.foreground(getApplicationContext(), jobId, "正在下载本地模型", completedBytes(job), total))
-                    .get(5, TimeUnit.SECONDS);
-            } catch (Throwable ignored) {
-                DownloadNotifications.show(getApplicationContext(), jobId, "正在下载本地模型", completedBytes(job), total, 0);
-            }
+            DownloadNotifications.promoteForeground(
+                this,
+                getApplicationContext(),
+                jobId,
+                "正在下载本地模型",
+                completedBytes(job),
+                total
+            );
 
             File modelDirectory = store.modelDirectory(job);
             JSONArray artifacts = job.getJSONArray("artifacts");
@@ -85,16 +83,17 @@ public final class YachiyoModelDownloadWorker extends Worker {
                     JSONObject job = store.read(jobId);
                     if (job != null) {
                         String storedStatus = job.optString("status");
-                        if (DownloadTaskStore.shouldIgnoreStoppedWorkerResult(storedStatus, isStopped())) {
-                            return Result.success();
-                        }
+                        int stopReason = DownloadTaskStore.stopReasonOf(this);
                         long bytes = completedBytes(job);
                         long total = job.optLong("bytesTotal", 0);
-                        if (isSystemTimeoutStop(storedStatus)) {
-                            // Android 15 dataSync FGS 6-hour timeout: keep partial model bytes and retry cleanly.
+                        // Evaluate OS-recoverable stop (timeout/quota/connectivity) BEFORE replaced-worker
+                        // suppression so Android 15 timeouts and network changes actually retry.
+                        if (DownloadTaskStore.shouldRetrySystemStop(storedStatus, isStopped(), stopReason)) {
                             store.updateIfWorkerActive(jobId, "queued", bytes, null, null);
                             DownloadTaskStore.update(getApplicationContext(), jobId, "model", job.optString("repository", "本地模型"), "queued", bytes, total, 0, null);
                             shouldRetry = true;
+                        } else if (DownloadTaskStore.shouldIgnoreReplacedWorker(storedStatus, isStopped(), stopReason)) {
+                            return Result.success();
                         } else {
                             String finalStatus = "cancelled".equals(storedStatus) ? "cancelled" : "paused";
                             store.updateIfWorkerActive(jobId, finalStatus, bytes, null, null);
@@ -150,6 +149,19 @@ public final class YachiyoModelDownloadWorker extends Worker {
             if (total > ModelDownloadPolicy.MAX_MODEL_BYTES) throw new IllegalArgumentException("model_too_large");
         }
         return total;
+    }
+
+    private long remainingBytesOnDisk(JSONObject job) throws Exception {
+        File modelDirectory = store.modelDirectory(job);
+        JSONArray artifacts = job.getJSONArray("artifacts");
+        long remaining = 0;
+        for (int index = 0; index < artifacts.length(); index++) {
+            JSONObject artifact = artifacts.getJSONObject(index);
+            long size = ModelDownloadPolicy.requireSize(artifact.getLong("sizeBytes"));
+            File output = ModelDownloadPolicy.resolveArtifact(modelDirectory, artifact.getString("path"));
+            remaining = Math.addExact(remaining, DownloadTransfer.remainingBytes(output, size));
+        }
+        return remaining;
     }
 
     private void ensureFreeSpace(long remaining) {
@@ -252,11 +264,15 @@ public final class YachiyoModelDownloadWorker extends Worker {
         long bytes = completedBytes(job);
         JSONObject persisted = store.read(jobId);
         String storedStatus = persisted == null ? "" : persisted.optString("status");
-        if (isSystemTimeoutStop(storedStatus)) {
+        int stopReason = DownloadTaskStore.stopReasonOf(this);
+        if (DownloadTaskStore.shouldRetrySystemStop(storedStatus, isStopped(), stopReason)) {
             store.updateIfWorkerActive(jobId, "queued", bytes, null, null);
             DownloadTaskStore.update(getApplicationContext(), jobId, "model", job.optString("repository", "本地模型"), "queued", bytes, job.optLong("bytesTotal", 0), 0, null);
             DownloadNotifications.cancel(getApplicationContext(), jobId);
             return Result.retry();
+        }
+        if (DownloadTaskStore.shouldIgnoreReplacedWorker(storedStatus, isStopped(), stopReason)) {
+            return Result.success();
         }
         String finalStatus = "cancelled".equals(storedStatus) ? "cancelled" : "paused";
         store.updateIfWorkerActive(jobId, finalStatus, bytes, null, null);
@@ -267,15 +283,6 @@ public final class YachiyoModelDownloadWorker extends Worker {
         DownloadTaskStore.update(getApplicationContext(), jobId, "model", job.optString("repository", "本地模型"), finalStatus, bytes, job.optLong("bytesTotal", 0), 0, null);
         DownloadNotifications.cancel(getApplicationContext(), jobId);
         return Result.success();
-    }
-
-    private boolean isSystemTimeoutStop(String storedStatus) {
-        if (!isStopped()) return false;
-        if ("paused".equals(storedStatus) || "cancelled".equals(storedStatus)) return false;
-        if (Build.VERSION.SDK_INT < 31) return false;
-        int reason = getStopReason();
-        // JobParameters.STOP_REASON_TIMEOUT (3), STOP_REASON_QUOTA (10), or Android 15 FGS timeout (15).
-        return reason == 3 || reason == 10 || reason == 15;
     }
 
     private void discardArtifacts(JSONObject job) throws Exception {

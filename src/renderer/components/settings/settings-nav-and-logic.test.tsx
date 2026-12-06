@@ -56,7 +56,15 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('react-i18next', () => ({
   initReactI18next: { type: '3rdParty', init: vi.fn() },
-  useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'zh-Hans', resolvedLanguage: 'zh-Hans' } }),
+  useTranslation: () => ({
+    t: (key: string, params?: Record<string, unknown>) =>
+      params
+        ? key.replace(/\{\{(\w+)\}\}/g, (_, token: string) =>
+            token in params ? String(params[token]) : `{{${token}}}`
+          )
+        : key,
+    i18n: { language: 'zh-Hans', resolvedLanguage: 'zh-Hans' },
+  }),
 }))
 
 vi.mock('@/stores/chatStore', () => ({
@@ -585,7 +593,7 @@ describe('realtime, user-memory, characters, developer-environment, usage, and n
     expect(videoSwitch.checked).toBe(true)
 
     // Switching protocol must preserve the user's video toggle.
-    fireEvent.click(screen.getByDisplayValue('OpenAI Realtime (GA)'))
+    fireEvent.click(screen.getByRole('combobox'))
     fireEvent.click(await screen.findByText('DashScope / Qwen Omni Realtime'))
     expect(videoSwitch.checked).toBe(true)
 
@@ -728,7 +736,7 @@ describe('realtime, user-memory, characters, developer-environment, usage, and n
     expect(screen.queryByText('OpenAI Official')).toBeNull()
   })
 
-  it('displays quiet Rust Core and AGSL Liquid Glass diagnostic badges on Android without adding spinners', async () => {
+  it('displays quiet localized Rust Core and AGSL Liquid Glass diagnostic badges and collapsible Live Island details on Android', async () => {
     mocks.isNativePlatform = true
     mocks.capacitorPlatform = 'android'
     mocks.getRustCoreStatus.mockResolvedValue({
@@ -759,13 +767,88 @@ describe('realtime, user-memory, characters, developer-environment, usage, and n
     renderWithMantine(<GeneralSettingsPage />)
     const diagnostics = await screen.findByTestId('android-runtime-diagnostics')
     expect(diagnostics.closest('details')?.hasAttribute('open')).toBe(false)
-    expect(diagnostics.textContent).toContain('Rust Core v0.2.0 (4/4)')
-    expect(diagnostics.textContent).toContain('AGSL Glass · API 35 · agsl-glisse-v1')
+    expect(diagnostics.textContent).toContain('Rust 本地内核 v0.2.0（4/4）')
+    expect(diagnostics.textContent).toContain('AGSL 硬件着色器 · Android API 35 · agsl-glisse-v1')
+    expect(diagnostics.textContent).not.toContain('Rust Core · Fallback')
+    expect(diagnostics.textContent).not.toContain('AGSL Glass')
     expect(diagnostics.textContent).not.toContain('Native Engine')
     expect(screen.getByText('数据备份与恢复')).toBeTruthy()
+    expect(screen.getByTestId('live-island-status-summary')).toBeTruthy()
+    const islandDisclosure = screen.getByTestId('live-island-diagnostics-disclosure')
+    expect(islandDisclosure.hasAttribute('open')).toBe(false)
     const bgOnlySwitch = screen.getByRole('switch', { name: /仅后台显示（推荐）/ }) as HTMLInputElement
     expect(bgOnlySwitch.checked).toBe(true)
     expect(document.querySelectorAll('.mantine-Loader-root')).toHaveLength(0)
+  })
+
+  it('always passes workingDirectory: default on developer-environment diagnostic commands even when another workspace is active', async () => {
+    mocks.sandboxStatus.mockResolvedValue({
+      installed: true,
+      toolchainReady: true,
+      state: 'ready',
+      workingDirectory: '/data/user/0/app/files/workspaces/some-coding-project',
+      androidToolchainReady: false,
+      androidToolchainSupported: false,
+      distribution: 'Alpine Linux',
+      abi: 'arm64-v8a',
+      freeBytes: 1024 * 1024 * 1024,
+    })
+    mocks.sandboxExec.mockResolvedValue({ stdout: 'v22.0.0\n', stderr: '', exitCode: 0 })
+
+    renderWithMantine(<DeveloperEnvironmentPage />)
+    const runBtn = (await screen.findByRole('button', { name: '运行' })) as HTMLButtonElement
+    await waitFor(() => expect(runBtn.disabled).toBe(false))
+    fireEvent.click(runBtn)
+
+    await waitFor(() =>
+      expect(mocks.sandboxExec).toHaveBeenCalledWith(
+        expect.objectContaining({
+          workingDirectory: 'default',
+        })
+      )
+    )
+  })
+
+  it('enforces clean-room chat/settings CSS, AdaptiveModal usage, accessible mobile history menu, and localized settings catalog', () => {
+    const settingsCss = readFileSync(resolve(__dirname, 'settings.css'), 'utf8')
+    const shikiCss = readFileSync(resolve(__dirname, '../shiki-code.css'), 'utf8')
+    const searchCss = readFileSync(resolve(__dirname, '../../pages/search-dialog.css'), 'utf8')
+    const historySrc = readFileSync(resolve(__dirname, '../yachiyo/AndroidConversationHistory.tsx'), 'utf8')
+    const settingsHomeSrc = readFileSync(resolve(__dirname, '../yachiyo/AndroidSettingsHome.tsx'), 'utf8')
+    const themeCenterSrc = readFileSync(resolve(__dirname, '../yachiyo/ThemeCenter.tsx'), 'utf8')
+    const platformAccountsSrc = readFileSync(resolve(__dirname, '../../routes/settings/platform-accounts.tsx'), 'utf8')
+    const catalogSrc = readFileSync(resolve(__dirname, 'settings-catalog.ts'), 'utf8')
+
+    // Theme-agnostic header/dock clearance + 44px clear button + 36px/+-4px zero-overlap ActionIcons + Cr83 safety + zero Tier-1 blur
+    expect(settingsCss).toContain('var(--yachiyo-header-height')
+    expect(settingsCss).toContain('var(--yachiyo-dock-height')
+    expect(settingsCss).not.toContain('backdrop-filter: blur(')
+    expect(shikiCss).not.toContain('backdrop-filter: blur(')
+    expect(settingsCss).toMatch(/\.settings-search button\s*\{[^}]*flex:\s*0 0 44px;[^}]*height:\s*44px;/s)
+    expect(settingsCss).toMatch(/\.settings-surface \.mantine-ActionIcon-root\s*\{[^}]*min-width:\s*36px;[^}]*min-height:\s*36px;/s)
+    expect(settingsCss).toMatch(/\.settings-surface \.mantine-ActionIcon-root::after\s*\{[^}]*top:\s*-4px;[^}]*right:\s*-4px;/s)
+    expect(settingsCss).not.toMatch(/\b(?:padding|margin)-(?:inline|block)(?:-(?:start|end))?\s*:/)
+    expect(searchCss).not.toMatch(/\b(?:padding|margin)-(?:inline|block)(?:-(?:start|end))?\s*:/)
+
+    // Unified AdaptiveModal, single-sheet inline rename/delete, zIndex={2400} menu, non-overlapping mobile overflow, no redundant LayoutGroup
+    expect(historySrc).not.toContain('<Modal')
+    expect(historySrc).toContain('zIndex={2400}')
+    expect(historySrc).toContain('paddingRight: !docked ? 56 : undefined')
+    expect(historySrc).toContain('{renameTarget ? renameContent : deleteTarget ? deleteContent : historyContent}')
+    expect(historySrc).toContain('{!actionsVisible && (')
+    expect(historySrc).not.toContain('{docked && !actionsVisible && (')
+    expect(settingsHomeSrc).not.toContain('LayoutGroup')
+    expect(themeCenterSrc).not.toContain('<Modal')
+    expect(themeCenterSrc).toContain('<AdaptiveModal')
+    expect(themeCenterSrc).toContain('LAYOUT_IDS.settingsSegmentPill')
+
+    // Platform accounts subcard & localized settings catalog
+    expect(platformAccountsSrc).toContain('className="settings-subcard"')
+    expect(platformAccountsSrc).not.toContain("padding: '12px 14px'")
+    expect(catalogSrc).toContain("label: '文档解析'")
+    expect(catalogSrc).toContain("label: '键盘快捷键'")
+    expect(catalogSrc).not.toContain("label: 'Document Parser'")
+    expect(catalogSrc).not.toContain("label: 'Keyboard Shortcuts'")
   })
 
   it('omits native runtime diagnostics badges cleanly on web without calling native bridges', () => {

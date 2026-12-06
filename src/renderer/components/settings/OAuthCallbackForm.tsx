@@ -1,6 +1,6 @@
 import { AppLauncher } from '@capacitor/app-launcher'
 import { Capacitor } from '@capacitor/core'
-import { Box, Button, Group, Stack, Text, Textarea, TextInput } from '@mantine/core'
+import { Button, Group, Stack, Text, Textarea, TextInput } from '@mantine/core'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import platform from '@/platform'
@@ -77,23 +77,6 @@ export function OAuthCallbackForm({
       .catch(() => undefined)
   }
 
-  const hintStyle =
-    hintTone === 'warning'
-      ? {
-          padding: '10px 12px',
-          borderRadius: 'var(--yachiyo-r-control, 14px)',
-          border: '1px solid rgba(232, 134, 28, 0.34)',
-          background: 'rgba(232, 134, 28, 0.09)',
-          overflowWrap: 'anywhere' as const,
-        }
-      : {
-          padding: '10px 12px',
-          borderRadius: 'var(--yachiyo-r-control, 14px)',
-          border: '1px solid var(--settings-line)',
-          background: 'var(--settings-field)',
-          overflowWrap: 'anywhere' as const,
-        }
-
   return (
     <Stack gap="sm" className="settings-oauth-exchange">
       <TextInput
@@ -122,7 +105,7 @@ export function OAuthCallbackForm({
           </Button>
         )}
       </Group>
-      <Box style={hintStyle}>
+      <div className="settings-callout" data-tone={hintTone === 'warning' ? 'warning' : undefined}>
         <Text size="sm" c={hintTone === 'warning' ? 'orange' : 'dimmed'}>
           {hint ??
             t(
@@ -131,7 +114,7 @@ export function OAuthCallbackForm({
                 : '可以在另一台设备登录。若浏览器停在 localhost，请复制地址栏中的完整地址，回到这里粘贴。'
             )}
         </Text>
-      </Box>
+      </div>
       <Textarea
         label={t(acceptsClaudeCode ? '2. 粘贴回调地址或授权码' : '2. 粘贴回调地址')}
         placeholder={placeholder ?? (acceptsClaudeCode ? String(t('完整地址或授权码')) : 'http://localhost/…')}

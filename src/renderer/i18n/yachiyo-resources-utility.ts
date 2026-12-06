@@ -296,6 +296,37 @@ export const yachiyoUtilityEnglish: Record<string, string> = {
   '三星 One UI 7 及以下未开放第三方 Now Bar 接口，当前以增强进度通知展示；升级至 One UI 8（Android 16）后自动映射原生实时胶囊。':
     'Samsung One UI 7 and below restricts Now Bar to partners, so enhanced progress notifications are used; One UI 8 (Android 16) maps Android 16 Live Updates natively.',
   '当前通道已通过系统实时胶囊资格校验。': 'Verified eligible for system live-capsule promotion.',
+  继续下载: 'Keep downloading',
+  确认取消: 'Confirm cancel',
+  '查看 {{count}} 个分片': 'Show {{count}} parts',
+  收起分片详情: 'Hide parts',
+  高级网络参数: 'Advanced network settings',
+  国内镜像加速: 'China mirror acceleration',
+  '{{done}}/{{total}} 分片已完成': '{{done}}/{{total}} parts done',
+  '未签名脚本 Skill：此 Skill 包没有经过验证的发布者签名，哈希校验仅能防止文件被篡改，无法确认作者身份。是否继续？':
+    'Unsigned script skill: This skill package has no verified publisher signature. Hash verification detects tampering but does not prove who wrote it. Continue?',
+  '是否启用无沙箱特权脚本执行？这些脚本不受沙箱隔离，可访问所选 Root 或 Shizuku 后端可用的设备、网络和文件，每次运行仍需本机一次性审批。':
+    'Enable unsandboxed privileged script execution? Scripts run outside the sandbox with access to the device, network, and files available to your selected Root or Shizuku backend. Each run still requires local one-time approval.',
+  'Android 端仅支持连接远端 HTTP / SSE MCP 服务，已自动隐藏桌面本地 stdio 预设。':
+    'Android only supports remote HTTP / SSE MCP servers. Desktop local stdio presets are hidden automatically.',
+  点击选择要上传的文件: 'Tap to select files to upload',
+  'API 协议': 'API Protocol',
+  'Yachiyo API 会按所选协议调用同一模型；主机地址保持固定。':
+    'Yachiyo API invokes the same model using the selected protocol; the host address remains fixed.',
+  'JSON 对象格式无效': 'Invalid JSON object',
+  服务端参考音频路径或文件名: 'Server reference audio path or filename',
+  无法读取实时通话配置: 'Failed to load realtime call settings',
+  默认头像: 'Default avatar',
+  自定义头像: 'Custom avatar',
+  '例如：称呼我为小林；回复尽量简洁直接。': 'e.g., Call me Lin; keep replies concise and direct.',
+  '例如：平时主要用中文交流，工作时关注产品设计和日程安排。':
+    'e.g., Prefer concise summaries and focus on product design and daily planning.',
+  消耗总览: 'Usage overview',
+  '新建聊天时将默认使用此模型。': 'This model will be used by default for new chats.',
+  '将自动使用此模型为对话命名。': 'This model will automatically be used to rename threads.',
+  '将自动使用此模型构建搜索关键词。': 'This model will automatically be used to construct search queries.',
+  '使用此模型识别图片文字，并发送给不支持视觉的模型。':
+    'Uses this model to OCR images and send the text to models without vision support.',
 }
 
 export const yachiyoUtilityTraditionalChinese: Record<string, string> = {
@@ -574,4 +605,35 @@ export const yachiyoUtilityTraditionalChinese: Record<string, string> = {
   '三星 One UI 7 及以下未开放第三方 Now Bar 接口，当前以增强进度通知展示；升级至 One UI 8（Android 16）后自动映射原生实时胶囊。':
     '三星 One UI 7 及以下未開放第三方 Now Bar 介面，目前以增強進度通知展示；升級至 One UI 8（Android 16）後自動對應原生即時膠囊。',
   '当前通道已通过系统实时胶囊资格校验。': '目前通道已通過系統即時膠囊資格校驗。',
+  继续下载: '繼續下載',
+  确认取消: '確認取消',
+  '查看 {{count}} 个分片': '檢視 {{count}} 個分片',
+  收起分片详情: '收合分片詳情',
+  高级网络参数: '進階網路參數',
+  国内镜像加速: '中國大陸鏡像加速',
+  '{{done}}/{{total}} 分片已完成': '{{done}}/{{total}} 分片已完成',
+  '未签名脚本 Skill：此 Skill 包没有经过验证的发布者签名，哈希校验仅能防止文件被篡改，无法确认作者身份。是否继续？':
+    '未簽章腳本 Skill：此 Skill 套件沒有經過驗證的發布者簽章，雜湊校驗僅能防止檔案被竄改，無法確認作者身分。是否繼續？',
+  '是否启用无沙箱特权脚本执行？这些脚本不受沙箱隔离，可访问所选 Root 或 Shizuku 后端可用的设备、网络和文件，每次运行仍需本机一次性审批。':
+    '是否啟用無沙盒特權腳本執行？這些腳本不受沙盒隔離，可存取所選 Root 或 Shizuku 後端可用的裝置、網路與檔案，每次執行仍需本機一次性核准。',
+  'Android 端仅支持连接远端 HTTP / SSE MCP 服务，已自动隐藏桌面本地 stdio 预设。':
+    'Android 端僅支援連線遠端 HTTP / SSE MCP 服務，已自動隱藏桌面本機 stdio 預設項目。',
+  点击选择要上传的文件: '點選以選擇要上傳的檔案',
+  'API 协议': 'API 協定',
+  'Yachiyo API 会按所选协议调用同一模型；主机地址保持固定。':
+    'Yachiyo API 會依所選協定呼叫同一模型；主機位址保持固定。',
+  'JSON 对象格式无效': 'JSON 物件格式無效',
+  服务端参考音频路径或文件名: '伺服器參考音訊路徑或檔名',
+  无法读取实时通话配置: '無法讀取即時通話設定',
+  默认头像: '預設頭像',
+  自定义头像: '自訂頭像',
+  '例如：称呼我为小林；回复尽量简洁直接。': '例如：稱呼我為小林；回覆盡量簡潔直接。',
+  '例如：平时主要用中文交流，工作时关注产品设计和日程安排。':
+    '例如：平時主要用中文交流，工作時關注產品設計與行程安排。',
+  消耗总览: '消耗總覽',
+  '新建聊天时将默认使用此模型。': '建立新聊天時將預設使用此模型。',
+  '将自动使用此模型为对话命名。': '將自動使用此模型為對話命名。',
+  '将自动使用此模型构建搜索关键词。': '將自動使用此模型建立搜尋關鍵字。',
+  '使用此模型识别图片文字，并发送给不支持视觉的模型。':
+    '使用此模型辨識圖片文字，並傳送給不支援視覺的模型。',
 }

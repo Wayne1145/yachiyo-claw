@@ -96,6 +96,7 @@ const listSessionsMetaQueryOptions = {
   getNextPageParam: (lastPage: SessionMetaPage) => lastPage.nextCursor,
   initialPageParam: 0,
   staleTime: Infinity,
+  networkMode: 'always' as const,
 }
 
 /** Get all currently cached session metas (flattened from loaded pages). */
@@ -184,10 +185,11 @@ async function _getSessionById(id: string): Promise<Session | null> {
   }
 }
 
-const getSessionQueryOptions = (sessionId: string) => ({
+export const getSessionQueryOptions = (sessionId: string) => ({
   queryKey: QueryKeys.ChatSession(sessionId),
   queryFn: () => _getSessionById(sessionId),
   staleTime: Infinity,
+  networkMode: 'always' as const,
 })
 
 export async function getSession(sessionId: string) {
@@ -195,9 +197,10 @@ export async function getSession(sessionId: string) {
 }
 
 export function useSession(sessionId: string | null) {
+  const effectiveSessionId = sessionId && sessionId !== 'new' ? sessionId : null
   const { data: session, ...rest } = useQuery({
-    ...getSessionQueryOptions(sessionId!),
-    enabled: !!sessionId,
+    ...getSessionQueryOptions(effectiveSessionId ?? ''),
+    enabled: !!effectiveSessionId,
   })
   return { session, ...rest }
 }
@@ -247,6 +250,9 @@ export async function createSession(newSession: Omit<Session, 'id'>, previousId?
   }
   await metaStorage.create(record)
 
+  // Seed the detail cache synchronously before navigation so the session route,
+  // shell header, and first-message submission all resolve on frame 0 without a read gap.
+  _setSessionCache(session.id, migrateSession(session))
   updateSessionListData((items) => sortSessionRecords([...items, record]))
 
   return session
@@ -524,10 +530,11 @@ function selectSessionSettingsSlice(session: Session | null | undefined): Pick<S
 
 // session settings is copied from global settings when session is created, so no need to merge global settings here
 export function useSessionSettings(sessionId: string | null) {
+  const effectiveSessionId = sessionId && sessionId !== 'new' ? sessionId : null
   // Select only type + settings so TanStack Query structural sharing prevents re-renders on every streaming token.
   const { data: sessionSlice } = useQuery({
-    ...getSessionQueryOptions(sessionId ?? ''),
-    enabled: !!sessionId,
+    ...getSessionQueryOptions(effectiveSessionId ?? ''),
+    enabled: !!effectiveSessionId,
     select: selectSessionSettingsSlice,
   })
   const hasSession = sessionSlice !== null && sessionSlice !== undefined

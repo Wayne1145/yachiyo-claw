@@ -80,7 +80,7 @@ const FEATURE_GROUPS: ReadonlyArray<{ id: string; titleKey: string; ids: Readonl
 
 function trustLabel(feature: FeatureManifest): { key: string; color: string } | null {
   if (feature.trust === 'privileged') return { key: '特权能力', color: 'red' }
-  if (feature.trust === 'sandboxed') return { key: '受控能力', color: 'yellow' }
+  if (feature.trust === 'sandboxed') return { key: '受控能力', color: 'orange' }
   return null
 }
 

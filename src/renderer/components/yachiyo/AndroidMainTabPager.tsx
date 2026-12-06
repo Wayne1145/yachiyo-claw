@@ -1,5 +1,6 @@
 import { Capacitor } from '@capacitor/core'
 import { Keyboard } from '@capacitor/keyboard'
+import { IconAlertTriangle, IconMessageCircle, IconRefresh } from '@tabler/icons-react'
 import {
   animate,
   motion,
@@ -10,16 +11,20 @@ import {
   useTransform,
 } from 'framer-motion'
 import {
+  Component,
+  type ErrorInfo,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from 'react'
+import { useTranslation } from 'react-i18next'
 import type { AndroidShellTab } from '@/mobile/android-app-shell'
-import { AndroidBottomNavigation } from './AndroidBottomNavigation'
+import { AndroidBottomNavigation, type BottomNavigationTransition } from './AndroidBottomNavigation'
 import {
   appendAndroidPagerSample,
   type AndroidPagerAxisDecision,
@@ -87,6 +92,118 @@ interface ActivePointerGesture {
   resumeTarget: boolean
 }
 
+interface AndroidTabErrorBoundaryProps {
+  resetKey: string
+  variant: 'source' | 'preview'
+  onReturnToChat?: () => void
+  titleText: string
+  previewFallbackText: string
+  retryLabel: string
+  returnToChatLabel: string
+  children: ReactNode
+}
+
+interface AndroidTabErrorBoundaryState {
+  error: Error | null
+  retryCount: number
+  capturedResetKey: string
+}
+
+export class AndroidTabErrorBoundary extends Component<AndroidTabErrorBoundaryProps, AndroidTabErrorBoundaryState> {
+  state: AndroidTabErrorBoundaryState = {
+    error: null,
+    retryCount: 0,
+    capturedResetKey: this.props.resetKey,
+  }
+
+  static getDerivedStateFromError(error: Error): Partial<AndroidTabErrorBoundaryState> {
+    return { error }
+  }
+
+  static getDerivedStateFromProps(
+    props: AndroidTabErrorBoundaryProps,
+    state: AndroidTabErrorBoundaryState
+  ): Partial<AndroidTabErrorBoundaryState> | null {
+    if (props.resetKey !== state.capturedResetKey) {
+      return {
+        error: null,
+        capturedResetKey: props.resetKey,
+      }
+    }
+    return null
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error(`[AndroidTabErrorBoundary:${this.props.variant}] Render error:`, error, info.componentStack)
+  }
+
+  private handleRetry = () => {
+    this.setState((current) => ({
+      error: null,
+      retryCount: current.retryCount + 1,
+    }))
+  }
+
+  private handleReturnToChat = () => {
+    this.setState({ error: null })
+    this.props.onReturnToChat?.()
+  }
+
+  render() {
+    const { error, retryCount } = this.state
+    const { variant, onReturnToChat, titleText, previewFallbackText, retryLabel, returnToChatLabel, children } =
+      this.props
+
+    if (!error) {
+      return <div className="yachiyo-tab-error-slot" key={retryCount}>{children}</div>
+    }
+
+    const detail = error.message?.trim() || String(error)
+
+    if (variant === 'preview') {
+      return (
+        <div className="yachiyo-tab-error-boundary yachiyo-tab-error-boundary-preview" role="status">
+          <div className="yachiyo-tab-error-card" data-glass="card">
+            <div className="yachiyo-tab-error-icon" aria-hidden="true">
+              <IconAlertTriangle size={20} />
+            </div>
+            <strong>{previewFallbackText}</strong>
+            <p className="yachiyo-tab-error-detail">{detail}</p>
+          </div>
+        </div>
+      )
+    }
+
+    return (
+      <div className="yachiyo-tab-error-boundary" role="alert">
+        <div className="yachiyo-tab-error-card" data-glass="card">
+          <div className="yachiyo-tab-error-icon" aria-hidden="true">
+            <IconAlertTriangle size={24} />
+          </div>
+          <h2>{titleText}</h2>
+          <p className="yachiyo-tab-error-detail">{detail}</p>
+          <div className="yachiyo-tab-error-actions">
+            <button type="button" className="yachiyo-tab-error-btn yachiyo-tab-error-btn-primary" onClick={this.handleRetry}>
+              <IconRefresh size={18} aria-hidden="true" />
+              <span>{retryLabel}</span>
+            </button>
+            {onReturnToChat && (
+              <button
+                type="button"
+                className="yachiyo-tab-error-btn yachiyo-tab-error-btn-secondary"
+                onClick={this.handleReturnToChat}
+              >
+                <IconMessageCircle size={18} aria-hidden="true" />
+                <span>{returnToChatLabel}</span>
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    )
+  }
+}
+
 const BLOCKED_GESTURE_SELECTOR = [
   'button',
   'a',
@@ -106,8 +223,8 @@ const BLOCKED_GESTURE_SELECTOR = [
   '[data-yachiyo-tab-swipe="block"]',
 ].join(',')
 
-const TAP_SPRING = { type: 'spring' as const, mass: 1, stiffness: 420, damping: 40 }
-const FLICK_SPRING = { type: 'spring' as const, mass: 1, stiffness: 420, damping: 34 }
+const TAP_SPRING = { type: 'spring' as const, mass: 0.9, stiffness: 440, damping: 38 }
+const FLICK_SPRING = { type: 'spring' as const, mass: 0.9, stiffness: 440, damping: 34 }
 
 function gestureStartsInBlockedElement(event: ReactPointerEvent<HTMLElement>): boolean {
   return event.nativeEvent.composedPath().some((target) => {
@@ -132,6 +249,26 @@ function isKeyboardInput(element: Element | null): element is HTMLElement {
   )
 }
 
+function safeReleasePointerCapture(element: HTMLElement | null, pointerId: number): void {
+  if (!element) return
+  try {
+    if (element.hasPointerCapture(pointerId)) {
+      element.releasePointerCapture(pointerId)
+    }
+  } catch {
+    // Ignore when pointer capture was already released or the element detached.
+  }
+}
+
+function safeSetPointerCapture(element: HTMLElement | null, pointerId: number): void {
+  if (!element) return
+  try {
+    element.setPointerCapture(pointerId)
+  } catch {
+    // Ignore synthetic or detached pointers.
+  }
+}
+
 export function AndroidMainTabPager({
   activeTab,
   items,
@@ -139,8 +276,11 @@ export function AndroidMainTabPager({
   renderSource,
   renderPreview,
   onChange,
+  beforeChange,
   onReselectTab,
   onTransitionChange,
+  onReturnToChat,
+  sourceResetKey,
   interactionState,
   verticalNavigation = false,
 }: {
@@ -150,14 +290,19 @@ export function AndroidMainTabPager({
   renderSource?: (activity: AndroidTabPageActivity) => ReactNode
   renderPreview: (tab: AndroidShellTab) => ReactNode
   onChange: (tab: AndroidShellTab) => Promise<void> | void
+  beforeChange?: (targetTab: AndroidShellTab) => Promise<boolean> | boolean
   onReselectTab?: (tab: AndroidShellTab) => Promise<void> | void
   onTransitionChange?: (snapshot: AndroidTabTransitionSnapshot | undefined) => void
+  onReturnToChat?: () => void
+  sourceResetKey?: string
   interactionState?: AndroidPagerInteractionState
   verticalNavigation?: boolean
 }) {
-  const reducedMotion = useReducedMotion()
+  const { t } = useTranslation()
+  const reducedMotion = Boolean(useReducedMotion())
   const gesturesLocked = useAndroidPagerGesturesLocked()
   const trackRef = useRef<HTMLDivElement>(null)
+  const sourcePageRef = useRef<HTMLDivElement>(null)
   const pointerRef = useRef<ActivePointerGesture>()
   const animationRef = useRef<Array<ReturnType<typeof animate>>>([])
   const keyboardCleanupRef = useRef<() => void>()
@@ -167,6 +312,8 @@ export function AndroidMainTabPager({
   const sourceIndexRef = useRef(0)
   const targetIndexRef = useRef<number>()
   const targetBaseRef = useRef(0)
+  const phaseRef = useRef<AndroidPagerPhase>('idle')
+  const prevActiveTabRef = useRef<AndroidShellTab>(activeTab)
   const drivePresentationFromOffsetRef = useRef(true)
   const driveProgressFromOffsetRef = useRef(true)
   const [phase, setPhase] = useState<AndroidPagerPhase>('idle')
@@ -176,20 +323,17 @@ export function AndroidMainTabPager({
   const presentationIndex = useMotionValue(0)
   const releaseVelocity = useMotionValue(0)
   const targetBase = useMotionValue(0)
+
   const clampVisualOffset = useCallback((value: number) => {
     if (targetIndexRef.current === undefined) return value
     return clampAndroidPagerVisualOffset(value, -targetBaseRef.current)
   }, [])
-  const sourceTransform = useTransform(offset, (value) => {
-    const visualOffset = clampVisualOffset(value)
-    return reducedMotion ? 'translate3d(0, 0, 0)' : `translate3d(${visualOffset}px, 0, 0)`
-  })
+
   const targetTransform = useTransform([offset, targetBase], (values) => {
     const currentOffset = clampVisualOffset(Number(values[0]))
     const currentTargetBase = Number(values[1])
     return reducedMotion ? 'translate3d(0, 0, 0)' : `translate3d(${currentOffset + currentTargetBase}px, 0, 0)`
   })
-  const sourceOpacity = useTransform(progress, [0, 1], [1, reducedMotion ? 0 : 1])
   const targetOpacity = useTransform(progress, [0, 1], [reducedMotion ? 0 : 1, 1])
   const seamTransform = useTransform([offset, targetBase], (values) => {
     const currentOffset = Number(values[0])
@@ -203,6 +347,44 @@ export function AndroidMainTabPager({
 
   sourceIndexRef.current = activeIndex
 
+  const resetSourceInlineStyles = useCallback(() => {
+    const node = sourcePageRef.current
+    if (!node) return
+    node.style.removeProperty('transform')
+    node.style.removeProperty('opacity')
+  }, [])
+
+  const syncSourceInlineStyles = useCallback(
+    (offsetValue: number, progressValue: number) => {
+      const node = sourcePageRef.current
+      if (!node) return
+      if (phaseRef.current === 'idle') {
+        node.style.removeProperty('transform')
+        node.style.removeProperty('opacity')
+        return
+      }
+      if (reducedMotion) {
+        node.style.transform = 'translate3d(0, 0, 0)'
+        node.style.opacity = String(Math.max(0, Math.min(1, 1 - progressValue)))
+      } else {
+        const visualOffset = clampVisualOffset(offsetValue)
+        node.style.transform = `translate3d(${visualOffset}px, 0, 0)`
+        node.style.removeProperty('opacity')
+      }
+    },
+    [clampVisualOffset, reducedMotion]
+  )
+
+  const updatePhase = useCallback((nextPhase: AndroidPagerPhase) => {
+    phaseRef.current = nextPhase
+    setPhase(nextPhase)
+  }, [])
+
+  const stopAnimations = useCallback(() => {
+    for (const animation of animationRef.current) animation.stop()
+    animationRef.current = []
+  }, [])
+
   const updateProgressFromOffset = useCallback(
     (value: number) => {
       const targetIndex = targetIndexRef.current
@@ -210,6 +392,7 @@ export function AndroidMainTabPager({
       if (targetIndex === undefined) {
         progress.set(0)
         if (drivePresentationFromOffsetRef.current) presentationIndex.set(sourceIndex)
+        syncSourceInlineStyles(value, 0)
         return
       }
       const nextProgress = Math.max(0, Math.min(1, Math.abs(value) / Math.max(1, widthRef.current)))
@@ -217,11 +400,77 @@ export function AndroidMainTabPager({
       if (drivePresentationFromOffsetRef.current) {
         presentationIndex.set(sourceIndex + (targetIndex - sourceIndex) * nextProgress)
       }
+      syncSourceInlineStyles(value, nextProgress)
     },
-    [presentationIndex, progress]
+    [presentationIndex, progress, syncSourceInlineStyles]
   )
 
   useMotionValueEvent(offset, 'change', updateProgressFromOffset)
+  useMotionValueEvent(progress, 'change', (value) => {
+    if (reducedMotion && phaseRef.current !== 'idle') {
+      syncSourceInlineStyles(offset.get(), value)
+    }
+  })
+
+  const clearTransition = useCallback(
+    (committedIndex = sourceIndexRef.current) => {
+      phaseRef.current = 'idle'
+      stopAnimations()
+      targetIndexRef.current = undefined
+      targetBaseRef.current = 0
+      targetBase.set(0)
+      offset.set(0)
+      progress.set(0)
+      presentationIndex.set(committedIndex)
+      drivePresentationFromOffsetRef.current = true
+      driveProgressFromOffsetRef.current = true
+      resetSourceInlineStyles()
+      setTransition(undefined)
+      setPhase('idle')
+    },
+    [offset, presentationIndex, progress, resetSourceInlineStyles, stopAnimations, targetBase]
+  )
+
+  // Guaranteed DOM cleanup whenever the pager rests at idle, plus aborting stale transitions on external route jumps.
+  useLayoutEffect(() => {
+    const previousActiveTab = prevActiveTabRef.current
+    prevActiveTabRef.current = activeTab
+    if (sourcePageRef.current) {
+      sourcePageRef.current.dataset.activeTab = activeTab
+    }
+    if (phase !== 'idle') {
+      if (activeTab !== previousActiveTab && activeTab !== transition?.targetTab) {
+        transactionRef.current += 1
+        const activeGesture = pointerRef.current
+        pointerRef.current = undefined
+        if (activeGesture) {
+          safeReleasePointerCapture(trackRef.current, activeGesture.pointerId)
+        }
+        clearTransition(activeIndex >= 0 ? activeIndex : 0)
+        return
+      }
+      syncSourceInlineStyles(offset.get(), progress.get())
+      return
+    }
+    phaseRef.current = 'idle'
+    stopAnimations()
+    offset.set(0)
+    progress.set(0)
+    targetBase.set(0)
+    resetSourceInlineStyles()
+  }, [
+    activeIndex,
+    activeTab,
+    clearTransition,
+    offset,
+    phase,
+    progress,
+    resetSourceInlineStyles,
+    stopAnimations,
+    syncSourceInlineStyles,
+    targetBase,
+    transition?.targetTab,
+  ])
 
   useEffect(() => {
     if (!transition) {
@@ -250,11 +499,6 @@ export function AndroidMainTabPager({
     presentationIndex.set(activeIndex)
   }, [activeIndex, offset, presentationIndex, progress, transition])
 
-  const stopAnimations = useCallback(() => {
-    for (const animation of animationRef.current) animation.stop()
-    animationRef.current = []
-  }, [])
-
   useEffect(
     () => () => {
       stopAnimations()
@@ -271,13 +515,16 @@ export function AndroidMainTabPager({
 
     keyboardCleanupRef.current?.()
     keyboardDismissalInProgressRef.current = true
-    track.style.blockSize = `${track.clientHeight}px`
+    const measuredHeight = track.clientHeight
+    if (measuredHeight > 0) {
+      track.style.height = `${measuredHeight}px`
+    }
     track.dataset.keyboardSettling = 'true'
     focusedElement.blur()
 
     if (!Capacitor.isNativePlatform()) {
       keyboardDismissalInProgressRef.current = false
-      track.style.removeProperty('block-size')
+      track.style.removeProperty('height')
       delete track.dataset.keyboardSettling
       return
     }
@@ -290,18 +537,20 @@ export function AndroidMainTabPager({
         if (completed) return
         completed = true
         window.clearTimeout(timeout)
-        if (listenerHandle) void listenerHandle.remove()
+        if (listenerHandle) void listenerHandle.remove().catch(() => undefined)
         keyboardDismissalInProgressRef.current = false
-        frozenTrack.style.removeProperty('block-size')
+        frozenTrack.style.removeProperty('height')
         delete frozenTrack.dataset.keyboardSettling
         keyboardCleanupRef.current = undefined
         resolve()
       }
       keyboardCleanupRef.current = finish
-      void Keyboard.addListener('keyboardDidHide', finish).then((handle) => {
-        if (completed) void handle.remove()
-        else listenerHandle = handle
-      })
+      void Keyboard.addListener('keyboardDidHide', finish)
+        .then((handle) => {
+          if (completed) void handle.remove().catch(() => undefined)
+          else listenerHandle = handle
+        })
+        .catch(() => undefined)
       void Keyboard.hide().catch(finish)
     })
   }, [])
@@ -323,37 +572,34 @@ export function AndroidMainTabPager({
     [items, targetBase]
   )
 
-  const clearTransition = useCallback(
-    (committedIndex = sourceIndexRef.current) => {
-      targetIndexRef.current = undefined
-      targetBaseRef.current = 0
-      targetBase.set(0)
-      offset.set(0)
-      progress.set(0)
-      presentationIndex.set(committedIndex)
-      drivePresentationFromOffsetRef.current = true
-      driveProgressFromOffsetRef.current = true
-      setTransition(undefined)
-      setPhase('idle')
-    },
-    [offset, presentationIndex, progress, targetBase]
-  )
-
   const settle = useCallback(
-    async (commit: boolean, velocity: number, source: AndroidPagerTransition['source']) => {
+    async (
+      commit: boolean,
+      velocity: number,
+      source: AndroidPagerTransition['source'],
+      skipBeforeChangeCheck = false
+    ) => {
       const targetIndex = targetIndexRef.current
       const targetTab = targetIndex === undefined ? undefined : items[targetIndex]?.id
       const transaction = ++transactionRef.current
       stopAnimations()
-      setPhase('settling')
+      updatePhase('settling')
 
-      if (!commit || targetIndex === undefined || !targetTab) {
+      let shouldCommit = Boolean(commit && targetIndex !== undefined && targetTab)
+      if (shouldCommit && targetTab && !skipBeforeChangeCheck && beforeChange) {
+        const guardResult = beforeChange(targetTab)
+        const allowed = typeof guardResult === 'boolean' ? guardResult : await guardResult
+        if (transaction !== transactionRef.current) return
+        if (!allowed) shouldCommit = false
+      }
+
+      if (!shouldCommit || targetIndex === undefined || !targetTab) {
         drivePresentationFromOffsetRef.current = false
         driveProgressFromOffsetRef.current = !reducedMotion
         const animations = reducedMotion
           ? [
-              animate(progress, 0, { duration: 0.18, ease: [0.23, 1, 0.32, 1] }),
-              animate(presentationIndex, sourceIndexRef.current, { duration: 0.18, ease: [0.23, 1, 0.32, 1] }),
+              animate(progress, 0, { duration: 0.16, ease: [0.23, 1, 0.32, 1] }),
+              animate(presentationIndex, sourceIndexRef.current, { duration: 0.16, ease: [0.23, 1, 0.32, 1] }),
             ]
           : [
               animate(offset, 0, { ...TAP_SPRING, velocity }),
@@ -371,9 +617,9 @@ export function AndroidMainTabPager({
         driveProgressFromOffsetRef.current = false
         offset.set(0)
         drivePresentationFromOffsetRef.current = false
-        const progressAnimation = animate(progress, 1, { duration: 0.18, ease: [0.23, 1, 0.32, 1] })
+        const progressAnimation = animate(progress, 1, { duration: 0.16, ease: [0.23, 1, 0.32, 1] })
         const presentationAnimation = animate(presentationIndex, targetIndex, {
-          duration: 0.18,
+          duration: 0.16,
           ease: [0.23, 1, 0.32, 1],
         })
         animationRef.current = [progressAnimation, presentationAnimation]
@@ -393,7 +639,7 @@ export function AndroidMainTabPager({
       await keyboardDismissal
       if (transaction !== transactionRef.current) return
 
-      setPhase('routing')
+      updatePhase('routing')
       try {
         await onChange(targetTab)
       } catch {
@@ -401,13 +647,14 @@ export function AndroidMainTabPager({
         const recoveryAnimation = animate(offset, 0, TAP_SPRING)
         animationRef.current = [recoveryAnimation]
         await recoveryAnimation
-        clearTransition()
+        if (transaction === transactionRef.current) clearTransition()
         return
       }
       if (transaction !== transactionRef.current) return
       clearTransition(targetIndex)
     },
     [
+      beforeChange,
       clearTransition,
       dismissKeyboardForCommit,
       items,
@@ -417,13 +664,12 @@ export function AndroidMainTabPager({
       progress,
       reducedMotion,
       stopAnimations,
+      updatePhase,
     ]
   )
 
-  const requestTab = useCallback(
-    (tab: AndroidShellTab) => {
-      const targetIndex = items.findIndex((item) => item.id === tab)
-      if (targetIndex < 0) return
+  const commitTapNavigation = useCallback(
+    (tab: AndroidShellTab, targetIndex: number) => {
       if (sourceIndexRef.current < 0) {
         const transaction = ++transactionRef.current
         void Promise.resolve(onChange(tab))
@@ -431,24 +677,50 @@ export function AndroidMainTabPager({
           .catch(() => undefined)
         return
       }
+      const width = Math.max(1, trackRef.current?.clientWidth ?? widthRef.current)
+      widthRef.current = width
+      stopAnimations()
+      if (!setTarget(targetIndex, 'tap', width)) return
+      updatePhase('settling')
+      void settle(true, 0, 'tap', true)
+    },
+    [onChange, setTarget, settle, stopAnimations, updatePhase]
+  )
+
+  const requestTab = useCallback(
+    (tab: AndroidShellTab) => {
+      const targetIndex = items.findIndex((item) => item.id === tab)
+      if (targetIndex < 0) return
+
       if (targetIndex === sourceIndexRef.current) {
         if (targetIndexRef.current === undefined) {
           void Promise.resolve(onReselectTab?.(tab)).catch(() => undefined)
           return
         }
         stopAnimations()
-        setPhase('settling')
-        void settle(false, 0, 'tap')
+        updatePhase('settling')
+        void settle(false, 0, 'tap', true)
         return
       }
-      const width = Math.max(1, trackRef.current?.clientWidth ?? widthRef.current)
-      widthRef.current = width
-      stopAnimations()
-      if (!setTarget(targetIndex, 'tap', width)) return
-      setPhase('settling')
-      void settle(true, 0, 'tap')
+
+      if (beforeChange) {
+        const guardResult = beforeChange(tab)
+        if (guardResult === false) return
+        if (guardResult !== true) {
+          const pendingTransaction = ++transactionRef.current
+          void guardResult
+            .then((allowed) => {
+              if (!allowed || pendingTransaction !== transactionRef.current) return
+              commitTapNavigation(tab, targetIndex)
+            })
+            .catch(() => undefined)
+          return
+        }
+      }
+
+      commitTapNavigation(tab, targetIndex)
     },
-    [items, onChange, onReselectTab, setTarget, settle, stopAnimations]
+    [beforeChange, commitTapNavigation, items, onReselectTab, settle, stopAnimations, updatePhase]
   )
 
   const cancelPointerGesture = useCallback(() => {
@@ -462,10 +734,8 @@ export function AndroidMainTabPager({
         const activeGesture = pointerRef.current
         if (activeGesture) {
           pointerRef.current = undefined
-          if (event.currentTarget.hasPointerCapture(activeGesture.pointerId)) {
-            event.currentTarget.releasePointerCapture(activeGesture.pointerId)
-          }
-          void settle(false, 0, 'drag')
+          safeReleasePointerCapture(event.currentTarget, activeGesture.pointerId)
+          void settle(false, 0, 'drag', true)
         }
         return
       }
@@ -510,12 +780,12 @@ export function AndroidMainTabPager({
         if (gesture.axis === 'vertical') {
           cancelPointerGesture()
           if (gesture.resumeTarget) void settle(true, 0, transition?.source ?? 'tap')
-          else if (offset.get() !== 0) void settle(false, 0, 'drag')
+          else if (offset.get() !== 0) void settle(false, 0, 'drag', true)
           return
         }
         if (gesture.axis === 'pending') return
-        event.currentTarget.setPointerCapture(event.pointerId)
-        setPhase('tracking')
+        safeSetPointerCapture(event.currentTarget, event.pointerId)
+        updatePhase('tracking')
       }
 
       const rawOffset = gesture.baseOffset + dx
@@ -542,7 +812,7 @@ export function AndroidMainTabPager({
       })
       event.preventDefault()
     },
-    [cancelPointerGesture, items.length, offset, setTarget, settle, targetBase, transition?.source]
+    [cancelPointerGesture, items.length, offset, setTarget, settle, targetBase, transition?.source, updatePhase]
   )
 
   const finishPointerGesture = useCallback(
@@ -552,12 +822,10 @@ export function AndroidMainTabPager({
       pointerRef.current = undefined
       if (gesture.axis !== 'horizontal') {
         if (gesture.resumeTarget) void settle(true, 0, transition?.source ?? 'tap')
-        else if (offset.get() !== 0) void settle(false, 0, 'drag')
+        else if (offset.get() !== 0) void settle(false, 0, 'drag', true)
         return
       }
-      if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-        event.currentTarget.releasePointerCapture(event.pointerId)
-      }
+      safeReleasePointerCapture(event.currentTarget, event.pointerId)
       const releaseSamples = cancelled
         ? gesture.samples
         : appendAndroidPagerSample(gesture.samples, {
@@ -576,17 +844,23 @@ export function AndroidMainTabPager({
   )
 
   useEffect(() => {
-    if (!pointerRef.current || (!gesturesLocked && !interactionState?.touchExplorationEnabled)) return
+    const activeGesture = pointerRef.current
+    if (!activeGesture || (!gesturesLocked && !interactionState?.touchExplorationEnabled)) return
     pointerRef.current = undefined
-    void settle(false, 0, 'drag')
+    safeReleasePointerCapture(trackRef.current, activeGesture.pointerId)
+    void settle(false, 0, 'drag', true)
   }, [gesturesLocked, interactionState?.touchExplorationEnabled, settle])
 
   useEffect(() => {
     const abortForEnvironmentChange = () => {
       if (keyboardDismissalInProgressRef.current) return
-      if (!pointerRef.current && targetIndexRef.current === undefined) return
+      const activeGesture = pointerRef.current
+      if (!activeGesture && targetIndexRef.current === undefined) return
       transactionRef.current += 1
       pointerRef.current = undefined
+      if (activeGesture) {
+        safeReleasePointerCapture(trackRef.current, activeGesture.pointerId)
+      }
       stopAnimations()
       clearTransition()
     }
@@ -601,9 +875,16 @@ export function AndroidMainTabPager({
     }
   }, [clearTransition, stopAnimations])
 
-  const transitionPair = useMemo(
+  const transitionPair = useMemo<BottomNavigationTransition | undefined>(
     () =>
-      transition ? { sourceIndex: transition.sourceIndex, targetIndex: transition.targetIndex, progress } : undefined,
+      transition
+        ? {
+            sourceIndex: transition.sourceIndex,
+            targetIndex: transition.targetIndex,
+            progress,
+            source: transition.source,
+          }
+        : undefined,
     [progress, transition]
   )
   const transitionDirection: -1 | 1 = transition && targetBaseRef.current < 0 ? -1 : 1
@@ -626,6 +907,16 @@ export function AndroidMainTabPager({
     [progress, transitionDirection]
   )
 
+  const errorCopy = useMemo(
+    () => ({
+      titleText: String(t('页面渲染遇到问题')),
+      previewFallbackText: String(t('页面预览暂不可用')),
+      retryLabel: String(t('重试')),
+      returnToChatLabel: String(t('返回聊天')),
+    }),
+    [t]
+  )
+
   return (
     <>
       <div
@@ -642,14 +933,18 @@ export function AndroidMainTabPager({
           if (event.target === event.currentTarget) finishPointerGesture(event, true)
         }}
       >
-        <motion.div
-          className="yachiyo-main-tab-page yachiyo-main-tab-page-source"
-          style={phase === 'idle' ? undefined : { transform: sourceTransform, opacity: sourceOpacity }}
-        >
+        <div ref={sourcePageRef} className="yachiyo-main-tab-page yachiyo-main-tab-page-source">
           <AndroidPagerPagePresentationProvider value={sourcePagePresentation}>
-            {renderSource ? renderSource(sourceActivity) : children}
+            <AndroidTabErrorBoundary
+              resetKey={sourceResetKey ?? activeTab}
+              variant="source"
+              onReturnToChat={onReturnToChat}
+              {...errorCopy}
+            >
+              {renderSource ? renderSource(sourceActivity) : children}
+            </AndroidTabErrorBoundary>
           </AndroidPagerPagePresentationProvider>
-        </motion.div>
+        </div>
         {transition && (
           <motion.div
             className="yachiyo-main-tab-page yachiyo-main-tab-page-target"
@@ -660,7 +955,13 @@ export function AndroidMainTabPager({
             }}
           >
             <AndroidPagerPagePresentationProvider value={targetPagePresentation}>
-              {renderPreview(transition.targetTab)}
+              <AndroidTabErrorBoundary
+                resetKey={`preview:${transition.targetTab}`}
+                variant="preview"
+                {...errorCopy}
+              >
+                {renderPreview(transition.targetTab)}
+              </AndroidTabErrorBoundary>
             </AndroidPagerPagePresentationProvider>
           </motion.div>
         )}
@@ -679,7 +980,7 @@ export function AndroidMainTabPager({
         vertical={verticalNavigation}
         presentationIndex={presentationIndex}
         transition={transitionPair}
-        reducedMotion={Boolean(reducedMotion)}
+        reducedMotion={reducedMotion}
       />
     </>
   )

@@ -556,6 +556,9 @@ public final class YachiyoModelManagerPlugin extends Plugin {
             completionSignal
         );
         try (Utf8StreamTailer tailer = new Utf8StreamTailer()) {
+            ThinkingStreamSplitter fileThinkingSplitter = isChatOp
+                ? new ThinkingStreamSplitter(payload.optBoolean("enableThinking", false))
+                : null;
             Files.write(request.toPath(), payload.toString().getBytes(StandardCharsets.UTF_8));
             Intent serviceIntent = new Intent(getContext(), LocalInferenceService.class)
                 .putExtra(LocalInferenceService.EXTRA_REQUEST, request.getAbsolutePath())
@@ -605,7 +608,9 @@ public final class YachiyoModelManagerPlugin extends Plugin {
                 // File-based tailer fallback when Binder ResultReceiver is unavailable or inactive.
                 if (isChatOp && !sawBinderDelta.get() && streamFile.isFile()) {
                     String chunk = tailer.readAvailable(streamFile);
-                    if (!chunk.isEmpty()) emitInferDelta(modelId, safeId, chunk, StreamDeltaBatcher.KIND_TEXT);
+                    if (!chunk.isEmpty() && fileThinkingSplitter != null) {
+                        fileThinkingSplitter.push(chunk, (kind, piece) -> emitInferDelta(modelId, safeId, piece, kind));
+                    }
                 }
                 if (!sawBinderProgress.get() && progressFile.isFile() && progressFile.lastModified() != progressModified) {
                     progressModified = progressFile.lastModified();
@@ -635,7 +640,12 @@ public final class YachiyoModelManagerPlugin extends Plugin {
             }
             if (isChatOp && !sawBinderDelta.get() && streamFile.isFile()) {
                 String tail = tailer.drainFinal(streamFile);
-                if (!tail.isEmpty()) emitInferDelta(modelId, safeId, tail, StreamDeltaBatcher.KIND_TEXT);
+                if (fileThinkingSplitter != null) {
+                    if (!tail.isEmpty()) {
+                        fileThinkingSplitter.push(tail, (kind, piece) -> emitInferDelta(modelId, safeId, piece, kind));
+                    }
+                    fileThinkingSplitter.finish((kind, piece) -> emitInferDelta(modelId, safeId, piece, kind));
+                }
             }
             return new JSObject(new String(Files.readAllBytes(resultFile.toPath()), StandardCharsets.UTF_8));
         } finally {
@@ -806,27 +816,57 @@ public final class YachiyoModelManagerPlugin extends Plugin {
 
     @PluginMethod
     public void deleteModel(PluginCall call) {
-        try {
-            String modelId = call.getString("modelId", "");
-            lastKnownInferenceResidentBytes = 0L;
-            if (isInferenceProcessRunning()) {
-                startInferenceServiceQuietly(new Intent(getContext(), LocalInferenceService.class).setAction(LocalInferenceService.ACTION_UNLOAD));
-            }
-            JSONObject existing = store.findCompletedModel(modelId);
-            if (existing != null) {
-                try {
-                    for (File file : store.resolveRuntimeFiles(existing)) {
-                        if (LocalModelFormat.isLiteRtLm("", file.getPath())) {
-                            LiteRtLmRunner.clearCacheForModel(getContext(), file.getPath());
+        String modelId = call.getString("modelId", "");
+        inferenceExecutor.execute(() -> {
+            try {
+                lastKnownInferenceResidentBytes = 0L;
+                if (isInferenceProcessRunning()) {
+                    startInferenceServiceQuietly(
+                        new Intent(getContext(), LocalInferenceService.class).setAction(LocalInferenceService.ACTION_UNLOAD)
+                    );
+                    waitForInferenceUnloadBeforeDelete();
+                }
+                JSONObject existing = store.findCompletedModel(modelId);
+                if (existing != null) {
+                    try {
+                        for (File file : store.resolveRuntimeFiles(existing)) {
+                            if (LocalModelFormat.isLiteRtLm("", file.getPath())) {
+                                LiteRtLmRunner.clearCacheForModel(getContext(), file.getPath());
+                            }
                         }
-                    }
-                } catch (Exception ignored) {}
+                    } catch (Exception ignored) {}
+                }
+                acceleration.clearProfile(modelId);
+                store.deleteModel(modelId);
+                call.resolve();
+            } catch (Exception error) {
+                call.reject(safeError(error), error);
             }
-            acceleration.clearProfile(modelId);
-            store.deleteModel(modelId);
-            call.resolve();
-        } catch (Exception error) {
-            call.reject(safeError(error), error);
+        });
+    }
+
+    private void waitForInferenceUnloadBeforeDelete() {
+        long deadline = System.currentTimeMillis() + 3_000L;
+        while (System.currentTimeMillis() < deadline && isInferenceProcessRunning()) {
+            try {
+                JSONObject statusPayload = new JSONObject()
+                    .put("op", "status")
+                    .put("modelPath", "")
+                    .put("requestId", "unload-sync-" + java.util.UUID.randomUUID());
+                JSObject status = runInIsolatedProcess(statusPayload, statusPayload.getString("requestId"), "");
+                if (!status.optBoolean("loaded", false)) {
+                    return;
+                }
+            } catch (Exception ignored) {
+                // Process may have stopped cleanly right after ACTION_UNLOAD completed.
+                if (!isInferenceProcessRunning()) return;
+            }
+            try {
+                Thread.sleep(100L);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                return;
+            }
         }
     }
 

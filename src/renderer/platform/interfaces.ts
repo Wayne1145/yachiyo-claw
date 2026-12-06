@@ -117,8 +117,14 @@ export interface Platform extends Storage {
     command: string
     timeout?: number
     alwaysAsk?: boolean
+    workingDirectory?: string
   }): Promise<{ stdout: string; stderr: string; exitCode: number }>
-  sandboxStartBackground?(params: { command: string; timeout?: number; alwaysAsk?: boolean }): Promise<{ accepted: boolean; jobId: string }>
+  sandboxStartBackground?(params: {
+    command: string
+    timeout?: number
+    alwaysAsk?: boolean
+    workingDirectory?: string
+  }): Promise<{ accepted: boolean; jobId: string }>
   sandboxListJobs?(): Promise<{ jobs: import('./native/yachiyo_sandbox').NativeSandboxJob[] }>
   sandboxQueryJob?(params: { jobId: string }): Promise<import('./native/yachiyo_sandbox').NativeSandboxJob>
   sandboxReadJobOutput?(params: { jobId: string; stdoutOffset?: number; stderrOffset?: number }): Promise<{
@@ -129,23 +135,36 @@ export interface Platform extends Storage {
   }>
   sandboxStopJob?(params: { jobId: string }): Promise<{ accepted: boolean; jobId: string }>
   sandboxInstallAndroidToolchain?(): Promise<{ accepted: boolean; jobId?: string; reason?: string }>
-  sandboxRead?(params: { filePath: string }): Promise<{ success: boolean; content?: string; error?: string }>
-  sandboxWrite?(params: { filePath: string; content: string }): Promise<{ success: boolean; error?: string }>
-  sandboxDelete?(params: { filePath: string }): Promise<{ success: boolean; error?: string }>
+  sandboxRead?(params: {
+    filePath: string
+    workingDirectory?: string
+  }): Promise<{ success: boolean; content?: string; error?: string }>
+  sandboxWrite?(params: {
+    filePath: string
+    content: string
+    workingDirectory?: string
+  }): Promise<{ success: boolean; error?: string }>
+  sandboxDelete?(params: { filePath: string; workingDirectory?: string }): Promise<{ success: boolean; error?: string }>
   sandboxEdit?(params: {
     filePath: string
     search: string
     replace: string
+    workingDirectory?: string
   }): Promise<{ success: boolean; error?: string }>
-  sandboxLs?(params: { dirPath: string }): Promise<{ success: boolean; content?: string; error?: string }>
+  sandboxLs?(params: {
+    dirPath: string
+    workingDirectory?: string
+  }): Promise<{ success: boolean; content?: string; error?: string }>
   sandboxGrep?(params: {
     pattern: string
     dirPath?: string
     include?: string
+    workingDirectory?: string
   }): Promise<{ success: boolean; content?: string; error?: string }>
   sandboxFind?(params: {
     dirPath: string
     pattern?: string
+    workingDirectory?: string
   }): Promise<{ success: boolean; content?: string; error?: string }>
   sandboxKill?(): Promise<{ killed: boolean }>
   sandboxReset?(): Promise<{ success: boolean; error?: string }>

@@ -18,13 +18,16 @@ export class SQLiteImageGenerationStorage implements ImageGenerationStorage {
     if (this.initPromise) {
       return this.initPromise
     }
-    this.initPromise = this.openDatabase()
+    this.initPromise = this.openDatabase().catch((error) => {
+      this.initPromise = null
+      throw error
+    })
     return this.initPromise
   }
 
   private async openDatabase(): Promise<void> {
     try {
-      this.sqlite.closeConnection(DB_NAME, false)
+      await this.sqlite.closeConnection(DB_NAME, false)
     } catch {
       // ignore - connection may not exist
     }

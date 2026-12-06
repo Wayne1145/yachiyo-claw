@@ -40,7 +40,10 @@ describe('Android in-app update native contract', () => {
       { name: 'diagnostic_exports', path: 'diagnostic-exports/' },
     ])
     expect(paths['files-path']).toEqual({ name: 'verified_updates', path: 'verified-updates/' })
-    const updater = readFileSync('android/app/src/main/java/io/github/yachiyoclaw/update/YachiyoUpdatePlugin.java', 'utf8')
+    const updater = readFileSync(
+      'android/app/src/main/java/io/github/yachiyoclaw/update/YachiyoUpdatePlugin.java',
+      'utf8'
+    )
     expect(updater).toContain('new File(getContext().getFilesDir(), UPDATE_DIR)')
     expect(JSON.stringify(paths)).not.toContain('path":"."')
   })
@@ -85,6 +88,48 @@ describe('Android in-app update native contract', () => {
 
     expect(workManagerService['android:foregroundServiceType'].split('|')).toContain('dataSync')
     expect(notification).toContain('ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC')
-    expect(worker).toContain('DownloadNotifications.foreground(')
+    expect(worker).toContain('DownloadNotifications.promoteForeground(')
+  })
+
+  it('accelerates CN update downloads with multi-mirror failover while keeping strict verification', () => {
+    const policy = readFileSync(
+      'android/app/src/main/java/io/github/yachiyoclaw/update/UpdateDownloadPolicy.java',
+      'utf8'
+    )
+    const plugin = readFileSync(
+      'android/app/src/main/java/io/github/yachiyoclaw/update/YachiyoUpdatePlugin.java',
+      'utf8'
+    )
+    const updateWorker = readFileSync(
+      'android/app/src/main/java/io/github/yachiyoclaw/update/YachiyoUpdateWorker.java',
+      'utf8'
+    )
+    const dialog = readFileSync('src/renderer/components/yachiyo/MobileUpdateDialog.tsx', 'utf8')
+
+    expect(policy).toContain('ghfast.top')
+    expect(policy).toContain('gh-proxy.com')
+    expect(policy).toContain('ghproxy.net')
+    expect(policy).toContain('objects.githubusercontent.com')
+    expect(policy).toContain('canonicalGithubReleaseUrl')
+    expect(policy).toContain('selectVerifiedApkAssets')
+    expect(policy).toContain('sanitizeReleasePageUrl')
+
+    expect(plugin).toContain('public void checkLatestRelease(')
+    expect(plugin).toContain('public void getDownloadSource(')
+    expect(plugin).toContain('public void setDownloadSource(')
+    expect(plugin).toContain('UpdatePackageVerifier.requireTrusted')
+    expect(plugin).toContain('UpdateDownloadPolicy.sanitizeReleasePageUrl(')
+
+    expect(updateWorker).toContain('rankCandidates(')
+    expect(updateWorker).toContain('downloadWithFailover(')
+    expect(updateWorker).toContain('DownloadTransfer.download(')
+    expect(updateWorker).toContain('UpdatePackageVerifier.requireTrusted')
+    expect(updateWorker).toContain('DownloadNotifications.promoteForeground(')
+    expect(updateWorker).toContain('DownloadTaskStore.shouldRetrySystemStop(')
+
+    expect(dialog).toContain('switchUpdateDownloadSource')
+    expect(dialog).toContain('formatUpdateSpeed')
+    expect(dialog).toContain('formatUpdateRouteSummary')
+    expect(dialog).toContain('sanitizeUpdateExternalHref')
   })
 })

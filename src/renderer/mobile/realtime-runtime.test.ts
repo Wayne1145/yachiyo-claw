@@ -11,6 +11,7 @@ function fixture() {
     onState: vi.fn(),
     onSpeaking: vi.fn(),
     onInputLevel: vi.fn(),
+    onOutputLevel: vi.fn(),
     onText: vi.fn(),
     onTranscript: vi.fn(async () => undefined),
     onError: vi.fn(),
@@ -70,6 +71,12 @@ describe('genuine realtime session', () => {
     expect(callbacks.onInputLevel).not.toHaveBeenCalled()
     handlers.get('realtimeLevel')?.({ connectionId: call.id, level: 0.65 })
     expect(callbacks.onInputLevel).toHaveBeenCalledWith(0.65)
+    handlers.get('realtimeOutputLevel')?.({ connectionId: 'stale', level: 0.9 })
+    expect(callbacks.onOutputLevel).not.toHaveBeenCalled()
+    handlers.get('realtimeOutputLevel')?.({ connectionId: call.id, level: 0.72 })
+    expect(callbacks.onOutputLevel).toHaveBeenCalledWith(0.72)
+    handlers.get('realtimeState')?.({ connectionId: call.id, state: 'silent' })
+    expect(callbacks.onOutputLevel).toHaveBeenLastCalledWith(0)
     await call.close()
   })
   it('surfaces failed responses instead of silently waiting without audio', async () => {

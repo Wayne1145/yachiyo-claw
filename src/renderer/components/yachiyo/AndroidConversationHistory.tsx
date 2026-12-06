@@ -1,4 +1,4 @@
-import { ActionIcon, Badge, Button, Flex, Loader, Menu, Modal, Stack, Text, TextInput } from '@mantine/core'
+import { ActionIcon, Badge, Button, Flex, Loader, Menu, Stack, Text, TextInput } from '@mantine/core'
 import type { Session } from '@shared/types'
 import {
   IconDots,
@@ -58,6 +58,7 @@ import {
   type AndroidHistorySwipeAxis,
   type AndroidHistorySwipeSample,
 } from './android-conversation-swipe-physics'
+import { REDUCED_TRANSITION, SPRING_SNAPPY } from './mobile-motion'
 import './android-conversation-history.css'
 
 type ConversationMode = 'chat' | 'agent'
@@ -89,7 +90,11 @@ export function AndroidConversationHistory({
   const taskItems = useMemo(() => tasks.data?.pages.flatMap((page) => page.items) || [], [tasks.data?.pages])
 
   useEffect(() => {
-    if (!opened) return
+    if (!opened) {
+      setRenameTarget(null)
+      setDeleteTarget(null)
+      return
+    }
     // Continuous history updates in a dock must never prune a live conversation or draft.
     if (dock) return
     const protectedIds = new Set(
@@ -412,81 +417,111 @@ export function AndroidConversationHistory({
       )}
     </Stack>
   )
-  return (
-    <>
-      {dock ? (
-        createPortal(
-          <aside aria-label={String(t('会话记录'))} className="yachiyo-history-sidebar">
+  const renameContent = (
+    <Stack gap="md">
+      <TextInput
+        value={renameValue}
+        onChange={(event) => setRenameValue(event.currentTarget.value)}
+        label={t('会话名称')}
+        autoFocus
+        maxLength={120}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter') void renameRecord()
+        }}
+      />
+      <AdaptiveModal.Actions>
+        <Button variant="default" onClick={() => setRenameTarget(null)}>
+          {t('取消')}
+        </Button>
+        <Button loading={renaming} disabled={!renameValue.trim()} onClick={() => void renameRecord()}>
+          {t('保存')}
+        </Button>
+      </AdaptiveModal.Actions>
+    </Stack>
+  )
+
+  const deleteContent = (
+    <Stack gap="sm">
+      <Text fw={500} style={{ overflowWrap: 'anywhere' }}>
+        {deleteTarget?.name}
+      </Text>
+      <Text size="sm" c="dimmed">
+        {deleteTarget?.shared
+          ? t('该会话已关联 Agent 任务，删除后会一并清除，且无法恢复。')
+          : t('删除后无法恢复。')}
+      </Text>
+      <AdaptiveModal.Actions>
+        <Button variant="default" onClick={() => setDeleteTarget(null)}>
+          {t('取消')}
+        </Button>
+        <Button
+          color="red"
+          onClick={() => {
+            if (deleteTarget) void deleteRecord(deleteTarget)
+            setDeleteTarget(null)
+          }}
+        >
+          {t('删除')}
+        </Button>
+      </AdaptiveModal.Actions>
+    </Stack>
+  )
+
+  if (dock) {
+    return (
+      <>
+        {createPortal(
+          <aside aria-label={String(t('会话记录'))} className="yachiyo-history-sidebar" data-glass="sheet">
             {historyContent}
           </aside>,
           dock
-        )
-      ) : (
-        <AdaptiveModal opened={opened} onClose={onClose} title={t('会话记录')} centered size="lg">
-          {historyContent}
+        )}
+        <AdaptiveModal
+          opened={Boolean(renameTarget)}
+          onClose={() => setRenameTarget(null)}
+          title={t('重命名会话')}
+          centered
+          className="settings-surface"
+        >
+          {renameContent}
         </AdaptiveModal>
-      )}
-      <Modal
-        opened={Boolean(renameTarget)}
-        onClose={() => setRenameTarget(null)}
-        title={t('重命名会话')}
-        centered
-        radius="lg"
-      >
-        <Stack gap="md">
-          <TextInput
-            value={renameValue}
-            onChange={(event) => setRenameValue(event.currentTarget.value)}
-            label={t('会话名称')}
-            autoFocus
-            maxLength={120}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter') void renameRecord()
-            }}
-          />
-          <Flex justify="flex-end" gap="sm">
-            <Button variant="default" onClick={() => setRenameTarget(null)}>
-              {t('取消')}
-            </Button>
-            <Button loading={renaming} disabled={!renameValue.trim()} onClick={() => void renameRecord()}>
-              {t('保存')}
-            </Button>
-          </Flex>
-        </Stack>
-      </Modal>
-      <Modal
-        opened={Boolean(deleteTarget)}
-        onClose={() => setDeleteTarget(null)}
-        title={t('确认删除')}
-        centered
-        radius="lg"
-      >
-        <Stack gap="sm">
-          <Text fw={500} style={{ overflowWrap: 'anywhere' }}>
-            {deleteTarget?.name}
-          </Text>
-          <Text size="sm" c="dimmed">
-            {deleteTarget?.shared
-              ? t('该会话已关联 Agent 任务，删除后会一并清除，且无法恢复。')
-              : t('删除后无法恢复。')}
-          </Text>
-          <Flex justify="flex-end" gap="sm" mt="xs">
-            <Button variant="default" onClick={() => setDeleteTarget(null)}>
-              {t('取消')}
-            </Button>
-            <Button
-              color="red"
-              onClick={() => {
-                if (deleteTarget) void deleteRecord(deleteTarget)
-                setDeleteTarget(null)
-              }}
-            >
-              {t('删除')}
-            </Button>
-          </Flex>
-        </Stack>
-      </Modal>
-    </>
+        <AdaptiveModal
+          opened={Boolean(deleteTarget)}
+          onClose={() => setDeleteTarget(null)}
+          title={t('确认删除')}
+          centered
+          className="settings-surface"
+        >
+          {deleteContent}
+        </AdaptiveModal>
+      </>
+    )
+  }
+
+  const activeSheetTitle = renameTarget ? t('重命名会话') : deleteTarget ? t('确认删除') : t('会话记录')
+  const handleSheetClose = () => {
+    if (renameTarget) {
+      setRenameTarget(null)
+      return
+    }
+    if (deleteTarget) {
+      setDeleteTarget(null)
+      return
+    }
+    onClose()
+  }
+
+  return (
+    <AdaptiveModal
+      opened={opened}
+      onClose={handleSheetClose}
+      title={activeSheetTitle}
+      centered
+      size="lg"
+      className="settings-surface"
+    >
+      {renameTarget ? renameContent : deleteTarget ? deleteContent : historyContent}
+    </AdaptiveModal>
   )
 }
 
@@ -582,12 +617,10 @@ function SwipeHistoryItem({
       offset,
       target,
       reducedMotion
-        ? { duration: 0.18, ease: [0.2, 0.8, 0.2, 1] }
+        ? REDUCED_TRANSITION
         : {
-            type: 'spring',
-            mass: 1,
-            stiffness: 420,
-            damping: Math.abs(velocity) >= 80 ? 34 : 40,
+            ...SPRING_SNAPPY,
+            damping: Math.abs(velocity) >= 80 ? 34 : SPRING_SNAPPY.damping,
             velocity,
             restDelta: 0.25,
             restSpeed: 8,
@@ -649,7 +682,11 @@ function SwipeHistoryItem({
     if (currentDrag.axis === 'pending') {
       currentDrag.axis = resolveAndroidHistorySwipeAxis(dx, dy)
       if (currentDrag.axis === 'horizontal') {
-        event.currentTarget.setPointerCapture(event.pointerId)
+        try {
+          event.currentTarget.setPointerCapture(event.pointerId)
+        } catch {
+          // Ignore synthetic or detached pointers on older WebViews.
+        }
         setActionsVisible(true)
         setPhase('tracking')
       }
@@ -663,8 +700,12 @@ function SwipeHistoryItem({
     const currentDrag = drag.current
     if (!currentDrag || currentDrag.pointerId !== event.pointerId) return
     drag.current = null
-    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-      event.currentTarget.releasePointerCapture(event.pointerId)
+    try {
+      if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+        event.currentTarget.releasePointerCapture(event.pointerId)
+      }
+    } catch {
+      // Ignore synthetic or detached pointers.
     }
     if (currentDrag.axis !== 'horizontal') return
 
@@ -727,7 +768,12 @@ function SwipeHistoryItem({
         data-active={active ? 'true' : 'false'}
         aria-current={active ? 'page' : undefined}
         disabled={disabled}
-        style={{ x: offset }}
+        style={{
+          x: offset,
+          boxSizing: 'border-box',
+          paddingRight: !docked ? 56 : undefined,
+          WebkitTapHighlightColor: 'transparent',
+        }}
         onPointerDown={pointerDown}
         onPointerMove={pointerMove}
         onPointerUp={(event) => finishPointerGesture(event, false)}
@@ -781,26 +827,47 @@ function SwipeHistoryItem({
           {record.shared ? t('Agent 可用') : t('聊天')}
         </Badge>
       </motion.button>
-      {docked && !actionsVisible && (
-        <Menu position="bottom-end" withinPortal>
+      {!actionsVisible && (
+        <Menu position="bottom-end" withinPortal zIndex={2400} shadow="md" radius={18} offset={6}>
           <Menu.Target>
             <ActionIcon
               className="yachiyo-history-overflow"
+              data-yachiyo-history-menu="true"
               variant="subtle"
               size={44}
+              radius="xl"
               aria-label={`${t('More')} · ${record.name}`}
               disabled={disabled}
+              onClick={(event) => event.stopPropagation()}
+              style={
+                docked
+                  ? { WebkitTapHighlightColor: 'transparent' }
+                  : {
+                      position: 'absolute',
+                      right: 6,
+                      top: '50%',
+                      transform: 'translateY(-50%)',
+                      zIndex: 2,
+                      width: 44,
+                      height: 44,
+                      minWidth: 44,
+                      minHeight: 44,
+                      borderRadius: 999,
+                      WebkitTapHighlightColor: 'transparent',
+                    }
+              }
             >
               <IconDots size={18} />
             </ActionIcon>
           </Menu.Target>
-          <Menu.Dropdown>
+          <Menu.Dropdown data-glass="sheet">
             {actions.map((action) => (
               <Menu.Item
                 key={action.id}
                 leftSection={action.icon}
                 color={action.id === 'delete' ? 'red' : undefined}
                 onClick={() => runAction(action.run)}
+                style={{ minHeight: 44, borderRadius: 12, WebkitTapHighlightColor: 'transparent' }}
               >
                 {action.label}
               </Menu.Item>

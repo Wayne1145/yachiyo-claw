@@ -178,7 +178,73 @@ class LiveIslandVendorPolicyTest {
     }
 
     @Test
-    fun detectsVivoHuaweiAndMeizuRealNativeProtocolTiersWithHonestWhitelistFlags() {
+    fun requiresExplicitHyperOsMarkerOnApi34ToAvoidMisclassifyingMiui14() {
+        val miui14OnApi34 = LiveIslandVendorPolicy.resolveCapabilities(
+            LiveIslandDeviceSignals(
+                manufacturer = "Xiaomi",
+                brand = "Xiaomi",
+                apiLevel = 34,
+                systemProperties = mapOf("ro.miui.ui.version.name" to "V140"),
+                focusPermissionGranted = true,
+            ),
+        )
+        assertEquals(LiveIslandVendor.XIAOMI, miui14OnApi34.vendor)
+        assertEquals(LiveIslandProtocol.STANDARD_ONGOING, miui14OnApi34.protocol)
+        assertEquals(LiveIslandSupportTier.STANDARD_ONGOING, miui14OnApi34.supportTier)
+        assertFalse(miui14OnApi34.supported)
+        assertFalse(miui14OnApi34.supportsHyperIsland)
+
+        val api33WithMarker = LiveIslandVendorPolicy.resolveCapabilities(
+            LiveIslandDeviceSignals(
+                manufacturer = "Xiaomi",
+                brand = "Redmi",
+                apiLevel = 33,
+                systemProperties = mapOf("ro.mi.os.version.name" to "OS1.0.4.0"),
+                focusPermissionGranted = true,
+            ),
+        )
+        assertEquals(LiveIslandProtocol.STANDARD_ONGOING, api33WithMarker.protocol)
+        assertFalse(api33WithMarker.supportsHyperIsland)
+
+        val api34WithEmptyProps = LiveIslandVendorPolicy.resolveCapabilities(
+            LiveIslandDeviceSignals(
+                manufacturer = "Xiaomi",
+                brand = "Xiaomi",
+                apiLevel = 34,
+                systemProperties = emptyMap(),
+            ),
+        )
+        assertEquals(LiveIslandProtocol.STANDARD_ONGOING, api34WithEmptyProps.protocol)
+        assertFalse(api34WithEmptyProps.supportsHyperIsland)
+
+        val hyperOsV816OnApi34 = LiveIslandVendorPolicy.resolveCapabilities(
+            LiveIslandDeviceSignals(
+                manufacturer = "Xiaomi",
+                brand = "POCO",
+                apiLevel = 34,
+                systemProperties = mapOf("ro.miui.ui.version.name" to "V816"),
+                focusPermissionGranted = true,
+            ),
+        )
+        assertEquals(LiveIslandProtocol.XIAOMI_HYPER_ISLAND, hyperOsV816OnApi34.protocol)
+        assertEquals(LiveIslandSupportTier.NATIVE_PROTOCOL, hyperOsV816OnApi34.supportTier)
+        assertTrue(hyperOsV816OnApi34.supportsHyperIsland)
+
+        val api35BlockedPropsFallback = LiveIslandVendorPolicy.resolveCapabilities(
+            LiveIslandDeviceSignals(
+                manufacturer = "Xiaomi",
+                brand = "Xiaomi",
+                apiLevel = 35,
+                systemProperties = emptyMap(),
+                focusPermissionGranted = false,
+            ),
+        )
+        assertEquals(LiveIslandProtocol.XIAOMI_HYPER_ISLAND, api35BlockedPropsFallback.protocol)
+        assertTrue(api35BlockedPropsFallback.supportsHyperIsland)
+    }
+
+    @Test
+    fun reportsVivoHuaweiAndMeizuHonestlyAsBestEffortPreApi36AndUpgradesOnApi36() {
         val vivo5 = LiveIslandVendorPolicy.resolveCapabilities(
             LiveIslandDeviceSignals(
                 manufacturer = "vivo",
@@ -189,8 +255,8 @@ class LiveIslandVendorPolicyTest {
         )
         assertEquals(LiveIslandVendor.VIVO, vivo5.vendor)
         assertEquals(LiveIslandProtocol.VIVO_ATOMIC_ISLAND, vivo5.protocol)
-        assertEquals(LiveIslandSupportTier.NATIVE_PROTOCOL, vivo5.supportTier)
-        assertTrue(vivo5.supported)
+        assertEquals(LiveIslandSupportTier.OEM_BEST_EFFORT, vivo5.supportTier)
+        assertFalse(vivo5.supported)
         assertFalse(vivo5.supportsPromotedOngoing)
         assertTrue(vivo5.requiresRomWhitelist)
         assertTrue(vivo5.requiresAndroid16Upgrade)
@@ -205,8 +271,10 @@ class LiveIslandVendorPolicyTest {
             ),
         )
         assertEquals(LiveIslandSupportTier.ANDROID16_LIVE_UPDATES, vivo6.supportTier)
+        assertTrue(vivo6.supported)
         assertTrue(vivo6.supportsPromotedOngoing)
         assertFalse(vivo6.requiresRomWhitelist)
+        assertFalse(vivo6.requiresAndroid16Upgrade)
 
         val huawei = LiveIslandVendorPolicy.resolveCapabilities(
             LiveIslandDeviceSignals(
@@ -217,8 +285,8 @@ class LiveIslandVendorPolicyTest {
             ),
         )
         assertEquals(LiveIslandProtocol.HUAWEI_LIVE_VIEW, huawei.protocol)
-        assertEquals(LiveIslandSupportTier.NATIVE_PROTOCOL, huawei.supportTier)
-        assertTrue(huawei.supported)
+        assertEquals(LiveIslandSupportTier.OEM_BEST_EFFORT, huawei.supportTier)
+        assertFalse(huawei.supported)
         assertFalse(huawei.supportsPromotedOngoing)
         assertTrue(huawei.requiresRomWhitelist)
 
@@ -231,10 +299,27 @@ class LiveIslandVendorPolicyTest {
             ),
         )
         assertEquals(LiveIslandProtocol.MEIZU_FLYME_LIVE, meizu.protocol)
-        assertEquals(LiveIslandSupportTier.NATIVE_PROTOCOL, meizu.supportTier)
-        assertTrue(meizu.supported)
+        assertEquals(LiveIslandSupportTier.OEM_BEST_EFFORT, meizu.supportTier)
+        assertFalse(meizu.supported)
         assertFalse(meizu.supportsPromotedOngoing)
         assertTrue(meizu.requiresRomWhitelist)
+        assertTrue(meizu.requiresAndroid16Upgrade)
+
+        val meizu16 = LiveIslandVendorPolicy.resolveCapabilities(
+            LiveIslandDeviceSignals(
+                manufacturer = "Meizu",
+                brand = "meizu",
+                apiLevel = 36,
+                systemProperties = mapOf("ro.flyme.version.id" to "Flyme 12.0.0.0A"),
+                promotedOngoingGranted = true,
+            ),
+        )
+        assertEquals(LiveIslandProtocol.MEIZU_FLYME_LIVE, meizu16.protocol)
+        assertEquals(LiveIslandSupportTier.ANDROID16_LIVE_UPDATES, meizu16.supportTier)
+        assertTrue(meizu16.supported)
+        assertTrue(meizu16.supportsPromotedOngoing)
+        assertFalse(meizu16.requiresRomWhitelist)
+        assertFalse(meizu16.requiresAndroid16Upgrade)
     }
 
     @Test

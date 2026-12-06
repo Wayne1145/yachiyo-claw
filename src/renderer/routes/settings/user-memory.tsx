@@ -189,7 +189,7 @@ function UserMemorySettingsPage() {
         <Textarea
           aria-label={String(t('用户画像'))}
           description={t('填写称呼、偏好、背景和沟通习惯。')}
-          placeholder={String(t('例如：称呼我为 Wayne；优先使用中文回答。'))}
+          placeholder={String(t('例如：称呼我为小林；回复尽量简洁直接。'))}
           autosize
           minRows={4}
           maxRows={14}
@@ -201,7 +201,7 @@ function UserMemorySettingsPage() {
         <Textarea
           aria-label={String(t('长期记忆'))}
           description={t('记录需要跨对话保留的事实和约定。')}
-          placeholder={String(t('例如：项目默认使用 pnpm；修改后运行 Android 检查。'))}
+          placeholder={String(t('例如：平时主要用中文交流，工作时关注产品设计和日程安排。'))}
           autosize
           minRows={5}
           maxRows={16}
@@ -298,6 +298,7 @@ function UserMemorySettingsPage() {
                     minRows={2}
                     maxRows={8}
                     value={record.content}
+                    styles={{ input: { backgroundColor: 'var(--settings-fill)' } }}
                     onChange={(event) => {
                       const content = event.currentTarget.value
                       setSavedRecordId((current) => (current === record.id ? null : current))

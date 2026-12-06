@@ -1,5 +1,7 @@
 package io.github.yachiyoclaw.rustcore
 
+import java.io.File
+import java.nio.file.Files
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -266,6 +268,72 @@ class RustCoreRuntimeTest {
         runtime.unregisterStreamEventListener("exec-a", listenerA)
         bridge.onStreamEvent("""{"streamId":"exec-a","eventType":"checkpoint","step":3}""")
         assertEquals(1, eventsA.size)
+    }
+
+    @Test
+    fun extractDocumentPathSandboxAllowsOnlyDedicatedCacheSubdirsAndBlocksPrivateStorage() {
+        val appRoot = Files.createTempDirectory("yachiyo-doc-sandbox-test").toFile()
+        try {
+            val cacheDir = File(appRoot, "cache").apply { mkdirs() }
+            val filesDir = File(appRoot, "files").apply { mkdirs() }
+            val databasesDir = File(appRoot, "databases").apply { mkdirs() }
+            val sharedPrefsDir = File(appRoot, "shared_prefs").apply { mkdirs() }
+
+            val importsDir = File(cacheDir, "document-imports").apply { mkdirs() }
+            val allowedDoc = File(importsDir, "report.pdf").apply { writeText("PDF-data") }
+            val litertCacheFile = File(File(cacheDir, "litert-cache").apply { mkdirs() }, "shader.bin")
+                .apply { writeText("shader") }
+            val bareCacheFile = File(cacheDir, "cookie.db").apply { writeText("cookie") }
+            val privateDb = File(filesDir, "yachiyo_core.db").apply { writeText("sqlite") }
+            val otherDb = File(databasesDir, "schedule.db").apply { writeText("room") }
+            val prefsXml = File(sharedPrefsDir, "yachiyo_memory_v1.xml").apply { writeText("<map/>") }
+
+            // Allowed file inside dedicated import subdirectory succeeds and returns canonical path.
+            val resolved = YachiyoRustCorePlugin.resolveAllowedDocumentPath(allowedDoc.absolutePath, cacheDir)
+            assertNotNull(resolved)
+            assertEquals(allowedDoc.canonicalFile, resolved)
+
+            // Private app directories, non-import cache subdirectories, bare cache root, and traversal MUST be denied.
+            assertNull(YachiyoRustCorePlugin.resolveAllowedDocumentPath(privateDb.absolutePath, cacheDir))
+            assertNull(YachiyoRustCorePlugin.resolveAllowedDocumentPath(otherDb.absolutePath, cacheDir))
+            assertNull(YachiyoRustCorePlugin.resolveAllowedDocumentPath(prefsXml.absolutePath, cacheDir))
+            assertNull(YachiyoRustCorePlugin.resolveAllowedDocumentPath(litertCacheFile.absolutePath, cacheDir))
+            assertNull(YachiyoRustCorePlugin.resolveAllowedDocumentPath(bareCacheFile.absolutePath, cacheDir))
+            assertNull(
+                YachiyoRustCorePlugin.resolveAllowedDocumentPath(
+                    "${importsDir.absolutePath}/../../files/yachiyo_core.db",
+                    cacheDir,
+                )
+            )
+            assertNull(YachiyoRustCorePlugin.resolveAllowedDocumentPath("relative/report.pdf", cacheDir))
+            assertNull(YachiyoRustCorePlugin.resolveAllowedDocumentPath("${allowedDoc.absolutePath}\u0000.txt", cacheDir))
+            assertNull(YachiyoRustCorePlugin.resolveAllowedDocumentPath(importsDir.absolutePath, cacheDir))
+
+            // Own-app content:// authorities (including userInfo@authority spoofing) must be denied.
+            assertTrue(
+                YachiyoRustCorePlugin.isOwnAppContentUri(
+                    "io.github.yachiyoclaw.fileprovider",
+                    "io.github.yachiyoclaw.fileprovider",
+                    "io.github.yachiyoclaw",
+                )
+            )
+            assertTrue(
+                YachiyoRustCorePlugin.isOwnAppContentUri(
+                    "attacker@io.github.yachiyoclaw.fileprovider",
+                    "io.github.yachiyoclaw.fileprovider",
+                    "io.github.yachiyoclaw",
+                )
+            )
+            assertFalse(
+                YachiyoRustCorePlugin.isOwnAppContentUri(
+                    "com.android.providers.downloads.documents",
+                    "com.android.providers.downloads.documents",
+                    "io.github.yachiyoclaw",
+                )
+            )
+        } finally {
+            appRoot.deleteRecursively()
+        }
     }
 
     private fun createTestBridge(proxyUrl: String?): AndroidRustCoreHostBridge {

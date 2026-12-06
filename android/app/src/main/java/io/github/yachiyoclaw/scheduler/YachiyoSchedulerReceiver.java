@@ -6,6 +6,7 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.os.Build;
 import android.os.UserManager;
+import io.github.yachiyoclaw.YachiyoApplication;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -20,6 +21,9 @@ public final class YachiyoSchedulerReceiver extends BroadcastReceiver {
         if (!SchedulerRecoveryPolicy.supports(action)) return;
 
         boolean userUnlocked = isUserUnlocked(context);
+        if (userUnlocked) {
+            YachiyoApplication.ensureUnlockedInitialization(context);
+        }
         if (!SchedulerRecoveryPolicy.shouldReconcile(action, userUnlocked)) {
             deviceProtectedPreferences(context).edit().putBoolean(PENDING_UNLOCK, true).apply();
             return;

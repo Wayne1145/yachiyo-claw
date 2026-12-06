@@ -159,7 +159,7 @@ export const GitHubInstallModal: FC<GitHubInstallModalProps> = ({
                 />
                 {status === 'loading' && <Badge size="xs">{t('Installing')}</Badge>}
                 {status === 'success' && (
-                  <Badge size="xs" color="green" leftSection={<ScalableIcon icon={IconCheck} size={12} />}>
+                  <Badge size="xs" variant="light" color="teal" leftSection={<ScalableIcon icon={IconCheck} size={12} />}>
                     {t('Installed')}
                   </Badge>
                 )}

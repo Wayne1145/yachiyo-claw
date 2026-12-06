@@ -20,7 +20,6 @@ final class LocalToolProtocol {
         "<tool_call>\\s*(?:```(?:json)?\\s*)?(\\{.*?\\})(?:\\s*```)?\\s*</tool_call>",
         Pattern.DOTALL | Pattern.CASE_INSENSITIVE
     );
-    private static final Pattern TOOL_NAME = Pattern.compile("\"name\"\\s*:\\s*\"([A-Za-z0-9._:-]{1,120})\"");
     private static final Pattern FUNCTION_GEMMA_CALL = Pattern.compile(
         "<start_function_call>\\s*call:([A-Za-z0-9._:-]{1,120})\\{(.*?)\\}\\s*<end_function_call>",
         Pattern.DOTALL
@@ -166,7 +165,7 @@ final class LocalToolProtocol {
         for (int index = 0; index < prepared.length(); index++) {
             JSONObject item = prepared.optJSONObject(index);
             if (!mergedIntoSystem && item != null && "system".equals(item.optString("role"))) {
-                String existing = item.optString("content", "");
+                String existing = GgufPromptFormatter.serializeMessageContent(item);
                 String combined = existing.isBlank() ? instruction : existing + "\n\n" + instruction;
                 ordered.put(new JSONObject().put("role", "system").put("content", combined));
                 mergedIntoSystem = true;
@@ -202,6 +201,7 @@ final class LocalToolProtocol {
                 continue;
             }
             String name = call.optString("name");
+            if (name.isEmpty() || !allowedTools.contains(name)) continue;
             if (match.start > cursor) events.put(textEvent(output.substring(cursor, match.start)));
             Object arguments = call.opt("arguments");
             if (arguments == null || arguments == JSONObject.NULL) arguments = new JSONObject();
@@ -342,11 +342,105 @@ final class LocalToolProtocol {
         Matcher matcher = TOOL_CALL.matcher(output);
         while (matcher.find() && result.size() < MAX_CALLS) {
             String payload = matcher.group(1);
-            Matcher name = TOOL_NAME.matcher(payload);
-            if (!name.find() || !allowedTools.contains(name.group(1))) continue;
-            result.add(new ProtocolMatch(matcher.start(), matcher.end(), payload, name.group(1)));
+            String sanitized = sanitizeToolCallJson(payload);
+            String topLevelName = extractTopLevelJsonString(sanitized, "name");
+            if (topLevelName == null || !topLevelName.matches("[A-Za-z0-9._:-]{1,120}") || !allowedTools.contains(topLevelName)) {
+                continue;
+            }
+            result.add(new ProtocolMatch(matcher.start(), matcher.end(), payload, topLevelName));
         }
         return result;
+    }
+
+    /**
+     * Pure-Java top-level JSON string property extractor so nested keys inside "arguments"
+     * can never spoof or mask the top-level tool "name" (and remains pure-JVM unit testable).
+     */
+    static String extractTopLevelJsonString(String json, String targetKey) {
+        if (json == null || targetKey == null) return null;
+        int len = json.length();
+        int i = 0;
+        while (i < len && Character.isWhitespace(json.charAt(i))) i++;
+        if (i >= len || json.charAt(i) != '{') return null;
+
+        int depth = 0;
+        while (i < len) {
+            char ch = json.charAt(i);
+            if (ch == '"') {
+                int[] nextIndex = new int[1];
+                String str = readJsonString(json, i, nextIndex);
+                if (str == null) return null;
+                i = nextIndex[0];
+                if (depth == 1) {
+                    int probe = i;
+                    while (probe < len && Character.isWhitespace(json.charAt(probe))) probe++;
+                    if (probe < len && json.charAt(probe) == ':') {
+                        probe++;
+                        while (probe < len && Character.isWhitespace(json.charAt(probe))) probe++;
+                        if (targetKey.equals(str)) {
+                            if (probe < len && json.charAt(probe) == '"') {
+                                return readJsonString(json, probe, nextIndex);
+                            }
+                            return null;
+                        }
+                        i = probe;
+                        continue;
+                    }
+                }
+                continue;
+            }
+            if (ch == '{' || ch == '[') {
+                depth++;
+            } else if (ch == '}' || ch == ']') {
+                depth--;
+                if (depth <= 0) break;
+            }
+            i++;
+        }
+        return null;
+    }
+
+    private static String readJsonString(String json, int startQuote, int[] nextIndex) {
+        int len = json.length();
+        if (startQuote >= len || json.charAt(startQuote) != '"') return null;
+        StringBuilder sb = new StringBuilder();
+        int i = startQuote + 1;
+        while (i < len) {
+            char ch = json.charAt(i++);
+            if (ch == '"') {
+                nextIndex[0] = i;
+                return sb.toString();
+            }
+            if (ch == '\\') {
+                if (i >= len) return null;
+                char esc = json.charAt(i++);
+                switch (esc) {
+                    case '"': sb.append('"'); break;
+                    case '\\': sb.append('\\'); break;
+                    case '/': sb.append('/'); break;
+                    case 'b': sb.append('\b'); break;
+                    case 'f': sb.append('\f'); break;
+                    case 'n': sb.append('\n'); break;
+                    case 'r': sb.append('\r'); break;
+                    case 't': sb.append('\t'); break;
+                    case 'u':
+                        if (i + 4 > len) return null;
+                        try {
+                            sb.append((char) Integer.parseInt(json.substring(i, i + 4), 16));
+                            i += 4;
+                        } catch (NumberFormatException ignored) {
+                            return null;
+                        }
+                        break;
+                    default:
+                        sb.append(esc);
+                        break;
+                }
+            } else {
+                sb.append(ch);
+            }
+        }
+        return null;
     }
 
     static final class ProtocolMatch {

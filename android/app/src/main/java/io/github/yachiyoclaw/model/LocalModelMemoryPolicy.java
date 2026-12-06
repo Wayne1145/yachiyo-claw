@@ -68,7 +68,7 @@ final class LocalModelMemoryPolicy {
         int defaultBucket = Math.min(4096, ramCeiling);
         if (requestedContextTokens <= 0) return defaultBucket;
         int bucket;
-        if (requestedContextTokens <= 2048) bucket = defaultBucket;
+        if (requestedContextTokens <= 2048) bucket = 2048;
         else if (requestedContextTokens <= 4096) bucket = 4096;
         else bucket = 8192;
         return Math.min(bucket, ramCeiling);

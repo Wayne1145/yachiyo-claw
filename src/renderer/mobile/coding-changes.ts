@@ -265,7 +265,7 @@ export async function proposeCodingChangeSet(
     const path = validateWorkspaceRelativePath(item.path)
     if (paths.has(path)) throw new Error(`coding_duplicate_path:${path}`)
     paths.add(path)
-    const current = await platform.sandboxRead?.({ filePath: path })
+    const current = await platform.sandboxRead?.({ filePath: path, workingDirectory: project.workspaceKey })
     const baseContent = current?.success ? (current.content ?? '') : null
     if (item.kind === 'create') {
       if (baseContent !== null) throw new Error(`coding_file_exists:${path}`)
@@ -308,8 +308,8 @@ export async function proposeCodingChangeSet(
   return record
 }
 
-async function currentContent(operation: CodingChangeOperation): Promise<string | null> {
-  const result = await platform.sandboxRead?.({ filePath: operation.path })
+async function currentContent(operation: CodingChangeOperation, workingDirectory: string): Promise<string | null> {
+  const result = await platform.sandboxRead?.({ filePath: operation.path, workingDirectory })
   return result?.success ? (result.content ?? '') : null
 }
 
@@ -330,7 +330,7 @@ export async function applyCodingChangeSet(
     throw new Error('coding_changeset_selection_invalid')
   }
   for (const operation of operations) {
-    const current = await currentContent(operation)
+    const current = await currentContent(operation, project.workspaceKey)
     if (
       operation.kind === 'create'
         ? current !== null
@@ -343,6 +343,8 @@ export async function applyCodingChangeSet(
         error: `coding_file_changed:${operation.path}`,
       }
       await codingProjectStorage.put('changesets', conflict)
+      await syncProjectChangingStatus(project.id)
+      notifyChangeSetsChanged(project.id)
       return conflict
     }
   }
@@ -366,11 +368,18 @@ export async function applyCodingChangeSet(
     for (const operation of operations) {
       if (operation.kind === 'delete') {
         if (!platform.sandboxDelete) throw new Error('coding_delete_unavailable')
-        const result = await platform.sandboxDelete({ filePath: operation.path })
+        const result = await platform.sandboxDelete({
+          filePath: operation.path,
+          workingDirectory: project.workspaceKey,
+        })
         if (!result.success) throw new Error(result.error || 'coding_delete_failed')
       } else {
         if (!platform.sandboxWrite) throw new Error('coding_write_unavailable')
-        const result = await platform.sandboxWrite({ filePath: operation.path, content: operation.content })
+        const result = await platform.sandboxWrite({
+          filePath: operation.path,
+          content: operation.content,
+          workingDirectory: project.workspaceKey,
+        })
         if (!result.success) throw new Error(result.error || 'coding_write_failed')
       }
       completed.push(operation)
@@ -378,10 +387,12 @@ export async function applyCodingChangeSet(
   } catch (error) {
     for (const operation of [...completed].reverse()) {
       if (operation.kind === 'create')
-        await platform.sandboxDelete?.({ filePath: operation.path }).catch(() => undefined)
+        await platform.sandboxDelete
+          ?.({ filePath: operation.path, workingDirectory: project.workspaceKey })
+          .catch(() => undefined)
       else
         await platform.sandboxWrite
-          ?.({ filePath: operation.path, content: operation.baseContent ?? '' })
+          ?.({ filePath: operation.path, content: operation.baseContent ?? '', workingDirectory: project.workspaceKey })
           .catch(() => undefined)
     }
     const failed = {
@@ -391,6 +402,8 @@ export async function applyCodingChangeSet(
       error: error instanceof Error ? error.message : String(error),
     }
     await codingProjectStorage.put('changesets', failed)
+    await syncProjectChangingStatus(project.id)
+    notifyChangeSetsChanged(project.id)
     return failed
   }
   const remaining = changeSet.operations.filter((operation) => !operations.includes(operation))
@@ -442,12 +455,15 @@ export async function revertCodingChangeSet(
   const snapshots: Array<{ path: string; previous: string | null }> = []
   try {
     for (const operation of [...changeSet.operations].reverse()) {
-      const existing = await currentContent(operation)
+      const existing = await currentContent(operation, project.workspaceKey)
       snapshots.push({ path: operation.path, previous: existing })
       if (operation.kind === 'create') {
         if (!platform.sandboxDelete) throw new Error('coding_delete_unavailable')
         if (existing !== null) {
-          const result = await platform.sandboxDelete({ filePath: operation.path })
+          const result = await platform.sandboxDelete({
+            filePath: operation.path,
+            workingDirectory: project.workspaceKey,
+          })
           if (!result.success) throw new Error(result.error || 'coding_delete_failed')
         }
       } else {
@@ -455,14 +471,21 @@ export async function revertCodingChangeSet(
         const result = await platform.sandboxWrite({
           filePath: operation.path,
           content: operation.baseContent ?? '',
+          workingDirectory: project.workspaceKey,
         })
         if (!result.success) throw new Error(result.error || 'coding_write_failed')
       }
     }
   } catch (error) {
     for (const snap of [...snapshots].reverse()) {
-      if (snap.previous === null) await platform.sandboxDelete?.({ filePath: snap.path }).catch(() => undefined)
-      else await platform.sandboxWrite?.({ filePath: snap.path, content: snap.previous }).catch(() => undefined)
+      if (snap.previous === null)
+        await platform.sandboxDelete
+          ?.({ filePath: snap.path, workingDirectory: project.workspaceKey })
+          .catch(() => undefined)
+      else
+        await platform.sandboxWrite
+          ?.({ filePath: snap.path, content: snap.previous, workingDirectory: project.workspaceKey })
+          .catch(() => undefined)
     }
     throw error
   }

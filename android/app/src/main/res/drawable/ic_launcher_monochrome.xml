@@ -1,22 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Monochrome Yachiyo portrait silhouette for Android status bar smallIcon and Material You themed icon. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <path
-        android:fillColor="@android:color/transparent"
-        android:pathData="M70,31C45,18 21,34 21,54S45,90 70,77"
-        android:strokeColor="#FFFFFFFF"
-        android:strokeLineCap="round"
-        android:strokeWidth="8" />
+    <!-- Top double hair-loop ribbon silhouette -->
     <path
         android:fillColor="#FFFFFFFF"
-        android:pathData="M50,46A8,8 0,1 0,50 62A8,8 0,1 0,50 46" />
+        android:pathData="M43,27C37,20 27,23 26,33C25.5,37.5 28.5,41.5 33,43C31,37 33.5,31.5 38.5,31C41.5,30.7 43.5,33 44.5,36C46.5,27 54.5,23.5 60.5,27.5C63.5,29.5 65,33 65,36.5C61,32.5 55,31.5 50.5,35C48.5,36.5 47.5,38.5 47,40.5C46,35 45.2,29.8 43,27Z" />
+    <!-- Flowing side ponytail, head profile & collar silhouette -->
     <path
-        android:fillColor="@android:color/transparent"
-        android:pathData="M72,35L84,29M76,54L88,54M72,73L84,79"
-        android:strokeColor="#FFFFFFFF"
-        android:strokeLineCap="round"
-        android:strokeWidth="6" />
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M48,37C58,34 71,38 77,48C80.5,53.8 81,61.5 79.5,67.5L82.5,71.5C83.3,72.6 82.8,74.2 81.4,74.7L77.5,76C77,80.5 74.5,84.5 69.5,85.5C66.2,86.2 63,85.8 60.5,84.8L60,91C54,93.5 46,93.5 40,90.5L41.5,80C38.5,82.5 33.5,84.5 27.5,84C24.5,83.7 23.5,80.5 25,77.5C29.5,68.5 33,57.5 35.5,47C36.8,41.5 41.5,38.8 48,37Z" />
 </vector>

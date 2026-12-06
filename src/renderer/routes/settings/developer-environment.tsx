@@ -58,6 +58,10 @@ interface TerminalRunResult {
   durationMs: number
 }
 
+type SandboxExecWithWorkingDirOptions = Parameters<typeof yachiyoSandboxNative.exec>[0] & {
+  workingDirectory?: string
+}
+
 function formatStorageSize(bytes: number | undefined): string | null {
   if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes <= 0) return null
   if (bytes >= 1024 * 1024 * 1024) {
@@ -239,7 +243,12 @@ function DeveloperEnvironmentPage() {
       if (!status?.workingDirectory) {
         await yachiyoSandboxNative.init({ workingDirectory: 'default' })
       }
-      const result = await yachiyoSandboxNative.exec({ command: trimmedCommand, timeout: 120_000 })
+      const execOptions: SandboxExecWithWorkingDirOptions = {
+        command: trimmedCommand,
+        timeout: 120_000,
+        workingDirectory: 'default',
+      }
+      const result = await yachiyoSandboxNative.exec(execOptions)
       if (mountedRef.current) {
         setLastResult({
           command: trimmedCommand,
@@ -353,7 +362,7 @@ function DeveloperEnvironmentPage() {
       <SettingsSection
         title={t('Linux 沙箱')}
         action={
-          <Group gap="xs" wrap="nowrap">
+          <Group gap="sm" wrap="nowrap">
             <Badge
               color={status?.toolchainReady ? 'green' : sandboxInstalling ? 'chatbox-brand' : 'gray'}
               variant="light"
@@ -362,6 +371,7 @@ function DeveloperEnvironmentPage() {
               {t(sandboxStatusLabel)}
             </Badge>
             <ActionIcon
+              size={36}
               variant="subtle"
               color="gray"
               aria-label={String(t('刷新状态'))}
@@ -414,7 +424,7 @@ function DeveloperEnvironmentPage() {
             </div>
             {hasCopyableWorkspacePath && (
               <ActionIcon
-                size="sm"
+                size={36}
                 variant="subtle"
                 color={copiedTarget === 'workspace' ? 'green' : 'gray'}
                 aria-label={String(t('Copy'))}
@@ -608,7 +618,7 @@ function DeveloperEnvironmentPage() {
               <div className="settings-dev-console-meta">
                 <span className="settings-dev-duration">{lastResult.durationMs} ms</span>
                 <ActionIcon
-                  size="sm"
+                  size={36}
                   variant="subtle"
                   color={copiedTarget === 'output' ? 'green' : 'gray'}
                   aria-label={String(t('Copy'))}
@@ -618,7 +628,7 @@ function DeveloperEnvironmentPage() {
                   {copiedTarget === 'output' ? <IconCheck size={14} /> : <IconCopy size={14} />}
                 </ActionIcon>
                 <ActionIcon
-                  size="sm"
+                  size={36}
                   variant="subtle"
                   color="gray"
                   aria-label={String(t('清空'))}
@@ -685,7 +695,7 @@ function DeveloperEnvironmentPage() {
                         {job.exitCode == null ? '' : ` · exit ${job.exitCode}`}
                       </Text>
                     </div>
-                    <Group gap="xs" wrap="nowrap">
+                    <Group gap="sm" wrap="nowrap">
                       <Button
                         size="compact-sm"
                         variant={selectedJobId === job.id ? 'light' : 'subtle'}
@@ -696,7 +706,7 @@ function DeveloperEnvironmentPage() {
                       </Button>
                       {active && (
                         <ActionIcon
-                          size="md"
+                          size={36}
                           variant="subtle"
                           color="red"
                           aria-label={String(t('停止后台任务'))}
@@ -718,7 +728,7 @@ function DeveloperEnvironmentPage() {
                   </code>
                   <div className="settings-dev-console-meta">
                     <ActionIcon
-                      size="sm"
+                      size={36}
                       variant="subtle"
                       color={copiedTarget === 'job' ? 'green' : 'gray'}
                       aria-label={String(t('Copy'))}
@@ -728,7 +738,7 @@ function DeveloperEnvironmentPage() {
                       {copiedTarget === 'job' ? <IconCheck size={14} /> : <IconCopy size={14} />}
                     </ActionIcon>
                     <ActionIcon
-                      size="sm"
+                      size={36}
                       variant="subtle"
                       color="gray"
                       aria-label={String(t('Close'))}

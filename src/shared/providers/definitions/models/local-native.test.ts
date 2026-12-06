@@ -18,6 +18,7 @@ vi.mock('@/platform/native/yachiyo_rust_core', () => ({
 }))
 
 import LocalNativeModel, {
+  clampLocalContextTokensByDeviceRam,
   clearLocalSessionCaches,
   repairLocalToolCallsWithRustFallback,
   stabilizeLocalConversationWithRustFallback,
@@ -781,5 +782,14 @@ describe('LocalNativeModel', () => {
     const step2Json = JSON.stringify(seenInputs[1].messages)
     expect(step2Json).not.toContain('partial before crash')
     expect(step2Json.length).toBeLessThan(6_000)
+  })
+
+  it('clamps local prompt context budget by device RAM to match native LocalModelMemoryPolicy', () => {
+    const gib = 1024 * 1024 * 1024
+    expect(clampLocalContextTokensByDeviceRam(4096, 4 * gib)).toBe(2048)
+    expect(clampLocalContextTokensByDeviceRam(8192, 6 * gib)).toBe(4096)
+    expect(clampLocalContextTokensByDeviceRam(8192, 12 * gib)).toBe(8192)
+    expect(clampLocalContextTokensByDeviceRam(2048, 12 * gib)).toBe(2048)
+    expect(clampLocalContextTokensByDeviceRam(4096, undefined)).toBe(4096)
   })
 })

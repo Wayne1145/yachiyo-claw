@@ -245,4 +245,76 @@ class LiquidGlassCapabilityPolicyTest {
         assertEquals(LiquidGlassTier.SURFACE_FALLBACK, severeMode.activeTier)
         assertEquals(LiquidGlassQuality.REDUCED, severeMode.effectiveQuality)
     }
+
+    @Test
+    fun overlayStatePolicyDetectsThermalDowngradeRecoveryAndShaderFallback() {
+        val normalCaps = LiquidGlassCapabilityPolicy.evaluate(
+            CapabilitySignals(apiLevel = 35, thermalStatus = LiquidGlassCapabilityPolicy.THERMAL_STATUS_NONE),
+        )
+        val activeSnapshot = LiquidGlassOverlayStatePolicy.buildSnapshot(
+            enabled = true,
+            regionCount = 4,
+            activeTier = LiquidGlassTier.HARDWARE_AGSL,
+            effectiveQuality = LiquidGlassQuality.FULL,
+            capabilities = normalCaps,
+            shaderCompilationFailed = false,
+            reason = "configure",
+        )
+        assertTrue(activeSnapshot.nativeOverlayActive)
+        assertFalse(activeSnapshot.degraded)
+        assertEquals(LiquidGlassTier.HARDWARE_AGSL, activeSnapshot.activeTier)
+        assertTrue(LiquidGlassOverlayStatePolicy.hasMeaningfulChange(null, activeSnapshot))
+
+        // Duplicate snapshot with different reason must not trigger redundant JS bridge notifications.
+        val duplicateSnapshot = activeSnapshot.copy(reason = "resume")
+        assertFalse(LiquidGlassOverlayStatePolicy.hasMeaningfulChange(activeSnapshot, duplicateSnapshot))
+
+        // Severe thermal escalation hides native overlay and marks degraded = true so JS restores CSS rims.
+        val severeCaps = LiquidGlassCapabilityPolicy.evaluate(
+            CapabilitySignals(apiLevel = 35, thermalStatus = LiquidGlassCapabilityPolicy.THERMAL_STATUS_SEVERE),
+        )
+        val severeSnapshot = LiquidGlassOverlayStatePolicy.buildSnapshot(
+            enabled = true,
+            regionCount = 4,
+            activeTier = LiquidGlassTier.SURFACE_FALLBACK,
+            effectiveQuality = LiquidGlassQuality.REDUCED,
+            capabilities = severeCaps,
+            shaderCompilationFailed = false,
+            reason = "thermal",
+        )
+        assertFalse(severeSnapshot.nativeOverlayActive)
+        assertTrue(severeSnapshot.degraded)
+        assertTrue(severeSnapshot.thermalThrottled)
+        assertEquals(LiquidGlassTier.SURFACE_FALLBACK, severeSnapshot.activeTier)
+        assertTrue(LiquidGlassOverlayStatePolicy.hasMeaningfulChange(activeSnapshot, severeSnapshot))
+
+        // Thermal recovery restores active native overlay state and emits again.
+        val recoveredSnapshot = LiquidGlassOverlayStatePolicy.buildSnapshot(
+            enabled = true,
+            regionCount = 4,
+            activeTier = LiquidGlassTier.HARDWARE_AGSL,
+            effectiveQuality = LiquidGlassQuality.FULL,
+            capabilities = normalCaps,
+            shaderCompilationFailed = false,
+            reason = "thermal",
+        )
+        assertTrue(recoveredSnapshot.nativeOverlayActive)
+        assertFalse(recoveredSnapshot.degraded)
+        assertTrue(LiquidGlassOverlayStatePolicy.hasMeaningfulChange(severeSnapshot, recoveredSnapshot))
+
+        // AGSL shader failure steps down cleanly to HARDWARE_BLUR Canvas rim without marking degraded.
+        val shaderFallback = LiquidGlassOverlayStatePolicy.buildSnapshot(
+            enabled = true,
+            regionCount = 4,
+            activeTier = LiquidGlassTier.HARDWARE_AGSL,
+            effectiveQuality = LiquidGlassQuality.FULL,
+            capabilities = normalCaps,
+            shaderCompilationFailed = true,
+            reason = "shader-fallback",
+        )
+        assertTrue(shaderFallback.nativeOverlayActive)
+        assertFalse(shaderFallback.degraded)
+        assertEquals(LiquidGlassTier.HARDWARE_BLUR, shaderFallback.activeTier)
+        assertTrue(LiquidGlassOverlayStatePolicy.hasMeaningfulChange(recoveredSnapshot, shaderFallback))
+    }
 }

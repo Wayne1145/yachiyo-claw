@@ -154,7 +154,7 @@ function UsagePage() {
         </SimpleGrid>
       </SettingsSection>
 
-      <SettingsSection title={t('用量统计')}>
+      <SettingsSection title={t('消耗总览')}>
         <div className="settings-stat-hero">
           <span className="settings-stat-hero-number">{format(stats.total)}</span>
           <Text component="span" size="sm" c="chatbox-tertiary">
@@ -191,7 +191,9 @@ function UsagePage() {
           ))}
         </Group>
         <Text size="xs" c="chatbox-tertiary">
-          {t('含工具调用轮次消耗')} · {format(stats.toolRoundTokens)} tokens.{' '}
+          {t('含工具调用轮次消耗')} · {format(stats.toolRoundTokens)} tokens
+        </Text>
+        <Text size="xs" c="chatbox-tertiary">
           {t('工具轮次包含正常推理；上游通常不单独报告工具 schema 的 token。未返回 usage 的请求不计入。')}
         </Text>
       </SettingsSection>

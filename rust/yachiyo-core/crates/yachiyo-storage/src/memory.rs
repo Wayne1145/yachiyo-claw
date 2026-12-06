@@ -12,7 +12,7 @@ use yachiyo_types::{YachiyoError, YachiyoResult};
 
 use crate::db::{
     decrypt_optional_field, decrypt_stored_field, map_sql_err, MemoryCipher, StorageEngine,
-    MEMORY_ENC_PREFIX,
+    MEMORY_ENC_PREFIX, STORAGE_META_PLAINTEXT_MIGRATED,
 };
 use crate::text::{
     build_fts5_match_query, build_fts_indexed_text, contains_secret, extract_query_terms,
@@ -121,6 +121,12 @@ pub(crate) fn encrypt_legacy_plaintext_rows(
         .map_err(map_sql_err)?
         != 0;
     if !has_plaintext {
+        let _ = conn.execute(
+            "INSERT INTO storage_meta (key, value, updated_at)
+             VALUES (?1, '1', ?2)
+             ON CONFLICT(key) DO UPDATE SET value = '1', updated_at = excluded.updated_at",
+            params![STORAGE_META_PLAINTEXT_MIGRATED, now_millis()],
+        );
         return Ok(0);
     }
 
@@ -157,6 +163,14 @@ pub(crate) fn encrypt_legacy_plaintext_rows(
     tx.execute(
         "INSERT INTO memories_fts(memories_fts) VALUES('rebuild')",
         [],
+    )
+    .map_err(map_sql_err)?;
+
+    tx.execute(
+        "INSERT INTO storage_meta (key, value, updated_at)
+         VALUES (?1, '1', ?2)
+         ON CONFLICT(key) DO UPDATE SET value = '1', updated_at = excluded.updated_at",
+        params![STORAGE_META_PLAINTEXT_MIGRATED, now_millis()],
     )
     .map_err(map_sql_err)?;
 
@@ -239,6 +253,11 @@ impl StorageEngine {
             .map(|v| v.clamp(0.0, 1.0));
 
         let cipher = self.active_cipher();
+        if self.is_encryption_required() && cipher.is_none() {
+            return Err(YachiyoError::Storage(
+                "memory_encrypted_keystore_required".into(),
+            ));
+        }
         let mut conn = self.conn.lock();
         let tx = conn.transaction().map_err(map_sql_err)?;
 
@@ -394,23 +413,14 @@ impl StorageEngine {
         let cipher = self.active_cipher();
         let conn = self.conn.lock();
 
-        // When encryption is active, query blind-indexed tokens (plus raw tokens only if any
-        // legacy unencrypted row still exists in SQLite).
+        // When encryption is active, query blind-indexed tokens using the O(1) cached migration
+        // flag (never performing a full-table `NOT LIKE` scan on every search).
         let fts_query_terms: Vec<String> = if let Some(ref active_cipher) = cipher {
-            let prefix_like = format!("{MEMORY_ENC_PREFIX}%");
-            let has_legacy_plaintext = conn
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM memories WHERE content NOT LIKE ?1)",
-                    params![prefix_like],
-                    |row| row.get::<_, i64>(0),
-                )
-                .map_err(map_sql_err)?
-                != 0;
             let mut terms: Vec<String> = query_terms
                 .iter()
                 .map(|t| active_cipher.blind_index_token(t))
                 .collect();
-            if has_legacy_plaintext {
+            if self.has_legacy_plaintext_memories() {
                 terms.extend(query_terms.iter().cloned());
             }
             terms
@@ -763,6 +773,11 @@ impl StorageEngine {
         }
 
         let cipher = self.active_cipher();
+        if self.is_encryption_required() && cipher.is_none() {
+            return Err(YachiyoError::Storage(
+                "memory_encrypted_keystore_required".into(),
+            ));
+        }
         let mut conn = self.conn.lock();
         let tx = conn.transaction().map_err(map_sql_err)?;
 

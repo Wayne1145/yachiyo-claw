@@ -176,6 +176,13 @@ export const yachiyoInteractiveEnglish: Record<string, string> = {
   取消固定字幕: 'Unpin caption',
   固定字幕: 'Pin caption',
   切回内置形象: 'Switch to built-in model',
+  交互舞台暂时不可用: 'Interactive stage is temporarily unavailable',
+  '页面渲染遇到意外错误，可以点击重试恢复，不影响已保存的对话记录。':
+    'An unexpected rendering error occurred. Tap Retry to recover without affecting saved conversations.',
+  重新加载: 'Reload',
+  实时通话中: 'In live call',
+  正在说话: 'Speaking',
+  正在思考: 'Thinking',
 }
 
 export const yachiyoInteractiveTraditionalChinese: Record<string, string> = {
@@ -200,4 +207,11 @@ export const yachiyoInteractiveTraditionalChinese: Record<string, string> = {
   取消固定字幕: '取消釘選字幕',
   固定字幕: '釘選字幕',
   切回内置形象: '切換回內建形象',
+  交互舞台暂时不可用: '互動舞台暫時無法使用',
+  '页面渲染遇到意外错误，可以点击重试恢复，不影响已保存的对话记录。':
+    '頁面渲染遇到意外錯誤，可點擊重試恢復，不影響已儲存的對話紀錄。',
+  重新加载: '重新載入',
+  实时通话中: '即時通話中',
+  正在说话: '正在說話',
+  正在思考: '正在思考',
 }

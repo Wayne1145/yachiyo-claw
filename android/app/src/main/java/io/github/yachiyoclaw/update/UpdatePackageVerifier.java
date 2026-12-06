@@ -7,6 +7,7 @@ import android.content.pm.Signature;
 import android.content.pm.SigningInfo;
 import java.io.File;
 import java.security.MessageDigest;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.Set;
 
@@ -15,6 +16,9 @@ final class UpdatePackageVerifier {
     private UpdatePackageVerifier() {}
 
     static void requireTrusted(Context context, File apk) throws Exception {
+        if (apk == null || !apk.isFile() || apk.length() <= 0 || apk.length() > UpdateDownloadPolicy.MAX_APK_BYTES) {
+            throw new SecurityException("update_package_invalid");
+        }
         PackageManager manager = context.getPackageManager();
         PackageInfo archive = manager.getPackageArchiveInfo(apk.getAbsolutePath(), PackageManager.GET_SIGNING_CERTIFICATES);
         PackageInfo installed = manager.getPackageInfo(context.getPackageName(), PackageManager.GET_SIGNING_CERTIFICATES);
@@ -22,12 +26,21 @@ final class UpdatePackageVerifier {
             || archive.signingInfo == null || installed.signingInfo == null) {
             throw new SecurityException("update_package_invalid");
         }
+        boolean multipleSigners = installed.signingInfo.hasMultipleSigners() || archive.signingInfo.hasMultipleSigners();
         Set<String> trusted = fingerprints(installed.signingInfo);
         Set<String> candidate = fingerprints(archive.signingInfo);
-        if (trusted.isEmpty() || candidate.isEmpty() || java.util.Collections.disjoint(trusted, candidate)) {
+        requireMatchingFingerprints(trusted, candidate, multipleSigners);
+        requireVersionIncrease(installed.getLongVersionCode(), archive.getLongVersionCode());
+    }
+
+    static void requireMatchingFingerprints(Set<String> trusted, Set<String> candidate, boolean multipleSigners) {
+        if (trusted == null || candidate == null || trusted.isEmpty() || candidate.isEmpty()) {
             throw new SecurityException("update_signature_mismatch");
         }
-        requireVersionIncrease(installed.getLongVersionCode(), archive.getLongVersionCode());
+        boolean matched = multipleSigners ? trusted.equals(candidate) : !Collections.disjoint(trusted, candidate);
+        if (!matched) {
+            throw new SecurityException("update_signature_mismatch");
+        }
     }
 
     static void requireVersionIncrease(long installedVersion, long candidateVersion) {

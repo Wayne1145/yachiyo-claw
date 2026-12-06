@@ -680,6 +680,32 @@ export class NativeLocalInferenceAdapter implements LocalInferenceAdapter {
     }
   }
 
+  private cachedDeviceRamBytes: number | undefined
+  private deviceRamLookup: Promise<number | undefined> | undefined
+
+  getDeviceRamBytes(): Promise<number | undefined> {
+    if (this.cachedDeviceRamBytes !== undefined) {
+      return Promise.resolve(this.cachedDeviceRamBytes)
+    }
+    if (!this.deviceRamLookup) {
+      this.deviceRamLookup = yachiyoModelManagerNative
+        .deviceProfile()
+        .then((profile) => {
+          const ram = profile?.ramBytes
+          if (typeof ram === 'number' && Number.isFinite(ram) && ram > 0) {
+            this.cachedDeviceRamBytes = ram
+            return ram
+          }
+          return undefined
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          this.deviceRamLookup = undefined
+        })
+    }
+    return this.deviceRamLookup
+  }
+
   async unload(modelId?: string): Promise<void> {
     await yachiyoModelManagerNative.unload({ modelId })
   }

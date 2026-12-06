@@ -1,12 +1,20 @@
 package io.github.yachiyoclaw.update;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
+import static org.junit.Assert.assertTrue;
 
 import java.net.InetSocketAddress;
 import java.net.Proxy;
 import java.net.URL;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.TimeZone;
 import org.junit.Test;
 
 public class UpdateDownloadPolicyTest {
@@ -18,12 +26,14 @@ public class UpdateDownloadPolicyTest {
                 "https://github.com/Wayne1145/yachiyo-claw/releases/download/v0.0.5/app.apk"
             ).getHost()
         );
-        assertEquals(
-            "ghfast.top",
-            UpdateDownloadPolicy.requireInitialReleaseUrl(
-                "https://ghfast.top/https://github.com/Wayne1145/yachiyo-claw/releases/download/v0.0.5/app.apk"
-            ).getHost()
-        );
+        for (String mirrorHost : UpdateDownloadPolicy.GITHUB_MIRROR_HOSTS) {
+            assertEquals(
+                mirrorHost,
+                UpdateDownloadPolicy.requireInitialReleaseUrl(
+                    "https://" + mirrorHost + "/https://github.com/Wayne1145/yachiyo-claw/releases/download/v0.0.5/app.apk"
+                ).getHost()
+            );
+        }
         assertThrows(IllegalArgumentException.class, () -> UpdateDownloadPolicy.requireInitialReleaseUrl(
             "http://github.com/Wayne1145/yachiyo-claw/releases/download/v0.0.5/app.apk"
         ));
@@ -33,14 +43,46 @@ public class UpdateDownloadPolicyTest {
         assertThrows(IllegalArgumentException.class, () -> UpdateDownloadPolicy.requireInitialReleaseUrl(
             "https://ghfast.top/https://github.com/other/repo/releases/download/v0.0.5/app.apk"
         ));
+        assertThrows(IllegalArgumentException.class, () -> UpdateDownloadPolicy.requireInitialReleaseUrl(
+            "https://evil-mirror.example.com/https://github.com/Wayne1145/yachiyo-claw/releases/download/v0.0.5/app.apk"
+        ));
+        assertThrows(IllegalArgumentException.class, () -> UpdateDownloadPolicy.requireInitialReleaseUrl(
+            "https://github.com/Wayne1145/yachiyo-claw/releases/download/v0.0.5/../../other/app.apk"
+        ));
     }
 
     @Test
-    public void acceptsOnlyGithubAssetRedirects() throws Exception {
+    public void canonicalizesMirroredAndDirectReleaseUrlsWithoutDoubleWrapping() throws Exception {
+        String canonical = "https://github.com/Wayne1145/yachiyo-claw/releases/download/v0.0.30/yachiyo-arm64-slim.apk";
+        String mirrored = "https://ghfast.top/" + canonical;
+        assertEquals(canonical, UpdateDownloadPolicy.canonicalGithubReleaseUrl(canonical).toString());
+        assertEquals(canonical, UpdateDownloadPolicy.canonicalGithubReleaseUrl(mirrored).toString());
+
+        List<URL> mirrorCandidates = UpdateDownloadPolicy.candidateUrls(mirrored, true);
+        assertEquals(UpdateDownloadPolicy.GITHUB_MIRROR_HOSTS.size() + 1, mirrorCandidates.size());
+        assertEquals("ghfast.top", mirrorCandidates.get(0).getHost());
+        assertEquals("gh-proxy.com", mirrorCandidates.get(1).getHost());
+        assertEquals("github.com", mirrorCandidates.get(mirrorCandidates.size() - 1).getHost());
+
+        List<URL> directCandidates = UpdateDownloadPolicy.candidateUrls(mirrored, false);
+        assertEquals(1, directCandidates.size());
+        assertEquals(canonical, directCandidates.get(0).toString());
+    }
+
+    @Test
+    public void acceptsOnlyGithubAndAllowlistedMirrorAssetRedirects() throws Exception {
         UpdateDownloadPolicy.requireAllowedRedirect(new URL("https://release-assets.githubusercontent.com/github-production-release-asset/app.apk"));
+        UpdateDownloadPolicy.requireAllowedRedirect(new URL("https://objects.githubusercontent.com/github-production-release-asset-2e65be/app.apk"));
+        UpdateDownloadPolicy.requireAllowedRedirect(new URL("https://github-releases.githubusercontent.com/12345/app.apk"));
         UpdateDownloadPolicy.requireAllowedRedirect(new URL("https://ghfast.top/https://github.com/Wayne1145/yachiyo-claw/releases/download/v1/app.apk"));
+        UpdateDownloadPolicy.requireAllowedRedirect(new URL("https://gh-proxy.com/https://release-assets.githubusercontent.com/123/app.apk"));
+        UpdateDownloadPolicy.requireAllowedRedirect(new URL("https://ghproxy.net/https://objects.githubusercontent.com/123/app.apk"));
+
         assertThrows(IllegalArgumentException.class, () -> UpdateDownloadPolicy.requireAllowedRedirect(
             new URL("https://example.com/app.apk")
+        ));
+        assertThrows(IllegalArgumentException.class, () -> UpdateDownloadPolicy.requireAllowedRedirect(
+            new URL("https://ghfast.top/https://example.com/app.apk")
         ));
         assertThrows(IllegalArgumentException.class, () -> UpdateDownloadPolicy.requireAllowedRedirect(
             new URL("https://release-assets.githubusercontent.com:444/github-production-release-asset/app.apk")
@@ -51,10 +93,139 @@ public class UpdateDownloadPolicyTest {
     }
 
     @Test
+    public void restrictsReleaseApiCandidatesToPinnedRepository() throws Exception {
+        List<URL> mirrorFirst = UpdateDownloadPolicy.releaseApiCandidateUrls(true);
+        assertEquals("ghfast.top", mirrorFirst.get(0).getHost());
+        assertEquals("api.github.com", mirrorFirst.get(mirrorFirst.size() - 1).getHost());
+        for (URL candidate : mirrorFirst) {
+            UpdateDownloadPolicy.requireAllowedReleaseApiUrl(candidate);
+        }
+
+        List<URL> directOnly = UpdateDownloadPolicy.releaseApiCandidateUrls(false);
+        assertEquals(1, directOnly.size());
+        assertEquals("api.github.com", directOnly.get(0).getHost());
+
+        assertThrows(IllegalArgumentException.class, () -> UpdateDownloadPolicy.requireAllowedReleaseApiUrl(
+            new URL("https://api.github.com/repos/other/repo/releases/latest")
+        ));
+        assertThrows(IllegalArgumentException.class, () -> UpdateDownloadPolicy.requireAllowedReleaseApiUrl(
+            new URL("https://ghfast.top/https://api.github.com/repos/other/repo/releases/latest")
+        ));
+    }
+
+    @Test
+    public void sanitizesReleasePageUrlsAgainstUntrustedHostsAndSchemes() {
+        String validTagUrl = "https://github.com/Wayne1145/yachiyo-claw/releases/tag/v0.0.30";
+        assertEquals(validTagUrl, UpdateDownloadPolicy.sanitizeReleasePageUrl(validTagUrl));
+        assertEquals(
+            "https://github.com/Wayne1145/yachiyo-claw/releases",
+            UpdateDownloadPolicy.sanitizeReleasePageUrl("https://github.com/Wayne1145/yachiyo-claw/releases")
+        );
+        assertEquals(
+            UpdateDownloadPolicy.OFFICIAL_RELEASES_PAGE_URL,
+            UpdateDownloadPolicy.sanitizeReleasePageUrl("https://phishing.example.com/Wayne1145/yachiyo-claw/releases/tag/v9.9.9")
+        );
+        assertEquals(
+            UpdateDownloadPolicy.OFFICIAL_RELEASES_PAGE_URL,
+            UpdateDownloadPolicy.sanitizeReleasePageUrl("https://github.com/other/repo/releases/tag/v9.9.9")
+        );
+        assertEquals(
+            UpdateDownloadPolicy.OFFICIAL_RELEASES_PAGE_URL,
+            UpdateDownloadPolicy.sanitizeReleasePageUrl("intent://evil/#Intent;end")
+        );
+        assertEquals(
+            UpdateDownloadPolicy.OFFICIAL_RELEASES_PAGE_URL,
+            UpdateDownloadPolicy.sanitizeReleasePageUrl("http://github.com/Wayne1145/yachiyo-claw/releases/tag/v0.0.30")
+        );
+        assertEquals(
+            UpdateDownloadPolicy.OFFICIAL_RELEASES_PAGE_URL,
+            UpdateDownloadPolicy.sanitizeReleasePageUrl("https://github.com/Wayne1145/yachiyo-claw/releases/../evil")
+        );
+    }
+
+    @Test
+    public void resolvesMainlandChinaMirrorDefaultsAndHonorsExplicitPreference() {
+        assertTrue(UpdateDownloadPolicy.resolvePreferMirror(
+            null, false, false, "", Locale.CHINA, TimeZone.getTimeZone("Asia/Shanghai")
+        ));
+        assertFalse(UpdateDownloadPolicy.resolvePreferMirror(
+            null, false, false, "", Locale.US, TimeZone.getTimeZone("America/Los_Angeles")
+        ));
+        // Explicit user disable (regionInitialized=true, githubMirror=false) overrides CN locale heuristic.
+        assertFalse(UpdateDownloadPolicy.resolvePreferMirror(
+            null, false, true, "CN", Locale.CHINA, TimeZone.getTimeZone("Asia/Shanghai")
+        ));
+        // Explicit user enable overrides US locale.
+        assertTrue(UpdateDownloadPolicy.resolvePreferMirror(
+            null, true, true, "US", Locale.US, TimeZone.getTimeZone("America/Los_Angeles")
+        ));
+        assertEquals("mirror", UpdateDownloadPolicy.normalizeSourceMode("MIRROR"));
+        assertEquals("direct", UpdateDownloadPolicy.normalizeSourceMode(" direct "));
+        assertThrows(IllegalArgumentException.class, () -> UpdateDownloadPolicy.normalizeSourceMode("custom"));
+    }
+
+    @Test
+    public void prefersArm64SlimApkForArm64DevicesAndRejectsIncompatibleOrUnverifiableAssets() {
+        String base = "https://github.com/Wayne1145/yachiyo-claw/releases/download/v0.0.30/";
+        String digest = "a".repeat(64);
+        List<UpdateDownloadPolicy.ReleaseAsset> assets = Arrays.asList(
+            new UpdateDownloadPolicy.ReleaseAsset("yachiyo-claw-v0.0.30-debug.apk", base + "yachiyo-claw-v0.0.30-debug.apk", 30_000_000L, "sha256:" + digest),
+            new UpdateDownloadPolicy.ReleaseAsset("yachiyo-claw-v0.0.30-x86_64-release.apk", base + "yachiyo-claw-v0.0.30-x86_64-release.apk", 40_000_000L, "sha256:" + digest),
+            new UpdateDownloadPolicy.ReleaseAsset("yachiyo-claw-v0.0.30-universal-release.apk", base + "yachiyo-claw-v0.0.30-universal-release.apk", 110_000_000L, "sha256:" + digest),
+            new UpdateDownloadPolicy.ReleaseAsset("yachiyo-claw-v0.0.30-arm64-v8a-release.apk", base + "yachiyo-claw-v0.0.30-arm64-v8a-release.apk", 85_000_000L, "sha256:" + digest),
+            new UpdateDownloadPolicy.ReleaseAsset("yachiyo-claw-v0.0.30-arm64-slim-release.apk", base + "yachiyo-claw-v0.0.30-arm64-slim-release.apk", 42_000_000L, "sha256:" + digest),
+            new UpdateDownloadPolicy.ReleaseAsset("yachiyo-claw-v0.0.30-arm64-slim-unsigned.apk", base + "yachiyo-claw-v0.0.30-arm64-slim-unsigned.apk", 40_000_000L, null)
+        );
+
+        List<UpdateDownloadPolicy.VerifiedApkAsset> arm64Choices =
+            UpdateDownloadPolicy.selectVerifiedApkAssets(assets, "arm64-v8a");
+        assertEquals(3, arm64Choices.size());
+        assertEquals("yachiyo-claw-v0.0.30-arm64-slim-release.apk", arm64Choices.get(0).name);
+        assertTrue(arm64Choices.get(0).slim);
+        assertEquals("arm64-v8a", arm64Choices.get(0).abi);
+        assertEquals("yachiyo-claw-v0.0.30-arm64-v8a-release.apk", arm64Choices.get(1).name);
+        assertEquals("yachiyo-claw-v0.0.30-universal-release.apk", arm64Choices.get(2).name);
+
+        List<UpdateDownloadPolicy.VerifiedApkAsset> x86Choices =
+            UpdateDownloadPolicy.selectVerifiedApkAssets(assets, "x86_64");
+        assertEquals(2, x86Choices.size());
+        assertEquals("yachiyo-claw-v0.0.30-x86_64-release.apk", x86Choices.get(0).name);
+        assertEquals("yachiyo-claw-v0.0.30-universal-release.apk", x86Choices.get(1).name);
+    }
+
+    @Test
+    public void comparesSemanticVersionsAccurately() {
+        assertTrue(UpdateDownloadPolicy.isNewerVersion("0.0.29", "v0.0.30"));
+        assertTrue(UpdateDownloadPolicy.isNewerVersion("0.0.30-beta.1", "v0.0.30"));
+        assertFalse(UpdateDownloadPolicy.isNewerVersion("0.0.30", "v0.0.30"));
+        assertFalse(UpdateDownloadPolicy.isNewerVersion("0.0.30", "v0.0.29"));
+        assertFalse(UpdateDownloadPolicy.isNewerVersion("invalid", "v0.0.30"));
+    }
+
+    @Test
     public void rejectsSameVersionAndDowngradePackages() {
         UpdatePackageVerifier.requireVersionIncrease(13, 14);
         assertThrows(IllegalArgumentException.class, () -> UpdatePackageVerifier.requireVersionIncrease(13, 13));
         assertThrows(IllegalArgumentException.class, () -> UpdatePackageVerifier.requireVersionIncrease(13, 12));
+    }
+
+    @Test
+    public void enforcesStrictSigningCertificateMatching() {
+        UpdatePackageVerifier.requireMatchingFingerprints(
+            new HashSet<>(Arrays.asList("cert-old", "cert-new")),
+            Collections.singleton("cert-new"),
+            false
+        );
+        assertThrows(SecurityException.class, () -> UpdatePackageVerifier.requireMatchingFingerprints(
+            Collections.singleton("cert-trusted"),
+            Collections.singleton("cert-attacker"),
+            false
+        ));
+        assertThrows(SecurityException.class, () -> UpdatePackageVerifier.requireMatchingFingerprints(
+            new HashSet<>(Arrays.asList("cert-a", "cert-b")),
+            Collections.singleton("cert-a"),
+            true
+        ));
     }
 
     @Test

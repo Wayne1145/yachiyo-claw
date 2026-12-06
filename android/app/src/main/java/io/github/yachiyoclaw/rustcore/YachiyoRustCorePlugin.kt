@@ -7,6 +7,9 @@ import com.getcapacitor.PluginCall
 import com.getcapacitor.PluginMethod
 import com.getcapacitor.annotation.CapacitorPlugin
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.IOException
+import java.nio.file.Files
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingQueue
@@ -31,15 +34,19 @@ class YachiyoRustCorePlugin : Plugin() {
     private val ioThreadCounter = AtomicInteger(1)
 
     /** Fast local pool for SQLite memory/RAG, document extraction, SSRF/OAuth sync, local IPC, and cancellation. */
-    private val fastLocalExecutor: ExecutorService = Executors.newFixedThreadPool(LOCAL_WORKER_THREADS) { runnable ->
+    internal val fastLocalExecutor: ExecutorService = Executors.newFixedThreadPool(LOCAL_WORKER_THREADS) { runnable ->
         Thread(runnable, "yachiyo-rust-local-${localThreadCounter.getAndIncrement()}").apply {
             isDaemon = true
         }
     }
 
-    /** Isolated network/IO pool for slow HTTP, OAuth refresh, MCP, and headless agent runs. */
-    private val networkIoExecutor: ExecutorService = ThreadPoolExecutor(
-        IO_CORE_THREADS,
+    /**
+     * Isolated network/IO pool for slow HTTP, OAuth refresh, MCP, and headless agent runs.
+     * Uses core == max == 8 with core thread timeout so up to 8 concurrent slow IO calls
+     * immediately scale without queuing behind 2 threads while still reclaiming idle threads.
+     */
+    internal val networkIoExecutor: ThreadPoolExecutor = ThreadPoolExecutor(
+        IO_MAX_THREADS,
         IO_MAX_THREADS,
         IO_KEEP_ALIVE_SECONDS,
         TimeUnit.SECONDS,
@@ -48,6 +55,8 @@ class YachiyoRustCorePlugin : Plugin() {
         Thread(runnable, "yachiyo-rust-io-${ioThreadCounter.getAndIncrement()}").apply {
             isDaemon = true
         }
+    }.apply {
+        allowCoreThreadTimeOut(true)
     }
 
     private val streamListener = StreamEventListener { eventJson ->
@@ -303,7 +312,12 @@ class YachiyoRustCorePlugin : Plugin() {
         if (filePath.isNotEmpty()) {
             submitLocalCall(call) { rt ->
                 if (filePath.startsWith("content://", ignoreCase = true)) {
-                    val bytes = readBoundedContentUri(filePath)
+                    val uri = Uri.parse(filePath)
+                    if (isOwnAppContentUri(uri.authority, uri.host, context?.packageName)) {
+                        call.reject("Content URI targets private app storage.", "RUST_CORE_PATH_DENIED")
+                        return@submitLocalCall
+                    }
+                    val bytes = readBoundedContentUri(uri)
                     if (bytes == null) {
                         call.reject("Unable to read content URI or file exceeds 25 MB limit.", "RUST_CORE_INVALID_ARGUMENT")
                         return@submitLocalCall
@@ -315,13 +329,21 @@ class YachiyoRustCorePlugin : Plugin() {
                     } else {
                         filePath
                     }
-                    if (localPath.isEmpty()) {
-                        call.reject("Document filePath is invalid.", "RUST_CORE_INVALID_ARGUMENT")
+                    val allowedFile = resolveAllowedDocumentPath(
+                        localPath,
+                        context?.cacheDir,
+                        context?.externalCacheDir,
+                    )
+                    if (allowedFile == null) {
+                        call.reject(
+                            "Document filePath is outside allowed document import cache directories.",
+                            "RUST_CORE_PATH_DENIED",
+                        )
                         return@submitLocalCall
                     }
                     val req = JSONObject()
                         .put("fileName", fileName)
-                        .put("filePath", localPath)
+                        .put("filePath", allowedFile.path)
                     if (mimeType != null) req.put("mimeType", mimeType)
                     if (maxChars > 0) req.put("maxChars", maxChars)
                     resolveRawEnvelope(call, rt, rt.rawExtractDocumentText(req.toString()))
@@ -329,18 +351,28 @@ class YachiyoRustCorePlugin : Plugin() {
             }
             return
         }
-        val raw = payloadJson(call)
-        if (raw.length > MAX_DOCUMENT_BASE64_PAYLOAD_CHARS) {
+        val bytesBase64 = call.getString("bytesBase64")?.trim().orEmpty()
+        if (bytesBase64.isEmpty()) {
+            call.reject("Document bytesBase64 or allowed filePath is required.", "RUST_CORE_INVALID_ARGUMENT")
+            return
+        }
+        if (bytesBase64.length > MAX_DOCUMENT_BASE64_PAYLOAD_CHARS) {
             call.reject("Document base64 payload exceeds native bridge size limit; pass filePath instead.", "RUST_CORE_INVALID_ARGUMENT")
             return
         }
-        submitLocalCall(call) { rt -> resolveRawEnvelope(call, rt, rt.rawExtractDocumentText(raw)) }
+        // Build a clean JSON payload without forwarding any untrusted filePath field to Rust.
+        val sanitized = JSONObject()
+            .put("fileName", fileName)
+            .put("bytesBase64", bytesBase64)
+        if (mimeType != null) sanitized.put("mimeType", mimeType)
+        if (maxChars > 0) sanitized.put("maxChars", maxChars)
+        submitLocalCall(call) { rt -> resolveRawEnvelope(call, rt, rt.rawExtractDocumentText(sanitized.toString())) }
     }
 
-    private fun readBoundedContentUri(uriString: String): ByteArray? {
+    private fun readBoundedContentUri(uri: Uri): ByteArray? {
         val ctx = context ?: return null
         return try {
-            ctx.contentResolver.openInputStream(Uri.parse(uriString))?.use { input ->
+            ctx.contentResolver.openInputStream(uri)?.use { input ->
                 val out = ByteArrayOutputStream(minOf(64 * 1024, MAX_DOCUMENT_RAW_BYTES))
                 val buffer = ByteArray(16 * 1024)
                 var total = 0
@@ -432,13 +464,88 @@ class YachiyoRustCorePlugin : Plugin() {
     companion object {
         const val STREAM_EVENT_NAME = "streamEvent"
         private const val LOCAL_WORKER_THREADS = 4
-        private const val IO_CORE_THREADS = 2
-        private const val IO_MAX_THREADS = 8
+        internal const val IO_MAX_THREADS = 8
         private const val IO_KEEP_ALIVE_SECONDS = 30L
         private const val IO_QUEUE_CAPACITY = 64
         private const val MAX_DOCUMENT_RAW_BYTES = 25 * 1024 * 1024
         private const val MAX_DOCUMENT_BASE64_PAYLOAD_CHARS = 8 * 1024 * 1024
         private const val ARRAY_KEY_HITS = "hits"
         private const val ARRAY_KEY_ITEMS = "items"
+
+        internal val ALLOWED_DOCUMENT_CACHE_SUBDIRS = setOf(
+            "document-imports",
+            "documents",
+            "imports",
+            "attachments",
+            "workspace-artifacts",
+        )
+
+        /**
+         * Strictly sandboxes local document extraction paths using `canonicalFile` containment
+         * under dedicated document import subdirectories of the app's cache directories.
+         * Never permits reading `files/` (`yachiyo_core.db`), `databases/`, `shared_prefs/`,
+         * `WebView/`, `litert-cache/`, bare `cacheDir/`, symlinks, or traversal paths.
+         */
+        internal fun resolveAllowedDocumentPath(
+            rawPath: String?,
+            cacheDir: File?,
+            externalCacheDir: File? = null,
+        ): File? {
+            if (rawPath.isNullOrBlank() || rawPath.indexOf('\u0000') >= 0) return null
+            val candidate = File(rawPath.trim())
+            if (!candidate.isAbsolute) return null
+            return try {
+                if (Files.isSymbolicLink(candidate.toPath())) return null
+                val canonical = candidate.canonicalFile
+                if (!canonical.isFile) return null
+                val size = canonical.length()
+                if (size <= 0L || size > MAX_DOCUMENT_RAW_BYTES.toLong()) return null
+                val canonicalPath = canonical.toPath()
+                val roots = listOfNotNull(cacheDir, externalCacheDir)
+                for (cacheRoot in roots) {
+                    val canonicalCacheRoot = cacheRoot.canonicalFile
+                    for (subdir in ALLOWED_DOCUMENT_CACHE_SUBDIRS) {
+                        val rawAllowedDir = File(canonicalCacheRoot, subdir)
+                        if (Files.isSymbolicLink(rawAllowedDir.toPath())) continue
+                        val allowedDir = rawAllowedDir.canonicalFile.toPath()
+                        if (canonicalPath.startsWith(allowedDir) && canonicalPath != allowedDir) {
+                            return canonical
+                        }
+                    }
+                }
+                null
+            } catch (_: IOException) {
+                null
+            } catch (_: SecurityException) {
+                null
+            }
+        }
+
+        /**
+         * Rejects any `content://` URI whose authority or host targets this application's own
+         * FileProvider / ContentProvider (including `userInfo@authority` spoofing).
+         */
+        internal fun isOwnAppContentUri(
+            authority: String?,
+            host: String?,
+            packageName: String?,
+        ): Boolean {
+            val ownPkg = packageName?.trim().orEmpty()
+            if (ownPkg.isEmpty()) return false
+            val candidates = buildList {
+                authority?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
+                    add(raw)
+                    val atIndex = raw.lastIndexOf('@')
+                    if (atIndex >= 0 && atIndex + 1 < raw.length) {
+                        add(raw.substring(atIndex + 1))
+                    }
+                }
+                host?.trim()?.takeIf { it.isNotEmpty() }?.let { add(it) }
+            }
+            return candidates.any { candidate ->
+                candidate.equals(ownPkg, ignoreCase = true) ||
+                    candidate.startsWith("$ownPkg.", ignoreCase = true)
+            }
+        }
     }
 }

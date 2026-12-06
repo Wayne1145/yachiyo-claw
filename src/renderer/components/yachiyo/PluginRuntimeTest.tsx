@@ -1,11 +1,10 @@
-import { ActionIcon, Badge, Button, Code, Group, Stack, Text, Title } from '@mantine/core'
-import { IconArrowLeft, IconPlayerPlay } from '@tabler/icons-react'
+import { SettingsPage, SettingsSection } from '@/components/settings/SettingsPage'
+import { Badge, Button, Code, Group, Stack, Text } from '@mantine/core'
+import { IconPlayerPlay } from '@tabler/icons-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { createBlobWorkerRuntime } from '@/plugins/blob-worker-runtime'
 import type { PluginRuntime } from '@/plugins/plugin-runtime'
-import { router } from '@/router'
-import { useInAndroidAppShell } from './AndroidAppShellContext'
 
 /**
  * Dev-only test harness for the plugin runtime (platform-21).
@@ -106,7 +105,6 @@ interface TestResult {
 
 export function PluginRuntimeTest() {
   const { t } = useTranslation()
-  const inAndroidAppShell = useInAndroidAppShell()
   const [results, setResults] = useState<TestResult[]>([])
   const [running, setRunning] = useState(false)
 
@@ -221,24 +219,8 @@ export function PluginRuntimeTest() {
   }
 
   return (
-    <main className="local-model-center local-model-download-queue">
-      <header className="local-model-queue-heading">
-        <Group gap="sm">
-          {!inAndroidAppShell && (
-            <ActionIcon variant="subtle" aria-label={t('返回设置')} onClick={() => void router.navigate({ to: '/settings' })}>
-              <IconArrowLeft />
-            </ActionIcon>
-          )}
-          <div>
-            <Title order={2}>{t('插件运行时测试')}</Title>
-            <Text size="sm" c="dimmed">
-              {t('开发者工具：验证 Blob Worker 隔离与 RPC 协议')}
-            </Text>
-          </div>
-        </Group>
-      </header>
-
-      <section className="local-model-queue-row">
+    <SettingsPage title={t('插件运行时测试')} description={t('开发者工具：验证 Blob Worker 隔离与 RPC 协议')}>
+      <SettingsSection>
         <Stack gap="md">
           <Text size="sm">
             {t('此页面用于测试插件隔离运行时。点击下方按钮将创建一个真实的 Blob Worker，加载测试插件，并验证 RPC 往返与能力授权。')}
@@ -247,19 +229,18 @@ export function PluginRuntimeTest() {
             {t('运行测试')}
           </Button>
         </Stack>
-      </section>
+      </SettingsSection>
 
       {results.length > 0 && (
-        <section className="local-model-queue-row">
+        <SettingsSection title={t('测试结果')}>
           <Stack gap="xs">
-            <Text fw={650}>{t('测试结果')}</Text>
             {results.map((r, i) => (
-              <Group key={i} gap="sm" align="flex-start">
-                <Badge color={r.ok ? 'green' : 'red'} size="sm">
+              <Group key={`${r.step}-${i}`} gap="sm" align="flex-start" wrap="nowrap">
+                <Badge color={r.ok ? 'teal' : 'red'} variant="light" size="sm" style={{ flexShrink: 0 }}>
                   {r.ok ? t('通过') : t('失败')}
                 </Badge>
-                <div>
-                  <Text size="sm" fw={500}>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <Text size="sm" fw={500} style={{ overflowWrap: 'anywhere' }}>
                     {t(r.step)}
                   </Text>
                   <Code block style={{ maxWidth: '100%', overflow: 'auto' }}>
@@ -269,8 +250,8 @@ export function PluginRuntimeTest() {
               </Group>
             ))}
           </Stack>
-        </section>
+        </SettingsSection>
       )}
-    </main>
+    </SettingsPage>
   )
 }

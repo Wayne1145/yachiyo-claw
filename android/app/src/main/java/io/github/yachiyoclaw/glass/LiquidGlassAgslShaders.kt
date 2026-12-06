@@ -7,8 +7,8 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Calibrated Light/Dark optical specular-rim preset aligned with `qiyu-diary` Glisse optics
- * and Yachiyo Flow Glass.
+ * Calibrated Light/Dark optical specular-rim preset with cool refractive contour,
+ * bright upper specular crown, bottom caustic bounce, and subtle prismatic dispersion.
  */
 data class LiquidGlassPreset(
     val rimR: Float,
@@ -22,6 +22,16 @@ data class LiquidGlassPreset(
     val caustic: Float,
     val outlineAlpha: Float,
     val bevelRatio: Float = LiquidGlassAgslShaders.DEFAULT_BEVEL_RATIO,
+    val contourR: Float = 0.085f,
+    val contourG: Float = 0.165f,
+    val contourB: Float = 0.285f,
+    val dispersionCoolR: Float = 0.460f,
+    val dispersionCoolG: Float = 0.780f,
+    val dispersionCoolB: Float = 1.000f,
+    val dispersionWarmR: Float = 1.000f,
+    val dispersionWarmG: Float = 0.800f,
+    val dispersionWarmB: Float = 0.640f,
+    val dispersion: Float = 0.16f,
 )
 
 /** Optional user/JS tuning overrides passed via `configureOverlay(...)`. */
@@ -44,9 +54,19 @@ data class ClampedGlassUniforms(
     val causticR: Float,
     val causticG: Float,
     val causticB: Float,
+    val contourR: Float,
+    val contourG: Float,
+    val contourB: Float,
+    val dispersionCoolR: Float,
+    val dispersionCoolG: Float,
+    val dispersionCoolB: Float,
+    val dispersionWarmR: Float,
+    val dispersionWarmG: Float,
+    val dispersionWarmB: Float,
     val rimShine: Float,
     val topSheen: Float,
     val caustic: Float,
+    val dispersion: Float,
     val outlineAlpha: Float,
 )
 
@@ -102,50 +122,74 @@ data class CanvasRimGradientKey(
  * - Strict premultiplied alpha + Adreno/Mali NaN-safe guards (`safePow`, `safeNormalize`, `max(0.0, ...)`)
  */
 object LiquidGlassAgslShaders {
-    const val SHADER_VERSION = "agsl-specular-rim-v2"
-    const val DEFAULT_BEVEL_RATIO = 0.22f
+    const val SHADER_VERSION = "agsl-specular-rim-v3"
+    const val DEFAULT_BEVEL_RATIO = 0.24f
 
     // Strict uniform safety bounds so malformed JS/UI inputs can never trigger GPU NaN/black-screen crashes.
     const val MIN_RIM_SHINE = 0f
     const val MAX_RIM_SHINE = 1.0f
     const val MIN_TOP_SHEEN = 0f
-    const val MAX_TOP_SHEEN = 0.40f
+    const val MAX_TOP_SHEEN = 0.55f
     const val MIN_CAUSTIC = 0f
-    const val MAX_CAUSTIC = 0.40f
+    const val MAX_CAUSTIC = 0.48f
+    const val MIN_DISPERSION = 0f
+    const val MAX_DISPERSION = 0.36f
     const val MIN_DENSITY = 0.75f
     const val MAX_DENSITY = 5.0f
     const val MIN_OUTLINE_ALPHA = 0f
     const val MAX_OUTLINE_ALPHA = 0.80f
-    const val MIN_BEVEL_PX = 4.0f
+    const val MIN_BEVEL_PX = 4.5f
 
-    // Light preset: delicate luminous white 135-deg catchlight with subtle warm bottom caustic.
+    // Light preset: crisp cool-sapphire optical outer edge + vivid 135-deg white crystal catchlight,
+    // luminous top crown, sky-crystal bottom caustic, and refined cyan/warm-amber edge dispersion.
     val LIGHT_PRESET = LiquidGlassPreset(
         rimR = 1.000f,
         rimG = 1.000f,
         rimB = 1.000f,
-        causticR = 1.000f,
-        causticG = 0.960f,
-        causticB = 0.910f,
-        rimShine = 0.72f,
-        topSheen = 0.14f,
-        caustic = 0.12f,
-        outlineAlpha = 0.08f,
+        causticR = 0.940f,
+        causticG = 0.975f,
+        causticB = 1.000f,
+        rimShine = 0.88f,
+        topSheen = 0.28f,
+        caustic = 0.22f,
+        outlineAlpha = 0.26f,
         bevelRatio = DEFAULT_BEVEL_RATIO,
+        contourR = 0.085f,
+        contourG = 0.165f,
+        contourB = 0.285f,
+        dispersionCoolR = 0.460f,
+        dispersionCoolG = 0.780f,
+        dispersionCoolB = 1.000f,
+        dispersionWarmR = 1.000f,
+        dispersionWarmG = 0.800f,
+        dispersionWarmB = 0.640f,
+        dispersion = 0.18f,
     )
 
-    // Dark preset: lifted cool crystal specular rim over dark smoked glass (never muddy black).
+    // Dark preset: lifted cool ice-crystal specular rim over smoked obsidian glass with azure caustic
+    // and subtle cyan/violet prismatic bevel dispersion so glass depth reads cleanly on dark surfaces.
     val DARK_PRESET = LiquidGlassPreset(
-        rimR = 0.880f,
-        rimG = 0.930f,
+        rimR = 0.910f,
+        rimG = 0.955f,
         rimB = 1.000f,
-        causticR = 0.550f,
-        causticG = 0.760f,
+        causticR = 0.480f,
+        causticG = 0.770f,
         causticB = 1.000f,
-        rimShine = 0.34f,
-        topSheen = 0.09f,
-        caustic = 0.09f,
-        outlineAlpha = 0.36f,
+        rimShine = 0.68f,
+        topSheen = 0.22f,
+        caustic = 0.20f,
+        outlineAlpha = 0.46f,
         bevelRatio = DEFAULT_BEVEL_RATIO,
+        contourR = 0.010f,
+        contourG = 0.025f,
+        contourB = 0.055f,
+        dispersionCoolR = 0.400f,
+        dispersionCoolG = 0.820f,
+        dispersionCoolB = 1.000f,
+        dispersionWarmR = 0.760f,
+        dispersionWarmG = 0.660f,
+        dispersionWarmB = 1.000f,
+        dispersion = 0.17f,
     )
 
     /**
@@ -161,9 +205,13 @@ object LiquidGlassAgslShaders {
         uniform float uDensity;
         uniform float3 uRimColor;
         uniform float3 uCausticColor;
+        uniform float3 uContourColor;
+        uniform float3 uDispersionCool;
+        uniform float3 uDispersionWarm;
         uniform float uRimShine;
         uniform float uTopSheen;
         uniform float uCaustic;
+        uniform float uDispersion;
         uniform float uOutlineAlpha;
 
         float safePow(float x, float y) {
@@ -196,9 +244,9 @@ object LiquidGlassAgslShaders {
             }
 
             float bevelPx = clamp(uBezelPx, 1.0, minHalf);
-            float contourWidth = max(0.75, 0.5 * uDensity);
+            float contourWidth = max(0.85, 0.72 * uDensity);
             // Max possible rimWidthPx occurs at toLight = sqrt(2): sqrt(sqrt(2)) < 1.20.
-            float maxRimWidthPx = max(1.0, 1.22 * uDensity) * 1.20;
+            float maxRimWidthPx = max(1.15, 1.38 * uDensity) * 1.20;
             float activeBandPx = max(bezelPx, max(maxRimWidthPx, contourWidth)) + 1.0;
             // Early-return for flat transparent interior pixels (~70% fragment ALU savings).
             if (dist < -activeBandPx) {
@@ -216,41 +264,63 @@ object LiquidGlassAgslShaders {
 
             float x = clamp(-dist / bevelPx, 0.0, 1.0);
             float domeHeight = sqrt(max(0.0, (2.0 - x) * x));
+            float bevelSlope = (1.0 - x) * (1.0 - x);
 
-            // Keep flat interior clear; concentrate luminous optical sculpting in the outer-22% bevel.
-            float fresnel = safePow(1.0 - domeHeight, 3.0) * clamp(uRimShine, 0.0, 1.0) * 0.22;
+            // Keep flat interior clear; concentrate luminous optical sculpting in the outer convex bevel.
+            float fresnel = safePow(1.0 - domeHeight, 2.6) * clamp(uRimShine, 0.0, 1.0) * 0.28;
 
             float ny = clamp(local.y / max(halfSize.y, 1.0), -1.0, 1.0);
-            float topMask = (1.0 - smoothstep(-0.95, -0.10, ny)) * (1.0 - smoothstep(0.0, 0.75, x));
-            float sheenAlpha = clamp(uTopSheen, 0.0, 0.40) * topMask * 0.45;
+            float topUp = clamp(-dir.y, 0.0, 1.0);
+            float topMask = (1.0 - smoothstep(-0.95, 0.05, ny)) * (1.0 - smoothstep(0.0, 0.72, x));
+            float topCrown = topUp * (1.0 - smoothstep(0.0, max(1.5, 1.85 * uDensity), -dist));
+            float sheenAlpha = clamp(uTopSheen, 0.0, 0.55) * clamp(topMask * 0.52 + topCrown * 0.44, 0.0, 1.0);
 
             float down = clamp(dir.y, 0.0, 1.0);
-            float bevelBand = 1.0 - smoothstep(0.0, 0.80, x);
-            float causticAlpha = down * bevelBand * clamp(uCaustic, 0.0, 0.40) * 0.65;
+            float bevelBand = 1.0 - smoothstep(0.0, 0.82, x);
+            float causticAlpha = down * bevelBand * clamp(uCaustic, 0.0, 0.48) * 0.72;
 
             float diag = dir.x + dir.y;
             float toLight = abs(diag);
-            float echoScale = mix(1.0, 0.78, smoothstep(-0.15, 0.15, diag));
-            float rimWidthPx = max(1.0, 1.22 * uDensity) * sqrt(max(1.0, toLight));
+            float echoScale = mix(1.0, 0.82, smoothstep(-0.15, 0.15, diag));
+            float rimWidthPx = max(1.15, 1.38 * uDensity) * sqrt(max(1.0, toLight));
             float along = clamp(-dist / rimWidthPx, 0.0, 1.0);
-            float rimAlpha = clamp(uRimShine, 0.0, 1.0)
+            float baseRimAlpha = clamp(uRimShine, 0.0, 1.0)
                 * echoScale
-                * safePow(min(1.0, toLight), 1.5)
-                * (1.0 - safePow(along, 1.5));
+                * safePow(min(1.0, toLight), 1.35)
+                * (1.0 - safePow(along, 1.45));
+
+            // 135-degree dual-lobe specular glint (pow 4.5) driven by quadratic bevel slope.
+            float ndotl = dot(dir, float2(-0.70710678, -0.70710678));
+            float dualLobe = safePow(max(0.0, ndotl), 4.5) + safePow(max(0.0, -ndotl), 4.5) * 0.74;
+            float specularGlint = dualLobe * bevelSlope * clamp(uRimShine, 0.0, 1.0) * 0.62;
+            float rimAlpha = clamp(max(baseRimAlpha, specularGlint), 0.0, 1.0);
+
+            // Subtle radial RGB chromatic prism dispersion inside the curved glass bevel collar.
+            float dispR = smoothstep(0.00, 0.18, x) * (1.0 - smoothstep(0.18, 0.50, x));
+            float dispG = smoothstep(0.04, 0.24, x) * (1.0 - smoothstep(0.24, 0.58, x));
+            float dispB = smoothstep(0.08, 0.30, x) * (1.0 - smoothstep(0.30, 0.66, x));
+            float cornerFocus = 0.45 + 0.55 * clamp(abs(dir.x * dir.y) * 2.4, 0.0, 1.0);
+            float warmWeight = smoothstep(-0.45, 0.45, diag);
+            float3 dispTint = mix(uDispersionCool, uDispersionWarm, warmWeight);
+            float dispGain = cornerFocus * clamp(uDispersion, 0.0, 0.36) * 0.88;
+            float dispAlpha = max(dispR, max(dispG, dispB)) * dispGain;
+            float3 dispPremul = float3(dispR, dispG, dispB) * dispTint * dispGain;
 
             float contourAlpha = (1.0 - smoothstep(0.0, contourWidth, -dist))
-                * clamp(uOutlineAlpha, 0.0, 0.80) * 0.65;
+                * clamp(uOutlineAlpha, 0.0, 0.80) * 0.80;
 
-            // Exact Porter-Duff srcOver: dark hairline contour -> caustic bounce -> Fresnel/sheen/135-deg rim.
+            // Exact Porter-Duff srcOver: refractive contour -> caustic -> RGB dispersion -> specular rim/crown.
             float lightAlpha = clamp(max(rimAlpha, fresnel + sheenAlpha), 0.0, 1.0);
-            float3 premul = float3(0.0);
+            float3 premul = uContourColor * contourAlpha;
             float totalAlpha = contourAlpha;
             premul = uCausticColor * causticAlpha + premul * (1.0 - causticAlpha);
             totalAlpha = causticAlpha + totalAlpha * (1.0 - causticAlpha);
+            premul = dispPremul + premul * (1.0 - dispAlpha);
+            totalAlpha = dispAlpha + totalAlpha * (1.0 - dispAlpha);
             premul = uRimColor * lightAlpha + premul * (1.0 - lightAlpha);
             totalAlpha = lightAlpha + totalAlpha * (1.0 - lightAlpha);
 
-            float mask = 1.0 - smoothstep(-0.5, 0.5, dist);
+            float mask = 1.0 - smoothstep(-0.75, 0.75, dist);
             float outAlpha = clamp(totalAlpha * mask, 0.0, 1.0);
             float3 outPremul = clamp(premul * mask, float3(0.0), float3(outAlpha));
 
@@ -268,14 +338,26 @@ object LiquidGlassAgslShaders {
         }
         return when (role) {
             LiquidGlassRegionRole.POPOVER, LiquidGlassRegionRole.SHEET -> base.copy(
-                rimShine = base.rimShine * 0.85f,
-                topSheen = base.topSheen * 0.80f,
+                rimShine = base.rimShine * 0.86f,
+                topSheen = base.topSheen * 0.82f,
+                dispersion = base.dispersion * 0.75f,
+            )
+            LiquidGlassRegionRole.CARD -> base.copy(
+                rimShine = base.rimShine * 0.78f,
+                topSheen = base.topSheen * 0.76f,
+                caustic = base.caustic * 0.72f,
+                dispersion = base.dispersion * 0.65f,
+                outlineAlpha = base.outlineAlpha * 0.86f,
             )
             LiquidGlassRegionRole.CONTROL -> base.copy(
-                rimShine = (base.rimShine * 1.05f).coerceAtMost(MAX_RIM_SHINE),
+                rimShine = (base.rimShine * 1.08f).coerceAtMost(MAX_RIM_SHINE),
+                dispersion = (base.dispersion * 1.08f).coerceAtMost(MAX_DISPERSION),
+            )
+            LiquidGlassRegionRole.HEADER -> base.copy(
+                topSheen = (base.topSheen * 1.08f).coerceAtMost(MAX_TOP_SHEEN),
+                outlineAlpha = (base.outlineAlpha * 1.05f).coerceAtMost(MAX_OUTLINE_ALPHA),
             )
             LiquidGlassRegionRole.NAV,
-            LiquidGlassRegionRole.HEADER,
             LiquidGlassRegionRole.COMPOSER -> base
         }
     }
@@ -312,6 +394,7 @@ object LiquidGlassAgslShaders {
         val rimShine = sanitizeFinite(overrides.rimIntensity, preset.rimShine, MIN_RIM_SHINE, MAX_RIM_SHINE)
         val topSheen = sanitizeFinite(preset.topSheen, preset.topSheen, MIN_TOP_SHEEN, MAX_TOP_SHEEN)
         val caustic = sanitizeFinite(preset.caustic, preset.caustic, MIN_CAUSTIC, MAX_CAUSTIC)
+        val dispersion = sanitizeFinite(preset.dispersion, preset.dispersion, MIN_DISPERSION, MAX_DISPERSION)
         val outlineAlpha = sanitizeFinite(preset.outlineAlpha, preset.outlineAlpha, MIN_OUTLINE_ALPHA, MAX_OUTLINE_ALPHA)
 
         return ClampedGlassUniforms(
@@ -328,9 +411,19 @@ object LiquidGlassAgslShaders {
             causticR = preset.causticR.coerceIn(0f, 1f),
             causticG = preset.causticG.coerceIn(0f, 1f),
             causticB = preset.causticB.coerceIn(0f, 1f),
+            contourR = preset.contourR.coerceIn(0f, 1f),
+            contourG = preset.contourG.coerceIn(0f, 1f),
+            contourB = preset.contourB.coerceIn(0f, 1f),
+            dispersionCoolR = preset.dispersionCoolR.coerceIn(0f, 1f),
+            dispersionCoolG = preset.dispersionCoolG.coerceIn(0f, 1f),
+            dispersionCoolB = preset.dispersionCoolB.coerceIn(0f, 1f),
+            dispersionWarmR = preset.dispersionWarmR.coerceIn(0f, 1f),
+            dispersionWarmG = preset.dispersionWarmG.coerceIn(0f, 1f),
+            dispersionWarmB = preset.dispersionWarmB.coerceIn(0f, 1f),
             rimShine = rimShine,
             topSheen = topSheen,
             caustic = caustic,
+            dispersion = dispersion,
             outlineAlpha = outlineAlpha,
         )
     }
@@ -389,9 +482,13 @@ object LiquidGlassAgslShaders {
         shader.setFloatUniform("uDensity", uniforms.density)
         shader.setFloatUniform("uRimColor", uniforms.rimR, uniforms.rimG, uniforms.rimB)
         shader.setFloatUniform("uCausticColor", uniforms.causticR, uniforms.causticG, uniforms.causticB)
+        shader.setFloatUniform("uContourColor", uniforms.contourR, uniforms.contourG, uniforms.contourB)
+        shader.setFloatUniform("uDispersionCool", uniforms.dispersionCoolR, uniforms.dispersionCoolG, uniforms.dispersionCoolB)
+        shader.setFloatUniform("uDispersionWarm", uniforms.dispersionWarmR, uniforms.dispersionWarmG, uniforms.dispersionWarmB)
         shader.setFloatUniform("uRimShine", uniforms.rimShine)
         shader.setFloatUniform("uTopSheen", uniforms.topSheen)
         shader.setFloatUniform("uCaustic", uniforms.caustic)
+        shader.setFloatUniform("uDispersion", uniforms.dispersion)
         shader.setFloatUniform("uOutlineAlpha", uniforms.outlineAlpha)
     }
 }

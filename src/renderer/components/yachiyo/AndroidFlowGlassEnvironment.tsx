@@ -1,13 +1,12 @@
-import { motion, type MotionValue } from 'framer-motion'
-import type { CSSProperties } from 'react'
+import { motion, type MotionStyle, type MotionValue } from 'framer-motion'
 import { useBlob } from '@/hooks/useBlob'
+import { blobToDataUrl } from '@/routes/image-creator/-components/constants'
 import { useSession } from '@/stores/chatStore'
 import { useSettingsStore } from '@/stores/settingsStore'
 import { useTaskSessionRecord } from '@/stores/taskSessionStore'
-import { blobToDataUrl } from '@/routes/image-creator/-components/constants'
 import { resolveFlowGlassEnvironment } from './flow-glass-environment'
 
-type FlowGlassStyle = CSSProperties & {
+type FlowGlassMotionStyle = MotionStyle & {
   '--flow-custom-background-image'?: string
 }
 
@@ -41,23 +40,29 @@ export function AndroidFlowGlassEnvironment({
       : storedKey && storedBackground
         ? blobToDataUrl(storedBackground)
         : undefined
-  const style: FlowGlassStyle = {
-    ...(customImageUrl
+
+  const motionStyle: FlowGlassMotionStyle | undefined =
+    customImageUrl || transitionOpacity !== undefined
       ? {
-          backgroundImage: `url(${JSON.stringify(customImageUrl)})`,
-          '--flow-custom-background-image': `url(${JSON.stringify(customImageUrl)})`,
+          ...(customImageUrl
+            ? {
+                backgroundImage: `url(${JSON.stringify(customImageUrl)})`,
+                '--flow-custom-background-image': `url(${JSON.stringify(customImageUrl)})`,
+              }
+            : {}),
+          ...(transitionOpacity !== undefined ? { opacity: transitionOpacity } : {}),
         }
-      : {}),
-  }
+      : undefined
 
   return (
     <motion.div
-      className={`yachiyo-flow-environment${transitionOpacity ? ' yachiyo-flow-environment-target' : ''}`}
+      className={`yachiyo-flow-environment${transitionOpacity !== undefined ? ' yachiyo-flow-environment-target' : ''}`}
       data-context={context}
       data-custom-background={customImageUrl ? 'true' : 'false'}
-      style={{ ...style, opacity: transitionOpacity }}
+      style={motionStyle}
       aria-hidden="true"
     >
+      <div className="yachiyo-flow-environment-ambient" />
       <div className="yachiyo-flow-environment-image" />
       <div className="yachiyo-flow-environment-scrim" />
     </motion.div>

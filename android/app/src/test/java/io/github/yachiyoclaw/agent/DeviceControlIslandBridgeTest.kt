@@ -513,6 +513,8 @@ class DeviceControlIslandBridgeTest {
         assertTrue(initialSpec.expandOnFirstShow)
         assertTrue(initialSpec.showChronometer)
         assertEquals(123_456L, initialSpec.whenMillis)
+        assertEquals("service", initialSpec.categoryOverride)
+        assertEquals("停止接管", initialSpec.actionLabel)
 
         val updateSpec = DeviceControlIslandBridge.buildLiveIslandSpec(
             detailText = "Tapping Send button",
@@ -523,8 +525,10 @@ class DeviceControlIslandBridgeTest {
         assertFalse(updateSpec.expandOnFirstShow)
         assertEquals("AI", updateSpec.shortText)
         assertEquals("Tapping Send button", updateSpec.subtitle)
+        assertEquals("service", updateSpec.categoryOverride)
+        assertEquals("Stop", updateSpec.actionLabel)
 
-        // Verify Xiaomi HyperOS serializer accepts our coral/cinnabar accent and short label cleanly.
+        // Verify Xiaomi HyperOS serializer accepts our coral/cinnabar accent, short label, and stop action cleanly.
         val xiaomiJson = XiaomiHyperIslandPayload.buildFocusParamJson(
             XiaomiHyperIslandPayload.FocusPayloadInput(
                 title = initialSpec.title,
@@ -534,9 +538,12 @@ class DeviceControlIslandBridgeTest {
                 enableFloat = initialSpec.expandOnFirstShow,
                 islandFirstFloat = initialSpec.expandOnFirstShow,
                 updatable = initialSpec.ongoing,
+                actionTitle = initialSpec.actionLabel,
             ),
         )
         assertTrue(xiaomiJson.contains("\"#FFEA4C5C\""))
         assertTrue(xiaomiJson.contains("\"操控中\""))
+        assertTrue(xiaomiJson.contains("\"停止接管\""))
+        assertTrue(xiaomiJson.contains("\"miui.focus.action_primary\""))
     }
 }

@@ -72,12 +72,6 @@
 -keep class * implements io.github.yachiyoclaw.rustcore.RustHostBridge {
     *;
 }
--keep interface io.github.yachiyoclaw.rustcore.RustCoreHostBridge {
-    *;
-}
--keep class * implements io.github.yachiyoclaw.rustcore.RustCoreHostBridge {
-    *;
-}
 -keep class io.github.yachiyoclaw.rustcore.YachiyoRustCorePlugin {
     *;
 }
@@ -103,6 +97,10 @@
     *;
 }
 -dontwarn rikka.shizuku.**
+-keep class moe.shizuku.** {
+    *;
+}
+-dontwarn moe.shizuku.**
 -dontwarn okhttp3.**
 -dontwarn okio.**
 -dontwarn org.apache.commons.compress.**
@@ -119,6 +117,9 @@
 -dontwarn com.google.ai.edge.litertlm.**
 -keep class com.google.mediapipe.** {
     *;
+}
+-keepclassmembers class * extends com.google.protobuf.GeneratedMessageLite {
+    <fields>;
 }
 -dontwarn com.google.mediapipe.**
 -keep class com.k2fsa.sherpa.onnx.** {

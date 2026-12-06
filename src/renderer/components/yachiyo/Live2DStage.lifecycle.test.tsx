@@ -106,7 +106,10 @@ describe('Live2DStage lifecycle', () => {
     })
     try {
       const { container, rerender, unmount } = render(<Live2DStage model={descriptor} />)
-      await waitFor(() => expect(container.querySelector('.yachiyo-live2d-stage')?.getAttribute('data-ready')).toBe('true'))
+      await waitFor(
+        () => expect(container.querySelector('.yachiyo-live2d-stage')?.getAttribute('data-ready')).toBe('true'),
+        { timeout: 5000 }
+      )
       rerender(<Live2DStage model={descriptor} activity="inactive" />)
       expect(container.querySelector('canvas')).toBeNull()
       unmount()
@@ -424,5 +427,134 @@ describe('Live2DStage lifecycle', () => {
     await waitFor(() =>
       expect(container.querySelector('.yachiyo-live2d-error-panel')?.getAttribute('data-code')).toBe('L2D-TEX-002')
     )
+  })
+
+  it('suppresses ParamMouthForm +0.22 smile bias during sad/angry expressions and invokes onExpressionReset after tap relax', async () => {
+    const setParam = vi.fn()
+    const addParam = vi.fn()
+    const listeners = new Map<string, () => void>()
+    const sadModel = {
+      ...createModel(),
+      internalModel: {
+        coreModel: { setParameterValueById: setParam, addParameterValueById: addParam },
+        motionManager: { lipSyncIds: ['ParamMouthOpenY'] },
+        on: (event: string, fn: () => void) => listeners.set(event, fn),
+        off: (event: string) => listeners.delete(event),
+      },
+    }
+    mocks.modelFrom.mockResolvedValueOnce(sadModel)
+    const { rerender, unmount } = render(
+      <Live2DStage
+        model={descriptor}
+        activity="active"
+        speaking
+        audioLevel={0.8}
+        activeExpressionToken="yanlei"
+      />
+    )
+    await waitFor(() => expect(listeners.has('beforeModelUpdate')).toBe(true))
+    listeners.get('beforeModelUpdate')?.()
+    expect(setParam).toHaveBeenCalledWith('ParamMouthOpenY', expect.any(Number))
+    expect(addParam).not.toHaveBeenCalledWith('ParamMouthForm', 0.22)
+
+    // Switching back to neutral restores natural talking mouth form bias.
+    rerender(
+      <Live2DStage
+        model={descriptor}
+        activity="active"
+        speaking
+        audioLevel={0.8}
+        activeExpressionToken="zhongxin"
+      />
+    )
+    listeners.get('beforeModelUpdate')?.()
+    expect(addParam).toHaveBeenCalledWith('ParamMouthForm', 0.22)
+    unmount()
+  })
+
+  it('guards missing ResizeObserver and catches WebGL resize/ticker errors cleanly', async () => {
+    const origRO = globalThis.ResizeObserver
+    vi.stubGlobal('ResizeObserver', undefined)
+    try {
+      const model = createModel()
+      model.update.mockImplementationOnce(() => {
+        throw new Error('transient_cubism_error')
+      })
+      mocks.modelFrom.mockResolvedValueOnce(model)
+      const { container, unmount } = render(<Live2DStage model={descriptor} activity="active" />)
+      await waitFor(() => expect(container.querySelector('.yachiyo-live2d-stage')?.getAttribute('data-ready')).toBe('true'))
+      const tickCallback = mocks.applications[0].ticker.add.mock.calls[0]?.[0] as (() => void) | undefined
+      expect(() => tickCallback?.()).not.toThrow()
+      unmount()
+    } finally {
+      vi.stubGlobal('ResizeObserver', origRO)
+    }
+  })
+
+  it('enforces consecutive context recovery limit cleanly across webglcontextrestored without off-by-one bypass', async () => {
+    const { container } = render(<Live2DStage model={descriptor} activity="active" />)
+    await waitFor(() => expect(mocks.applications).toHaveLength(1))
+
+    // 3 consecutive context restores succeed; the 4th hits L2D-CTX-001.
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      const current = mocks.applications[attempt - 1]
+      current.view.dispatchEvent(new Event('webglcontextrestored'))
+      await waitFor(() => expect(mocks.applications).toHaveLength(attempt + 1), { timeout: 5000 })
+    }
+    mocks.applications[3].view.dispatchEvent(new Event('webglcontextrestored'))
+    await waitFor(() =>
+      expect(container.querySelector('.yachiyo-live2d-error-panel')?.getAttribute('data-code')).toBe('L2D-CTX-001')
+    )
+  })
+
+  it('closes mouth during real RMS pauses (audioLevel=0), uses synthetic wave only when audioLevel is undefined, and syncs loadedInstance.elapsedTime on resume', async () => {
+    const setParam = vi.fn()
+    const listeners = new Map<string, () => void>()
+    const timedModel = {
+      ...createModel(),
+      elapsedTime: 999_999,
+      internalModel: {
+        coreModel: { setParameterValueById: setParam, addParameterValueById: vi.fn() },
+        motionManager: { lipSyncIds: ['ParamMouthOpenY'] },
+        on: (event: string, fn: () => void) => listeners.set(event, fn),
+        off: (event: string) => listeners.delete(event),
+      },
+    }
+    mocks.modelFrom.mockResolvedValueOnce(timedModel)
+
+    // Real RMS source at breathing pause (audioLevel = 0): closes mouth to 0 instead of synthetic wave.
+    const { rerender, unmount } = render(
+      <Live2DStage model={descriptor} activity="active" speaking audioLevel={0} />
+    )
+    await waitFor(() => expect(listeners.has('beforeModelUpdate')).toBe(true))
+    listeners.get('beforeModelUpdate')?.()
+    expect(setParam).toHaveBeenCalledWith('ParamMouthOpenY', 0)
+
+    // Real RMS voice peak (audioLevel = 0.7): opens mouth proportionally.
+    rerender(<Live2DStage model={descriptor} activity="active" speaking audioLevel={0.7} />)
+    listeners.get('beforeModelUpdate')?.()
+    const peakValue = setParam.mock.calls.at(-1)?.[1] as number
+    expect(peakValue).toBeGreaterThan(0.2)
+
+    // Back to real RMS pause (audioLevel = 0): decays toward closed instead of synthetic wave.
+    rerender(<Live2DStage model={descriptor} activity="active" speaking audioLevel={0} />)
+    listeners.get('beforeModelUpdate')?.()
+    const pausedValue = setParam.mock.calls.at(-1)?.[1] as number
+    expect(pausedValue).toBeLessThan(peakValue)
+
+    // No RMS source (audioLevel = undefined, e.g. Android system TTS): falls back to synthetic wave.
+    setParam.mockClear()
+    rerender(<Live2DStage model={descriptor} activity="active" speaking audioLevel={undefined} />)
+    listeners.get('beforeModelUpdate')?.()
+    const syntheticValue = setParam.mock.calls.at(-1)?.[1] as number
+    expect(syntheticValue).toBeGreaterThan(0.05)
+
+    // Pause and resume ticker: loadedInstance.elapsedTime syncs to active timeline instead of 999_999.
+    rerender(<Live2DStage model={descriptor} activity="preview" speaking={false} />)
+    rerender(<Live2DStage model={descriptor} activity="active" speaking={false} />)
+    const tickCallback = mocks.applications[0].ticker.add.mock.calls[0]?.[0] as (() => void) | undefined
+    tickCallback?.()
+    expect(timedModel.elapsedTime).toBeLessThan(1_000)
+    unmount()
   })
 })

@@ -1,3 +1,4 @@
+import { Capacitor } from '@capacitor/core'
 import {
   ActionIcon,
   Alert,
@@ -43,8 +44,6 @@ import type React from 'react'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
-import { trackJkClickEvent } from '@/analytics/jk'
-import { JK_EVENTS, JK_PAGE_NAMES } from '@/analytics/jk-events'
 import { useKnowledgeBaseFiles, useKnowledgeBaseFilesActions, useKnowledgeBaseFilesCount } from '@/hooks/knowledge-base'
 import { useChunksPreview } from '@/hooks/useChunksPreview'
 import { toastError } from '@/packages/toast'
@@ -53,9 +52,6 @@ import { useSettingsStore } from '@/stores/settingsStore'
 import { trackEvent } from '@/utils/track'
 
 const LazyChunksPreviewModal = lazy(() => import('./ChunksPreviewModal'))
-const LazyRemoteRetryModal = lazy(() =>
-  import('./RemoteRetryModal').then((module) => ({ default: module.RemoteRetryModal }))
-)
 
 interface KnowledgeBaseDocumentsProps {
   knowledgeBase: KnowledgeBase | null
@@ -72,8 +68,8 @@ const KnowledgeBaseDocuments: React.FC<KnowledgeBaseDocumentsProps> = ({ knowled
   const [showScrollIndicator, setShowScrollIndicator] = useState(true)
   const [isDragOver, setIsDragOver] = useState(false)
   const [showUploadArea, setShowUploadArea] = useState(false)
-  const [showRemoteRetryModal, setShowRemoteRetryModal] = useState(false)
   const [sizeRejectedFiles, setSizeRejectedFiles] = useState<RejectedFile[]>([])
+  const isNativeMobile = Capacitor.isNativePlatform()
 
   const scrollAreaRef = useRef<HTMLDivElement>(null)
   const globalDocumentParserType = useSettingsStore((state) => state.extension?.documentParser?.type)
@@ -118,23 +114,8 @@ const KnowledgeBaseDocuments: React.FC<KnowledgeBaseDocumentsProps> = ({ knowled
     return () => clearInterval(pollInterval)
   }, [knowledgeBase?.id, allFiles, refetch, refetchCount])
 
-  // Failed files for remote retry feature
+  // Failed files summary
   const failedFiles = useMemo(() => allFiles.filter((file) => file.status === 'failed'), [allFiles])
-
-  // Parser types that should NOT show the "use Chatbox AI" suggestion when they fail
-  const PARSER_NO_SUGGESTION_LIST: string[] = ['mineru', 'chatbox-ai']
-
-  // Check if we should show the Chatbox AI suggestion for failed files
-  // Show suggestion only if there are failed files that are NOT in the exception list
-  const shouldShowChatboxAISuggestion = useMemo(() => {
-    if (failedFiles.length === 0) return false
-    // Check if any failed file used a parser that should show the suggestion
-    return failedFiles.some(
-      (file) =>
-        file.error !== KNOWLEDGE_BASE_PARSED_CONTENT_TOO_LARGE_ERROR &&
-        !PARSER_NO_SUGGESTION_LIST.includes(file.parser_type || 'local'),
-    )
-  }, [failedFiles])
 
   // MIME type correction for Windows compatibility
   const correctMimeType = useCallback((file: File): FileMeta => {
@@ -539,11 +520,11 @@ const KnowledgeBaseDocuments: React.FC<KnowledgeBaseDocumentsProps> = ({ knowled
   const formatDate = (timestamp: number): string => {
     try {
       if (!timestamp || Number.isNaN(timestamp)) {
-        return 'Unknown date'
+        return String(t('Unknown date'))
       }
       const date = new Date(timestamp)
       if (Number.isNaN(date.getTime())) {
-        return 'Invalid date'
+        return String(t('Invalid date'))
       }
 
       // Use local time and format
@@ -590,7 +571,7 @@ const KnowledgeBaseDocuments: React.FC<KnowledgeBaseDocumentsProps> = ({ knowled
       }
     } catch (error) {
       console.error('Error formatting date:', timestamp, error)
-      return 'Invalid date'
+      return String(t('Invalid date'))
     }
   }
 
@@ -629,10 +610,31 @@ const KnowledgeBaseDocuments: React.FC<KnowledgeBaseDocumentsProps> = ({ knowled
         const isRemoteParser = parserType === 'mineru' || parserType === 'chatbox-ai'
         return (
           <Flex gap={4} align="center">
-            <Tooltip label={errorLabel} multiline w={300} withArrow position="top" transitionProps={{ duration: 200 }}>
-              <Pill size="xs" c={isRemoteParser ? 'orange' : 'gray'} className="cursor-help">
-                {getParserLabel()}
-              </Pill>
+            <Tooltip
+              label={errorLabel}
+              multiline
+              w={300}
+              withArrow
+              position="top"
+              events={{ hover: true, focus: true, touch: true }}
+              transitionProps={{ duration: 200 }}
+            >
+              <button
+                type="button"
+                aria-label={String(errorLabel)}
+                style={{
+                  background: 'transparent',
+                  border: 0,
+                  padding: 0,
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                }}
+              >
+                <Pill size="xs" c={isRemoteParser ? 'orange' : 'gray'}>
+                  {getParserLabel()}
+                </Pill>
+              </button>
             </Tooltip>
           </Flex>
         )
@@ -794,7 +796,11 @@ const KnowledgeBaseDocuments: React.FC<KnowledgeBaseDocumentsProps> = ({ knowled
                       color={isDragOver ? 'var(--chatbox-tint-brand)' : 'var(--chatbox-tint-gray)'}
                     />
                     <Text size="sm" fw={500} ta="center" c={isDragOver ? 'chatbox-brand' : 'dimmed'}>
-                      {isDragOver ? t('Drop files here') : t('Drag and drop files here, or click to browse')}
+                      {isDragOver
+                        ? t('Drop files here')
+                        : isNativeMobile
+                          ? t('点击选择要上传的文件')
+                          : t('Drag and drop files here, or click to browse')}
                     </Text>
                     <Text size="xs" c="dimmed" ta="center" mt={-4}>
                       {t('Supported formats')}: {supportedTypes.display.join(', ')}
@@ -848,50 +854,13 @@ const KnowledgeBaseDocuments: React.FC<KnowledgeBaseDocumentsProps> = ({ knowled
               </Box>
             )}
 
-            {/* Failed files banner - show Chatbox AI suggestion only for local parser failures */}
-            {shouldShowChatboxAISuggestion && (
-              <Alert variant="light" color="yellow" p="sm">
-                <Flex gap="xs" align="center" justify="space-between">
-                  <Flex gap="xs" align="center" style={{ flex: 1 }}>
-                    <Text size="sm">{t('{{count}} file(s) failed to parse', { count: failedFiles.length })}</Text>
-                  </Flex>
-                  <Stack gap={4} align="flex-end" className="flex-shrink-0">
-                    <Button size="xs" variant="light" onClick={() => setShowRemoteRetryModal(true)}>
-                      {t('Use server parsing')}
-                    </Button>
-                    <Tooltip
-                      label={t(
-                        'If you have never had a license before, you can claim it after logging in on the official website.',
-                      )}
-                      withArrow
-                      multiline
-                      maw={240}
-                      position="bottom-end"
-                      styles={{
-                        tooltip: {
-                          backgroundColor: 'rgba(0, 0, 0, 0.75)',
-                          backdropFilter: 'blur(4px)',
-                        },
-                      }}
-                    >
-                      <Text
-                        size="xs"
-                        c="dimmed"
-                        className="cursor-pointer hover:text-chatbox-tint-brand transition-colors"
-                        onClick={() => {
-                          trackJkClickEvent(JK_EVENTS.FREE_LICENSE_CLAIM_CLICK, {
-                            pageName: JK_PAGE_NAMES.SETTING_PAGE,
-                            content: 'kb_error',
-                          })
-                          platform.openLink('https://chatboxai.app/login')
-                        }}
-                      >
-                        {t('Free trial available')} →
-                      </Text>
-                    </Tooltip>
-                  </Stack>
-                </Flex>
-              </Alert>
+            {/* Failed files notice */}
+            {failedFiles.length > 0 && (
+              <Box px="sm" pt="sm">
+                <div className="settings-callout" data-tone="warning">
+                  <Text size="sm">{t('{{count}} file(s) failed to parse', { count: failedFiles.length })}</Text>
+                </div>
+              </Box>
             )}
 
             {/* Scrollable Document List with Scroll Indicator */}
@@ -899,7 +868,8 @@ const KnowledgeBaseDocuments: React.FC<KnowledgeBaseDocumentsProps> = ({ knowled
               <Box style={{ position: 'relative' }}>
                 <ScrollArea
                   ref={scrollAreaRef}
-                  h={maxHeight}
+                  h={allFiles.length > 5 ? maxHeight : undefined}
+                  mah={maxHeight}
                   type="scroll"
                   onScrollPositionChange={handleScrollPositionChange}
                   onBottomReached={handleScrollToBottom}
@@ -912,7 +882,7 @@ const KnowledgeBaseDocuments: React.FC<KnowledgeBaseDocumentsProps> = ({ knowled
                           py="sm"
                           justify="space-between"
                           align="center"
-                          wrap="nowrap"
+                          wrap="wrap"
                           gap="xs"
                           style={{
                             minHeight: 60,
@@ -922,7 +892,7 @@ const KnowledgeBaseDocuments: React.FC<KnowledgeBaseDocumentsProps> = ({ knowled
                                 : 'none',
                           }}
                         >
-                          <Group gap="sm" align="center" wrap="nowrap" style={{ flex: 1, minWidth: 0 }}>
+                          <Group gap="sm" align="center" wrap="nowrap" style={{ flex: '1 1 200px', minWidth: 0 }}>
                             <IconFile size={20} color="var(--chatbox-tint-brand)" className="shrink-0" />
                             <Box style={{ flex: 1, minWidth: 0 }}>
                               <Text size="sm" fw={500} lineClamp={1} style={{ overflowWrap: 'anywhere' }}>
@@ -954,7 +924,7 @@ const KnowledgeBaseDocuments: React.FC<KnowledgeBaseDocumentsProps> = ({ knowled
                                           ? 'Chatbox AI'
                                           : doc.parser_type === 'mineru'
                                             ? 'MinerU'
-                                            : 'Local'}
+                                            : t('Local')}
                                       </Pill>
                                     )}
                                   </>
@@ -988,7 +958,12 @@ const KnowledgeBaseDocuments: React.FC<KnowledgeBaseDocumentsProps> = ({ knowled
                             </Box>
                           </Group>
 
-                          <Group gap={4} align="center" wrap="nowrap" style={{ flexShrink: 0 }}>
+                          <Group
+                            gap={4}
+                            align="center"
+                            wrap="nowrap"
+                            style={{ flexShrink: 0, marginLeft: 'auto' }}
+                          >
                             {doc.status === 'failed' ? (
                               getStatusIcon(doc.status, doc.error, doc.parser_type)
                             ) : (
@@ -1003,7 +978,7 @@ const KnowledgeBaseDocuments: React.FC<KnowledgeBaseDocumentsProps> = ({ knowled
                                 size={36}
                                 onClick={() => handleRetryFile(doc.id)}
                                 aria-label={String(t('Retry locally'))}
-                                title={t('Retry locally')}
+                                title={String(t('Retry locally'))}
                               >
                                 <IconRefresh size={16} />
                               </ActionIcon>
@@ -1015,7 +990,7 @@ const KnowledgeBaseDocuments: React.FC<KnowledgeBaseDocumentsProps> = ({ knowled
                                 size={36}
                                 onClick={() => handlePauseFile(doc.id)}
                                 aria-label={String(t('Pause'))}
-                                title={t('Pause')}
+                                title={String(t('Pause'))}
                               >
                                 <IconPlayerPause size={16} />
                               </ActionIcon>
@@ -1023,11 +998,11 @@ const KnowledgeBaseDocuments: React.FC<KnowledgeBaseDocumentsProps> = ({ knowled
                             {doc.status === 'paused' && (
                               <ActionIcon
                                 variant="subtle"
-                                color="green"
+                                color="teal"
                                 size={36}
                                 onClick={() => handleResumeFile(doc.id)}
                                 aria-label={String(t('Resume'))}
-                                title={t('Resume')}
+                                title={String(t('Resume'))}
                               >
                                 <IconPlayerPlay size={16} />
                               </ActionIcon>
@@ -1039,7 +1014,7 @@ const KnowledgeBaseDocuments: React.FC<KnowledgeBaseDocumentsProps> = ({ knowled
                               onClick={() => handleDeleteFile(doc.id)}
                               disabled={doc.status === 'processing'}
                               aria-label={String(t('Delete'))}
-                              title={t('Delete')}
+                              title={String(t('Delete'))}
                             >
                               <IconTrash size={16} />
                             </ActionIcon>
@@ -1066,7 +1041,7 @@ const KnowledgeBaseDocuments: React.FC<KnowledgeBaseDocumentsProps> = ({ knowled
                       left: 0,
                       right: 0,
                       height: 30,
-                      background: 'linear-gradient(transparent, var(--chatbox-background-primary))',
+                      background: 'linear-gradient(transparent, var(--settings-fill, var(--chatbox-background-primary)))',
                       pointerEvents: 'none',
                       zIndex: 1,
                     }}
@@ -1105,21 +1080,6 @@ const KnowledgeBaseDocuments: React.FC<KnowledgeBaseDocumentsProps> = ({ knowled
             onClose={chunksPreview.closePreview}
             file={chunksPreview.selectedFile}
             knowledgeBaseId={knowledgeBase?.id}
-          />
-        </Suspense>
-      )}
-
-      {/* Remote Retry Modal */}
-      {showRemoteRetryModal && (
-        <Suspense fallback={null}>
-          <LazyRemoteRetryModal
-            opened={showRemoteRetryModal}
-            onClose={() => setShowRemoteRetryModal(false)}
-            failedFiles={failedFiles}
-            onSuccess={() => {
-              refetch()
-              refetchCount()
-            }}
           />
         </Suspense>
       )}

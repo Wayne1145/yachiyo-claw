@@ -2,24 +2,33 @@ import { motion, type MotionValue, useMotionValue, useReducedMotion, useTransfor
 import type { ReactNode } from 'react'
 import type { AndroidTabTransitionSnapshot } from './AndroidMainTabPager'
 
+export type AndroidHeaderStatusTone = 'idle' | 'ready' | 'running' | 'warning' | 'error'
+
 function HeaderTitleLayer({
   title,
   subtitle,
   connected,
+  statusTone,
   style,
   target,
 }: {
   title: string
   subtitle: string
   connected: boolean
-  style?: { opacity: MotionValue<number>; transform: MotionValue<string> }
+  statusTone?: AndroidHeaderStatusTone
+  style: { opacity: MotionValue<number>; transform: MotionValue<string> }
   target?: boolean
 }) {
   return (
     <motion.span className="yachiyo-pager-header-title-layer" data-target={target || undefined} style={style}>
       <strong>{title}</strong>
       <span className="yachiyo-mobile-title-meta">
-        <i className="yachiyo-connection-indicator" data-connected={connected ? 'true' : 'false'} aria-hidden="true" />
+        <i
+          className="yachiyo-connection-indicator"
+          data-connected={connected ? 'true' : 'false'}
+          data-status-tone={statusTone}
+          aria-hidden="true"
+        />
         {subtitle}
       </span>
     </motion.span>
@@ -32,6 +41,7 @@ export function AndroidPagerHeaderTitle({
   targetTitle,
   targetSubtitle,
   connected,
+  statusTone,
   transition,
   reducedMotion,
 }: {
@@ -40,6 +50,7 @@ export function AndroidPagerHeaderTitle({
   targetTitle: string
   targetSubtitle: string
   connected: boolean
+  statusTone?: AndroidHeaderStatusTone
   transition?: AndroidTabTransitionSnapshot
   reducedMotion?: boolean
 }) {
@@ -63,6 +74,7 @@ export function AndroidPagerHeaderTitle({
         title={title}
         subtitle={subtitle}
         connected={connected}
+        statusTone={statusTone}
         style={{ opacity: sourceOpacity, transform: sourceTransform }}
       />
       {transition && (

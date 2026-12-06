@@ -1,4 +1,4 @@
-import { Alert, Button, Flex, Group, ScrollArea, Stack, Text, Tooltip } from '@mantine/core'
+import { ActionIcon, Alert, Button, Flex, Group, Stack, Text, Tooltip } from '@mantine/core'
 import {
   KNOWLEDGE_BASE_MAX_PARSED_CONTENT_SIZE_LABEL,
   KNOWLEDGE_BASE_PARSED_CONTENT_TOO_LARGE_ERROR,
@@ -11,7 +11,7 @@ import type { TFunction } from 'i18next'
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
-import { Modal } from '@/components/layout/Overlay'
+import { AdaptiveModal } from '@/components/common/AdaptiveModal'
 import { toastError } from '@/packages/toast'
 import platform from '@/platform'
 
@@ -111,10 +111,17 @@ export function RemoteRetryModal({ opened, onClose, failedFiles, onSuccess }: Re
   }
 
   return (
-    <Modal opened={opened} onClose={onClose} title={t('Retry with Server Parsing')} size="lg" centered>
+    <AdaptiveModal
+      opened={opened}
+      onClose={onClose}
+      title={t('Retry with Server Parsing')}
+      size="lg"
+      centered
+      className="settings-surface"
+    >
       <Stack gap="md">
         {/* Warning alert */}
-        <Alert color="yellow" icon={<IconAlertTriangle size={16} />}>
+        <Alert color="orange" variant="light" icon={<IconAlertTriangle size={16} />}>
           {t('Server parsing will consume compute credits. Please be cautious with large files.')}
         </Alert>
 
@@ -131,66 +138,74 @@ export function RemoteRetryModal({ opened, onClose, failedFiles, onSuccess }: Re
         </Group>
 
         {/* File list */}
-        <ScrollArea h={300}>
-          <Stack gap="xs">
-            {failedFiles.map((file) => {
-              const isServerFailed = Boolean(file.parsed_remotely)
-              const isRetryable = !isServerFailed && file.error !== KNOWLEDGE_BASE_PARSED_CONTENT_TOO_LARGE_ERROR
-              return (
-                <Flex
-                  key={file.id}
-                  justify="space-between"
-                  align="center"
-                  wrap="wrap"
-                  gap="xs"
-                  p="sm"
-                  style={{
-                    borderRadius: 'var(--yachiyo-r-control, 14px)',
-                    background: 'var(--chatbox-background-secondary)',
-                    border: '1px solid var(--chatbox-border-primary)',
-                  }}
-                >
-                  <Flex gap="sm" align="center" style={{ flex: 1, minWidth: 0 }}>
-                    <IconFile size={16} className="flex-shrink-0" />
-                    <Text size="sm" lineClamp={1} style={{ flex: 1 }}>
-                      {file.filename}
-                    </Text>
-                    <Text size="xs" c="dimmed" className="flex-shrink-0">
-                      {formatFileSize(file.file_size)}
-                    </Text>
-                    {/* Error info tooltip */}
-                    {file.error && (
-                      <Tooltip label={parseErrorMessage(file.error, t)} multiline w={300} withArrow position="top">
-                        <IconInfoCircle
-                          size={14}
-                          color="var(--mantine-color-red-6)"
-                          className="flex-shrink-0 cursor-help"
-                        />
-                      </Tooltip>
-                    )}
-                  </Flex>
-                  {!isRetryable ? (
-                    <Text size="xs" c="dimmed" ml="sm">
-                      {t('No retry available')}
-                    </Text>
-                  ) : (
-                    <Button
-                      size="xs"
-                      variant="light"
-                      ml="sm"
-                      onClick={() => handleRetry(file.id, file.filename)}
-                      loading={retryingIds.includes(file.id)}
-                      disabled={retryingAll}
+        <Stack gap="xs">
+          {failedFiles.map((file) => {
+            const isServerFailed = Boolean(file.parsed_remotely)
+            const isRetryable = !isServerFailed && file.error !== KNOWLEDGE_BASE_PARSED_CONTENT_TOO_LARGE_ERROR
+            return (
+              <Flex
+                key={file.id}
+                justify="space-between"
+                align="center"
+                wrap="wrap"
+                gap="xs"
+                p="sm"
+                style={{
+                  borderRadius: 'var(--yachiyo-r-control, 14px)',
+                  background: 'var(--settings-field, var(--chatbox-background-secondary))',
+                  border: '1px solid var(--settings-line, var(--chatbox-border-primary))',
+                }}
+              >
+                <Flex gap="sm" align="center" style={{ flex: 1, minWidth: 0 }}>
+                  <IconFile size={16} className="flex-shrink-0" />
+                  <Text size="sm" lineClamp={1} style={{ flex: 1 }}>
+                    {file.filename}
+                  </Text>
+                  <Text size="xs" c="dimmed" className="flex-shrink-0">
+                    {formatFileSize(file.file_size)}
+                  </Text>
+                  {/* Error info tooltip */}
+                  {file.error && (
+                    <Tooltip
+                      label={parseErrorMessage(file.error, t)}
+                      multiline
+                      w={300}
+                      withArrow
+                      position="top"
+                      events={{ hover: true, focus: true, touch: true }}
                     >
-                      {t('Retry')}
-                    </Button>
+                      <ActionIcon
+                        variant="subtle"
+                        color="red"
+                        size="sm"
+                        aria-label={parseErrorMessage(file.error, t)}
+                      >
+                        <IconInfoCircle size={15} />
+                      </ActionIcon>
+                    </Tooltip>
                   )}
                 </Flex>
-              )
-            })}
-          </Stack>
-        </ScrollArea>
+                {!isRetryable ? (
+                  <Text size="xs" c="dimmed" ml="sm">
+                    {t('No retry available')}
+                  </Text>
+                ) : (
+                  <Button
+                    size="xs"
+                    variant="light"
+                    ml="sm"
+                    onClick={() => handleRetry(file.id, file.filename)}
+                    loading={retryingIds.includes(file.id)}
+                    disabled={retryingAll}
+                  >
+                    {t('Retry')}
+                  </Button>
+                )}
+              </Flex>
+            )
+          })}
+        </Stack>
       </Stack>
-    </Modal>
+    </AdaptiveModal>
   )
 }

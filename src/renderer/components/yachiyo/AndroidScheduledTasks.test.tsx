@@ -7,7 +7,14 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import i18n from '@/i18n'
 import type { ScheduledAgentTask } from '@/mobile/scheduled-agent-tasks'
 import { AndroidScheduledTasks } from './AndroidScheduledTasks'
-import { formatScheduleResult, groupHeading, groupScheduleAgenda, scheduleStatusLabel } from './schedule-agenda'
+import {
+  formatScheduleResult,
+  groupHeading,
+  groupScheduleAgenda,
+  normalizeBcp47Locale,
+  safeTimestampToIso,
+  scheduleStatusLabel,
+} from './schedule-agenda'
 
 const api = vi.hoisted(() => ({
   records: [] as ScheduledAgentTask[],
@@ -99,6 +106,8 @@ describe('scheduled task agenda', () => {
     expect(scheduleStatusLabel(record('finished', { enabled: false, status: 'completed' }))).toBe('已完成')
     expect(formatScheduleResult('{"text":42}')).toBe('{"text":42}')
     expect(formatScheduleResult('legacy text')).toBe('legacy text')
+    expect(formatScheduleResult(null)).toBe('')
+    expect(formatScheduleResult(123)).toBe('')
   })
 
   it('counts enabled switches even when the current native execution is paused', () => {
@@ -232,5 +241,62 @@ describe('scheduled task agenda', () => {
       })
     )
     expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('normalizes dirty locales and guards non-finite timestamps without throwing RangeError', async () => {
+    expect(normalizeBcp47Locale('zh_CN.UTF-8')).toBe('zh-CN')
+    expect(normalizeBcp47Locale('invalid@@locale!!')).toBe('en')
+    expect(normalizeBcp47Locale('')).toBe('en')
+    expect(safeTimestampToIso(Number.NaN)).toBeUndefined()
+    expect(safeTimestampToIso(Number.POSITIVE_INFINITY)).toBeUndefined()
+    expect(safeTimestampToIso(1e20)).toBeUndefined()
+
+    const prevLang = i18n.resolvedLanguage
+    Object.defineProperty(i18n, 'resolvedLanguage', { configurable: true, value: 'zh_CN.UTF-8@bad' })
+    try {
+      api.records = [
+        record('CorruptTime', {
+          title: 'Corrupt Schedule',
+          runAt: Number.NaN,
+          lastRunAt: Number.POSITIVE_INFINITY,
+        }),
+        record('ValidTask', { title: 'Valid Task' }),
+      ]
+      expect(() => render(view())).not.toThrow()
+      const list = screen.getByRole('region', { name: 'Scheduled task list' })
+      expect(within(list).getByText('Corrupt Schedule')).toBeTruthy()
+      expect(within(list).getByText('Valid Task')).toBeTruthy()
+      expect(groupHeading(Number.NaN, new Date(), 'bad_locale@@')).toBe('')
+    } finally {
+      Object.defineProperty(i18n, 'resolvedLanguage', { configurable: true, value: prevLang })
+    }
+  })
+
+  it('filters tasks smoothly via the Liquid Glass segmented filter tabs', () => {
+    api.records = [
+      record('ActiveTask', { title: 'Active Task', enabled: true }),
+      record('PausedTask', { title: 'Paused Task', enabled: false }),
+    ]
+    render(view())
+
+    const tablist = screen.getByRole('tablist')
+    const tabs = within(tablist).getAllByRole('tab')
+    expect(tabs).toHaveLength(3)
+
+    // Switch to Active filter -> only ActiveTask remains in list.
+    fireEvent.click(tabs[1])
+    const list = screen.getByRole('region', { name: 'Scheduled task list' })
+    expect(within(list).getByText('Active Task')).toBeTruthy()
+    expect(within(list).queryByText('Paused Task')).toBeNull()
+
+    // Switch to Paused filter -> only PausedTask remains in list.
+    fireEvent.click(tabs[2])
+    expect(within(list).getByText('Paused Task')).toBeTruthy()
+    expect(within(list).queryByText('Active Task')).toBeNull()
+
+    // Switch back to All filter.
+    fireEvent.click(tabs[0])
+    expect(within(list).getByText('Active Task')).toBeTruthy()
+    expect(within(list).getByText('Paused Task')).toBeTruthy()
   })
 })

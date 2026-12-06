@@ -66,6 +66,7 @@ export interface Live2DStageProps {
   speaking?: boolean
   mood?: Live2DCompanionMood
   audioLevel?: number
+  activeExpressionToken?: string
   muted?: boolean
   lowPower?: boolean
   quality?: Live2DRenderQuality
@@ -76,6 +77,7 @@ export interface Live2DStageProps {
   onRenderInfo?: (info: { width: number; height: number; scale: number }) => void
   onTransformChange?: (transform: Live2DTransform) => void
   onTapReaction?: (reaction: Live2DTapReaction) => void
+  onExpressionReset?: () => void
   onFallbackToBuiltIn?: () => void
 }
 
@@ -129,8 +131,10 @@ const CHEERFUL_EXPRESSION_PATTERN =
 let runtimePromise: Promise<Cubism4Module> | undefined
 let pixiRegistered = false
 let unsafeEvalInstalled = false
+let remoteTextureMiddlewareInstalled = false
 let cachedWebGLLimits: WebGLLimits | undefined
 const zipPathIndexCache = new WeakMap<JSZip, Map<string, string>>()
+const TEXTURE_DECODE_CONCURRENCY = 2
 
 function ensurePixiUnsafeEval() {
   if (unsafeEvalInstalled) return
@@ -207,20 +211,45 @@ function resolveRelativeZipPath(settingsPath: string, refPath: string): string {
   return normalizeZipPath([...dirParts, refPath].join('/'))
 }
 
-async function downscaleOversizedTextureFile(file: File, maxTextureSize: number): Promise<File> {
+async function mapWithConcurrencyLimit<T, R>(
+  items: T[],
+  limit: number,
+  worker: (item: T, index: number) => Promise<R>
+): Promise<R[]> {
+  if (items.length === 0) return []
+  const results = new Array<R>(items.length)
+  const workerCount = Math.max(1, Math.min(limit, items.length))
+  let nextIndex = 0
+  const runWorker = async () => {
+    while (true) {
+      const current = nextIndex
+      nextIndex += 1
+      if (current >= items.length) return
+      results[current] = await worker(items[current], current)
+    }
+  }
+  await Promise.all(Array.from({ length: workerCount }, () => runWorker()))
+  return results
+}
+
+async function downscaleOversizedTextureBlob(
+  blob: Blob,
+  name: string,
+  maxTextureSize: number
+): Promise<Blob | null> {
   if (
     !(maxTextureSize > 0) ||
-    !/\.(png|webp|jpe?g)$/i.test(file.name) ||
+    !/\.(png|webp|jpe?g)(?:[?#].*)?$/i.test(name) ||
     typeof createImageBitmap !== 'function' ||
     typeof document === 'undefined'
   ) {
-    return file
+    return null
   }
   try {
-    const bitmap = await createImageBitmap(file)
+    const bitmap = await createImageBitmap(blob)
     try {
       const largest = Math.max(bitmap.width, bitmap.height)
-      if (largest <= maxTextureSize) return file
+      if (largest <= maxTextureSize) return null
       const scale = maxTextureSize / largest
       const width = Math.max(1, Math.floor(bitmap.width * scale))
       const height = Math.max(1, Math.floor(bitmap.height * scale))
@@ -228,16 +257,94 @@ async function downscaleOversizedTextureFile(file: File, maxTextureSize: number)
       canvas.width = width
       canvas.height = height
       const ctx = canvas.getContext('2d')
-      if (!ctx) return file
+      if (!ctx) return null
+      ctx.imageSmoothingEnabled = true
+      if ('imageSmoothingQuality' in ctx) ctx.imageSmoothingQuality = 'high'
       ctx.drawImage(bitmap, 0, 0, width, height)
-      const mime = /\.jpe?g$/i.test(file.name) ? 'image/jpeg' : 'image/png'
-      const resizedBlob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, mime, 0.92))
-      return resizedBlob ? new File([resizedBlob], file.name, { type: mime }) : file
+      const mime = /\.jpe?g(?:[?#].*)?$/i.test(name) ? 'image/jpeg' : 'image/png'
+      return await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, mime, 0.92))
     } finally {
       bitmap.close?.()
     }
   } catch {
-    return file
+    return null
+  }
+}
+
+async function downscaleOversizedTextureFile(file: File, maxTextureSize: number): Promise<File> {
+  const resizedBlob = await downscaleOversizedTextureBlob(file, file.name, maxTextureSize)
+  if (!resizedBlob) return file
+  const mime = /\.jpe?g$/i.test(file.name) ? 'image/jpeg' : 'image/png'
+  return new File([resizedBlob], file.name, { type: mime })
+}
+
+type FactoryMiddlewareContext = {
+  live2dModel?: { once?: (event: string, listener: () => void) => void }
+  settings?: {
+    textures?: string[]
+    resolveURL: (url: string) => string
+  }
+}
+
+type FactoryMiddleware = (context: FactoryMiddlewareContext, next: (err?: unknown) => Promise<void>) => Promise<void>
+
+const downscaleRemoteTexturesMiddleware: FactoryMiddleware = async (context, next) => {
+  const maxTextureSize = cachedWebGLLimits?.maxTextureSize ?? 0
+  const settings = context.settings
+  // Built-in / remote models can ship 4K textures that fail with L2D-TEX-002 on 2048px Android GPUs.
+  if (
+    !(maxTextureSize > 0) ||
+    maxTextureSize > 2048 ||
+    !settings ||
+    !Array.isArray(settings.textures) ||
+    settings.textures.length === 0 ||
+    typeof fetch !== 'function' ||
+    typeof createImageBitmap !== 'function'
+  ) {
+    return next()
+  }
+
+  const overrides = new Map<string, string>()
+  const createdUrls: string[] = []
+  const revokeCreated = () => {
+    for (const url of createdUrls.splice(0, createdUrls.length)) {
+      try {
+        URL.revokeObjectURL(url)
+      } catch {
+        // Safe no-op if already released.
+      }
+    }
+  }
+
+  const originalResolveUrl = settings.resolveURL.bind(settings)
+  await mapWithConcurrencyLimit(settings.textures, TEXTURE_DECODE_CONCURRENCY, async (texturePath) => {
+    const resolved = originalResolveUrl(texturePath)
+    if (!resolved || resolved.startsWith('blob:') || resolved.startsWith('data:')) return
+    try {
+      const response = await fetch(resolved)
+      if (!response.ok) return
+      const blob = await response.blob()
+      const resized = await downscaleOversizedTextureBlob(blob, texturePath, maxTextureSize)
+      if (!resized) return
+      const resizedUrl = URL.createObjectURL(resized)
+      createdUrls.push(resizedUrl)
+      overrides.set(texturePath, resizedUrl)
+      overrides.set(resolved, resizedUrl)
+    } catch {
+      // Fall back to the original asset URL when downscaling is unavailable.
+    }
+  })
+
+  if (overrides.size > 0) {
+    settings.resolveURL = (url: string) => overrides.get(url) ?? overrides.get(originalResolveUrl(url)) ?? originalResolveUrl(url)
+    context.live2dModel?.once?.('destroy', revokeCreated)
+  }
+
+  try {
+    await next()
+  } catch (error) {
+    revokeCreated()
+    throw error
   }
 }
 
@@ -359,17 +466,39 @@ async function ensureCubismRuntime(t: TFunction): Promise<Cubism4Module> {
     }
     runtime.ZipLoader.getFiles = (zip: JSZip, paths: string[]) => {
       const maxTextureSize = cachedWebGLLimits?.maxTextureSize ?? 0
-      return Promise.all(
-        paths.map(async (path) => {
-          const entry = resolveZipEntry(zip, path)
-          if (!entry) throw new Error(String(t('Live2D ZIP 文件不存在：{{path}}', { path })))
-          const file = new File([await entry.async('blob')], path.split('/').pop() || path)
-          return maxTextureSize > 0 ? downscaleOversizedTextureFile(file, maxTextureSize) : file
-        })
-      )
+      return mapWithConcurrencyLimit(paths, TEXTURE_DECODE_CONCURRENCY, async (path) => {
+        const entry = resolveZipEntry(zip, path)
+        if (!entry) throw new Error(String(t('Live2D ZIP 文件不存在：{{path}}', { path })))
+        const file = new File([await entry.async('blob')], path.split('/').pop() || path)
+        return maxTextureSize > 0 ? downscaleOversizedTextureFile(file, maxTextureSize) : file
+      })
     }
     runtime.ZipLoader.readText = async (zip: JSZip, path: string) =>
       (await resolveZipEntry(zip, path)?.async('text')) || ''
+    if (!remoteTextureMiddlewareInstalled) {
+      let factory: { live2DModelMiddlewares?: unknown[]; setupEssentials?: unknown } | undefined
+      try {
+        factory = (
+          runtime as unknown as {
+            Live2DFactory?: { live2DModelMiddlewares?: unknown[]; setupEssentials?: unknown }
+          }
+        ).Live2DFactory
+      } catch {
+        factory = undefined
+      }
+      if (Array.isArray(factory?.live2DModelMiddlewares)) {
+        const middlewares = factory.live2DModelMiddlewares
+        if (!middlewares.includes(downscaleRemoteTexturesMiddleware)) {
+          const essentialsIndex = factory.setupEssentials ? middlewares.indexOf(factory.setupEssentials) : -1
+          if (essentialsIndex >= 0) {
+            middlewares.splice(essentialsIndex, 0, downscaleRemoteTexturesMiddleware)
+          } else {
+            middlewares.push(downscaleRemoteTexturesMiddleware)
+          }
+        }
+        remoteTextureMiddlewareInstalled = true
+      }
+    }
     if (!pixiRegistered) {
       extensions.add(TickerPlugin)
       runtime.Live2DModel.registerTicker(Ticker)
@@ -395,22 +524,40 @@ type WebGLLimits = {
 
 function getWebGLLimits(): WebGLLimits {
   if (cachedWebGLLimits) return cachedWebGLLimits
-  const canvas = document.createElement('canvas')
-  const context =
-    canvas.getContext('webgl2', { alpha: false, antialias: false }) ||
-    canvas.getContext('webgl', { alpha: false, antialias: false })
-  if (!context) throw createLive2DError('L2D-WEBGL-001')
+  try {
+    const canvas = document.createElement('canvas')
+    const context =
+      canvas.getContext('webgl2', { alpha: false, antialias: false }) ||
+      canvas.getContext('webgl', { alpha: false, antialias: false })
+    if (!context) throw createLive2DError('L2D-WEBGL-001')
 
-  const maxRenderbufferSize = context.getParameter(context.MAX_RENDERBUFFER_SIZE)
-  const maxTextureSize =
-    typeof context.MAX_TEXTURE_SIZE === 'number' ? context.getParameter(context.MAX_TEXTURE_SIZE) : undefined
-  context.getExtension('WEBGL_lose_context')?.loseContext()
-  cachedWebGLLimits = {
-    maxRenderbufferSize:
-      typeof maxRenderbufferSize === 'number' && maxRenderbufferSize > 0 ? maxRenderbufferSize : 4096,
-    maxTextureSize: typeof maxTextureSize === 'number' && maxTextureSize > 0 ? maxTextureSize : 4096,
+    let maxRenderbufferSize: unknown
+    let maxTextureSize: unknown
+    try {
+      maxRenderbufferSize = context.getParameter(context.MAX_RENDERBUFFER_SIZE)
+      maxTextureSize =
+        typeof context.MAX_TEXTURE_SIZE === 'number' ? context.getParameter(context.MAX_TEXTURE_SIZE) : undefined
+    } catch {
+      // Fall back to safe defaults if WebGL driver throws during capability query.
+    } finally {
+      try {
+        context.getExtension('WEBGL_lose_context')?.loseContext()
+      } catch {
+        // Ignore teardown errors on lost contexts.
+      }
+    }
+    cachedWebGLLimits = {
+      maxRenderbufferSize:
+        typeof maxRenderbufferSize === 'number' && maxRenderbufferSize > 0 ? maxRenderbufferSize : 4096,
+      maxTextureSize: typeof maxTextureSize === 'number' && maxTextureSize > 0 ? maxTextureSize : 4096,
+    }
+    return cachedWebGLLimits
+  } catch (reason) {
+    if (reason instanceof YachiyoLive2DError) throw reason
+    throw createLive2DError('L2D-WEBGL-001', {
+      technicalDetail: reason instanceof Error ? reason.message : String(reason),
+    })
   }
-  return cachedWebGLLimits
 }
 
 function isAndroidRuntime(): boolean {
@@ -446,20 +593,33 @@ function fitModel(model: ModelInstance, width: number, height: number, transform
   model.position.set(width / 2 + transform.offsetX * width, height / 2 + transform.offsetY * height)
 }
 
-function computeNextMouthOpen(nowMs: number, speaking: boolean, audioLevel: number, currentMouth: number): number {
+function computeNextMouthOpen(
+  nowMs: number,
+  speaking: boolean,
+  audioLevel: number | undefined,
+  currentMouth: number
+): number {
   if (!speaking) {
     const decayed = currentMouth * 0.72
     return decayed < 0.01 ? 0 : decayed
   }
   const tSec = nowMs / 1000
   const syllablePrimary = 0.5 + 0.5 * Math.sin(tSec * 12.6)
+  // Distinguish real RMS streams (number, including <= 0.015 pauses) from sources with no RMS (undefined).
+  if (typeof audioLevel === 'number' && Number.isFinite(audioLevel)) {
+    const clampedAudio = Math.min(1, Math.max(0, audioLevel))
+    if (clampedAudio <= 0.015) {
+      const decayed = currentMouth * 0.62
+      return decayed < 0.01 ? 0 : decayed
+    }
+    const target = Math.min(1, 0.08 + clampedAudio * 0.88 + syllablePrimary * 0.04)
+    const smoothing = target > currentMouth ? 0.52 : 0.34
+    return currentMouth + (target - currentMouth) * smoothing
+  }
   const syllableSecondary = 0.5 + 0.5 * Math.sin(tSec * 5.4 + 1.15)
   const cadenceGate = 0.32 + 0.68 * Math.max(0, Math.sin(tSec * 2.15 + 0.35))
   const synthetic = 0.14 + (syllablePrimary * 0.58 + syllableSecondary * 0.42) * cadenceGate * 0.76
-  const clampedAudio = Number.isFinite(audioLevel) ? Math.min(1, Math.max(0, audioLevel)) : 0
-  const target =
-    clampedAudio > 0.03 ? Math.min(0.98, 0.16 + clampedAudio * 0.72 + syllablePrimary * 0.12) : Math.min(0.95, synthetic)
-  return currentMouth + (target - currentMouth) * 0.38
+  return currentMouth + (Math.min(0.95, synthetic) - currentMouth) * 0.38
 }
 
 function findNeutralExpression(actions: Live2DAction[]): Live2DAction | undefined {
@@ -548,7 +708,8 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
     model: descriptor,
     speaking = false,
     mood,
-    audioLevel = 0,
+    audioLevel,
+    activeExpressionToken,
     muted = false,
     lowPower = false,
     quality = 'high',
@@ -559,6 +720,7 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
     onRenderInfo,
     onTransformChange,
     onTapReaction,
+    onExpressionReset,
     onFallbackToBuiltIn,
   },
   ref
@@ -578,6 +740,7 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
   const onRenderInfoRef = useRef(onRenderInfo)
   const onTransformChangeRef = useRef(onTransformChange)
   const onTapReactionRef = useRef(onTapReaction)
+  const onExpressionResetRef = useRef(onExpressionReset)
   const onFallbackToBuiltInRef = useRef(onFallbackToBuiltIn)
   const hasRetainedInstanceRef = useRef(false)
   const effectiveSpeaking = speaking && !muted && activity === 'active'
@@ -585,9 +748,14 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
   const speakingRef = useRef(effectiveSpeaking)
   const moodRef = useRef<Live2DCompanionMood>(effectiveMood)
   const audioLevelRef = useRef(audioLevel)
+  const activeExpressionTokenRef = useRef<string | undefined>(activeExpressionToken)
+  const prevActiveExpressionPropRef = useRef<string | undefined>(activeExpressionToken)
   const contextRecoveryCountRef = useRef(0)
+  const contextLossCountedRef = useRef(false)
   const recoveryModeRef = useRef(false)
   const pendingContextRestoreRef = useRef(false)
+  const activeElapsedMsRef = useRef(0)
+  const tickerPausedRef = useRef(false)
   const pendingActionsRef = useRef<QueuedLive2DAction[]>([])
   const recoveryIdentityRef = useRef({ source: descriptor.source, quality })
   const transformRef = useRef(normalizeLive2DTransform(transform ?? DEFAULT_LIVE2D_TRANSFORM))
@@ -631,18 +799,25 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
   onRenderInfoRef.current = onRenderInfo
   onTransformChangeRef.current = onTransformChange
   onTapReactionRef.current = onTapReaction
+  onExpressionResetRef.current = onExpressionReset
   onFallbackToBuiltInRef.current = onFallbackToBuiltIn
   if (activity === 'inactive') hasRetainedInstanceRef.current = false
   speakingRef.current = effectiveSpeaking
   moodRef.current = effectiveMood
   audioLevelRef.current = audioLevel
+  if (prevActiveExpressionPropRef.current !== activeExpressionToken) {
+    prevActiveExpressionPropRef.current = activeExpressionToken
+    activeExpressionTokenRef.current = activeExpressionToken
+  }
 
   if (recoveryIdentityRef.current.source !== descriptor.source || recoveryIdentityRef.current.quality !== quality) {
     recoveryIdentityRef.current = { source: descriptor.source, quality }
     recoveryModeRef.current = false
     contextRecoveryCountRef.current = 0
+    contextLossCountedRef.current = false
     pendingContextRestoreRef.current = false
     pendingActionsRef.current = []
+    activeExpressionTokenRef.current = activeExpressionToken
   }
 
   const getStageBounds = useCallback((): Live2DViewportBounds | undefined => {
@@ -711,6 +886,7 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
           window.clearTimeout(tapRelaxTimerRef.current)
           tapRelaxTimerRef.current = undefined
         }
+        activeExpressionTokenRef.current = action.token || action.expressionName
         await instance.expression(action.expressionName)
       } else if (action.kind === 'motion' && action.motionGroup) {
         const runtime = await ensureCubismRuntime(t)
@@ -741,6 +917,7 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
       window.clearTimeout(tapRelaxTimerRef.current)
       tapRelaxTimerRef.current = undefined
     }
+    activeExpressionTokenRef.current = undefined
     await resetModelExpressionInstance(instance, descriptorRef.current.actions)
   }, [])
 
@@ -813,6 +990,7 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
       if (!instance || !ready || activityRef.current !== 'active') return
 
       const now = performance.now()
+      const virtualNow = activeElapsedMsRef.current
       const focusX = Math.max(-1, Math.min(1, ((localX / stageWidth) - 0.5) * 2))
       const focusY = Math.max(-1, Math.min(1, (0.5 - (localY / stageHeight)) * 2))
 
@@ -837,10 +1015,14 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
           // Minimal mocks may not implement Pixi getBounds.
         }
         if (hitBounds) {
+          // Inset vertical transparent canvas margin so head-pat zone stays aligned even when zoomed.
+          const topMargin = hitBounds.height * 0.06
+          const visibleTop = Math.max(0, hitBounds.y + topMargin)
+          const visibleHeight = Math.max(1, hitBounds.height - topMargin * 2)
           const insideX = localX >= hitBounds.x - 18 && localX <= hitBounds.x + hitBounds.width + 18
           const insideY = localY >= hitBounds.y - 18 && localY <= hitBounds.y + hitBounds.height + 18
           if (insideX && insideY) {
-            const relativeY = (localY - hitBounds.y) / Math.max(1, hitBounds.height)
+            const relativeY = (localY - visibleTop) / visibleHeight
             zone = relativeY <= 0.36 ? 'head' : 'body'
           }
         } else {
@@ -850,7 +1032,7 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
 
       if (!zone) {
         // Gentle gaze glance when tapping empty space around the character.
-        tapImpulseRef.current = { x: focusX * 0.75, y: focusY * 0.75, tilt: 0, expiresAt: now + 1200 }
+        tapImpulseRef.current = { x: focusX * 0.75, y: focusY * 0.75, tilt: 0, expiresAt: virtualNow + 1200 }
         return
       }
 
@@ -861,7 +1043,7 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
         x: focusX * 0.6,
         y: zone === 'head' ? Math.min(0.8, focusY + 0.35) : focusY * 0.5,
         tilt: zone === 'head' ? (focusX >= 0 ? -9 : 9) : focusX >= 0 ? 5 : -5,
-        expiresAt: now + 760,
+        expiresAt: virtualNow + 760,
       }
 
       const nextRippleId = ++rippleIdRef.current
@@ -875,11 +1057,14 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
       if (action) {
         const gen = ++tapExpressionGenRef.current
         if (action.kind === 'expression' && action.expressionName) {
+          activeExpressionTokenRef.current = action.token || action.expressionName
           void instance.expression(action.expressionName).catch(() => undefined)
           if (tapRelaxTimerRef.current !== undefined) window.clearTimeout(tapRelaxTimerRef.current)
           tapRelaxTimerRef.current = window.setTimeout(() => {
             if (tapExpressionGenRef.current === gen && activityRef.current === 'active' && modelRef.current === instance) {
+              activeExpressionTokenRef.current = undefined
               void resetModelExpressionInstance(instance, descriptorRef.current.actions).catch(() => undefined)
+              onExpressionResetRef.current?.()
             }
           }, TAP_EXPRESSION_RELAX_MS)
         } else if (action.kind === 'motion') {
@@ -898,7 +1083,11 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
       if (editMode) {
         event.preventDefault()
         pointersRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY })
-        event.currentTarget.setPointerCapture(event.pointerId)
+        try {
+          event.currentTarget.setPointerCapture(event.pointerId)
+        } catch {
+          // Synthetic events or rapid pointer cancels can reject setPointerCapture.
+        }
         beginGesture()
         return
       }
@@ -952,8 +1141,12 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
     (event: React.PointerEvent<HTMLDivElement>) => {
       if (pointersRef.current.has(event.pointerId)) {
         pointersRef.current.delete(event.pointerId)
-        if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-          event.currentTarget.releasePointerCapture(event.pointerId)
+        try {
+          if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+            event.currentTarget.releasePointerCapture(event.pointerId)
+          }
+        } catch {
+          // Safe no-op when pointer capture was already released.
         }
         beginGesture()
       }
@@ -990,10 +1183,12 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
         ticker.start()
         flushPendingActions()
       } else {
+        tickerPausedRef.current = true
         ticker.stop()
       }
     }
     const onPageHide = () => {
+      tickerPausedRef.current = true
       appRef.current?.ticker.stop()
     }
 
@@ -1146,18 +1341,21 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
           const onContextLost = (event: Event) => {
             event.preventDefault()
             if (disposed) return
+            tickerPausedRef.current = true
             app?.ticker.stop()
             if (healthyTimer !== undefined) {
               window.clearTimeout(healthyTimer)
               healthyTimer = undefined
             }
             if (contextRecoveryCountRef.current >= MAX_CONSECUTIVE_CONTEXT_RECOVERIES) {
+              contextLossCountedRef.current = false
               setReady(false)
               setError(createLive2DError('L2D-CTX-001').diagnostic)
               return
             }
             const attemptIdx = contextRecoveryCountRef.current
             contextRecoveryCountRef.current += 1
+            contextLossCountedRef.current = true
             recoveryModeRef.current = true
             const delayMs =
               CONTEXT_RECOVERY_BACKOFF_MS[Math.min(attemptIdx, CONTEXT_RECOVERY_BACKOFF_MS.length - 1)]
@@ -1178,6 +1376,16 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
               recoveryTimer = undefined
             }
             pendingContextRestoreRef.current = false
+            if (!contextLossCountedRef.current) {
+              if (contextRecoveryCountRef.current >= MAX_CONSECUTIVE_CONTEXT_RECOVERIES) {
+                setReady(false)
+                setError(createLive2DError('L2D-CTX-001').diagnostic)
+                return
+              }
+              contextRecoveryCountRef.current += 1
+              recoveryModeRef.current = true
+            }
+            contextLossCountedRef.current = false
             if (contextRecoveryCountRef.current > MAX_CONSECUTIVE_CONTEXT_RECOVERIES) {
               setReady(false)
               setError(createLive2DError('L2D-CTX-001').diagnostic)
@@ -1250,7 +1458,7 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
 
           const applyPrePhysicsTilt = () => {
             if (!core || reducedMotion) return
-            const nowMs = performance.now()
+            const nowMs = activeElapsedMsRef.current
             const tSec = nowMs / 1000
             const currentMood = moodRef.current
             let tiltDeg = 0
@@ -1278,7 +1486,7 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
             if (!core) return
             const isSpeaking = speakingRef.current
             const currentMouth = computeNextMouthOpen(
-              performance.now(),
+              activeElapsedMsRef.current,
               isSpeaking,
               audioLevelRef.current,
               mouthOpenRef.current
@@ -1291,7 +1499,10 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
               for (const id of lipSyncIds) {
                 core.setParameterValueById?.(id, currentMouth)
               }
-              if (isSpeaking && currentMouth > 0.08) {
+              const suppressSmileBias = Boolean(
+                activeExpressionTokenRef.current && NEGATIVE_EXPRESSION_PATTERN.test(activeExpressionTokenRef.current)
+              )
+              if (isSpeaking && currentMouth > 0.08 && !suppressSmileBias) {
                 core.addParameterValueById?.('ParamMouthForm', 0.22)
               }
             } else if (mouthWasActiveRef.current) {
@@ -1328,103 +1539,138 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
           })
 
           app.ticker.add(() => {
-            const deltaMS = Math.min(Math.max(1, app?.ticker.deltaMS || 16.67), 100)
-
-            // Smoothly ease framing presets without mutating the committed target transform.
-            if (animatingTransformRef.current) {
-              const target = transformRef.current
-              const display = displayTransformRef.current
-              const alpha = 1 - Math.exp(-deltaMS / 62)
-              display.offsetX += (target.offsetX - display.offsetX) * alpha
-              display.offsetY += (target.offsetY - display.offsetY) * alpha
-              display.scale += (target.scale - display.scale) * alpha
-              const settled =
-                Math.abs(target.offsetX - display.offsetX) < 0.001 &&
-                Math.abs(target.offsetY - display.offsetY) < 0.001 &&
-                Math.abs(target.scale - display.scale) < 0.002
-              if (settled) {
-                displayTransformRef.current = { ...target }
-                animatingTransformRef.current = false
+            try {
+              const resumed = tickerPausedRef.current
+              if (resumed) {
+                tickerPausedRef.current = false
               }
-              fitModel(loadedInstance, viewportRef.current.width, viewportRef.current.height, displayTransformRef.current)
-            }
+              const rawDelta = resumed ? 16.67 : app?.ticker.deltaMS || 16.67
+              const deltaMS = Math.min(Math.max(1, rawDelta), 100)
+              activeElapsedMsRef.current += deltaMS
+              const timedInstance = loadedInstance as unknown as { elapsedTime?: number }
+              if (resumed && typeof timedInstance.elapsedTime === 'number') {
+                // Keep Live2DModel's elapsed clock aligned with our continuous active timeline after pause/resume.
+                timedInstance.elapsedTime = activeElapsedMsRef.current
+              }
 
-            // Drive subtle focus gaze into Cubism focusController so eyes, head, and hair physics respond naturally.
-            const focusCtrl = internalModel?.focusController
-            if (!reducedMotion && typeof focusCtrl?.focus === 'function') {
-              const nowMs = performance.now()
-              const tSec = nowMs / 1000
-              const impulse = tapImpulseRef.current
-              if (impulse.expiresAt > nowMs) {
-                focusCtrl.focus(impulse.x, impulse.y)
-              } else {
-                const currentMood = moodRef.current
-                if (currentMood === 'thinking') {
-                  focusCtrl.focus(0.24 * Math.sin(tSec * 0.85) + 0.12, 0.22 + 0.06 * Math.sin(tSec * 1.3))
-                } else if (currentMood === 'listening') {
-                  focusCtrl.focus(0.04 * Math.sin(tSec * 0.9), 0.12)
-                } else if (currentMood === 'speaking') {
-                  focusCtrl.focus(0.08 * Math.sin(tSec * 1.55), 0.06 + 0.07 * Math.sin(tSec * 3.1))
+              // Smoothly ease framing presets without mutating the committed target transform.
+              if (animatingTransformRef.current) {
+                const target = transformRef.current
+                const display = displayTransformRef.current
+                const alpha = 1 - Math.exp(-deltaMS / 62)
+                display.offsetX += (target.offsetX - display.offsetX) * alpha
+                display.offsetY += (target.offsetY - display.offsetY) * alpha
+                display.scale += (target.scale - display.scale) * alpha
+                const settled =
+                  Math.abs(target.offsetX - display.offsetX) < 0.001 &&
+                  Math.abs(target.offsetY - display.offsetY) < 0.001 &&
+                  Math.abs(target.scale - display.scale) < 0.002
+                if (settled) {
+                  displayTransformRef.current = { ...target }
+                  animatingTransformRef.current = false
+                }
+                fitModel(loadedInstance, viewportRef.current.width, viewportRef.current.height, displayTransformRef.current)
+              }
+
+              // Drive subtle focus gaze into Cubism focusController so eyes, head, and hair physics respond naturally.
+              const focusCtrl = internalModel?.focusController
+              if (!reducedMotion && typeof focusCtrl?.focus === 'function') {
+                const nowMs = activeElapsedMsRef.current
+                const tSec = nowMs / 1000
+                const impulse = tapImpulseRef.current
+                if (impulse.expiresAt > nowMs) {
+                  focusCtrl.focus(impulse.x, impulse.y)
                 } else {
-                  if (nowMs >= ambientGazeRef.current.nextAt) {
-                    ambientGazeRef.current = {
-                      x: Math.sin(tSec * 1.73) * 0.16,
-                      y: Math.cos(tSec * 1.29) * 0.11,
-                      nextAt: nowMs + 3600 + (nowMs % 1900),
+                  const currentMood = moodRef.current
+                  if (currentMood === 'thinking') {
+                    focusCtrl.focus(0.24 * Math.sin(tSec * 0.85) + 0.12, 0.22 + 0.06 * Math.sin(tSec * 1.3))
+                  } else if (currentMood === 'listening') {
+                    focusCtrl.focus(0.04 * Math.sin(tSec * 0.9), 0.12)
+                  } else if (currentMood === 'speaking') {
+                    focusCtrl.focus(0.08 * Math.sin(tSec * 1.55), 0.06 + 0.07 * Math.sin(tSec * 3.1))
+                  } else {
+                    if (nowMs >= ambientGazeRef.current.nextAt) {
+                      ambientGazeRef.current = {
+                        x: Math.sin(tSec * 1.73) * 0.16,
+                        y: Math.cos(tSec * 1.29) * 0.11,
+                        nextAt: nowMs + 3600 + (Math.floor(nowMs) % 1900),
+                      }
                     }
+                    focusCtrl.focus(ambientGazeRef.current.x, ambientGazeRef.current.y)
                   }
-                  focusCtrl.focus(ambientGazeRef.current.x, ambientGazeRef.current.y)
                 }
               }
-            }
 
-            if (typeof loadedInstance.update === 'function') {
-              loadedInstance.update(deltaMS)
-            }
-            if (!hasUpdateFocus) {
-              applyPrePhysicsTilt()
-            }
-            if (!hasBeforeUpdateEvent) {
-              applyLipSyncParameters()
+              if (typeof loadedInstance.update === 'function') {
+                loadedInstance.update(deltaMS)
+              }
+              if (!hasUpdateFocus) {
+                applyPrePhysicsTilt()
+              }
+              if (!hasBeforeUpdateEvent) {
+                applyLipSyncParameters()
+              }
+            } catch {
+              // Guard transient WebGL/Cubism errors during rapid context loss or teardown.
             }
           })
 
           if (activityRef.current === 'active' && isDocumentVisible()) app.ticker.start()
-          else app.ticker.stop()
+          else {
+            tickerPausedRef.current = true
+            app.ticker.stop()
+          }
 
-          observer = new ResizeObserver(() => {
-            const nextWidth = Math.max(1, host.clientWidth)
-            const nextHeight = Math.max(1, host.clientHeight)
-            viewportRef.current = { width: nextWidth, height: nextHeight }
-            if (app) {
-              app.renderer.resolution = getLive2DResolution(candidate, window.devicePixelRatio, {
-                width: nextWidth,
-                height: nextHeight,
-                maxRenderbufferSize: limits.maxRenderbufferSize,
-                isAndroid: android,
-              })
-              app.renderer.resize(nextWidth, nextHeight)
-              onRenderInfoRef.current?.({
-                width: Math.round(nextWidth * app.renderer.resolution),
-                height: Math.round(nextHeight * app.renderer.resolution),
-                scale: app.renderer.resolution,
-              })
-            }
-            fitModel(loadedInstance, nextWidth, nextHeight, displayTransformRef.current)
-            // Always redraw after resize so clearing the WebGL backbuffer (e.g. IME or preview) never leaves a blank canvas.
-            if (app && typeof app.render === 'function') {
-              try {
-                app.render()
-              } catch {
-                // Ignore if WebGL context is momentarily lost during resize.
+          if (typeof ResizeObserver !== 'undefined') {
+            observer = new ResizeObserver(() => {
+              const nextWidth = Math.max(1, host.clientWidth)
+              const nextHeight = Math.max(1, host.clientHeight)
+              viewportRef.current = { width: nextWidth, height: nextHeight }
+              if (app) {
+                try {
+                  app.renderer.resolution = getLive2DResolution(candidate, window.devicePixelRatio, {
+                    width: nextWidth,
+                    height: nextHeight,
+                    maxRenderbufferSize: limits.maxRenderbufferSize,
+                    isAndroid: android,
+                  })
+                  app.renderer.resize(nextWidth, nextHeight)
+                  onRenderInfoRef.current?.({
+                    width: Math.round(nextWidth * app.renderer.resolution),
+                    height: Math.round(nextHeight * app.renderer.resolution),
+                    scale: app.renderer.resolution,
+                  })
+                } catch {
+                  // Ignore resize errors when WebGL context is lost or transitioning.
+                }
               }
-            }
-          })
-          observer.observe(host)
+              // Clamp framing against the resized viewport (e.g. IME open) without mutating saved framing.
+              const clampedDisplay = clampLive2DTransformToStage(
+                animatingTransformRef.current ? displayTransformRef.current : transformRef.current,
+                getStageBounds()
+              )
+              displayTransformRef.current = clampedDisplay
+              try {
+                fitModel(loadedInstance, nextWidth, nextHeight, clampedDisplay)
+              } catch {
+                // Ignore if model is already tearing down.
+              }
+              // Always redraw after resize so clearing the WebGL backbuffer (e.g. IME or preview) never leaves a blank canvas.
+              if (app && typeof app.render === 'function') {
+                try {
+                  app.render()
+                } catch {
+                  // Ignore if WebGL context is momentarily lost during resize.
+                }
+              }
+            })
+            observer.observe(host)
+          }
 
           healthyTimer = window.setTimeout(() => {
             if (!disposed) {
               contextRecoveryCountRef.current = 0
+              contextLossCountedRef.current = false
             }
           }, CONTEXT_HEALTHY_RESET_MS)
           setReady(true)
@@ -1524,6 +1770,7 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
 
   const handleManualRetry = useCallback(() => {
     contextRecoveryCountRef.current = 0
+    contextLossCountedRef.current = false
     recoveryModeRef.current = false
     pendingContextRestoreRef.current = false
     setRetryKey((value) => value + 1)

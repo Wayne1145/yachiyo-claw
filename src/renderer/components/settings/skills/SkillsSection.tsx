@@ -11,7 +11,7 @@ import {
   TextInput,
   Tooltip,
 } from '@mantine/core'
-import { modals } from '@mantine/modals'
+import { useSettingsConfirmation } from '@/components/settings/useSettingsConfirmation'
 import type { MarketplaceSkill, SkillInfo } from '@shared/types/skills'
 import {
   IconBrandGithub,
@@ -211,6 +211,7 @@ const EmptyState: FC<{ onAddClick: () => void; onOpenFolder?: () => void }> = ({
 
 export const SkillsSection: FC = () => {
   const { t } = useTranslation()
+  const { confirm, confirmation } = useSettingsConfirmation()
   const isSmallScreen = useIsSmallScreen()
   const [skills, setSkills] = useState<SkillInfo[]>([])
   const [loading, setLoading] = useState(false)
@@ -426,39 +427,27 @@ export const SkillsSection: FC = () => {
         await fetchSkills()
       }
       if (!enabled) return apply()
-      const confirmUnrestrictedExecution = () =>
-        modals.openConfirmModal({
-          title: t('Enable unrestricted privileged script execution?'),
-          children: (
-            <Text size="sm">
-              {t(
-                'These scripts are not sandboxed. They can access the device, network, and files available to the selected Root or Shizuku backend. Every run still requires a native one-time approval.'
-              )}
-            </Text>
-          ),
-          labels: { confirm: t('Enable'), cancel: t('Cancel') },
-          confirmProps: { color: 'red' },
-          onConfirm: () => void apply(),
-        })
       if (skill.signatureVerified !== true) {
-        modals.openConfirmModal({
-          title: t('Unsigned script Skill'),
-          children: (
-            <Text size="sm">
-              {t(
-                'This Skill package has no verified publisher signature. Its hash protects the downloaded bytes from later changes, but does not establish who authored them.'
-              )}
-            </Text>
-          ),
-          labels: { confirm: t('Continue'), cancel: t('Cancel') },
-          confirmProps: { color: 'red' },
-          onConfirm: confirmUnrestrictedExecution,
-        })
-        return
+        const allowUnsigned = await confirm(
+          String(
+            t(
+              '未签名脚本 Skill：此 Skill 包没有经过验证的发布者签名，哈希校验仅能防止文件被篡改，无法确认作者身份。是否继续？'
+            )
+          )
+        )
+        if (!allowUnsigned) return
       }
-      confirmUnrestrictedExecution()
+      const allowPrivileged = await confirm(
+        String(
+          t(
+            '是否启用无沙箱特权脚本执行？这些脚本不受沙箱隔离，可访问所选 Root 或 Shizuku 后端可用的设备、网络和文件，每次运行仍需本机一次性审批。'
+          )
+        )
+      )
+      if (!allowPrivileged) return
+      await apply()
     },
-    [fetchSkills, t]
+    [confirm, fetchSkills, t]
   )
 
   return (
@@ -716,6 +705,7 @@ export const SkillsSection: FC = () => {
         installedSkillNames={skills.filter((s) => !s.isBuiltin).map((s) => s.name)}
         onInstallComplete={fetchSkills}
       />
+      {confirmation}
     </>
   )
 }

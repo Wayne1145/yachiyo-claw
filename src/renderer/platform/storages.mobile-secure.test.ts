@@ -2,6 +2,15 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const testState = vi.hoisted(() => {
   const rows = new Map<string, string>()
+  const events: string[] = []
+  let closeConnectionImpl: () => Promise<void> = () => {
+    events.push('closeConnection')
+    return Promise.resolve(undefined)
+  }
+  let createConnectionImpl: () => Promise<typeof database> = () => {
+    events.push('createConnection')
+    return Promise.resolve(database)
+  }
   const securePlugin = {
     encrypt: vi.fn(),
     decrypt: vi.fn(),
@@ -30,7 +39,24 @@ const testState = vi.hoisted(() => {
     }),
   }
 
-  return { database, rows, securePlugin }
+  return {
+    database,
+    rows,
+    events,
+    securePlugin,
+    setCloseConnectionImpl(fn: () => Promise<void>) {
+      closeConnectionImpl = fn
+    },
+    setCreateConnectionImpl(fn: () => Promise<typeof database>) {
+      createConnectionImpl = fn
+    },
+    invokeCloseConnection() {
+      return closeConnectionImpl()
+    },
+    invokeCreateConnection() {
+      return createConnectionImpl()
+    },
+  }
 })
 
 vi.mock('@capacitor/core', () => ({
@@ -40,11 +66,9 @@ vi.mock('@capacitor/core', () => ({
 vi.mock('@capacitor-community/sqlite', () => ({
   CapacitorSQLite: {},
   SQLiteConnection: class MockSQLiteConnection {
-    closeConnection = vi.fn(() => Promise.resolve(undefined))
+    closeConnection = vi.fn(() => testState.invokeCloseConnection())
 
-    createConnection() {
-      return Promise.resolve(testState.database)
-    }
+    createConnection = vi.fn(() => testState.invokeCreateConnection())
   },
 }))
 
@@ -55,11 +79,16 @@ vi.mock('@/storage', () => ({
 }))
 
 vi.mock('.', () => ({
-  default: { type: 'mobile' },
+  default: { type: 'mobile', getStorageType: () => 'MOBILE_SQLITE' },
 }))
 
 import { isYachiyoSecureStorageEnvelope } from './native/yachiyo_secure_storage'
-import { isProtectedMobileSettingsError, MobileSQLiteStorage, ProtectedMobileSettingsError } from './storages'
+import {
+  getOldVersionStorages,
+  isProtectedMobileSettingsError,
+  MobileSQLiteStorage,
+  ProtectedMobileSettingsError,
+} from './storages'
 
 const SETTINGS_ENVELOPE =
   'yachiyo-secure-storage:{"version":1,"algorithm":"AES-256-GCM","iv":"AQIDBAUGBwgJCgsM","ciphertext":"AAECAwQFBgcICQoLDA0ODw=="}'
@@ -67,6 +96,15 @@ const SETTINGS_ENVELOPE =
 describe('Yachiyo secure mobile settings storage', () => {
   beforeEach(() => {
     testState.rows.clear()
+    testState.events.length = 0
+    testState.setCloseConnectionImpl(() => {
+      testState.events.push('closeConnection')
+      return Promise.resolve(undefined)
+    })
+    testState.setCreateConnectionImpl(() => {
+      testState.events.push('createConnection')
+      return Promise.resolve(testState.database)
+    })
     vi.clearAllMocks()
     testState.securePlugin.encrypt.mockResolvedValue({ envelope: SETTINGS_ENVELOPE })
     testState.securePlugin.decrypt.mockResolvedValue({ plaintext: '{"theme":"dark"}' })
@@ -199,5 +237,47 @@ describe('Yachiyo secure mobile settings storage', () => {
 
     expect(isProtectedMobileSettingsError(error)).toBe(false)
     expect(error).toBeInstanceOf(SyntaxError)
+  })
+
+  it('awaits closeConnection before createConnection and recovers cleanly from transient init failure', async () => {
+    let releaseClose!: () => void
+    testState.setCloseConnectionImpl(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          testState.events.push('closeConnection:start')
+          releaseClose = () => {
+            testState.events.push('closeConnection:reject')
+            reject(new Error('No available connection for database chatbox'))
+          }
+        })
+    )
+    let attempts = 0
+    testState.setCreateConnectionImpl(() => {
+      attempts += 1
+      testState.events.push(`createConnection:${attempts}`)
+      if (attempts === 1) {
+        return Promise.reject(new Error('transient sqlite open error'))
+      }
+      return Promise.resolve(testState.database)
+    })
+
+    const storage = new MobileSQLiteStorage()
+    const firstWrite = storage.setStoreValue('session:s1', { id: 's1' })
+    await Promise.resolve()
+    // createConnection must NOT have fired before closeConnection settles!
+    expect(testState.events).toEqual(['closeConnection:start'])
+    releaseClose()
+
+    await expect(firstWrite).rejects.toThrow('transient sqlite open error')
+
+    // Next write retries initialization cleanly instead of staying permanently poisoned
+    testState.setCloseConnectionImpl(() => Promise.resolve(undefined))
+    await expect(storage.setStoreValue('session:s1', { id: 's1' })).resolves.toBeUndefined()
+    await expect(storage.getStoreValue('session:s1')).resolves.toEqual({ id: 's1' })
+  })
+
+  it('does not construct a duplicate MobileSQLiteStorage in getOldVersionStorages when already on MOBILE_SQLITE', () => {
+    const oldStorages = getOldVersionStorages()
+    expect(oldStorages.map((s) => s.getStorageType())).toEqual(['INDEXEDDB', 'LOCAL_STORAGE'])
   })
 })

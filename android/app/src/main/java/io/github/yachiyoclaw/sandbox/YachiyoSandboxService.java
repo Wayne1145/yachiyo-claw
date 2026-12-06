@@ -42,14 +42,22 @@ public final class YachiyoSandboxService extends Service {
         super.onCreate();
         store = new SandboxJobStore(this);
         createChannel();
-        promoteToForeground("Linux 沙箱后台任务正在运行");
+        if (!promoteToForeground("Linux 沙箱后台任务正在运行")) {
+            // If Android 12+ background FGS restriction rejects startForeground, exit immediately
+            // rather than waiting 5s for ForegroundServiceDidNotStartInTimeException.
+            stopSelf();
+            return;
+        }
         try { store.reconcile(System.currentTimeMillis()); } catch (Exception ignored) {}
         executor.execute(this::recoverQueuedJobs);
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent == null) {
-            promoteToForeground("Linux 沙箱后台任务正在运行");
+            if (!promoteToForeground("Linux 沙箱后台任务正在运行")) {
+                stopSelf(startId);
+                return START_NOT_STICKY;
+            }
             return START_STICKY;
         }
         String action = intent.getAction();
@@ -62,7 +70,10 @@ public final class YachiyoSandboxService extends Service {
             }
             return START_NOT_STICKY;
         }
-        promoteToForeground("Linux 沙箱后台任务正在运行");
+        if (!promoteToForeground("Linux 沙箱后台任务正在运行")) {
+            stopSelf(startId);
+            return START_NOT_STICKY;
+        }
         if (id == null || !id.matches("[A-Za-z0-9_-]{8,80}")) return START_STICKY;
         if (ACTION_START.equals(action)) scheduleJob(id);
         return START_STICKY;
@@ -109,12 +120,14 @@ public final class YachiyoSandboxService extends Service {
         }
     }
 
-    private void promoteToForeground(String text) {
+    private boolean promoteToForeground(String text) {
         int serviceType = Build.VERSION.SDK_INT >= 34 ? ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE : 0;
         try {
             ServiceCompat.startForeground(this, NOTIFICATION_ID, notification(text), serviceType);
+            return true;
         } catch (RuntimeException ignored) {
-            // Background FGS restriction or revoked notification permission must not crash the sandbox process.
+            // Caller calls stopSelf() cleanly so Android never triggers a 5s FGS timeout crash.
+            return false;
         }
     }
 

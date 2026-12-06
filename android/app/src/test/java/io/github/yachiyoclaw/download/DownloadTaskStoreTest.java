@@ -98,4 +98,43 @@ public class DownloadTaskStoreTest {
         Set<String> drop = DownloadTaskStore.idsToDrop(tasks, 40, 2);
         assertTrue(drop.isEmpty());
     }
+
+    @Test
+    public void distinguishesRecoverableOsStopsFromAppReplacementAndUserCancel() {
+        // Active worker not stopped -> neither retry nor replaced-ignore.
+        assertFalse(DownloadTaskStore.shouldRetrySystemStop("downloading", false, 3));
+        assertFalse(DownloadTaskStore.shouldIgnoreReplacedWorker("downloading", false, 1));
+
+        // STOP_REASON_CANCELLED_BY_APP (1): successor replaced this worker -> ignore, do NOT retry.
+        assertFalse(DownloadTaskStore.shouldRetrySystemStop("downloading", true, 1));
+        assertTrue(DownloadTaskStore.shouldIgnoreReplacedWorker("downloading", true, 1));
+
+        // Pre-API 31 unknown sentinel (-512) and STOP_REASON_USER (13) -> do NOT auto-retry.
+        assertFalse(DownloadTaskStore.shouldRetrySystemStop("downloading", true, -512));
+        assertTrue(DownloadTaskStore.shouldIgnoreReplacedWorker("downloading", true, -512));
+        assertFalse(DownloadTaskStore.shouldRetrySystemStop("downloading", true, 13));
+        assertTrue(DownloadTaskStore.shouldIgnoreReplacedWorker("downloading", true, 13));
+
+        // Recoverable OS stops (preempt, timeout, connectivity, quota, system processing, Android 15+ FGS timeout).
+        int[] recoverableReasons = {2, 3, 7, 10, 14, 15, 16};
+        for (int reason : recoverableReasons) {
+            assertTrue(
+                "reason " + reason + " should retry",
+                DownloadTaskStore.shouldRetrySystemStop("downloading", true, reason)
+            );
+            assertFalse(
+                "reason " + reason + " must not be swallowed as replaced",
+                DownloadTaskStore.shouldIgnoreReplacedWorker("downloading", true, reason)
+            );
+            assertTrue(DownloadTaskStore.shouldRetrySystemStop("queued", true, reason));
+        }
+
+        // User paused/cancelled or terminal statuses must NEVER auto-retry.
+        assertFalse(DownloadTaskStore.shouldRetrySystemStop("paused", true, 3));
+        assertFalse(DownloadTaskStore.shouldIgnoreReplacedWorker("paused", true, 3));
+        assertFalse(DownloadTaskStore.shouldRetrySystemStop("cancelled", true, 3));
+        assertFalse(DownloadTaskStore.shouldIgnoreReplacedWorker("cancelled", true, 3));
+        assertFalse(DownloadTaskStore.shouldRetrySystemStop("completed", true, 3));
+        assertFalse(DownloadTaskStore.shouldRetrySystemStop("failed", true, 3));
+    }
 }

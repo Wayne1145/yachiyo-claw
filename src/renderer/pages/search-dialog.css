@@ -1,4 +1,7 @@
-/* Base styles across all appearances (Moonlit Paper, Default, Flow Glass). */
+/* Base styles across all appearances (Moonlit Paper, Default, Flow Glass).
+ * Strict Android 11 / Chromium 83 safety: physical paddings, classic flex spacing (no flex gap),
+ * plain fallbacks before color-mix() and dvh, and zero blue tap-highlight or click focus boxes.
+ */
 .yachiyo-search-dialog .MuiBackdrop-root {
   background: rgba(15, 22, 32, 0.32);
   backdrop-filter: none;
@@ -26,7 +29,7 @@
 
 .yachiyo-search-command {
   overflow: hidden;
-  border-radius: calc(var(--yachiyo-r-surface, 22px) - 10px);
+  border-radius: var(--yachiyo-r-control, 14px);
   color: var(--chatbox-tint-primary);
   background: transparent;
 }
@@ -34,9 +37,12 @@
 .yachiyo-search-input-row {
   display: flex;
   align-items: center;
-  gap: 6px;
   min-width: 0;
-  margin: 0 0 6px;
+  margin: 0 0 8px;
+}
+
+.yachiyo-search-input-row > * + * {
+  margin-left: 8px;
 }
 
 .yachiyo-search-input-wrap {
@@ -52,15 +58,15 @@
   min-width: 0;
   min-height: 48px;
   margin: 0;
-  padding-inline: 12px;
+  padding: 0 12px;
   border: 1px solid var(--chatbox-border-primary);
-  border-radius: calc(var(--yachiyo-r-surface, 22px) - 10px);
+  border-radius: var(--yachiyo-r-control, 14px);
   color: var(--chatbox-tint-secondary);
   background: var(--chatbox-background-secondary);
 }
 
 .yachiyo-search-input-wrap[data-has-value="true"] > [cmdk-input-wrapper] {
-  padding-right: 40px;
+  padding-right: 46px;
 }
 
 .yachiyo-search-clear-button {
@@ -71,13 +77,25 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 40px;
-  height: 40px;
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  min-height: 44px;
   border: 0;
   border-radius: var(--yachiyo-r-pill, 999px);
   color: var(--chatbox-tint-tertiary);
   background: transparent;
   cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: color 130ms ease, background-color 130ms ease, transform 110ms ease;
+}
+
+.yachiyo-search-clear-button:hover {
+  color: var(--chatbox-tint-primary);
+}
+
+.yachiyo-search-clear-button:active {
+  transform: translateY(-50%) scale(0.92);
 }
 
 .yachiyo-search-command-input {
@@ -86,6 +104,7 @@
   color: var(--chatbox-tint-primary) !important;
   caret-color: var(--chatbox-tint-brand);
   outline: none !important;
+  -webkit-tap-highlight-color: transparent;
 }
 
 .yachiyo-search-command-input::placeholder {
@@ -103,6 +122,13 @@
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: opacity 130ms ease, transform 110ms ease;
+}
+
+.yachiyo-search-submit-button:active:not(:disabled),
+.yachiyo-search-close-button:active {
+  transform: scale(0.96);
 }
 
 .yachiyo-search-submit-button:disabled {
@@ -122,6 +148,23 @@
   color: var(--chatbox-tint-secondary);
   background: var(--chatbox-background-secondary);
   cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color 130ms ease, transform 110ms ease;
+}
+
+.yachiyo-search-clear-button:focus:not(:focus-visible),
+.yachiyo-search-submit-button:focus:not(:focus-visible),
+.yachiyo-search-close-button:focus:not(:focus-visible),
+.yachiyo-search-command-item:focus:not(:focus-visible) {
+  outline: none;
+}
+
+.yachiyo-search-clear-button:focus-visible,
+.yachiyo-search-submit-button:focus-visible,
+.yachiyo-search-close-button:focus-visible,
+.yachiyo-search-command-item:focus-visible {
+  outline: 2px solid var(--chatbox-tint-brand, #007aff);
+  outline-offset: 2px;
 }
 
 .yachiyo-search-command [cmdk-list] {
@@ -136,9 +179,12 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 8px;
   padding: 24px 12px;
   text-align: center;
+}
+
+.yachiyo-search-empty > * + * {
+  margin-top: 8px;
 }
 
 .yachiyo-search-empty-icon {
@@ -147,7 +193,7 @@
   justify-content: center;
   width: 44px;
   height: 44px;
-  border-radius: 999px;
+  border-radius: var(--yachiyo-r-pill, 999px);
   background: var(--chatbox-background-brand-secondary);
   color: var(--chatbox-tint-brand);
 }
@@ -163,10 +209,19 @@
   margin: 2px 0;
   padding: 10px 12px;
   border: 1px solid transparent;
-  border-radius: calc(var(--yachiyo-r-surface, 22px) - 10px);
+  border-radius: var(--yachiyo-r-control, 14px);
   color: var(--chatbox-tint-primary);
   background: transparent;
-  gap: 10px;
+  -webkit-tap-highlight-color: transparent;
+  transition: border-color 120ms ease-out, background-color 120ms ease-out, transform 110ms ease;
+}
+
+.yachiyo-search-command-item > * + * {
+  margin-left: 10px;
+}
+
+.yachiyo-search-command-item:active {
+  transform: scale(0.985);
 }
 
 .yachiyo-search-command-item[aria-selected="true"] {
@@ -196,7 +251,7 @@ html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-dialog .MuiBackdrop-r
 html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-dialog .MuiDialog-paper {
   isolation: isolate;
   border: 0;
-  border-radius: var(--flow-r-popover);
+  border-radius: var(--flow-r-popover, var(--yachiyo-r-surface, 22px));
   color: var(--flow-text);
   background-color: var(--flow-popover-fill);
   background-image: var(--flow-glass-sheen);
@@ -208,15 +263,15 @@ html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-dialog .MuiDialog-pap
 }
 
 html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-command {
-  border-radius: calc(var(--flow-r-popover) - 10px);
+  border-radius: var(--yachiyo-r-control, 14px);
   color: var(--flow-text);
 }
 
 html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-command [cmdk-input-wrapper] {
   min-height: 50px;
-  padding-inline: 14px;
+  padding: 0 14px;
   border: 1px solid var(--flow-edge-mid);
-  border-radius: calc(var(--flow-r-popover) - 10px);
+  border-radius: var(--yachiyo-r-control, 14px);
   color: var(--flow-text-secondary);
   background: var(--flow-control-fill);
   box-shadow:
@@ -226,20 +281,25 @@ html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-command [cmdk-input-w
   transition: border-color 140ms ease-out, box-shadow 140ms ease-out, background-color 140ms ease-out;
 }
 
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-input-wrap[data-has-value="true"] > [cmdk-input-wrapper] {
+  padding-right: 48px;
+}
+
 html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-command [cmdk-input-wrapper]:focus-within {
   border-color: var(--flow-blue);
-  border-color: color-mix(in srgb, var(--flow-blue) 58%, var(--flow-edge-mid));
+  /* biome-ignore lint/suspicious/noDuplicateProperties: Chromium 83 fallback before color-mix() */
+  border-color: color-mix(in srgb, var(--flow-blue) 52%, var(--flow-edge-mid));
   background: var(--flow-control-fill);
-  background: color-mix(in srgb, var(--flow-blue) 7%, var(--flow-control-fill));
+  background: color-mix(in srgb, var(--flow-blue) 6%, var(--flow-control-fill));
   box-shadow:
     inset 0 1px 0 var(--flow-edge-light),
     inset 0 -1px 0 var(--flow-edge-dark),
-    0 0 0 2px rgba(0, 122, 255, 0.16),
+    0 0 0 2px rgba(0, 122, 255, 0.14),
     var(--flow-shadow-control);
   box-shadow:
     inset 0 1px 0 var(--flow-edge-light),
     inset 0 -1px 0 var(--flow-edge-dark),
-    0 0 0 2px color-mix(in srgb, var(--flow-blue) 16%, transparent),
+    0 0 0 2px color-mix(in srgb, var(--flow-blue) 14%, transparent),
     var(--flow-shadow-control);
 }
 
@@ -275,6 +335,7 @@ html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-submit-button {
 
 html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-command [cmdk-list] {
   scrollbar-color: var(--flow-divider) transparent;
+  /* biome-ignore lint/suspicious/noDuplicateProperties: Chromium 83 fallback before color-mix() */
   scrollbar-color: color-mix(in srgb, var(--flow-text-secondary) 34%, transparent) transparent;
 }
 
@@ -293,10 +354,9 @@ html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-command [cmdk-group-h
 }
 
 html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-command-item {
-  border-radius: calc(var(--flow-r-popover) - 10px);
+  border-radius: var(--yachiyo-r-control, 14px);
   color: var(--flow-text);
   background: transparent;
-  transition: border-color 120ms ease-out, background-color 120ms ease-out, box-shadow 120ms ease-out;
 }
 
 html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-command-item > svg {
@@ -309,6 +369,7 @@ html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-command-item > svg {
 
 html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-command-item[aria-selected="true"] {
   border-color: var(--flow-edge-mid);
+  /* biome-ignore lint/suspicious/noDuplicateProperties: Chromium 83 fallback before color-mix() */
   border-color: color-mix(in srgb, var(--flow-blue) 24%, var(--flow-edge-mid));
   background: var(--flow-control-fill);
   background: color-mix(in srgb, var(--flow-blue) 11%, var(--flow-control-fill));
@@ -318,6 +379,7 @@ html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-command-item[aria-sel
 
 html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-command-item:active {
   border-color: var(--flow-edge-mid);
+  /* biome-ignore lint/suspicious/noDuplicateProperties: Chromium 83 fallback before color-mix() */
   border-color: color-mix(in srgb, var(--flow-blue) 34%, var(--flow-edge-mid));
   background: var(--flow-control-fill);
   background: color-mix(in srgb, var(--flow-blue) 16%, var(--flow-control-fill));
@@ -332,6 +394,7 @@ html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-result-item {
 
 html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-result-item[aria-selected="true"] {
   border-color: var(--flow-blue);
+  /* biome-ignore lint/suspicious/noDuplicateProperties: Chromium 83 fallback before color-mix() */
   border-color: color-mix(in srgb, var(--flow-blue) 36%, var(--flow-divider));
   background: var(--flow-content-fill);
   background: color-mix(in srgb, var(--flow-blue) 8%, var(--flow-content-fill));
@@ -379,8 +442,11 @@ html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-quality="re
 }
 
 @media (prefers-reduced-motion: reduce) {
-  html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-dialog [cmdk-input-wrapper],
-  html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-dialog .yachiyo-search-command-item {
+  .yachiyo-search-clear-button,
+  .yachiyo-search-submit-button,
+  .yachiyo-search-close-button,
+  .yachiyo-search-command-item,
+  html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-dialog [cmdk-input-wrapper] {
     transition-duration: 0ms;
   }
 }

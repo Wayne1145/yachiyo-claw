@@ -1,8 +1,9 @@
-import { Badge, Box, Button, Group, PasswordInput, Progress, Select, SimpleGrid, Stack, Text, TextInput } from '@mantine/core'
+import { Badge, Box, Button, Group, PasswordInput, Progress, SimpleGrid, Stack, Text, TextInput } from '@mantine/core'
 import { Link } from '@tanstack/react-router'
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { v4 as uuid } from 'uuid'
+import { AdaptiveSelect } from '@/components/AdaptiveSelect'
 import { AdaptiveModal } from '@/components/common/AdaptiveModal'
 import {
   createSub2ApiAccountClient,
@@ -85,24 +86,6 @@ const claudeResetErrorLabels: Record<string, string> = {
   CLAUDE_RESET_UNRESOLVED: '重置结果未确认，请先刷新额度核对。',
   CLAUDE_RESET_UPSTREAM_UNAVAILABLE: '上游暂时无法完成重置，请稍后重试。',
   IDEMPOTENCY_RETRY_BACKOFF: '重置请求过于频繁，请稍后重试。',
-}
-
-function feedbackBoxStyle(error?: boolean) {
-  return error
-    ? {
-        padding: '10px 12px',
-        borderRadius: 'var(--yachiyo-r-control, 14px)',
-        border: '1px solid rgba(224, 49, 49, 0.28)',
-        background: 'rgba(224, 49, 49, 0.08)',
-        overflowWrap: 'anywhere' as const,
-      }
-    : {
-        padding: '10px 12px',
-        borderRadius: 'var(--yachiyo-r-control, 14px)',
-        border: '1px solid rgba(18, 152, 114, 0.28)',
-        background: 'rgba(18, 152, 114, 0.08)',
-        overflowWrap: 'anywhere' as const,
-      }
 }
 
 export function Sub2ApiAccountsSection() {
@@ -297,7 +280,7 @@ export function Sub2ApiAccountsSection() {
           <>
             <Group justify="space-between" align="center" gap="xs" wrap="wrap">
               <Group gap="xs" wrap="wrap">
-                <Badge size="xs" variant="dot" color="green">
+                <Badge size="xs" variant="dot" color="teal">
                   {t('已连接')}
                 </Badge>
                 <Text size="xs" c="dimmed">
@@ -308,7 +291,7 @@ export function Sub2ApiAccountsSection() {
                 {t('断开实例')}
               </Button>
             </Group>
-            <Select
+            <AdaptiveSelect
               label={t('平台')}
               data={platforms}
               value={platform}
@@ -392,7 +375,7 @@ export function Sub2ApiAccountsSection() {
               </Stack>
             )}
             {accounts.length > 0 && (
-              <Select
+              <AdaptiveSelect
                 label={t('实例账号')}
                 data={accounts.map((account) => ({
                   value: String(account.id),
@@ -487,26 +470,33 @@ export function Sub2ApiAccountsSection() {
           </>
         )}
         {feedback && (
-          <Box style={feedbackBoxStyle(feedback.error)}>
+          <div className="settings-callout" data-tone={feedback.error ? 'error' : 'success'}>
             <Text role="status" aria-live="polite" c={feedback.error ? 'red' : undefined} size="sm">
               {t(feedback.message)}
             </Text>
-          </Box>
+          </div>
         )}
       </Stack>
-      <AdaptiveModal opened={!!resetTarget} onClose={() => setResetTarget(undefined)} title={t('确认使用一张重置卡')}>
+      <AdaptiveModal
+        opened={!!resetTarget}
+        onClose={() => setResetTarget(undefined)}
+        title={t('确认使用一张重置卡')}
+        centered
+        size="sm"
+        className="settings-surface"
+      >
         <Stack gap="md">
           <Text size="sm">
             {t('将为 {{name}}（账号 #{{id}}）消耗一张重置卡。', { name: resetTarget?.name, id: resetTarget?.id })}
           </Text>
-          <Group justify="flex-end" gap="xs" wrap="wrap">
+          <AdaptiveModal.Actions>
             <Button variant="subtle" onClick={() => setResetTarget(undefined)}>
               {t('取消')}
             </Button>
             <Button color="orange" onClick={resetCard}>
               {t('确认使用')}
             </Button>
-          </Group>
+          </AdaptiveModal.Actions>
         </Stack>
       </AdaptiveModal>
     </SettingsSection>

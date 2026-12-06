@@ -64,12 +64,12 @@ const TokenCountMenu: FC<Props> = ({
         ) : (
           <Tooltip
             label={t('Context window unknown for this model')}
-            disabled={contextWindowKnown}
+            disabled={contextWindowKnown || isSmallScreen}
             withArrow
             position="top"
           >
             <Switch
-              size="xs"
+              size={isSmallScreen ? 'sm' : 'xs'}
               checked={autoCompactionEnabled}
               disabled={!contextWindowKnown || isCompacting}
               onChange={(e) => onAutoCompactionChange(e.currentTarget.checked)}
@@ -181,6 +181,7 @@ const TokenCountMenu: FC<Props> = ({
               leftSection={<ScalableIcon icon={IconFileZip} size={16} />}
               onClick={onCompressClick}
               color="chatbox-brand"
+              mih={isSmallScreen ? 44 : undefined}
             >
               {t('Compress Conversation')}
             </Menu.Item>

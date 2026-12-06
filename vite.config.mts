@@ -122,33 +122,6 @@ function deduplicatePdfWorkerInProduction(): Plugin {
   }
 }
 
-/**
- * `stores/session/messages.ts` lazily imports `generate` via the `../sessionActions.js` barrel
- * (left over from before `generate` moved into `stores/session/generation.ts`). That dynamic import
- * turns `sessionActions.ts` into a separate dynamic entry chunk from `stores/session/*`, triggering
- * Rollup circular cross-chunk re-export warnings for lazy modals. Resolve that internal import
- * directly to `stores/session/generation.ts` so `sessionActions.ts` and `stores/session/*` stay
- * co-located in the entry chunk without introducing a `session <-> index` manual chunk cycle.
- */
-function avoidSessionActionsBarrelCycle(): Plugin {
-  const generationPath = resolve(__dirname, 'src/renderer/stores/session/generation.ts').split(path.sep).join('/')
-  return {
-    name: 'avoid-session-actions-barrel-cycle',
-    enforce: 'pre',
-    resolveId(source, importer) {
-      if (!importer) return null
-      const normalizedImporter = importer.split(path.sep).join('/')
-      if (
-        normalizedImporter.endsWith('/src/renderer/stores/session/messages.ts') &&
-        (source === '../sessionActions' || source === '../sessionActions.js' || source === '../sessionActions.ts')
-      ) {
-        return generationPath
-      }
-      return null
-    },
-  }
-}
-
 const inferredRelease = process.env.SENTRY_RELEASE || packageJson.version
 const inferredDist = process.env.SENTRY_DIST || undefined
 process.env.SENTRY_RELEASE = inferredRelease
@@ -176,7 +149,6 @@ export default defineConfig(({ mode }) => {
       }),
       react({}),
       dvhToVh(),
-      avoidSessionActionsBarrelCycle(),
       isProduction ? stripDevOnlyFakerInProduction() : undefined,
       isProduction ? deduplicatePdfWorkerInProduction() : undefined,
       injectViewportContent(),
@@ -222,6 +194,15 @@ export default defineConfig(({ mode }) => {
             const normalizedId = id.split(path.sep).join('/')
             const isNodeModulePackage = (pkg: string) => normalizedId.includes(`/node_modules/${pkg}/`)
             if (!normalizedId.includes('/node_modules/')) return undefined
+            // Keep React/ReactDOM/Scheduler in a single leaf runtime chunk so it is never split
+            // across `vendor-mui` and `index`.
+            if (
+              isNodeModulePackage('react') ||
+              isNodeModulePackage('react-dom') ||
+              isNodeModulePackage('scheduler')
+            ) {
+              return 'vendor-react'
+            }
             if (isNodeModulePackage('pdfjs-dist')) {
               return 'vendor-pdf'
             }
@@ -235,8 +216,12 @@ export default defineConfig(({ mode }) => {
             if (isNodeModulePackage('@pixi')) {
               return 'vendor-live2d'
             }
+            // Keep `shiki/dist/wasm.mjs` co-located in `vendor-shiki` (so `vendor-shiki` never
+            // dynamically imports back into `index`), while keeping lazy grammar/theme files split.
             if (
-              (isNodeModulePackage('shiki') && !normalizedId.includes('/wasm.')) ||
+              (isNodeModulePackage('shiki') &&
+                !normalizedId.includes('/langs/') &&
+                !normalizedId.includes('/themes/')) ||
               isNodeModulePackage('@shikijs/core') ||
               isNodeModulePackage('@shikijs/vscode-textmate') ||
               isNodeModulePackage('@shikijs/engine-javascript') ||
@@ -244,9 +229,6 @@ export default defineConfig(({ mode }) => {
               isNodeModulePackage('@shikijs/primitive')
             ) {
               return 'vendor-shiki'
-            }
-            if (isNodeModulePackage('js-tiktoken')) {
-              return 'vendor-tokenizer'
             }
             if (
               isNodeModulePackage('react-markdown') ||

@@ -1,6 +1,7 @@
+import { AdaptiveModal } from '@/components/common/AdaptiveModal'
 import { SettingsPage } from '@/components/settings/SettingsPage'
 import { AppearanceSettings } from '@/components/settings/AppearanceSettings'
-import { ActionIcon, Badge, Button, FileButton, Group, Modal, Stack, Text, Textarea, TextInput } from '@mantine/core'
+import { ActionIcon, Badge, Button, FileButton, Group, Stack, Text, Textarea, TextInput } from '@mantine/core'
 import {
   MAX_THEME_MANIFEST_BYTES,
   parseThemeManifestText,
@@ -8,6 +9,7 @@ import {
   type ThemeManifest,
 } from '@shared/themes/theme'
 import { IconCheck, IconDownload, IconEye, IconEyeOff, IconLink, IconTrash, IconUpload } from '@tabler/icons-react'
+import { LayoutGroup, motion, useReducedMotion } from 'framer-motion'
 import type { TFunction } from 'i18next'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -23,6 +25,7 @@ import { consumeRecoveredThemeImport, downloadRemoteTheme } from '@/themes/remot
 import type { LiquidGlassQuality } from '@shared/types/settings'
 import { AdaptiveActionCluster, type AdaptiveActionDescriptor } from './AdaptiveActionCluster'
 import { useInAndroidAppShell } from './AndroidAppShellContext'
+import { LAYOUT_GROUPS, LAYOUT_IDS, resolveMobileTransition, SPRING_SNAPPY, TAP_PRESS_SCALE } from './mobile-motion'
 
 const MODE_LABEL_KEYS: Record<ThemeManifest['mode'], string> = { light: '浅色', dark: '深色', both: '浅色 / 深色' }
 
@@ -98,6 +101,7 @@ function themeErrorMessage(cause: unknown, t: TFunction): string {
 
 export function ThemeCenter() {
   const { t } = useTranslation()
+  const reducedMotion = useReducedMotion()
   const inAndroidAppShell = useInAndroidAppShell()
   const installed = useThemeStore((state) => state.installed)
   const activeThemeId = useThemeStore((state) => state.activeThemeId)
@@ -213,7 +217,7 @@ export function ThemeCenter() {
             </div>
           </div>
           <div
-            className="yachiyo-glass-live-stage"
+            className="yachiyo-glass-live-stage yachiyo-glass-live-stage-compact"
             data-quality={glassQuality.quality}
             data-hardware={glassQuality.hardwareTier}
             aria-hidden="true"
@@ -238,23 +242,33 @@ export function ThemeCenter() {
               </span>
             </div>
           </div>
-          <div className="yachiyo-glass-quality-options" role="group" aria-label={String(t('渲染档位'))}>
-            {LIQUID_GLASS_QUALITY_OPTIONS.map((option) => {
-              const pressed = glassQuality.preference === option.value
-              return (
-                <button
-                  key={option.value}
-                  type="button"
-                  className="yachiyo-glass-quality-option"
-                  data-active={pressed ? 'true' : 'false'}
-                  aria-pressed={pressed}
-                  onClick={() => setLiquidGlassQualityPreference(option.value)}
-                >
-                  {t(option.label)}
-                </button>
-              )
-            })}
-          </div>
+          <LayoutGroup id={LAYOUT_GROUPS.settingsSegments}>
+            <div className="yachiyo-glass-quality-options" role="group" aria-label={String(t('渲染档位'))}>
+              {LIQUID_GLASS_QUALITY_OPTIONS.map((option) => {
+                const pressed = glassQuality.preference === option.value
+                return (
+                  <button
+                    key={option.value}
+                    type="button"
+                    className="yachiyo-glass-quality-option"
+                    data-active={pressed ? 'true' : 'false'}
+                    aria-pressed={pressed}
+                    onClick={() => setLiquidGlassQualityPreference(option.value)}
+                  >
+                    {pressed && (
+                      <motion.span
+                        layoutId={LAYOUT_IDS.settingsSegmentPill}
+                        className="yachiyo-glass-quality-pill"
+                        aria-hidden="true"
+                        transition={resolveMobileTransition(SPRING_SNAPPY, reducedMotion)}
+                      />
+                    )}
+                    <span className="yachiyo-glass-quality-label">{t(option.label)}</span>
+                  </button>
+                )
+              })}
+            </div>
+          </LayoutGroup>
           <Text size="xs" c="dimmed">
             {liquidGlassQualitySummary(glassQuality, t)}
           </Text>
@@ -272,72 +286,84 @@ export function ThemeCenter() {
 
       <section className="yachiyo-theme-library" aria-label={String(t('已安装主题'))}>
         <Text className="yachiyo-section-label">{t('主题库')}</Text>
-        <div className="yachiyo-theme-grid">
-          {[
-            { id: null, name: 'Yachiyo 流光玻璃', material: 'glass' },
-            { id: MOON_PAPER_THEME_ID, name: '月白流云', material: 'moon' },
-          ].map(({ id, name, material }) => {
-            const selected = activeThemeId === id && !previewingTheme
-            return (
-              <button
-                key={material}
-                type="button"
-                className="yachiyo-theme-card yachiyo-theme-preset"
-                data-material={material}
-                data-active={selected}
-                aria-pressed={selected}
-                aria-label={String(t(name))}
-                onClick={() => setActive(id)}
-              >
-                <span
-                  className="yachiyo-preset-sample"
-                  data-glass-quality={material === 'glass' ? glassQuality.quality : undefined}
-                  aria-hidden="true"
+        <LayoutGroup id={LAYOUT_GROUPS.themeCenter}>
+          <div className="yachiyo-theme-grid">
+            {[
+              { id: null, name: 'Yachiyo 流光玻璃', material: 'glass' },
+              { id: MOON_PAPER_THEME_ID, name: '月白流云', material: 'moon' },
+            ].map(({ id, name, material }) => {
+              const selected = activeThemeId === id && !previewingTheme
+              return (
+                <motion.button
+                  key={material}
+                  type="button"
+                  className="yachiyo-theme-card yachiyo-theme-preset"
+                  data-material={material}
+                  data-active={selected}
+                  aria-pressed={selected}
+                  aria-label={String(t(name))}
+                  whileTap={reducedMotion ? undefined : { scale: TAP_PRESS_SCALE }}
+                  transition={resolveMobileTransition(SPRING_SNAPPY, reducedMotion)}
+                  onClick={() => setActive(id)}
                 >
-                  {id === MOON_PAPER_THEME_ID ? (
-                    <>
-                      <span className="yachiyo-preset-moon-card">
-                        <span className="yachiyo-preset-moon-seal" />
-                        <span className="yachiyo-preset-moon-lines">
+                  <span
+                    className="yachiyo-preset-sample"
+                    data-glass-quality={material === 'glass' ? glassQuality.quality : undefined}
+                    aria-hidden="true"
+                  >
+                    {id === MOON_PAPER_THEME_ID ? (
+                      <>
+                        <span className="yachiyo-preset-moon-card">
+                          <span className="yachiyo-preset-moon-seal" />
+                          <span className="yachiyo-preset-moon-lines">
+                            <i />
+                            <i />
+                          </span>
+                        </span>
+                        <span className="yachiyo-preset-moon-nav">
+                          <i data-active="true" />
                           <i />
                           <i />
                         </span>
-                      </span>
-                      <span className="yachiyo-preset-moon-nav">
-                        <i data-active="true" />
-                        <i />
-                        <i />
-                      </span>
-                      <img src="/yachiyo-avatar.png" alt="" />
-                    </>
-                  ) : (
-                    <>
-                      <span className="yachiyo-preset-glass-top">
-                        <span className="yachiyo-preset-glass-title" />
-                        <span className="yachiyo-preset-glass-orb" />
-                      </span>
-                      <span className="yachiyo-preset-glass-chat">
-                        <i />
-                        <b />
-                      </span>
-                      <span className="yachiyo-preset-glass-nav">
-                        <span className="yachiyo-preset-glass-lens" />
-                        <i data-active="true" />
-                        <i />
-                        <i />
-                        <i />
-                      </span>
-                    </>
+                        <img src="/yachiyo-avatar.png" alt="" />
+                      </>
+                    ) : (
+                      <>
+                        <span className="yachiyo-preset-glass-top">
+                          <span className="yachiyo-preset-glass-title" />
+                          <span className="yachiyo-preset-glass-orb" />
+                        </span>
+                        <span className="yachiyo-preset-glass-chat">
+                          <i />
+                          <b />
+                        </span>
+                        <span className="yachiyo-preset-glass-nav">
+                          <span className="yachiyo-preset-glass-lens" />
+                          <i data-active="true" />
+                          <i />
+                          <i />
+                          <i />
+                        </span>
+                      </>
+                    )}
+                  </span>
+                  <span className="yachiyo-preset-caption">
+                    <strong>{t(name)}</strong>
+                    <small>{t('内置 · 明暗配色自动适配')}</small>
+                  </span>
+                  {selected && (
+                    <motion.span
+                      layoutId={LAYOUT_IDS.themeCenterActivePill}
+                      className="yachiyo-preset-selected-pill"
+                      transition={resolveMobileTransition(SPRING_SNAPPY, reducedMotion)}
+                      aria-hidden="true"
+                    >
+                      <IconCheck size={16} className="yachiyo-preset-selected" aria-hidden="true" />
+                    </motion.span>
                   )}
-                </span>
-                <span className="yachiyo-preset-caption">
-                  <strong>{t(name)}</strong>
-                  <small>{t('内置 · 明暗配色自动适配')}</small>
-                </span>
-                {selected && <IconCheck size={18} className="yachiyo-preset-selected" aria-hidden="true" />}
-              </button>
-            )
-          })}
+                </motion.button>
+              )
+            })}
 
           {installed.map((theme) => {
             const isActive = activeThemeId === theme.id
@@ -477,7 +503,8 @@ export function ThemeCenter() {
               </article>
             )
           })}
-        </div>
+          </div>
+        </LayoutGroup>
         {installed.length === 0 && (
           <Text c="dimmed" ta="center" py="md">
             {t('尚未安装第三方主题')}
@@ -485,13 +512,12 @@ export function ThemeCenter() {
         )}
       </section>
 
-      <Modal
+      <AdaptiveModal
         opened={Boolean(removeTarget)}
         onClose={() => setRemoveTarget(null)}
         title={t('删除主题')}
         centered
-        radius="lg"
-        withCloseButton={false}
+        className="settings-surface"
       >
         <Stack gap="md">
           <Text size="sm">{t('确定删除主题“{{name}}”？此操作无法撤销。', { name: removeTarget?.name ?? '' })}</Text>
@@ -500,7 +526,7 @@ export function ThemeCenter() {
               {t('当前正在使用此主题，删除后将恢复内置的 Yachiyo 流光玻璃主题。')}
             </Text>
           )}
-          <Group justify="flex-end" gap="xs">
+          <AdaptiveModal.Actions>
             <Button variant="default" onClick={() => setRemoveTarget(null)}>
               {t('取消')}
             </Button>
@@ -514,9 +540,9 @@ export function ThemeCenter() {
             >
               {t('确认删除')}
             </Button>
-          </Group>
+          </AdaptiveModal.Actions>
         </Stack>
-      </Modal>
+      </AdaptiveModal>
       <details className="settings-advanced">
         <summary>{t('导入主题')}</summary>
         <section className="yachiyo-settings-panel yachiyo-theme-import">

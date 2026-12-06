@@ -101,4 +101,39 @@ describe('SQLiteSessionMetaStorage', () => {
 
     expect(mockDatabase.run).not.toHaveBeenCalledWith('ROLLBACK')
   })
+
+  it('awaits closeConnection before createConnection and resets initPromise after a transient failure', async () => {
+    const order: string[] = []
+    let releaseClose!: () => void
+    mockConnection.closeConnection.mockImplementationOnce(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          order.push('close:start')
+          releaseClose = () => {
+            order.push('close:done')
+            reject(new Error('not open'))
+          }
+        })
+    )
+    mockConnection.createConnection
+      .mockImplementationOnce(() => {
+        order.push('create:1')
+        return Promise.reject(new Error('transient open failure'))
+      })
+      .mockImplementationOnce(() => {
+        order.push('create:2')
+        return Promise.resolve(mockDatabase)
+      })
+
+    const storage = new SQLiteSessionMetaStorage()
+    const first = storage.initialize()
+    await Promise.resolve()
+    expect(order).toEqual(['close:start'])
+    releaseClose()
+    await expect(first).rejects.toThrow('transient open failure')
+
+    mockConnection.closeConnection.mockResolvedValueOnce(undefined)
+    await expect(storage.initialize()).resolves.toBeUndefined()
+    expect(order).toEqual(['close:start', 'close:done', 'create:1', 'create:2'])
+  })
 })

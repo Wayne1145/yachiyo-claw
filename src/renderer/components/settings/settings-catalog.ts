@@ -93,7 +93,7 @@ export const CORE_SETTINGS: SettingsEntry[] = [
   },
   {
     route: '/settings/document-parser',
-    label: 'Document Parser',
+    label: '文档解析',
     detail: '文件解析与识别服务',
     icon: IconFileText,
     group: 'capability',
@@ -131,8 +131,8 @@ export const CORE_SETTINGS: SettingsEntry[] = [
 
 export const HOTKEY_SETTINGS: SettingsEntry = {
   route: '/settings/hotkeys',
-  label: 'Keyboard Shortcuts',
-  detail: 'Send, new chat, and navigation shortcuts',
+  label: '键盘快捷键',
+  detail: '发送、新建对话与导航快捷键',
   icon: IconKeyboard,
   group: 'personal',
   order: 800,

@@ -52,6 +52,7 @@ public final class YachiyoRealtimePlugin extends Plugin {
     private int outputRate = 24000;
     private volatile long framesWritten;
     private volatile boolean playbackSpeaking;
+    private volatile long lastOutputLevelAt;
     private volatile String audioItem = "";
     private volatile long itemStartFrames;
     private AcousticEchoCanceler echo;
@@ -244,10 +245,19 @@ public final class YachiyoRealtimePlugin extends Plugin {
                     framesWritten = 0;
                     track.play();
                 }
+                int chunkLimit = Math.max(960, (outputRate * 2) / 25); // ~40 ms mono PCM16 for smooth lip-sync RMS.
                 int offset = 0;
                 while (offset < pcm.length && active == generation && epoch == playbackGeneration) {
-                    int written = track.write(pcm, offset, pcm.length - offset, AudioTrack.WRITE_BLOCKING);
+                    int remaining = pcm.length - offset;
+                    int toWrite = Math.min(remaining, chunkLimit);
+                    if ((toWrite & 1) != 0 && toWrite > 1) toWrite -= 1;
+                    int written = track.write(pcm, offset, toWrite, AudioTrack.WRITE_BLOCKING);
                     if (written <= 0) throw new IllegalStateException();
+                    long now = android.os.SystemClock.elapsedRealtime();
+                    if (now - lastOutputLevelAt >= 45) {
+                        emitOutputLevel(connectionId, computePcm16Level(pcm, offset, written));
+                        lastOutputLevelAt = now;
+                    }
                     offset += written;
                     framesWritten += written / 2;
                     if (!playbackSpeaking) { playbackSpeaking = true; emitState("speaking", ""); }
@@ -265,6 +275,7 @@ public final class YachiyoRealtimePlugin extends Plugin {
             try {
                 if (current.getPlayState() != AudioTrack.PLAYSTATE_PLAYING || Integer.toUnsignedLong(current.getPlaybackHeadPosition()) >= target) {
                     playbackSpeaking = false;
+                    emitOutputLevel(connectionId, 0);
                     emitState("silent", "");
                 } else {
                     pollPlaybackEnd(active, epoch, target);
@@ -283,8 +294,28 @@ public final class YachiyoRealtimePlugin extends Plugin {
             playbackSpeaking = false;
             framesWritten = 0;
             audioItem = "";
+            emitOutputLevel(interruptedConnection, 0);
             notifyListeners("realtimeState", new JSObject().put("connectionId", interruptedConnection).put("state", "silent"));
         });
+    }
+
+    private static double computePcm16Level(byte[] pcm, int offset, int length) {
+        if (length < 2) return 0;
+        double squares = 0;
+        int samples = 0;
+        int end = Math.min(pcm.length, offset + length);
+        for (int i = offset; i + 1 < end; i += 2) {
+            double sample = (short) ((pcm[i] & 255) | (pcm[i + 1] << 8)) / 32768.0;
+            squares += sample * sample;
+            samples++;
+        }
+        if (samples == 0) return 0;
+        double rms = Math.sqrt(squares / samples);
+        return Math.max(0, Math.min(1, (20 * Math.log10(Math.max(rms, 0.000001)) + 54) / 54));
+    }
+
+    private void emitOutputLevel(String targetConnectionId, double level) {
+        notifyListeners("realtimeOutputLevel", new JSObject().put("connectionId", targetConnectionId).put("level", level));
     }
 
     private void emitState(String state, String error) { notifyListeners("realtimeState", new JSObject().put("connectionId", connectionId).put("state", state).put("error", error)); }

@@ -387,4 +387,16 @@ export const yachiyoCatalogEnglish: Record<string, string> = {
   性能详情与高级覆盖: 'Performance details and advanced overrides',
   '该模型仓库受访问权限保护（Gated），匿名下载可能返回 HTTP 401/403；建议优先选用公开镜像或社区开放量化版本。':
     'This repository is gated; anonymous downloads may fail with HTTP 401/403. Prefer a public mirror or open community quantization.',
+  编程: 'Coding',
+  轻快: 'Lightweight',
+  切换模型版本: 'Switch version',
+  选择模型文件与量化: 'Choose model file & quantization',
+  推荐: 'Recommended',
+  模型技术信息: 'Technical details',
+  查看底层诊断信息: 'Runtime diagnostics',
+  收起底层诊断信息: 'Hide diagnostics',
+  '设备温度较高，校准已暂停，请冷却后重试。':
+    'Device temperature is high; calibration paused. Let it cool down and try again.',
+  未加载: 'Not loaded',
+  模型来源与快捷筛选: 'Sources & quick filters',
 }

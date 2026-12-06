@@ -5,6 +5,7 @@ import type { SessionAttachmentIndexingStage } from '@shared/types'
 import { AlertCircle, CheckCircle, Eye, Link, Link2, Loader2, RotateCw, Trash2 } from 'lucide-react'
 import type { MouseEvent } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useIsSmallScreen } from '@/hooks/useScreenChange'
 import {
   isSessionAttachmentRagAuthError,
   isSessionAttachmentRagIndexingError,
@@ -20,7 +21,7 @@ import { ImageInStorage } from '../Image'
 function getTranslatedErrorMessage(errorCode: string | undefined, t: (key: string) => string): string | undefined {
   if (!errorCode) return undefined
   if (isSessionAttachmentRagAuthError(errorCode)) {
-    return t('This large file needs Chatbox AI to finish indexing. Sign in to Chatbox AI, then retry this file.')
+    return t('This large file needs an authenticated account to finish indexing. Please sign in and retry this file.')
   }
   if (isSessionAttachmentRagIndexingError(errorCode)) {
     return t(
@@ -69,6 +70,7 @@ function getErrorStatusLabel(errorCode: string | undefined, t: (key: string) => 
 
 export function ImageMiniCard(props: { storageKey: string; onDelete: () => void }) {
   const { storageKey, onDelete } = props
+  const { t } = useTranslation()
   return (
     <div
       key={storageKey}
@@ -81,14 +83,21 @@ export function ImageMiniCard(props: { storageKey: string; onDelete: () => void 
       {onDelete && (
         <MiniButton
           className="inline-flex sm:hidden sm:group-hover/image-mini-card:inline-flex
-                    absolute top-1 right-1 p-1 rounded-full shadow-sm border border-solid border-chatbox-border-primary
-                    bg-chatbox-background-primary text-chatbox-tint-error hover:bg-chatbox-background-error-secondary"
+                    absolute top-0 right-0 sm:top-1 sm:right-1 w-11 h-11 sm:w-6 sm:h-6 p-1 sm:p-0
+                    items-start justify-end sm:items-center sm:justify-center
+                    bg-transparent hover:bg-transparent border-0 rounded-none"
           onClick={(e) => {
             e.stopPropagation()
             onDelete()
           }}
         >
-          <Trash2 size="14" strokeWidth={2} />
+          <span
+            aria-label={String(t('Delete'))}
+            className="inline-flex items-center justify-center w-6 h-6 rounded-full shadow-sm border border-solid border-chatbox-border-primary
+                       bg-chatbox-background-primary text-chatbox-tint-error hover:bg-chatbox-background-error-secondary"
+          >
+            <Trash2 size="14" strokeWidth={2} />
+          </span>
         </MiniButton>
       )}
     </div>
@@ -119,6 +128,7 @@ export function FileMiniCard(props: {
     onPreviewClick,
   } = props
   const { t } = useTranslation()
+  const isSmallScreen = useIsSmallScreen()
 
   const handleClick = (e: MouseEvent<HTMLDivElement>) => {
     e.stopPropagation()
@@ -146,6 +156,9 @@ export function FileMiniCard(props: {
       onClick={handleClick}
     >
       <Tooltip
+        disableHoverListener={isSmallScreen}
+        disableFocusListener={isSmallScreen}
+        disableTouchListener={isSmallScreen}
         title={
           status === 'error' && translatedError
             ? translatedError
@@ -203,14 +216,21 @@ export function FileMiniCard(props: {
       {onDelete && (
         <MiniButton
           className="inline-flex sm:hidden sm:group-hover/file-mini-card:inline-flex
-                    absolute top-1.5 right-1.5 p-1 rounded-full shadow-sm border border-solid border-chatbox-border-primary
-                    bg-chatbox-background-primary text-chatbox-tint-error hover:bg-chatbox-background-error-secondary"
+                    absolute top-0 right-0 sm:top-1.5 sm:right-1.5 w-11 h-11 sm:w-6 sm:h-6 p-1.5 sm:p-0
+                    items-start justify-end sm:items-center sm:justify-center
+                    bg-transparent hover:bg-transparent border-0 rounded-none"
           onClick={(e) => {
             e.stopPropagation()
             onDelete()
           }}
         >
-          <Trash2 size="13" strokeWidth={2} />
+          <span
+            aria-label={String(t('Delete'))}
+            className="inline-flex items-center justify-center w-6 h-6 rounded-full shadow-sm border border-solid border-chatbox-border-primary
+                       bg-chatbox-background-primary text-chatbox-tint-error hover:bg-chatbox-background-error-secondary"
+          >
+            <Trash2 size="13" strokeWidth={2} />
+          </span>
         </MiniButton>
       )}
     </div>
@@ -300,6 +320,7 @@ export function MessageAttachment(props: {
     retrying,
   } = props
   const { t } = useTranslation()
+  const isSmallScreen = useIsSmallScreen()
 
   const handleClick = async () => {
     if (storageKey) {
@@ -358,7 +379,12 @@ export function MessageAttachment(props: {
           : label
 
   return (
-    <Tooltip title={tooltipTitle}>
+    <Tooltip
+      disableHoverListener={isSmallScreen}
+      disableFocusListener={isSmallScreen}
+      disableTouchListener={isSmallScreen}
+      title={tooltipTitle}
+    >
       <div
         className={`flex items-center gap-2 px-2 py-1.5 min-w-0 overflow-hidden
             relative
@@ -410,7 +436,7 @@ export function MessageAttachment(props: {
         )}
         {showStatus && effectiveAvailability !== 'blocked' && effectiveIndexStatus === 'failed' && onRetry && (
           <MiniButton
-            className="flex-none p-0.5 rounded text-chatbox-tertiary hover:text-chatbox-secondary"
+            className="flex-none min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-0 sm:w-7 sm:h-7 flex items-center justify-center p-0.5 rounded text-chatbox-tertiary hover:text-chatbox-secondary"
             onClick={(e) => {
               e.stopPropagation()
               onRetry()
@@ -443,6 +469,7 @@ export function LinkMiniCard(props: {
 }) {
   const { url, onDelete, status, errorMessage, onErrorClick } = props
   const { t } = useTranslation()
+  const isSmallScreen = useIsSmallScreen()
   const label = url.replace(/^https?:\/\//, '')
 
   const handleClick = () => {
@@ -462,7 +489,12 @@ export function LinkMiniCard(props: {
                  group/file-mini-card relative overflow-hidden"
       onClick={handleClick}
     >
-      <Tooltip title={status === 'error' && translatedError ? translatedError : url}>
+      <Tooltip
+        disableHoverListener={isSmallScreen}
+        disableFocusListener={isSmallScreen}
+        disableTouchListener={isSmallScreen}
+        title={status === 'error' && translatedError ? translatedError : url}
+      >
         <div className="flex items-center gap-2 min-w-0 w-full pr-4">
           <div className="w-8 h-8 rounded-lg bg-chatbox-background-secondary flex items-center justify-center shrink-0">
             <Link className="w-4 h-4 text-chatbox-tint-secondary" strokeWidth={1.7} />
@@ -489,14 +521,21 @@ export function LinkMiniCard(props: {
       {onDelete && (
         <MiniButton
           className="inline-flex sm:hidden sm:group-hover/file-mini-card:inline-flex
-                    absolute top-1.5 right-1.5 p-1 rounded-full shadow-sm border border-solid border-chatbox-border-primary
-                    bg-chatbox-background-primary text-chatbox-tint-error hover:bg-chatbox-background-error-secondary"
+                    absolute top-0 right-0 sm:top-1.5 sm:right-1.5 w-11 h-11 sm:w-6 sm:h-6 p-1.5 sm:p-0
+                    items-start justify-end sm:items-center sm:justify-center
+                    bg-transparent hover:bg-transparent border-0 rounded-none"
           onClick={(e) => {
             e.stopPropagation()
             onDelete()
           }}
         >
-          <Trash2 size="13" strokeWidth={2} />
+          <span
+            aria-label={String(t('Delete'))}
+            className="inline-flex items-center justify-center w-6 h-6 rounded-full shadow-sm border border-solid border-chatbox-border-primary
+                       bg-chatbox-background-primary text-chatbox-tint-error hover:bg-chatbox-background-error-secondary"
+          >
+            <Trash2 size="13" strokeWidth={2} />
+          </span>
         </MiniButton>
       )}
     </div>

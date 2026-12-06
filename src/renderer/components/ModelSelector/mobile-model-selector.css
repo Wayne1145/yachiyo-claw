@@ -1,15 +1,18 @@
 .yachiyo-mobile-model-overlay {
-  background: rgba(19, 23, 29, 0.12);
+  background: rgba(19, 23, 29, 0.2);
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
 }
 
 .yachiyo-mobile-model-sheet {
+  right: 0;
+  bottom: 0;
+  left: 0;
   height: min(64vh, 680px);
   height: min(64dvh, 680px);
-  max-height: calc(100vh - var(--mobile-safe-area-inset-top, 0px) - 56px);
-  max-height: calc(100dvh - var(--mobile-safe-area-inset-top, 0px) - 56px);
-  transition: height 280ms cubic-bezier(0.22, 1, 0.36, 1);
+  max-height: calc(100vh - var(--mobile-safe-area-inset-top, 0px) - 24px);
+  max-height: calc(100dvh - var(--mobile-safe-area-inset-top, 0px) - 24px);
+  transition: height 260ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .yachiyo-mobile-model-sheet[data-searching='true'] {
@@ -18,10 +21,11 @@
 }
 
 .yachiyo-mobile-model-surface {
+  position: relative;
   width: 100%;
   height: 100%;
   overflow: hidden;
-  padding-bottom: var(--mobile-safe-area-inset-bottom, 0px);
+  padding-bottom: calc(14px + var(--mobile-safe-area-inset-bottom, 0px));
   border: 1px solid var(--chatbox-border-primary);
   border: 1px solid color-mix(in srgb, var(--chatbox-border-primary) 72%, white 28%);
   border-bottom: 0;
@@ -72,6 +76,14 @@
   border: 0;
   border-radius: calc(var(--yachiyo-r-control, 14px) - 3px);
   color: var(--chatbox-tint-secondary);
+  transition:
+    background-color 140ms ease,
+    color 140ms ease,
+    transform 120ms ease;
+}
+
+.yachiyo-mobile-model-tabs .mantine-Tabs-tab:active {
+  transform: scale(0.98);
 }
 
 .yachiyo-mobile-model-tabs .mantine-Tabs-tab[data-active] {
@@ -96,8 +108,13 @@
 }
 
 .yachiyo-mobile-model-list {
-  padding: 2px 10px 0;
+  padding: 2px 10px 12px;
   overscroll-behavior: contain;
+}
+
+.yachiyo-mobile-model-list > .min-h-4:last-child {
+  height: 6px;
+  min-height: 6px;
 }
 
 .yachiyo-model-recent-section {
@@ -155,6 +172,14 @@
   font-size: 12.5px;
   font-weight: 550;
   cursor: pointer;
+  transition:
+    transform 120ms ease,
+    background-color 140ms ease,
+    border-color 140ms ease;
+}
+
+.yachiyo-model-recent-chip:active {
+  transform: scale(0.97);
 }
 
 .yachiyo-model-recent-chip + .yachiyo-model-recent-chip {
@@ -287,12 +312,53 @@ html[data-theme='dark'] .yachiyo-model-cap[data-cap='teal'] {
   justify-content: center;
   width: 48px;
   height: 48px;
-  border-radius: 999px;
+  border-radius: var(--yachiyo-r-pill, 999px);
   background: var(--chatbox-background-brand-secondary);
   color: var(--chatbox-tint-brand);
 }
 
-/* Inside the glass sheet, inner controls stay calm flat translucent surfaces (no glass-on-glass bevels). */
+.yachiyo-mobile-model-surface .yachiyo-mobile-model-provider {
+  background: var(--chatbox-background-primary);
+  background: color-mix(in srgb, var(--chatbox-background-primary) 76%, transparent);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+/* Single source of truth for Flow Glass model selector sheet (removed duplicate block from flow-glass.css). */
+html[data-yachiyo-appearance='flow-glass'] .yachiyo-mobile-model-surface {
+  border: 0;
+  border-radius: var(--flow-r-sheet);
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+  color: var(--flow-text);
+  background-color: var(--flow-sheet-fill);
+  background-image: var(--flow-glass-sheen);
+  box-shadow:
+    var(--flow-glass-ring-chrome),
+    var(--flow-shadow-sheet);
+  backdrop-filter: var(--flow-panel-backdrop);
+  -webkit-backdrop-filter: var(--flow-panel-backdrop);
+}
+
+html[data-yachiyo-appearance='flow-glass'] .yachiyo-mobile-model-overlay {
+  background: rgba(12, 22, 32, 0.3);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+html[data-yachiyo-appearance='flow-glass'] .yachiyo-mobile-model-surface [data-vaul-handle] {
+  background: var(--flow-text-secondary);
+  background: color-mix(in srgb, var(--flow-text-secondary) 42%, transparent);
+}
+
+html[data-yachiyo-appearance='flow-glass'] .yachiyo-mobile-model-heading .mantine-ActionIcon-root {
+  border: 1px solid var(--flow-divider);
+  border-radius: 50%;
+  color: var(--flow-text);
+  background: var(--flow-field-fill);
+  box-shadow: none;
+}
+
 html[data-yachiyo-appearance='flow-glass'] .yachiyo-model-tier-group + .yachiyo-model-tier-group {
   border-top-color: var(--flow-divider);
 }
@@ -310,45 +376,6 @@ html[data-yachiyo-appearance='flow-glass'] .yachiyo-model-recent-chip[data-selec
   background: var(--flow-field-fill);
   background: color-mix(in srgb, var(--flow-blue) 12%, var(--flow-field-fill));
   color: var(--flow-blue);
-  box-shadow: none;
-}
-
-.yachiyo-mobile-model-surface .yachiyo-mobile-model-provider {
-  background: var(--chatbox-background-primary);
-  background: color-mix(in srgb, var(--chatbox-background-primary) 76%, transparent);
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
-}
-
-html[data-yachiyo-appearance='flow-glass'] .yachiyo-mobile-model-surface {
-  border: 0;
-  border-radius: var(--flow-r-sheet);
-  color: var(--flow-text);
-  background-color: var(--flow-sheet-fill);
-  background-image: var(--flow-glass-sheen);
-  box-shadow:
-    var(--flow-glass-ring-chrome),
-    var(--flow-shadow-sheet);
-  backdrop-filter: var(--flow-panel-backdrop);
-  -webkit-backdrop-filter: var(--flow-panel-backdrop);
-}
-
-html[data-yachiyo-appearance='flow-glass'] .yachiyo-mobile-model-overlay {
-  background: rgba(12, 22, 32, 0.28);
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
-}
-
-html[data-yachiyo-appearance='flow-glass'] .yachiyo-mobile-model-surface [data-vaul-handle] {
-  background: var(--flow-text-secondary);
-  background: color-mix(in srgb, var(--flow-text-secondary) 42%, transparent);
-}
-
-html[data-yachiyo-appearance='flow-glass'] .yachiyo-mobile-model-heading .mantine-ActionIcon-root {
-  border: 1px solid var(--flow-divider);
-  border-radius: 50%;
-  color: var(--flow-text);
-  background: var(--flow-field-fill);
   box-shadow: none;
 }
 
@@ -385,25 +412,33 @@ html[data-yachiyo-appearance='flow-glass'] .yachiyo-mobile-model-surface .yachiy
   border: 0;
   border-radius: var(--flow-r-content);
   color: var(--flow-text);
-  background: transparent;
+  background: var(--flow-sheet-fill);
 }
 
-html[data-yachiyo-appearance='flow-glass'] .yachiyo-mobile-model-item {
+html[data-yachiyo-appearance='flow-glass'] .yachiyo-mobile-model-surface .yachiyo-mobile-model-item {
   width: 100%;
   min-height: 48px;
-  border: 1px solid transparent !important;
-  border-radius: var(--flow-r-content) !important;
+  border: 1px solid transparent;
+  border-radius: var(--flow-r-content);
   color: var(--flow-text-secondary);
-  background: transparent !important;
+  background: transparent;
+  transition:
+    transform 120ms ease,
+    background-color 140ms ease,
+    border-color 140ms ease;
 }
 
-html[data-yachiyo-appearance='flow-glass'] .yachiyo-mobile-model-item:active,
-html[data-yachiyo-appearance='flow-glass'] .yachiyo-mobile-model-item[data-selected='true'] {
-  border-color: var(--flow-divider) !important;
-  border-color: color-mix(in srgb, var(--flow-blue) 28%, var(--flow-divider)) !important;
+html[data-yachiyo-appearance='flow-glass'] .yachiyo-mobile-model-surface .yachiyo-mobile-model-item:active {
+  transform: scale(0.985);
+}
+
+html[data-yachiyo-appearance='flow-glass'] .yachiyo-mobile-model-surface .yachiyo-mobile-model-item:active,
+html[data-yachiyo-appearance='flow-glass'] .yachiyo-mobile-model-surface .yachiyo-mobile-model-item[data-selected='true'] {
+  border-color: var(--flow-divider);
+  border-color: color-mix(in srgb, var(--flow-blue) 28%, var(--flow-divider));
   color: var(--flow-text);
-  background: var(--flow-field-fill) !important;
-  background: color-mix(in srgb, var(--flow-blue) 11%, var(--flow-field-fill)) !important;
+  background: var(--flow-field-fill);
+  background: color-mix(in srgb, var(--flow-blue) 11%, var(--flow-field-fill));
   box-shadow: none;
 }
 
@@ -413,8 +448,7 @@ html[data-yachiyo-appearance='flow-glass'][data-yachiyo-liquid-glass-quality='re
   -webkit-backdrop-filter: none;
 }
 
-html[data-yachiyo-appearance='flow-glass'][data-yachiyo-liquid-glass-quality='reduced']
-  .yachiyo-mobile-model-surface {
+html[data-yachiyo-appearance='flow-glass'][data-yachiyo-liquid-glass-quality='reduced'] .yachiyo-mobile-model-surface {
   background-color: var(--flow-sheet-fill);
   background-image: none;
 }

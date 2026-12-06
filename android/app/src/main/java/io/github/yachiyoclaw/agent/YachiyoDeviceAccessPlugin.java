@@ -1,6 +1,7 @@
 package io.github.yachiyoclaw.agent;
 
 import android.Manifest;
+import android.content.ComponentCallbacks;
 import android.content.Context;
 import android.content.BroadcastReceiver;
 import android.content.Intent;
@@ -15,6 +16,7 @@ import android.graphics.Color;
 import android.graphics.Insets;
 import android.graphics.Paint;
 import android.graphics.PixelFormat;
+import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -50,7 +52,6 @@ import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.FileOutputStream;
-import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -67,6 +68,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.ConcurrentHashMap;
+import moe.shizuku.server.IRemoteProcess;
 import moe.shizuku.server.IShizukuService;
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -91,6 +93,8 @@ public class YachiyoDeviceAccessPlugin extends Plugin {
     private View edgeGlowView;
     private LinearLayout capsuleRoot;
     private LinearLayout sideStopPill;
+    private WindowManager.LayoutParams sideStopPillParams;
+    private ComponentCallbacks overlayConfigCallbacks;
     private TextView streamText;
     private LinearLayout approvalRoot;
     private PluginCall pendingApprovalCall;
@@ -98,7 +102,7 @@ public class YachiyoDeviceAccessPlugin extends Plugin {
     private BroadcastReceiver packageChangeReceiver;
     private BroadcastReceiver deviceControlStopReceiver;
     private DeviceControlIslandBridge deviceControlIslandBridge;
-    private final ConcurrentHashMap<String, Object> activeShizukuProcesses = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, IRemoteProcess> activeShizukuProcesses = new ConcurrentHashMap<>();
     private final Set<String> cancelledShizukuExecutions = ConcurrentHashMap.newKeySet();
 
     @Override
@@ -326,11 +330,11 @@ public class YachiyoDeviceAccessPlugin extends Plugin {
             return;
         }
         cancelledShizukuExecutions.add(executionId);
-        Object process = activeShizukuProcesses.get(executionId);
+        IRemoteProcess process = activeShizukuProcesses.get(executionId);
         boolean killed = false;
         if (process != null) {
             try {
-                process.getClass().getMethod("destroy").invoke(process);
+                process.destroy();
                 killed = true;
             } catch (Exception ignored) {}
             activeShizukuProcesses.remove(executionId, process);
@@ -816,12 +820,21 @@ public class YachiyoDeviceAccessPlugin extends Plugin {
 
     @PluginMethod
     public void showOperationOverlay(PluginCall call) {
-        if (!Settings.canDrawOverlays(getContext())) {
-            call.reject("overlay_permission_required");
-            return;
-        }
         String rawText = call.getString("text", "");
         String safeText = rawText == null ? "" : rawText;
+        if (!Settings.canDrawOverlays(getContext())) {
+            // Even without SYSTEM_ALERT_WINDOW permission, still publish the Live Island / ongoing
+            // notification with a working Stop action so the user always retains an emergency stop.
+            runOnMainThread(() -> {
+                Context appContext = resolveAppContext();
+                if (appContext != null) {
+                    registerDeviceControlStopReceiver(appContext);
+                    ensureDeviceControlIslandBridge(appContext).show(safeText);
+                }
+                call.reject("overlay_permission_required");
+            });
+            return;
+        }
         runOnMainThread(() -> {
             hideOverlayInternal();
             showOverlayInternal(safeText);
@@ -907,23 +920,23 @@ public class YachiyoDeviceAccessPlugin extends Plugin {
     private JSObject executeShizukuProcess(String[] command, String directory, byte[] stdin, int timeoutMs, String executionId) throws Exception {
         if (!hasShizukuPermission()) throw new SecurityException("shizuku_permission_required");
         IShizukuService service = IShizukuService.Stub.asInterface(Shizuku.getBinder());
-        Object process = service.newProcess(command, null, directory);
+        IRemoteProcess process = service.newProcess(command, null, directory);
+        if (process == null) throw new IOException("shizuku_process_unavailable");
         if (executionId != null) activeShizukuProcesses.put(executionId, process);
         try {
-            Class<?> processClass = process.getClass();
             if (stdin != null) {
-                ParcelFileDescriptor stdinDescriptor = (ParcelFileDescriptor) processClass.getMethod("getOutputStream").invoke(process);
+                ParcelFileDescriptor stdinDescriptor = process.getOutputStream();
                 if (stdinDescriptor == null) throw new IOException("shizuku_stdin_unavailable");
                 try (FileOutputStream output = new FileOutputStream(stdinDescriptor.getFileDescriptor()); stdinDescriptor) {
                     output.write(stdin);
                     output.flush();
                 }
             }
-            ParcelFileDescriptor stdoutDescriptor = (ParcelFileDescriptor) processClass.getMethod("getInputStream").invoke(process);
-            ParcelFileDescriptor stderrDescriptor = (ParcelFileDescriptor) processClass.getMethod("getErrorStream").invoke(process);
+            ParcelFileDescriptor stdoutDescriptor = process.getInputStream();
+            ParcelFileDescriptor stderrDescriptor = process.getErrorStream();
             Future<String> stdout = collectDescriptor(stdoutDescriptor);
             Future<String> stderr = collectDescriptor(stderrDescriptor);
-            Callable<Integer> waiter = () -> (Integer) processClass.getMethod("waitFor").invoke(process);
+            Callable<Integer> waiter = process::waitFor;
             Future<Integer> exit = executor.submit(waiter);
             boolean timedOut = false;
             int exitCode;
@@ -931,7 +944,7 @@ public class YachiyoDeviceAccessPlugin extends Plugin {
                 exitCode = exit.get(timeoutMs, TimeUnit.MILLISECONDS);
             } catch (TimeoutException timeout) {
                 timedOut = true;
-                processClass.getMethod("destroy").invoke(process);
+                process.destroy();
                 exitCode = 124;
             }
             JSObject result = new JSObject();
@@ -1031,6 +1044,9 @@ public class YachiyoDeviceAccessPlugin extends Plugin {
             WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT
         );
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            edgeParams.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+        }
         windowManager.addView(edgeGlowView, edgeParams);
 
         DeviceControlCopy copy = DeviceControlIslandBridge.resolveCopy(resolveCurrentLocale());
@@ -1093,9 +1109,26 @@ public class YachiyoDeviceAccessPlugin extends Plugin {
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         );
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            pillParams.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+        }
         pillParams.gravity = Gravity.TOP | Gravity.END;
-        pillParams.x = dp(6);
+        pillParams.x = dp(10);
         pillParams.y = initialY;
+        sideStopPillParams = pillParams;
+
+        // Exclude the floating stop pill from Android's edge back-gesture hot zone so tapping
+        // or dragging it never triggers a system Back gesture during active device automation.
+        sideStopPill.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                int width = right - left;
+                int height = bottom - top;
+                if (width > 0 && height > 0) {
+                    view.setSystemGestureExclusionRects(Collections.singletonList(new Rect(0, 0, width, height)));
+                }
+            }
+        });
+        registerOverlayConfigCallbacks(resolveAppContext());
 
         final int touchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
         sideStopPill.setOnTouchListener(new View.OnTouchListener() {
@@ -1382,7 +1415,54 @@ public class YachiyoDeviceAccessPlugin extends Plugin {
         hideOverlayInternal();
     }
 
+    private void registerOverlayConfigCallbacks(Context appContext) {
+        unregisterOverlayConfigCallbacks();
+        if (appContext == null) return;
+        ComponentCallbacks callbacks = new ComponentCallbacks() {
+            @Override
+            public void onConfigurationChanged(Configuration newConfig) {
+                runOnMainThread(() -> reclampSideStopPillOnRotation());
+            }
+
+            @Override
+            public void onLowMemory() {}
+        };
+        try {
+            appContext.registerComponentCallbacks(callbacks);
+            overlayConfigCallbacks = callbacks;
+        } catch (RuntimeException ignored) {
+            overlayConfigCallbacks = null;
+        }
+    }
+
+    private void unregisterOverlayConfigCallbacks() {
+        ComponentCallbacks callbacks = overlayConfigCallbacks;
+        overlayConfigCallbacks = null;
+        if (callbacks == null) return;
+        Context appContext = resolveAppContext();
+        if (appContext == null) return;
+        try {
+            appContext.unregisterComponentCallbacks(callbacks);
+        } catch (RuntimeException ignored) {}
+    }
+
+    private void reclampSideStopPillOnRotation() {
+        if (sideStopPill == null || sideStopPillParams == null || windowManager == null) return;
+        int currentScreenHeight = sideStopPill.getResources().getDisplayMetrics().heightPixels;
+        int pillHeight = Math.max(sideStopPill.getHeight(), dp(52));
+        int topBound = resolveStatusBarHeightPx() + dp(16);
+        int bottomBound = Math.max(topBound, currentScreenHeight - pillHeight - dp(32));
+        int clampedY = Math.max(topBound, Math.min(bottomBound, sideStopPillParams.y));
+        if (clampedY != sideStopPillParams.y) {
+            sideStopPillParams.y = clampedY;
+            try {
+                windowManager.updateViewLayout(sideStopPill, sideStopPillParams);
+            } catch (RuntimeException ignored) {}
+        }
+    }
+
     private void hideOverlayInternal() {
+        unregisterOverlayConfigCallbacks();
         unregisterDeviceControlStopReceiver();
         if (deviceControlIslandBridge != null) {
             deviceControlIslandBridge.hide();
@@ -1409,6 +1489,7 @@ public class YachiyoDeviceAccessPlugin extends Plugin {
         edgeGlowView = null;
         capsuleRoot = null;
         sideStopPill = null;
+        sideStopPillParams = null;
         streamText = null;
     }
 
@@ -1481,13 +1562,14 @@ public class YachiyoDeviceAccessPlugin extends Plugin {
 
     @Override
     protected void handleOnDestroy() {
-        for (Object process : activeShizukuProcesses.values()) {
+        for (IRemoteProcess process : activeShizukuProcesses.values()) {
             try {
-                process.getClass().getMethod("destroy").invoke(process);
+                process.destroy();
             } catch (Exception ignored) {}
         }
         activeShizukuProcesses.clear();
         cancelledShizukuExecutions.clear();
+        unregisterOverlayConfigCallbacks();
         if (packageChangeReceiver != null) {
             try {
                 getContext().unregisterReceiver(packageChangeReceiver);

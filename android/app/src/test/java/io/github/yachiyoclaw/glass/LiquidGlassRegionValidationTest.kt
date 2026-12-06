@@ -40,10 +40,20 @@ class LiquidGlassRegionValidationTest {
                     shape = "rounded-rect",
                     role = "composer",
                 ),
+                LiquidGlassRegionInput(
+                    id = "settings-card-0",
+                    x = 16.0,
+                    y = 160.0,
+                    width = 358.0,
+                    height = 180.0,
+                    cornerRadius = 20.0,
+                    shape = "rounded-rect",
+                    role = "card",
+                ),
             ),
         )
 
-        assertEquals(3, sanitized.size)
+        assertEquals(4, sanitized.size)
 
         val nav = sanitized[0]
         assertEquals("bottom-nav", nav.id)
@@ -60,6 +70,11 @@ class LiquidGlassRegionValidationTest {
         assertEquals(LiquidGlassShape.ROUNDED_RECT, composer.shape)
         assertEquals(LiquidGlassRegionRole.COMPOSER, composer.role)
         assertEquals(26f, composer.cornerRadiusDp, 1e-4f)
+
+        val card = sanitized[3]
+        assertEquals(LiquidGlassShape.ROUNDED_RECT, card.shape)
+        assertEquals(LiquidGlassRegionRole.CARD, card.role)
+        assertEquals(20f, card.cornerRadiusDp, 1e-4f)
     }
 
     @Test

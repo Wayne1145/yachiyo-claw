@@ -6,7 +6,8 @@ import { useTranslation } from 'react-i18next'
 import { AdaptiveModal } from '@/components/common/AdaptiveModal'
 import { AssistantAvatar, SystemAvatar, UserAvatar } from '@/components/common/Avatar'
 import { useIsSmallScreen } from '@/hooks/useScreenChange'
-import { generateMoreInNewFork, modifyMessage } from '@/stores/sessionActions'
+import { generateMoreInNewFork } from '@/stores/session/generation'
+import { modifyMessage } from '@/stores/session/messages'
 
 const MessageEdit = NiceModal.create((props: { sessionId: string; msg: Message; hideSaveAndResend?: boolean }) => {
   const modal = useModal()

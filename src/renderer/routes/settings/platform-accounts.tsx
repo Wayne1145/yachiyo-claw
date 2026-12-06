@@ -1,10 +1,11 @@
-import { Badge, Box, Button, Group, Select, Stack, Text } from '@mantine/core'
+import { Badge, Button, Group, Stack, Text } from '@mantine/core'
 import { ApiError } from '@shared/models/errors'
 import { ModelProviderEnum } from '@shared/types'
 import { IconChevronDown } from '@tabler/icons-react'
 import { createFileRoute, Link } from '@tanstack/react-router'
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { AdaptiveSelect } from '@/components/AdaptiveSelect'
 import { OAuthCallbackForm } from '@/components/settings/OAuthCallbackForm'
 import { SettingsPage, SettingsSection } from '@/components/settings/SettingsPage'
 import { Sub2ApiAccountsSection } from '@/components/settings/Sub2ApiAccountsSection'
@@ -168,15 +169,7 @@ function PlatformAccountsPage() {
       <SettingsSection title={t('API Key 接入')} description={t('直接使用各平台官方或兼容 API Key 配置模型服务。')}>
         <Stack gap="xs">
           {apiKeyLinks.map((provider) => (
-            <Box
-              key={provider.to}
-              style={{
-                padding: '12px 14px',
-                borderRadius: 'var(--yachiyo-r-control, 14px)',
-                border: '1px solid var(--settings-line)',
-                background: 'var(--settings-field)',
-              }}
-            >
+            <div key={provider.to} className="settings-subcard">
               <Group justify="space-between" align="center" gap="sm" wrap="wrap">
                 <Stack gap={2} style={{ minWidth: 0, flex: '1 1 180px' }}>
                   <Text size="sm" fw={600}>
@@ -190,7 +183,7 @@ function PlatformAccountsPage() {
                   {t(provider.action)}
                 </Button>
               </Group>
-            </Box>
+            </div>
           ))}
         </Stack>
       </SettingsSection>
@@ -455,7 +448,7 @@ function ChatGptSection() {
         </Text>
       ) : (
         <Stack gap="sm">
-          <Select
+          <AdaptiveSelect
             label={t('登录方式')}
             data={[
               { value: 'codex', label: String(t('Codex 桌面端登录（推荐）')) },
@@ -497,7 +490,7 @@ function ChatGptSection() {
             </div>
           </details>
           {!!status?.profiles.length && (
-            <Select
+            <AdaptiveSelect
               label={t('当前账号')}
               placeholder={String(t('选择已保存的账号'))}
               data={status.profiles.map((profile) => ({
@@ -615,14 +608,7 @@ function ChatGptSection() {
             </div>
           )}
           {connected && activeProfile && (
-            <Box
-              style={{
-                padding: '12px 14px',
-                borderRadius: 'var(--yachiyo-r-control, 14px)',
-                border: '1px solid var(--settings-line)',
-                background: 'var(--settings-field)',
-              }}
-            >
+            <div className="settings-subcard">
               <Stack gap="xs">
                 <Group justify="space-between" align="center" gap="xs" wrap="wrap">
                   <Text size="sm" fw={600} style={{ overflowWrap: 'anywhere' }}>
@@ -654,7 +640,7 @@ function ChatGptSection() {
                   {models.length > 0 ? ` · ${t('可用模型 {{count}} 个', { count: models.length })}` : ''}
                 </Text>
                 {models.length > 0 && (
-                  <Select
+                  <AdaptiveSelect
                     label={t('测试模型')}
                     data={models.map((model) => model.modelId)}
                     value={modelId}
@@ -684,7 +670,7 @@ function ChatGptSection() {
                   </Button>
                 </Group>
               </Stack>
-            </Box>
+            </div>
           )}
           {message && (
             <div className="settings-callout" data-tone={message.error ? 'error' : 'success'}>

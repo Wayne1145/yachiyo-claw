@@ -54,7 +54,19 @@ const BACKGROUND_BLOB_KEY = 'interactive:background:v1'
 export const STORED_LIVE2D_PROTOCOL = 'stored-live2d://'
 const modelStorage = localforage.createInstance({ name: 'yachiyo-claw', storeName: 'live2d-models' })
 const backgroundStorage = localforage.createInstance({ name: 'yachiyo-claw', storeName: 'live2d-backgrounds' })
-let activeBackgroundObjectUrl: string | undefined
+const BACKGROUND_CHANGED_EVENT = 'yachiyo-interactive-background-changed'
+
+interface BackgroundCacheEntry {
+  url: string
+  isBlob: boolean
+  refCount: number
+  superseded: boolean
+}
+
+let currentBackgroundEntry: BackgroundCacheEntry | undefined
+let backgroundCacheVersion = 0
+let pendingBackgroundLoad: Promise<BackgroundCacheEntry | undefined> | undefined
+const backgroundEntriesByUrl = new Map<string, BackgroundCacheEntry>()
 
 const MAX_ARCHIVE_BYTES = 256 * 1024 * 1024
 const MAX_ARCHIVE_FILES = 2_000
@@ -367,51 +379,142 @@ export async function deleteLive2DModel(id: string): Promise<void> {
   if (getSelectedLive2DModelId() === id) setSelectedLive2DModelId(BUILT_IN_LIVE2D_MODEL_ID)
 }
 
-function setActiveBackgroundUrl(next?: string): string {
-  if (activeBackgroundObjectUrl && activeBackgroundObjectUrl !== next) {
-    URL.revokeObjectURL(activeBackgroundObjectUrl)
+function notifyBackgroundChanged(url: string): void {
+  if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') return
+  try {
+    window.dispatchEvent(new CustomEvent(BACKGROUND_CHANGED_EVENT, { detail: { url } }))
+  } catch {
+    window.dispatchEvent(new Event(BACKGROUND_CHANGED_EVENT))
   }
-  activeBackgroundObjectUrl = next?.startsWith('blob:') ? next : undefined
-  return next || ''
+}
+
+function revokeBackgroundEntryIfUnused(entry: BackgroundCacheEntry | undefined): void {
+  if (!entry || !entry.superseded || entry.refCount > 0) return
+  backgroundEntriesByUrl.delete(entry.url)
+  if (entry.isBlob) {
+    try {
+      URL.revokeObjectURL(entry.url)
+    } catch {
+      // Safe no-op if the WebView already released this object URL.
+    }
+  }
+}
+
+function setCurrentBackgroundEntry(nextUrl?: string): BackgroundCacheEntry | undefined {
+  const normalized = nextUrl || ''
+  if (currentBackgroundEntry && currentBackgroundEntry.url === normalized) {
+    return currentBackgroundEntry
+  }
+  const previous = currentBackgroundEntry
+  currentBackgroundEntry = undefined
+  if (previous) {
+    previous.superseded = true
+    revokeBackgroundEntryIfUnused(previous)
+  }
+  if (!normalized) return undefined
+  const entry: BackgroundCacheEntry = {
+    url: normalized,
+    isBlob: normalized.startsWith('blob:'),
+    refCount: 0,
+    superseded: false,
+  }
+  currentBackgroundEntry = entry
+  backgroundEntriesByUrl.set(normalized, entry)
+  return entry
+}
+
+async function resolveInteractiveBackgroundEntry(): Promise<BackgroundCacheEntry | undefined> {
+  if (currentBackgroundEntry) return currentBackgroundEntry
+  if (pendingBackgroundLoad) return pendingBackgroundLoad
+
+  const loadVersion = backgroundCacheVersion
+  const pending = (async (): Promise<BackgroundCacheEntry | undefined> => {
+    try {
+      const stored = await backgroundStorage.getItem<Blob | string>(BACKGROUND_BLOB_KEY)
+      if (loadVersion !== backgroundCacheVersion) return currentBackgroundEntry
+      if (stored instanceof Blob) {
+        return setCurrentBackgroundEntry(URL.createObjectURL(stored))
+      }
+      if (typeof stored === 'string' && stored) {
+        return setCurrentBackgroundEntry(stored)
+      }
+    } catch {
+      // Fall through to legacy localStorage check if IndexedDB is temporarily unavailable.
+    }
+
+    try {
+      const legacy = localStorage.getItem(LEGACY_BACKGROUND_KEY) || ''
+      if (loadVersion !== backgroundCacheVersion) return currentBackgroundEntry
+      if (legacy) {
+        // Migrate oversized base64 background out of 5MB localStorage into IndexedDB.
+        void backgroundStorage
+          .setItem(BACKGROUND_BLOB_KEY, legacy)
+          .then(() => {
+            try {
+              localStorage.removeItem(LEGACY_BACKGROUND_KEY)
+            } catch {
+              // Ignore cleanup failure
+            }
+          })
+          .catch(() => undefined)
+        return setCurrentBackgroundEntry(legacy)
+      }
+    } catch {
+      // Ignore storage access errors
+    }
+    return undefined
+  })()
+
+  pendingBackgroundLoad = pending
+  try {
+    return await pending
+  } finally {
+    if (pendingBackgroundLoad === pending) pendingBackgroundLoad = undefined
+  }
+}
+
+export function retainInteractiveBackground(url: string): () => void {
+  const entry = url ? backgroundEntriesByUrl.get(url) : undefined
+  if (!entry) return () => undefined
+  entry.refCount += 1
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    entry.refCount = Math.max(0, entry.refCount - 1)
+    revokeBackgroundEntryIfUnused(entry)
+  }
+}
+
+export async function acquireInteractiveBackground(): Promise<{ url: string; release: () => void }> {
+  const entry = await resolveInteractiveBackgroundEntry()
+  if (!entry) return { url: '', release: () => undefined }
+  return { url: entry.url, release: retainInteractiveBackground(entry.url) }
+}
+
+export function subscribeInteractiveBackgroundChanges(listener: (url: string) => void): () => void {
+  if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return () => undefined
+  const handler = (event: Event) => {
+    const detail = (event as CustomEvent<{ url?: string }>).detail
+    const url = typeof detail?.url === 'string' ? detail.url : currentBackgroundEntry?.url || ''
+    listener(url)
+  }
+  window.addEventListener(BACKGROUND_CHANGED_EVENT, handler)
+  return () => window.removeEventListener(BACKGROUND_CHANGED_EVENT, handler)
 }
 
 export async function loadInteractiveBackground(): Promise<string> {
-  try {
-    const stored = await backgroundStorage.getItem<Blob | string>(BACKGROUND_BLOB_KEY)
-    if (stored instanceof Blob) {
-      return setActiveBackgroundUrl(URL.createObjectURL(stored))
-    }
-    if (typeof stored === 'string' && stored) {
-      return setActiveBackgroundUrl(stored)
-    }
-  } catch {
-    // Fall through to legacy localStorage check if IndexedDB is temporarily unavailable.
-  }
-
-  try {
-    const legacy = localStorage.getItem(LEGACY_BACKGROUND_KEY) || ''
-    if (legacy) {
-      // Migrate oversized base64 background out of 5MB localStorage into IndexedDB.
-      void backgroundStorage
-        .setItem(BACKGROUND_BLOB_KEY, legacy)
-        .then(() => {
-          try {
-            localStorage.removeItem(LEGACY_BACKGROUND_KEY)
-          } catch {
-            // Ignore cleanup failure
-          }
-        })
-        .catch(() => undefined)
-      return setActiveBackgroundUrl(legacy)
-    }
-  } catch {
-    // Ignore storage access errors
-  }
-  return ''
+  const entry = await resolveInteractiveBackgroundEntry()
+  return entry?.url || ''
 }
 
 export async function saveInteractiveBackground(file: Blob): Promise<{ url: string; persisted: boolean }> {
-  const objectUrl = setActiveBackgroundUrl(URL.createObjectURL(file))
+  backgroundCacheVersion += 1
+  pendingBackgroundLoad = undefined
+  const objectUrl = URL.createObjectURL(file)
+  const entry = setCurrentBackgroundEntry(objectUrl)
+  const resolvedUrl = entry?.url || objectUrl
+  notifyBackgroundChanged(resolvedUrl)
   try {
     await backgroundStorage.setItem(BACKGROUND_BLOB_KEY, file)
     try {
@@ -419,14 +522,17 @@ export async function saveInteractiveBackground(file: Blob): Promise<{ url: stri
     } catch {
       // Ignore legacy cleanup errors
     }
-    return { url: objectUrl, persisted: true }
+    return { url: resolvedUrl, persisted: true }
   } catch {
-    return { url: objectUrl, persisted: false }
+    return { url: resolvedUrl, persisted: false }
   }
 }
 
 export async function clearInteractiveBackground(): Promise<void> {
-  setActiveBackgroundUrl(undefined)
+  backgroundCacheVersion += 1
+  pendingBackgroundLoad = undefined
+  setCurrentBackgroundEntry(undefined)
+  notifyBackgroundChanged('')
   try {
     await backgroundStorage.removeItem(BACKGROUND_BLOB_KEY)
   } catch {

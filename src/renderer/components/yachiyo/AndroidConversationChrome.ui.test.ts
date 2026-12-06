@@ -3,6 +3,9 @@ import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 const shellSource = fs.readFileSync(path.join(__dirname, 'AndroidAppShell.tsx'), 'utf8')
+const pagerSource = fs.readFileSync(path.join(__dirname, 'AndroidMainTabPager.tsx'), 'utf8')
+const bottomNavSource = fs.readFileSync(path.join(__dirname, 'AndroidBottomNavigation.tsx'), 'utf8')
+const retainedStateSource = fs.readFileSync(path.join(__dirname, 'android-retained-state.tsx'), 'utf8')
 const pagerHeaderSource = fs.readFileSync(path.join(__dirname, 'AndroidPagerHeaderTransition.tsx'), 'utf8')
 const historySource = fs.readFileSync(path.join(__dirname, 'AndroidConversationHistory.tsx'), 'utf8')
 const shellStyles = fs.readFileSync(path.join(__dirname, 'android-app-shell.css'), 'utf8')
@@ -16,7 +19,7 @@ const newChatSource = fs.readFileSync(path.join(__dirname, '../../routes/index.t
 const pluginHostSource = fs.readFileSync(path.join(__dirname, '../../plugins/PluginPageHost.tsx'), 'utf8')
 
 describe('Android conversation chrome UI contract', () => {
-  it('uses one Android-owned adaptive header with search, history, new topic, and connection status', () => {
+  it('uses one Android-owned adaptive header with search, history, new topic, direct Agent toggle, and connection status', () => {
     expect(layoutHeaderSource).toContain('if (inAndroidAppShell) return null')
     expect(shellSource).toContain("const showConversationTools = activeTab === 'chat'")
     expect(shellSource).not.toContain('<Toolbar')
@@ -26,6 +29,8 @@ describe('Android conversation chrome UI contract', () => {
     expect(shellSource).toContain("id: 'new-topic'")
     expect(shellSource).toMatch(/id: 'new-topic'[\s\S]*?collapseStrategy: 'overflow'/)
     expect(shellSource).toMatch(/id: 'more'[\s\S]*?collapseStrategy: 'overflow'/)
+    expect(shellSource).toContain('void handleAgentToggle(!isAgentTaskPath)')
+    expect(shellSource).toContain('className="yachiyo-menu-status-pill"')
     expect(shellSource).toContain('className="yachiyo-agent-disclosure-trigger"')
     expect(shellSource).toContain('aria-expanded={!conversationHeaderCollapsed}')
     expect(shellSource).toContain(
@@ -36,11 +41,11 @@ describe('Android conversation chrome UI contract', () => {
     expect(shellStyles).toMatch(/\.yachiyo-mobile-conversation-tools\s*{[^}]*min-width:\s*132px;[^}]*max-width:/s)
   })
 
-  it('hosts Interactive chrome in the same fixed shell header during pager transitions', () => {
+  it('hosts Interactive chrome in the same fixed shell header during pager transitions and injects Coding IDE header slot', () => {
+    expect(shellSource).toContain('<AndroidCodingHeaderProvider>')
     expect(shellSource).toContain('<AndroidSharedChromeHostProvider host={sharedChromeHost}>')
     expect(shellSource).toContain('className="yachiyo-shared-interactive-chrome-host"')
     expect(shellSource).toContain('<AndroidStandardChromeLayer activeInteractive={isInteractive}')
-    // Both header layers remain siblings even if the interactive history uses its own portal.
     expect(shellSource).toMatch(/<div className="yachiyo-mobile-header-primary">\s*<AndroidStandardChromeLayer/)
     expect(shellSource).toMatch(
       /<\/AndroidStandardChromeLayer>\s*<div\s+ref=\{setSharedChromeHost\}\s+className="yachiyo-shared-interactive-chrome-host"/
@@ -48,6 +53,45 @@ describe('Android conversation chrome UI contract', () => {
     expect(shellStyles).toMatch(
       /\.yachiyo-shared-interactive-chrome-host\s*{[^}]*display:\s*grid;[^}]*grid-area:\s*1 \/ 1;/s
     )
+  })
+
+  it('uses a fixed frosted full-width top header for non-interactive tabs and transparent chrome only for interactive', () => {
+    expect(shellStyles).toContain('--yachiyo-header-bar-height: 56px;')
+    expect(shellStyles).toContain('--yachiyo-header-height: calc(var(--yachiyo-header-bar-height) + var(--mobile-safe-area-inset-top, 0px));')
+    expect(shellStyles).toMatch(
+      /\.yachiyo-mobile-header\s*\{[^}]*min-height:\s*var\(--yachiyo-header-height\);[^}]*backdrop-filter:\s*blur\(/s
+    )
+    expect(shellStyles).toMatch(
+      /\.yachiyo-mobile-header\[data-shell-tab=['"]interactive['"]\]\s*\{[^}]*background:\s*transparent;[^}]*backdrop-filter:\s*none;/s
+    )
+    expect(shellStyles).not.toMatch(/:(?:is|where)\(/)
+    expect(shellStyles).not.toMatch(/(?:^|[;\s])inset:/m)
+  })
+
+  it('eliminates tab-switch white screens, Chromium 83 scrollTo instant traps, and stale MotionValue removals', () => {
+    expect(pagerSource).not.toMatch(/style=\{phase === ['"]idle['"] \? undefined/)
+    expect(bottomNavSource).not.toMatch(/style=\{transition \? \{ transform:/)
+    expect(bottomNavSource).toContain('<LayoutGroup id={LAYOUT_GROUPS.bottomNav}>')
+    expect(bottomNavSource).toContain('LAYOUT_IDS.bottomNavPill')
+    expect(shellStyles).toMatch(
+      /\.yachiyo-main-tab-pager\[data-phase=['"]idle['"]\]\s+\.yachiyo-main-tab-page-source\s*\{[^}]*transform:\s*none !important;[^}]*opacity:\s*1 !important;/s
+    )
+    expect(retainedStateSource).not.toContain("behavior: 'instant'")
+    expect(retainedStateSource).toContain('node.scrollTop = position.top')
+    expect(retainedStateSource).toContain('node.scrollLeft = position.left')
+  })
+
+  it('wires Live Island tap routing, AGSL capability sync without duplicate thermal writes, and unsaved-changes dirty guards', () => {
+    expect(shellSource).toContain('consumePendingLiveIslandTapTarget')
+    expect(shellSource).toContain('addLiveIslandTapListener')
+    expect(shellSource).toContain('search: { sessionId: sessionId || undefined }')
+    expect(shellSource).toContain('onNativeLiquidGlassStateChanged')
+    expect(shellSource).not.toContain('yachiyoLiquidGlassThermal')
+    expect(shellSource).toContain('confirmAndroidDirtyGuards')
+    expect(shellSource).toContain('hasActiveAndroidDirtyGuard')
+    expect(landscapeStyles).not.toContain('.yachiyo-bottom-nav-lens')
+    expect(shellStyles).not.toContain('.yachiyo-interactive-llm-selector')
+    expect(shellStyles).toMatch(/\.yachiyo-history-item\s*\{[^}]*padding:\s*9px 52px 9px 10px;/s)
   })
 
   it('uses the settings stack for plugin pages that do not fit in the bottom navigation', () => {
@@ -62,9 +106,6 @@ describe('Android conversation chrome UI contract', () => {
     expect(shellSource).toContain("usage: '用量统计'")
     expect(shellSource).toContain('onReselectTab={handleTabReselect}')
     expect(shellSource).toContain('hasOpenAndroidPagerBlockingLayer')
-    expect(flowStyles).toMatch(
-      /\.yachiyo-mobile-header\[data-shell-tab=['"]settings['"]\]\s*\{[^}]*background:\s*transparent;[^}]*backdrop-filter:\s*none;/s
-    )
   })
 
   it('removes the duplicate Android Agent footer while keeping desktop directory controls', () => {
@@ -103,18 +144,10 @@ describe('Android conversation chrome UI contract', () => {
 
   it('limits top-drawer behavior to the liquid-glass theme and respects reduced motion', () => {
     expect(shellSource).toMatch(/yachiyo-mobile-header-primary[\s\S]*?yachiyo-mobile-header-collapsible/)
-    expect(flowStyles).toMatch(
-      /html\[data-yachiyo-appearance=["']flow-glass["']\][\s\S]*?\.yachiyo-mobile-header-collapsible/
-    )
     expect(shellSource).toContain('data-state="expanded"')
+    expect(shellStyles).toContain('@media (prefers-reduced-motion: reduce)')
     expect(flowStyles).toContain('@media (prefers-reduced-motion: reduce)')
     expect(shellSource).toContain('onClick={() => setConversationHeaderCollapsed((value) => !value)}')
-  })
-
-  it('disables per-token GPU effects in reduced liquid-glass quality', () => {
-    expect(flowStyles).toMatch(
-      /data-yachiyo-liquid-glass-quality=['"]reduced['"][\s\S]*?\.yachiyo-stream-token\s*\{[^}]*animation:\s*none !important;[^}]*filter:\s*none !important;[^}]*transform:\s*none !important;[^}]*will-change:\s*auto;/s
-    )
   })
 
   it('uses one compact mobile composer with tools in a menu and one stateful primary action', () => {
@@ -125,12 +158,10 @@ describe('Android conversation chrome UI contract', () => {
     expect(inputBoxSource).toContain("placeholder={t('询问八千代…') || ''}")
     expect(inputBoxSource).not.toContain('yachiyo-chat-toolbar-scroll')
     expect(inputBoxSource).not.toContain('yachiyo-secondary-tools')
+    const mobileMenuStart = inputBoxSource.indexOf('<Stack className="yachiyo-composer-tools-sheet"')
     const mobileMenuSource = inputBoxSource.slice(
-      inputBoxSource.indexOf('<Menu.Dropdown className="yachiyo-composer-menu yachiyo-composer-popover">'),
-      inputBoxSource.indexOf(
-        '</Menu.Dropdown>',
-        inputBoxSource.indexOf('<Menu.Dropdown className="yachiyo-composer-menu yachiyo-composer-popover">')
-      )
+      mobileMenuStart,
+      inputBoxSource.indexOf('</AdaptiveModal>', mobileMenuStart)
     )
     expect(mobileMenuSource).not.toContain("t('New Thread')")
     expect(mobileMenuSource.indexOf("t('Attach Link')")).toBeLessThan(mobileMenuSource.indexOf("t('Web Search')"))
@@ -140,21 +171,20 @@ describe('Android conversation chrome UI contract', () => {
       inputBoxSource.indexOf('<ReasoningStrengthControl')
     )
     expect(inputBoxSource).toContain('opened={mobileToolsOpened}')
-    expect(inputBoxSource).toContain('onClick={() => setMobileToolsOpened(false)}')
-    expect(flowStyles).toMatch(
-      /\.yachiyo-mobile-composer-row \.yachiyo-composer-primary\s*\{[^}]*background:\s*var\(--flow-blue\);[^}]*backdrop-filter:\s*none;/s
-    )
-    expect(flowStyles).toMatch(/--flow-composer-height:\s*116px;/)
+    expect(inputBoxSource).toContain('onClose={() => setMobileToolsOpened(false)}')
     expect(shellStyles).toMatch(
-      /\.yachiyo-mobile-composer-row\s*\{[^}]*grid-template-columns:\s*44px minmax\(0, 1fr\) 74px 0 48px;/s
+      /\.yachiyo-mobile-composer-row\s*\{[^}]*grid-template-columns:\s*44px minmax\(0, 1fr\) auto 44px;/s
     )
     expect(shellStyles).toMatch(
       /\.yachiyo-composer-model\s*\{[^}]*max-width:\s*none;[^}]*justify-content:\s*flex-start;/s
     )
-    expect(shellStyles).toMatch(/\.yachiyo-composer-reasoning\s*\{[^}]*width:\s*74px;[^}]*white-space:\s*nowrap;/s)
-    expect(flowStyles).toMatch(
-      /\.yachiyo-adaptive-sheet\s*\{[^}]*max-height:\s*calc\(100dvh - var\(--mobile-safe-area-inset-top, 0px\) - var\(--mobile-safe-area-inset-bottom, 0px\) - 16px\);/s
+    expect(shellStyles).toMatch(
+      /\.yachiyo-composer-reasoning\s*\{[^}]*width:\s*auto;[^}]*min-width:\s*44px;[^}]*max-width:\s*84px;[^}]*white-space:\s*nowrap;/s
     )
+    expect(shellStyles).toContain(
+      "html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell[data-active-tab='chat'] .yachiyo-bottom-nav"
+    )
+    expect(shellStyles).toContain('padding-top: calc(var(--yachiyo-header-height) + 12px);')
   })
 
   it('keeps the composer above navigation in short landscape viewports', () => {

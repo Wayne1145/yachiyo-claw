@@ -11,6 +11,7 @@ import { isEqual } from 'lodash'
 import { requestAgentApproval } from '@/mobile/agent-approval'
 import { mobileMcpController } from '@/mobile/mcp-mobile-controller'
 import { createSafeMcpOAuthFetch } from '@/mobile/mcp-oauth-provider'
+import { settingsStore } from '@/stores/settingsStore'
 import type { MCPServerConfig, MCPServerStatus } from './types'
 
 type TransportConfig = MCPServerConfig['transport']
@@ -178,7 +179,6 @@ export const mcpController = {
   async completeMobileOAuth(callbackUrl: string): Promise<string> {
     if (!Capacitor.isNativePlatform()) throw new Error('mobile_mcp_oauth_native_only')
     const config = await mobileMcpController.finishOAuthCallback(callbackUrl)
-    const { settingsStore } = await import('@/stores/settingsStore')
     settingsStore.getState().setSettings((draft) => {
       const index = draft.mcp.servers.findIndex((server) => server.id === config.id)
       if (index >= 0) draft.mcp.servers[index] = config

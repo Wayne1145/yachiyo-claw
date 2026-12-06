@@ -2,7 +2,6 @@ import {
   ActionIcon,
   Badge,
   Button,
-  Group,
   NumberInput,
   Progress,
   Stack,
@@ -13,6 +12,7 @@ import {
 } from '@mantine/core'
 import {
   IconArrowLeft,
+  IconChevronDown,
   IconDownload,
   IconPlayerPause,
   IconPlayerPlay,
@@ -37,15 +37,9 @@ import { type NativeDownloadTask, yachiyoDownloadsNative } from '@/platform/nati
 import { yachiyoSandboxNative } from '@/platform/native/yachiyo_sandbox'
 import { yachiyoUpdateNative } from '@/platform/native/yachiyo_update'
 import { useInAndroidAppShell } from './AndroidAppShellContext'
-import { AdaptiveActionCluster, type AdaptiveActionDescriptor } from './AdaptiveActionCluster'
 import { downloadProgress, humanizeDownloadError, requireAcceptedDownloadAction } from './download-ui'
-
-function bytes(value: number) {
-  if (!Number.isFinite(value) || value <= 0) return '0 B'
-  const units = ['B', 'KB', 'MB', 'GB']
-  const power = Math.max(0, Math.min(Math.floor(Math.log(Math.max(1, value)) / Math.log(1024)), units.length - 1))
-  return `${(value / 1024 ** power).toFixed(power > 1 ? 1 : 0)} ${units[power]}`
-}
+import { formatModelBytes } from './format-model-bytes'
+import './local-model-center.css'
 
 function etaLabel(remaining: number, bytesPerSecond: number, t: TFunction) {
   if (bytesPerSecond <= 0 || remaining <= 0) return ''
@@ -74,6 +68,7 @@ const labelKeys: Record<NativeDownloadTask['status'], string> = {
   failed: '下载失败',
   cancelled: '已取消',
 }
+
 const kindLabelKeys: Record<string, string> = {
   update: '软件更新',
   sandbox: 'Linux 沙箱',
@@ -83,7 +78,17 @@ const kindLabelKeys: Record<string, string> = {
   theme: '主题包',
   resource: '应用资源',
 }
+
 const isTerminal = (status: string) => status === 'completed' || status === 'failed' || status === 'cancelled'
+
+function statusColorForTask(status: NativeDownloadTask['status']): string {
+  if (status === 'completed') return 'green'
+  if (status === 'paused') return 'yellow'
+  if (status === 'failed') return 'red'
+  if (status === 'downloading' || status === 'queued') return 'chatbox-brand'
+  return 'gray'
+}
+
 type DownloadedModelArtifact = ModelArtifact & { completedBytes?: number }
 
 export function DownloadsCenter() {
@@ -93,8 +98,10 @@ export function DownloadsCenter() {
   const [modelJobs, setModelJobs] = useState(new Map<string, DownloadJob>())
   const [loading, setLoading] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [advancedSettingsOpen, setAdvancedSettingsOpen] = useState(false)
   const [savingSettings, setSavingSettings] = useState(false)
   const [cancelTarget, setCancelTarget] = useState<NativeDownloadTask | null>(null)
+  const [expandedShardsByTaskId, setExpandedShardsByTaskId] = useState<Record<string, boolean>>({})
   const [proxy, setProxy] = useState('')
   const [threads, setThreads] = useState(8)
   const [wifiOnly, setWifiOnly] = useState(false)
@@ -105,18 +112,27 @@ export function DownloadsCenter() {
   const [error, setError] = useState<string | null>(null)
   const mountedRef = useRef(true)
   const refreshInFlightRef = useRef(false)
+  const pendingRefreshRef = useRef<{ clearError: boolean; silent: boolean } | null>(null)
   const lastSyncedModelsKeyRef = useRef<string | null>(null)
 
   useEffect(() => {
     mountedRef.current = true
     return () => {
       mountedRef.current = false
+      pendingRefreshRef.current = null
     }
   }, [])
 
   const refresh = useCallback(
     async (clearExistingError = false, silent = false) => {
-      if (refreshInFlightRef.current) return
+      if (refreshInFlightRef.current) {
+        const previous = pendingRefreshRef.current
+        pendingRefreshRef.current = {
+          clearError: Boolean(previous?.clearError || clearExistingError),
+          silent: previous ? previous.silent && silent : silent,
+        }
+        return
+      }
       refreshInFlightRef.current = true
       if (!silent) setLoading(true)
       try {
@@ -143,6 +159,11 @@ export function DownloadsCenter() {
       } finally {
         refreshInFlightRef.current = false
         if (mountedRef.current && !silent) setLoading(false)
+        const pending = pendingRefreshRef.current
+        if (mountedRef.current && pending) {
+          pendingRefreshRef.current = null
+          void refresh(pending.clearError, pending.silent)
+        }
       }
     },
     [t]
@@ -293,156 +314,144 @@ export function DownloadsCenter() {
     }
   }
 
-  const headerActions: AdaptiveActionDescriptor[] = [
-    {
-      id: 'settings',
-      label: String(t('下载器设置')),
-      icon: IconSettings,
-      priority: 80,
-      collapseStrategy: 'icon',
-      renderControl: () => (
-        <ActionIcon
-          size={44}
-          variant="default"
-          aria-label={t('下载器设置')}
-          onClick={() => setSettingsOpen((value) => !value)}
-        >
-          <IconSettings />
-        </ActionIcon>
-      ),
-    },
-    {
-      id: 'refresh',
-      label: String(t('刷新下载列表')),
-      icon: IconRefresh,
-      priority: 100,
-      collapseStrategy: 'keep',
-      renderControl: () => (
-        <ActionIcon
-          size={44}
-          variant="default"
-          aria-label={t('刷新下载列表')}
-          loading={loading}
-          onClick={() => void refresh(true)}
-        >
-          <IconRefresh />
-        </ActionIcon>
-      ),
-    },
-  ]
-
   return (
     <main className="settings-surface local-model-center local-model-download-queue">
-      <header className="local-model-queue-heading settings-page-heading">
-        <Group gap="sm" wrap="nowrap" style={{ flex: '1 1 180px', minWidth: 0 }}>
+      <header className="local-model-heading">
+        <div className="yachiyo-download-heading-lead">
           {!inAndroidAppShell && (
             <ActionIcon
+              size={44}
+              radius="xl"
               variant="subtle"
               aria-label={t('返回设置')}
               onClick={() => void router.navigate({ to: '/settings' })}
             >
-              <IconArrowLeft />
+              <IconArrowLeft size={20} />
             </ActionIcon>
           )}
-          <div style={{ minWidth: 0 }}>
-            <Title order={2}>{t('下载管理')}</Title>
+          <div className="local-model-heading-copy">
+            <Title order={2} className={inAndroidAppShell ? 'sr-only' : undefined}>
+              {t('下载管理')}
+            </Title>
             <Text size="sm" c="dimmed">
               {t('下载任务会在应用重启后继续调度')}
             </Text>
           </div>
-        </Group>
-        {inAndroidAppShell ? (
-          <AdaptiveActionCluster
-            className="yachiyo-download-heading-actions"
-            ariaLabel={String(t('下载操作'))}
-            actions={headerActions}
-          />
-        ) : (
-          <Group gap="xs">
-            <ActionIcon
-              variant="default"
-              aria-label={t('下载器设置')}
-              onClick={() => setSettingsOpen((value) => !value)}
-            >
-              <IconSettings />
-            </ActionIcon>
-            <ActionIcon
-              variant="default"
-              aria-label={t('刷新下载列表')}
-              loading={loading}
-              onClick={() => void refresh(true)}
-            >
-              <IconRefresh />
-            </ActionIcon>
-          </Group>
-        )}
+        </div>
+        <div className="yachiyo-download-heading-actions">
+          <ActionIcon
+            size={44}
+            radius="xl"
+            variant="default"
+            aria-label={t('下载器设置')}
+            onClick={() => setSettingsOpen((value) => !value)}
+          >
+            <IconSettings size={20} />
+          </ActionIcon>
+          <ActionIcon
+            size={44}
+            radius="xl"
+            variant="default"
+            aria-label={t('刷新下载列表')}
+            loading={loading}
+            onClick={() => void refresh(true)}
+          >
+            <IconRefresh size={20} />
+          </ActionIcon>
+        </div>
       </header>
 
       {error && (
-        <section className="local-model-queue-row" role="alert">
-          <Group justify="space-between" wrap={inAndroidAppShell ? 'wrap' : 'nowrap'}>
-            <Text size="sm" c="red" style={{ overflowWrap: 'anywhere' }}>
-              {error}
-            </Text>
-            <Button size="compact-sm" variant="default" onClick={() => void refresh(true)}>
-              {t('重试')}
-            </Button>
-          </Group>
+        <section className="local-model-detail-error yachiyo-download-error-banner" role="alert">
+          <Text size="sm" c="red" style={{ overflowWrap: 'anywhere', flex: '1 1 180px' }}>
+            {error}
+          </Text>
+          <Button
+            radius="xl"
+            variant="default"
+            leftSection={<IconRefresh size={16} />}
+            onClick={() => void refresh(true)}
+          >
+            {t('重试')}
+          </Button>
         </section>
       )}
 
       <AdaptiveModal opened={settingsOpen} onClose={() => setSettingsOpen(false)} title={t('下载器设置')} centered>
-        <Stack gap="sm">
-          <TextInput
-            value={proxy}
-            onChange={(event) => setProxy(event.currentTarget.value)}
-            label={t('HTTP 代理服务器')}
-            placeholder="http://127.0.0.1:7890"
-          />
-          <NumberInput
-            value={threads}
-            onChange={(value) => setThreads(typeof value === 'number' ? value : 8)}
-            min={1}
-            max={64}
-            label={t('并发线程数')}
-            description={t('默认 8，最高 64；服务端不支持分段下载时会自动回退。')}
-          />
-          <NumberInput
-            value={retryCount}
-            onChange={(value) => setRetryCount(typeof value === 'number' ? value : 3)}
-            min={0}
-            max={16}
-            label={t('失败重试次数')}
-            description={t('下载失败后自动重试的次数，默认 3 次。')}
-          />
+        <Stack gap="md">
           <Switch
             checked={wifiOnly}
             onChange={(event) => setWifiOnly(event.currentTarget.checked)}
             label={t('仅在 Wi-Fi 下下载')}
           />
-          <Switch
-            checked={huggingFaceMirror}
-            onChange={(event) => setHuggingFaceMirror(event.currentTarget.checked)}
-            label={t('使用 Hugging Face 镜像')}
-            description={t('模型搜索和模型文件下载通过 hf-mirror.com 访问。')}
-          />
-          <Switch
-            checked={githubMirror}
-            onChange={(event) => setGithubMirror(event.currentTarget.checked)}
-            label={t('使用 GitHub 镜像')}
-            description={t('软件更新安装包通过 ghfast.top 下载；版本信息仍从 GitHub 获取。')}
-          />
-          <Switch
-            checked={linuxMirror}
-            onChange={(event) => setLinuxMirror(event.currentTarget.checked)}
-            label={t('使用 Linux 开发环境镜像')}
-            description={t('Linux 基础系统、Python、Node.js 和 Android 开发工具优先通过中国大陆镜像下载。')}
-          />
+          <Stack gap="sm">
+            <Text size="xs" fw={700} c="dimmed">
+              {t('国内镜像加速')}
+            </Text>
+            <Switch
+              checked={huggingFaceMirror}
+              onChange={(event) => setHuggingFaceMirror(event.currentTarget.checked)}
+              label={t('使用 Hugging Face 镜像')}
+              description={t('模型搜索和模型文件下载通过 hf-mirror.com 访问。')}
+            />
+            <Switch
+              checked={githubMirror}
+              onChange={(event) => setGithubMirror(event.currentTarget.checked)}
+              label={t('使用 GitHub 镜像')}
+              description={t('软件更新安装包通过 ghfast.top 下载；版本信息仍从 GitHub 获取。')}
+            />
+            <Switch
+              checked={linuxMirror}
+              onChange={(event) => setLinuxMirror(event.currentTarget.checked)}
+              label={t('使用 Linux 开发环境镜像')}
+              description={t('Linux 基础系统、Python、Node.js 和 Android 开发工具优先通过中国大陆镜像下载。')}
+            />
+          </Stack>
+          <div
+            className="yachiyo-download-settings-disclosure"
+            data-expanded={advancedSettingsOpen ? 'true' : 'false'}
+          >
+            <button
+              type="button"
+              className="local-model-acceleration-toggle"
+              aria-expanded={advancedSettingsOpen}
+              onClick={() => setAdvancedSettingsOpen((value) => !value)}
+            >
+              <span className="local-model-acceleration-toggle-label">{t('高级网络参数')}</span>
+              <IconChevronDown size={16} aria-hidden="true" className="local-model-acceleration-chevron" />
+            </button>
+            {advancedSettingsOpen && (
+              <Stack gap="sm" className="yachiyo-download-settings-advanced">
+                <TextInput
+                  value={proxy}
+                  onChange={(event) => setProxy(event.currentTarget.value)}
+                  label={t('HTTP 代理服务器')}
+                  placeholder="http://127.0.0.1:7890"
+                />
+                <NumberInput
+                  value={threads}
+                  onChange={(value) => setThreads(typeof value === 'number' ? value : 8)}
+                  min={1}
+                  max={64}
+                  label={t('并发线程数')}
+                  description={t('默认 8，最高 64；服务端不支持分段下载时会自动回退。')}
+                />
+                <NumberInput
+                  value={retryCount}
+                  onChange={(value) => setRetryCount(typeof value === 'number' ? value : 3)}
+                  min={0}
+                  max={16}
+                  label={t('失败重试次数')}
+                  description={t('下载失败后自动重试的次数，默认 3 次。')}
+                />
+              </Stack>
+            )}
+          </div>
           <AdaptiveModal.Actions>
-            <Button variant="subtle" color="gray" onClick={() => setSettingsOpen(false)}>
+            <Button radius="xl" variant="subtle" color="gray" onClick={() => setSettingsOpen(false)}>
               {t('取消')}
             </Button>
-            <Button loading={savingSettings} onClick={() => void saveSettings()}>
+            <Button radius="xl" loading={savingSettings} onClick={() => void saveSettings()}>
               {t('保存下载设置')}
             </Button>
           </AdaptiveModal.Actions>
@@ -456,15 +465,16 @@ export function DownloadsCenter() {
         centered
         size="sm"
       >
-        <Stack gap="sm">
+        <Stack gap="md">
           <Text size="sm">
             {t('确定要取消“{{title}}”的下载吗？', { title: cancelTarget ? t(cancelTarget.title) : '' })}
           </Text>
           <AdaptiveModal.Actions>
-            <Button variant="subtle" color="gray" onClick={() => setCancelTarget(null)}>
-              {t('取消')}
+            <Button radius="xl" variant="default" onClick={() => setCancelTarget(null)}>
+              {t('继续下载')}
             </Button>
             <Button
+              radius="xl"
               color="red"
               onClick={() => {
                 const target = cancelTarget
@@ -481,7 +491,7 @@ export function DownloadsCenter() {
                 void cancelControl
               }}
             >
-              {t('取消下载')}
+              {t('确认取消')}
             </Button>
           </AdaptiveModal.Actions>
         </Stack>
@@ -489,31 +499,8 @@ export function DownloadsCenter() {
 
       <Stack gap="sm">
         {nativeTasks.length === 0 && (
-          <Stack
-            align="center"
-            gap="sm"
-            py="xl"
-            px="lg"
-            style={{
-              border: '1px solid var(--yachiyo-border, var(--chatbox-border-primary))',
-              borderRadius: 'var(--yachiyo-r-surface, 18px)',
-              background: 'var(--yachiyo-surface, var(--chatbox-background-primary))',
-              textAlign: 'center',
-            }}
-          >
-            <span
-              aria-hidden="true"
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                width: 52,
-                height: 52,
-                borderRadius: 999,
-                background: 'var(--chatbox-background-brand-secondary)',
-                color: 'var(--chatbox-tint-brand)',
-              }}
-            >
+          <section className="local-model-queue-empty">
+            <span className="local-model-empty-icon" aria-hidden="true">
               <IconDownload size={24} />
             </span>
             <Stack gap={4} align="center">
@@ -525,7 +512,7 @@ export function DownloadsCenter() {
               </Text>
             </Stack>
             <Button
-              size="sm"
+              size="md"
               radius="xl"
               variant="light"
               color="chatbox-brand"
@@ -533,7 +520,7 @@ export function DownloadsCenter() {
             >
               {t('浏览本地模型')}
             </Button>
-          </Stack>
+          </section>
         )}
 
         {nativeTasks.map((task) => {
@@ -542,8 +529,14 @@ export function DownloadsCenter() {
             task.status === 'downloading'
               ? etaLabel(task.bytesTotal - task.bytesDownloaded, task.bytesPerSecond, t)
               : ''
-          const canControl = true
           const modelArtifacts = (modelJobs.get(task.id)?.artifacts || []) as DownloadedModelArtifact[]
+          const completedShardCount = modelArtifacts.filter(
+            (item) => (item.sizeBytes || 0) > 0 && (item.completedBytes || 0) >= (item.sizeBytes || 0)
+          ).length
+          const collapsibleShards = task.kind === 'model' && modelArtifacts.length > 2
+          const shardsExpanded = Boolean(expandedShardsByTaskId[task.id])
+          const showShards = task.kind === 'model' && modelArtifacts.length > 1 && (!collapsibleShards || shardsExpanded)
+          const statusColor = statusColorForTask(task.status)
           const control = (type: 'pause' | 'resume' | 'cancel') =>
             task.kind === 'sandbox'
               ? controlSandbox(type)
@@ -552,71 +545,11 @@ export function DownloadsCenter() {
                 : task.kind === 'model'
                   ? controlModel(task, type)
                   : controlGeneric(task, type)
-          const primaryAction =
-            task.status === 'downloading' || task.status === 'queued'
-              ? {
-                  id: 'pause',
-                  label: String(t('暂停')),
-                  icon: IconPlayerPause,
-                  run: () => void control('pause'),
-                }
-              : task.status === 'paused' || task.status === 'failed'
-                ? {
-                    id: 'resume',
-                    label: String(t('继续')),
-                    icon: IconPlayerPlay,
-                    run: () => void control('resume'),
-                  }
-                : undefined
-          const secondaryLabel = String(isTerminal(task.status) ? t('移除记录') : t('取消下载'))
-          const SecondaryIcon = isTerminal(task.status) ? IconTrash : IconX
-          const taskActions: AdaptiveActionDescriptor[] = [
-            ...(primaryAction
-              ? [
-                  {
-                    id: primaryAction.id,
-                    label: primaryAction.label,
-                    icon: primaryAction.icon,
-                    priority: 100,
-                    collapseStrategy: 'keep' as const,
-                    renderControl: () => (
-                      <Button
-                        variant="default"
-                        leftSection={<primaryAction.icon size={16} />}
-                        onClick={primaryAction.run}
-                      >
-                        {primaryAction.label}
-                      </Button>
-                    ),
-                  },
-                ]
-              : []),
-            {
-              id: isTerminal(task.status) ? 'remove' : 'cancel',
-              label: secondaryLabel,
-              icon: SecondaryIcon,
-              priority: 10,
-              collapseStrategy: 'overflow',
-              renderControl: () => (
-                <ActionIcon
-                  size={44}
-                  color={isTerminal(task.status) ? 'gray' : 'red'}
-                  variant="subtle"
-                  aria-label={secondaryLabel}
-                  onClick={() => (isTerminal(task.status) ? void removeTask(task) : setCancelTarget(task))}
-                >
-                  <SecondaryIcon size={17} />
-                </ActionIcon>
-              ),
-              menuAction: {
-                onSelect: () => (isTerminal(task.status) ? void removeTask(task) : setCancelTarget(task)),
-              },
-            },
-          ]
+
           return (
             <section key={task.id} className="local-model-queue-row" data-status={task.status}>
-              <Group justify="space-between" align="flex-start" wrap="nowrap" gap="sm">
-                <div style={{ flex: 1, minWidth: 0 }}>
+              <div className="yachiyo-download-card-head">
+                <div className="yachiyo-download-card-title">
                   <Text fw={650} style={{ overflowWrap: 'anywhere' }}>
                     {t(task.title)}
                   </Text>
@@ -624,96 +557,128 @@ export function DownloadsCenter() {
                     {t(kindLabelKeys[task.kind] || '应用下载')}
                   </Text>
                 </div>
-                <Badge
-                  style={{ flexShrink: 0 }}
-                  color={task.status === 'failed' ? 'red' : task.status === 'downloading' ? 'chatbox-brand' : 'gray'}
-                >
+                <Badge variant="light" radius="xl" style={{ flexShrink: 0 }} color={statusColor}>
                   {t(labelKeys[task.status])}
                 </Badge>
-              </Group>
-              {task.kind === 'model' && modelArtifacts.length > 1 && (
+              </div>
+              {collapsibleShards && (
+                <button
+                  type="button"
+                  className="yachiyo-download-parts-toggle"
+                  aria-expanded={shardsExpanded}
+                  data-expanded={shardsExpanded ? 'true' : 'false'}
+                  onClick={() =>
+                    setExpandedShardsByTaskId((current) => ({
+                      ...current,
+                      [task.id]: !current[task.id],
+                    }))
+                  }
+                >
+                  <span>
+                    {shardsExpanded
+                      ? t('收起分片详情')
+                      : t('查看 {{count}} 个分片', { count: modelArtifacts.length })}
+                  </span>
+                  <span className="yachiyo-download-parts-toggle-meta">
+                    <span>
+                      {t('{{done}}/{{total}} 分片已完成', {
+                        done: completedShardCount,
+                        total: modelArtifacts.length,
+                      })}
+                    </span>
+                    <IconChevronDown size={15} aria-hidden="true" className="local-model-acceleration-chevron" />
+                  </span>
+                </button>
+              )}
+              {showShards && (
                 <div className="yachiyo-download-parts" aria-label={String(t('模型分片进度'))}>
                   {modelArtifacts.map((artifact, index) => {
                     const completed = Math.min(artifact.completedBytes || 0, artifact.sizeBytes || 0)
                     const partProgress = downloadProgress(completed, artifact.sizeBytes || 0)
                     return (
                       <div className="yachiyo-download-part" key={artifact.id || artifact.path}>
-                        <Group justify="space-between" gap="xs" wrap="nowrap">
-                          <Text size="xs" truncate title={artifact.filename || artifact.path} style={{ minWidth: 0 }}>
+                        <div className="yachiyo-download-part-head">
+                          <Text size="xs" truncate style={{ minWidth: 0 }}>
                             {t('分片 {{index}}', { index: index + 1 })} · {artifact.filename || artifact.path}
                           </Text>
                           <Text size="xs" c="dimmed" style={{ flexShrink: 0, fontVariantNumeric: 'tabular-nums' }}>
                             {partProgress.toFixed(0)}%
                           </Text>
-                        </Group>
-                        <Progress value={partProgress} radius="xl" size="xs" />
+                        </div>
+                        <Progress value={partProgress} radius="xl" size="xs" color={statusColor} />
                         <Text size="xs" c="dimmed" style={{ fontVariantNumeric: 'tabular-nums' }}>
-                          {bytes(completed)} / {bytes(artifact.sizeBytes || 0)}
+                          {formatModelBytes(completed)} / {formatModelBytes(artifact.sizeBytes || 0)}
                         </Text>
                       </div>
                     )
                   })}
                 </div>
               )}
-              <Progress value={progress} animated={task.status === 'downloading'} color="chatbox-brand" radius="xl" />
-              <Group justify="space-between" align="center" wrap="wrap" gap="xs">
-                <Text size="xs" style={{ minWidth: 0, fontVariantNumeric: 'tabular-nums' }}>
-                  {bytes(task.bytesDownloaded)} / {bytes(task.bytesTotal)}
-                  {task.bytesPerSecond > 0 ? ` · ${bytes(task.bytesPerSecond)}/s` : ''}
+              <Progress
+                value={progress}
+                animated={task.status === 'downloading'}
+                color={statusColor}
+                radius="xl"
+              />
+              <div className="yachiyo-download-stats-row">
+                <Text size="xs" c="dimmed" style={{ minWidth: 0, fontVariantNumeric: 'tabular-nums' }}>
+                  {formatModelBytes(task.bytesDownloaded)} / {formatModelBytes(task.bytesTotal)}
+                  {task.bytesPerSecond > 0 ? ` · ${formatModelBytes(task.bytesPerSecond)}/s` : ''}
                   {eta ? ` · ${eta}` : ''}
                 </Text>
                 <Text size="xs" fw={600} style={{ flexShrink: 0, fontVariantNumeric: 'tabular-nums' }}>
                   {progress.toFixed(1)}%
                 </Text>
-              </Group>
+              </div>
               {task.error && (
                 <Text size="xs" c="red" style={{ overflowWrap: 'anywhere' }}>
                   {translatedDownloadError(task.error, t)}
                 </Text>
               )}
-              {canControl && inAndroidAppShell ? (
-                <AdaptiveActionCluster
-                  className="yachiyo-download-task-actions"
-                  ariaLabel={`${String(t(task.title))} ${String(t('下载操作'))}`}
-                  actions={taskActions}
-                />
-              ) : (
-                <Group justify="flex-end">
-                  {task.status === 'downloading' || task.status === 'queued' ? (
-                    <Button
-                      size="compact-sm"
-                      variant="default"
-                      leftSection={<IconPlayerPause size={15} />}
-                      onClick={() => void control('pause')}
-                    >
-                      {t('暂停')}
-                    </Button>
-                  ) : task.status === 'paused' || task.status === 'failed' ? (
-                    <Button
-                      size="compact-sm"
-                      variant="default"
-                      leftSection={<IconPlayerPlay size={15} />}
-                      onClick={() => void control('resume')}
-                    >
-                      {t('继续')}
-                    </Button>
-                  ) : null}
-                  {!isTerminal(task.status) ? (
-                    <ActionIcon
-                      color="red"
-                      variant="subtle"
-                      aria-label={t('取消下载')}
-                      onClick={() => setCancelTarget(task)}
-                    >
-                      <IconX size={17} />
-                    </ActionIcon>
-                  ) : (
-                    <ActionIcon variant="subtle" aria-label={t('移除记录')} onClick={() => void removeTask(task)}>
-                      <IconTrash size={16} />
-                    </ActionIcon>
-                  )}
-                </Group>
-              )}
+              <div className="yachiyo-download-task-actions">
+                {task.status === 'downloading' || task.status === 'queued' ? (
+                  <Button
+                    radius="xl"
+                    variant="default"
+                    leftSection={<IconPlayerPause size={16} />}
+                    onClick={() => void control('pause')}
+                  >
+                    {t('暂停')}
+                  </Button>
+                ) : task.status === 'paused' || task.status === 'failed' ? (
+                  <Button
+                    radius="xl"
+                    variant="default"
+                    leftSection={<IconPlayerPlay size={16} />}
+                    onClick={() => void control('resume')}
+                  >
+                    {t('继续')}
+                  </Button>
+                ) : null}
+                {!isTerminal(task.status) ? (
+                  <ActionIcon
+                    size={44}
+                    radius="xl"
+                    color="red"
+                    variant="subtle"
+                    aria-label={t('取消下载')}
+                    onClick={() => setCancelTarget(task)}
+                  >
+                    <IconX size={18} />
+                  </ActionIcon>
+                ) : (
+                  <ActionIcon
+                    size={44}
+                    radius="xl"
+                    color="gray"
+                    variant="subtle"
+                    aria-label={t('移除记录')}
+                    onClick={() => void removeTask(task)}
+                  >
+                    <IconTrash size={17} />
+                  </ActionIcon>
+                )}
+              </div>
             </section>
           )
         })}

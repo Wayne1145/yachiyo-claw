@@ -1,5 +1,6 @@
+import { AdaptiveSelect } from '@/components/AdaptiveSelect'
 import { SettingsActions, SettingsPage, SettingsSection } from '@/components/settings/SettingsPage'
-import { Button, PasswordInput, Select, Text, Textarea, TextInput } from '@mantine/core'
+import { Button, PasswordInput, Text, Textarea, TextInput } from '@mantine/core'
 import { IconChevronDown } from '@tabler/icons-react'
 import { createFileRoute } from '@tanstack/react-router'
 import { useCallback, useEffect, useRef, useState } from 'react'
@@ -147,7 +148,7 @@ function SpeechSettingsPage() {
   return (
     <SettingsPage title={t('语音服务')} description={t('识别你的声音，选择角色的音色')}>
       <SettingsSection title={t('语音识别（ASR）')}>
-        <Select
+        <AdaptiveSelect
           label={t('ASR 提供商')}
           value={value.asrProvider}
           allowDeselect={false}
@@ -199,7 +200,7 @@ function SpeechSettingsPage() {
                   placeholder='{"Authorization": "Bearer ..."}'
                   value={credentials.asrHeaders}
                   disabled={credentialsState !== 'ready' || saving}
-                  error={asrHeadersInvalid ? 'Invalid JSON object' : undefined}
+                  error={asrHeadersInvalid ? String(t('JSON 对象格式无效')) : undefined}
                   autosize
                   minRows={2}
                   maxRows={6}
@@ -221,7 +222,7 @@ function SpeechSettingsPage() {
       </SettingsSection>
 
       <SettingsSection title={t('语音合成（TTS）')}>
-        <Select
+        <AdaptiveSelect
           label={t('TTS 提供商')}
           value={value.ttsProvider}
           allowDeselect={false}
@@ -258,7 +259,7 @@ function SpeechSettingsPage() {
             label={value.ttsProvider === 'gpt-sovits' ? t('参考音频路径') : t('音色')}
             placeholder={
               value.ttsProvider === 'gpt-sovits'
-                ? '/path/to/reference.wav'
+                ? String(t('服务端参考音频路径或文件名'))
                 : value.ttsProvider === 'bing'
                   ? 'zh-CN-XiaoxiaoNeural'
                   : 'alloy'
@@ -279,7 +280,7 @@ function SpeechSettingsPage() {
                 placeholder='{"X-Custom-Header": "value"}'
                 value={credentials.ttsHeaders}
                 disabled={credentialsState !== 'ready' || saving}
-                error={ttsHeadersInvalid ? 'Invalid JSON object' : undefined}
+                error={ttsHeadersInvalid ? String(t('JSON 对象格式无效')) : undefined}
                 autosize
                 minRows={2}
                 maxRows={6}

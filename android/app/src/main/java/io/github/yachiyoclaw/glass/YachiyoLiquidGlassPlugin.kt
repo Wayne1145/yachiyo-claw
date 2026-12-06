@@ -207,10 +207,17 @@ class YachiyoLiquidGlassPlugin : Plugin() {
             existing.setAnchorWebView(bridge?.webView)
             return existing
         }
-        val created = LiquidGlassSurfaceController(hostActivity)
+        val created = LiquidGlassSurfaceController(hostActivity) { snapshot ->
+            emitStateChanged(snapshot)
+        }
         created.setAnchorWebView(bridge?.webView)
         controller = created
         return created
+    }
+
+    private fun emitStateChanged(snapshot: LiquidGlassOverlayStateSnapshot) {
+        if (destroyed) return
+        notifyListeners(EVENT_STATE_CHANGED, stateSnapshotToJson(snapshot))
     }
 
     private fun runOnUiThreadIfActive(hostActivity: Activity, block: () -> Unit) {
@@ -223,6 +230,21 @@ class YachiyoLiquidGlassPlugin : Plugin() {
     }
 
     companion object {
+        const val EVENT_STATE_CHANGED = "stateChanged"
+
+        private fun stateSnapshotToJson(snapshot: LiquidGlassOverlayStateSnapshot): JSObject {
+            val result = JSObject()
+            result.put("nativeOverlayActive", snapshot.nativeOverlayActive)
+            result.put("degraded", snapshot.degraded)
+            result.put("activeTier", snapshot.activeTier.wireValue)
+            result.put("effectiveQuality", snapshot.effectiveQuality.wireValue)
+            result.put("thermalThrottled", snapshot.thermalThrottled)
+            result.put("powerSaveMode", snapshot.powerSaveMode)
+            result.put("reason", snapshot.reason)
+            result.put("capabilities", capabilitiesToJson(snapshot.capabilities))
+            return result
+        }
+
         private fun capabilitiesToJson(caps: LiquidGlassCapabilities): JSObject {
             val result = JSObject()
             result.put("tier", caps.tier.wireValue)

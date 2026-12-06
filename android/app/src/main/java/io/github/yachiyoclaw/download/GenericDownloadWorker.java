@@ -1,7 +1,6 @@
 package io.github.yachiyoclaw.download;
 
 import android.content.Context;
-import android.os.Build;
 import androidx.annotation.NonNull;
 import androidx.work.Data;
 import androidx.work.ExistingWorkPolicy;
@@ -18,7 +17,6 @@ import java.net.InetSocketAddress;
 import java.net.Proxy;
 import java.net.URI;
 import java.net.URL;
-import java.util.concurrent.TimeUnit;
 import org.json.JSONObject;
 
 /** Generic persistent transport used by plugin, Skill, theme, and other bounded app downloads. */
@@ -94,14 +92,7 @@ public final class GenericDownloadWorker extends Worker {
             if (parent != null && !parent.isDirectory() && !parent.mkdirs()) throw new IllegalStateException("download_storage_unavailable");
             long existing = DownloadTransfer.resumableBytes(target, total);
             DownloadTaskStore.updateGeneric(getApplicationContext(), id, kind, title, "downloading", existing, total, 0, null);
-            try {
-                // Await the WorkManager ListenableFuture so async ForegroundServiceStartNotAllowedException
-                // is actually caught instead of crashing unguarded on a background thread.
-                setForegroundAsync(DownloadNotifications.foreground(getApplicationContext(), id, title, existing, total))
-                    .get(5, TimeUnit.SECONDS);
-            } catch (Throwable ignored) {
-                DownloadNotifications.show(getApplicationContext(), id, title, existing, total, 0);
-            }
+            DownloadNotifications.promoteForeground(this, getApplicationContext(), id, title, existing, total);
             try {
                 transfer(id, kind, title, target, total, digest, requirePublicHttps(request.getString("url")));
             } catch (Exception primaryError) {
@@ -117,15 +108,16 @@ public final class GenericDownloadWorker extends Worker {
             return Result.success();
         } catch (Exception error) {
             String stored = DownloadTaskStore.status(getApplicationContext(), id);
-            if (DownloadTaskStore.shouldIgnoreStoppedWorkerResult(stored, isStopped())) return Result.success();
-            if (isSystemTimeoutStop(stored)) {
-                // Android 15 (API 35) limits dataSync FGS to 6 hours per 24h; preserve partial
-                // resumable bytes and yield Result.retry() instead of failing the transfer.
+            int stopReason = DownloadTaskStore.stopReasonOf(this);
+            // Check recoverable OS stops (timeout/quota/network constraint) BEFORE replaced-worker
+            // suppression so Android 15 timeouts and network changes actually retry.
+            if (DownloadTaskStore.shouldRetrySystemStop(stored, isStopped(), stopReason)) {
                 long bytes = DownloadTransfer.resumableBytes(target, total);
                 DownloadTaskStore.updateGeneric(getApplicationContext(), id, kind, title, "queued", bytes, total, 0, null);
                 DownloadNotifications.cancel(getApplicationContext(), id);
                 return Result.retry();
             }
+            if (DownloadTaskStore.shouldIgnoreReplacedWorker(stored, isStopped(), stopReason)) return Result.success();
             String status = "paused".equals(stored) || "cancelled".equals(stored) ? stored : (isStopped() ? "paused" : "failed");
             long bytes = DownloadTransfer.resumableBytes(target, total);
             if ("cancelled".equals(status)) {
@@ -139,15 +131,6 @@ public final class GenericDownloadWorker extends Worker {
             else DownloadNotifications.cancel(getApplicationContext(), id);
             return "failed".equals(status) ? Result.failure() : Result.success();
         }
-    }
-
-    private boolean isSystemTimeoutStop(String storedStatus) {
-        if (!isStopped()) return false;
-        if ("paused".equals(storedStatus) || "cancelled".equals(storedStatus)) return false;
-        if (Build.VERSION.SDK_INT < 31) return false;
-        int reason = getStopReason();
-        // JobParameters.STOP_REASON_TIMEOUT (3), STOP_REASON_QUOTA (10), or Android 15 FGS timeout (15).
-        return reason == 3 || reason == 10 || reason == 15;
     }
 
     private void transfer(String id, String kind, String title, File target, long total, String digest, URL source)

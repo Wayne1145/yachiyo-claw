@@ -4,6 +4,7 @@ import { type FC, type MouseEventHandler, type ReactElement, useEffect, useRef, 
 import { useTranslation } from 'react-i18next'
 import { Drawer } from 'vaul'
 import { useIsSmallScreen } from '@/hooks/useScreenChange'
+import { useAndroidPagerGestureLock } from './yachiyo/android-pager-gesture-lock'
 import { Divider } from './common/Divider'
 import { ScalableIcon } from './common/ScalableIcon'
 
@@ -95,8 +96,20 @@ const DesktopActionMenu: FC<ActionMenuProps> = ({
   )
 }
 
-const MobileActionMenu: FC<ActionMenuProps> = ({ children, items, title }) => {
-  const [open, setOpen] = useState(false)
+const MobileActionMenu: FC<ActionMenuProps> = ({ children, items, title, opened, onChange }) => {
+  const { t } = useTranslation()
+  const [internalOpen, setInternalOpen] = useState(false)
+  const isControlled = opened !== undefined
+  const isOpen = isControlled ? opened : internalOpen
+
+  const setOpen = (nextOpen: boolean) => {
+    if (!isControlled) {
+      setInternalOpen(nextOpen)
+    }
+    onChange?.(nextOpen)
+  }
+
+  useAndroidPagerGestureLock(isOpen)
 
   const handleItemClick = (onClick?: MouseEventHandler<HTMLButtonElement>) => {
     return async (e: React.MouseEvent<HTMLButtonElement>) => {
@@ -108,43 +121,64 @@ const MobileActionMenu: FC<ActionMenuProps> = ({ children, items, title }) => {
   }
 
   return (
-    <Drawer.Root open={open} onOpenChange={setOpen} noBodyStyles>
+    <Drawer.Root open={isOpen} onOpenChange={setOpen} noBodyStyles repositionInputs={false}>
       <Drawer.Trigger asChild>{children}</Drawer.Trigger>
       <Drawer.Portal>
-        <Drawer.Overlay className="fixed inset-0 bg-chatbox-background-mask-overlay" />
-        <Drawer.Content className="flex flex-col h-fit fixed bottom-0 left-0 right-0 outline-none">
-          <div className="bg-chatbox-background-primary rounded-t-lg">
-            <Drawer.Handle />
+        <Drawer.Overlay className="yachiyo-adaptive-overlay fixed inset-0 bg-chatbox-background-mask-overlay" />
+        <Drawer.Content
+          className="yachiyo-adaptive-surface yachiyo-adaptive-sheet flex flex-col h-fit fixed bottom-0 left-0 right-0 outline-none bg-chatbox-background-primary"
+          data-glass="sheet"
+          data-yachiyo-tab-swipe="block"
+        >
+          <Drawer.Handle className="yachiyo-adaptive-handle" />
+          <div className="yachiyo-adaptive-scroll overflow-y-auto px-2 pb-[calc(14px+var(--mobile-safe-area-inset-bottom,0px))]">
             {title && (
-              <Text c="chatbox-tertiary" size="md" className="text-center mb-2">
+              <Text c="chatbox-tertiary" size="md" fw={650} className="yachiyo-adaptive-title text-center mb-2">
                 {title}
               </Text>
             )}
-            <Stack className="px-2" gap={0}>
+            <Stack gap={2}>
               {items.map((item, index) =>
                 item.divider ? (
-                  <Divider key={`divider-${item.divider}-${index}`} className="my-2" />
+                  <Divider key={`divider-${item.divider}-${index}`} className="my-1.5" />
                 ) : item.doubleCheck ? (
                   <MobileDoubleCheckMenuItem
                     key={`${item.text}${index}`}
                     item={item}
+                    sheetOpen={isOpen}
                     onConfirm={handleItemClick(item.onClick)}
                   />
                 ) : (
                   <button
                     key={`${item.text}${index}`}
+                    type="button"
                     onClick={handleItemClick(item.onClick)}
                     disabled={item.disabled}
-                    className="border-0 bg-transparent p-2.5"
+                    className="flex min-h-[48px] w-full cursor-pointer items-center justify-center rounded-xl border-0 bg-transparent px-4 py-3 outline-none transition-colors active:bg-chatbox-background-secondary disabled:opacity-50 [-webkit-tap-highlight-color:transparent]"
                   >
+                    {item.icon && (
+                      <span className="mr-2 inline-flex shrink-0 items-center text-chatbox-tint-secondary">
+                        <ScalableIcon icon={item.icon} size={18} />
+                      </span>
+                    )}
                     <Text span lineClamp={1} fw={600} c={item.color || 'chatbox-primary'}>
                       {item.text}
                     </Text>
                   </button>
                 )
               )}
+              <Divider className="my-1.5" />
+              <Drawer.Close asChild>
+                <button
+                  type="button"
+                  className="flex min-h-[48px] w-full cursor-pointer items-center justify-center rounded-xl border-0 bg-transparent px-4 py-3 outline-none transition-colors active:bg-chatbox-background-secondary [-webkit-tap-highlight-color:transparent]"
+                >
+                  <Text c="chatbox-tertiary" span lineClamp={1} fw={600}>
+                    {t('Cancel')}
+                  </Text>
+                </button>
+              </Drawer.Close>
             </Stack>
-            <div className="h-[--mobile-safe-area-inset-bottom] min-h-4" />
           </div>
         </Drawer.Content>
       </Drawer.Portal>
@@ -154,77 +188,77 @@ const MobileActionMenu: FC<ActionMenuProps> = ({ children, items, title }) => {
 
 const MobileDoubleCheckMenuItem: FC<{
   item: Extract<ActionMenuItemProps, { divider?: false }>
+  sheetOpen: boolean
   onConfirm?: (e: React.MouseEvent<HTMLButtonElement>) => void | Promise<void>
-}> = ({ item, onConfirm }) => {
-  const [confirmOpen, setConfirmOpen] = useState(false)
+}> = ({ item, sheetOpen, onConfirm }) => {
+  const [armed, setArmed] = useState(false)
   const [confirming, setConfirming] = useState(false)
   const confirmingRef = useRef(false)
   const { t } = useTranslation()
 
+  const doubleCheckConfig = item.doubleCheck && item.doubleCheck !== true ? item.doubleCheck : {}
+  const timeout = doubleCheckConfig.timeout ?? 5000
+
+  useEffect(() => {
+    if (!sheetOpen) {
+      setArmed(false)
+    }
+  }, [sheetOpen])
+
+  useEffect(() => {
+    if (!armed) return
+    const tid = setTimeout(() => {
+      setArmed(false)
+    }, timeout)
+    return () => clearTimeout(tid)
+  }, [armed, timeout])
+
   if (!item.doubleCheck) return null
 
-  const doubleCheckConfig = item.doubleCheck === true ? {} : item.doubleCheck
   const doubleCheckText = doubleCheckConfig.text ?? t('Confirm?')
+  const doubleCheckIcon = doubleCheckConfig.icon ?? IconCheck
   const doubleCheckColor = doubleCheckConfig.color ?? item.color ?? 'chatbox-error'
+  const baseColor = doubleCheckConfig.color || item.color || 'chatbox-error'
 
   return (
-    <Drawer.NestedRoot noBodyStyles open={confirmOpen} onOpenChange={setConfirmOpen}>
-      <Drawer.Trigger asChild>
-        <button className="border-0 bg-transparent p-2.5" disabled={item.disabled}>
-          <Text
-            span
-            lineClamp={1}
-            fw={600}
-            c={(typeof item.doubleCheck !== 'boolean' && item.doubleCheck.color) || item.color || 'chatbox-error'}
-          >
-            {item.text}
-          </Text>
-        </button>
-      </Drawer.Trigger>
-      <Drawer.Portal>
-        <Drawer.Overlay className="fixed inset-0 bg-chatbox-background-mask-overlay" />
-        <Drawer.Content className="flex flex-col h-fit fixed bottom-0 left-0 right-0 outline-none">
-          <div className="bg-chatbox-background-primary rounded-t-lg">
-            <Drawer.Handle />
-            <Stack className="px-2" gap={0}>
-              <Drawer.Close asChild>
-                <button
-                  disabled={confirming || item.disabled}
-                  onClick={async (e) => {
-                    if (confirmingRef.current) return
-                    confirmingRef.current = true
-                    setConfirming(true)
-                    try {
-                      await onConfirm?.(e)
-                    } finally {
-                      confirmingRef.current = false
-                      setConfirming(false)
-                    }
-                  }}
-                  className="border-0 bg-transparent p-2.5"
-                >
-                  <Text span lineClamp={1} fw={600} c={doubleCheckColor}>
-                    {doubleCheckText}
-                  </Text>
-                </button>
-              </Drawer.Close>
-
-              <Divider className="my-2" />
-
-              <Drawer.Close asChild>
-                <button className="border-0 bg-transparent p-2.5">
-                  <Text c="chatbox-tertiary" span lineClamp={1} fw={600}>
-                    {t('Cancel')}
-                  </Text>
-                </button>
-              </Drawer.Close>
-
-              <div className="h-[--mobile-safe-area-inset-bottom] min-h-4" />
-            </Stack>
-          </div>
-        </Drawer.Content>
-      </Drawer.Portal>
-    </Drawer.NestedRoot>
+    <button
+      type="button"
+      disabled={confirming || item.disabled}
+      onClick={async (e) => {
+        if (!armed) {
+          setArmed(true)
+          return
+        }
+        if (confirmingRef.current) return
+        confirmingRef.current = true
+        setConfirming(true)
+        try {
+          await onConfirm?.(e)
+        } finally {
+          confirmingRef.current = false
+          setConfirming(false)
+          setArmed(false)
+        }
+      }}
+      className={
+        armed
+          ? 'flex min-h-[48px] w-full cursor-pointer items-center justify-center rounded-xl border border-solid border-chatbox-border-error bg-chatbox-background-error-secondary px-4 py-3 outline-none transition-colors disabled:opacity-50 [-webkit-tap-highlight-color:transparent]'
+          : 'flex min-h-[48px] w-full cursor-pointer items-center justify-center rounded-xl border-0 bg-transparent px-4 py-3 outline-none transition-colors active:bg-chatbox-background-secondary disabled:opacity-50 [-webkit-tap-highlight-color:transparent]'
+      }
+    >
+      {armed ? (
+        <span className="mr-2 inline-flex shrink-0 items-center text-chatbox-tint-error">
+          <ScalableIcon icon={doubleCheckIcon} size={18} />
+        </span>
+      ) : item.icon ? (
+        <span className="mr-2 inline-flex shrink-0 items-center text-chatbox-tint-error">
+          <ScalableIcon icon={item.icon} size={18} />
+        </span>
+      ) : null}
+      <Text span lineClamp={1} fw={600} c={armed ? doubleCheckColor : baseColor}>
+        {armed ? doubleCheckText : item.text}
+      </Text>
+    </button>
   )
 }
 

@@ -84,18 +84,21 @@ export class LocalStorage implements Storage {
 class SQLiteStorage {
   private sqlite: SQLiteConnection
   private database!: SQLiteDBConnection
-  private initializePromise: Promise<void>
+  private initializePromise: Promise<void> | null = null
 
   constructor() {
     this.sqlite = new SQLiteConnection(CapacitorSQLite)
-    this.initializePromise = this.initialize() // 初始化 Promise
   }
 
   // 创建并打开数据库
   private async initialize(): Promise<void> {
     try {
-      // reload的时候会报connection already open错误，所以先关闭
-      this.sqlite.closeConnection('chatbox.db', false)
+      // reload的时候会报connection already open错误，所以先等待关闭再重新创建连接
+      try {
+        await this.sqlite.closeConnection('chatbox.db', false)
+      } catch {
+        // Connection may not exist on cold start; safe to ignore.
+      }
       this.database = await this.sqlite.createConnection('chatbox.db', false, 'no-encryption', 1, false)
 
       // 创建表
@@ -108,6 +111,7 @@ class SQLiteStorage {
       await this.database.open()
       await this.database.execute(createTable)
     } catch (error) {
+      this.initializePromise = null
       console.error('Failed to initialize database', error)
       throw error
     }
@@ -115,6 +119,9 @@ class SQLiteStorage {
 
   // 确保数据库初始化完成
   private async ensureInitialized(): Promise<void> {
+    if (!this.initializePromise) {
+      this.initializePromise = this.initialize()
+    }
     await this.initializePromise
   }
 
@@ -375,7 +382,13 @@ export class IndexedDBStorage implements Storage {
 
 export function getOldVersionStorages(): Storage[] {
   if (platform.type === 'mobile') {
-    return [new IndexedDBStorage(), new MobileSQLiteStorage(), new LocalStorage()]
+    const storages: Storage[] = [new IndexedDBStorage(), new LocalStorage()]
+    // Avoid constructing a duplicate MobileSQLiteStorage when the live platform already owns 'chatbox.db',
+    // otherwise its init sequence closes the active CapacitorSQLite connection during fresh-install migration.
+    if (platform.getStorageType() !== 'MOBILE_SQLITE') {
+      storages.splice(1, 0, new MobileSQLiteStorage())
+    }
+    return storages
   }
   return [new LocalStorage()]
 }

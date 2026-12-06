@@ -11,9 +11,10 @@
 }
 
 .msg-block .msg-content {
-  overflow-x: auto;
+  min-width: 0;
   line-height: 1.68;
   letter-spacing: 0.01em;
+  overflow-wrap: break-word;
   text-rendering: optimizeLegibility;
 }
 
@@ -296,32 +297,56 @@ html[data-yachiyo-appearance="flow-glass"][data-theme="dark"] .bubble-user-msg .
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
-  min-width: 28px;
-  min-height: 28px;
+  width: 32px;
+  height: 32px;
+  min-width: 32px;
+  min-height: 32px;
   padding: 0;
   border: 0;
-  border-radius: var(--yachiyo-r-xs, 6px);
+  border-radius: var(--yachiyo-r-pill, 999px);
   background: transparent;
   color: var(--chatbox-tint-tertiary);
   cursor: pointer;
   flex-shrink: 0;
-  transition: color 140ms ease, background-color 140ms ease;
+  -webkit-tap-highlight-color: transparent;
+  transition: color 140ms ease, background-color 140ms ease, transform 110ms ease;
 }
 
 .yachiyo-inline-icon-btn::after {
   content: "";
   position: absolute;
-  top: -8px;
-  right: -8px;
-  bottom: -8px;
-  left: -8px;
+  top: -6px;
+  right: -6px;
+  bottom: -6px;
+  left: -6px;
 }
 
 .yachiyo-inline-icon-btn:hover {
   color: var(--chatbox-tint-primary);
   background-color: var(--chatbox-background-primary);
+}
+
+.yachiyo-inline-icon-btn:active {
+  transform: scale(0.94);
+}
+
+.yachiyo-inline-icon-btn:focus:not(:focus-visible),
+.yachiyo-tool-more-btn:focus:not(:focus-visible),
+.yachiyo-thinking-header:focus:not(:focus-visible),
+.yachiyo-tool-header:focus:not(:focus-visible),
+.yachiyo-welcome-prompt-pill:focus:not(:focus-visible),
+.yachiyo-tool-source-card:focus:not(:focus-visible) {
+  outline: none;
+}
+
+.yachiyo-inline-icon-btn:focus-visible,
+.yachiyo-tool-more-btn:focus-visible,
+.yachiyo-thinking-header:focus-visible,
+.yachiyo-tool-header:focus-visible,
+.yachiyo-welcome-prompt-pill:focus-visible,
+.yachiyo-tool-source-card:focus-visible {
+  outline: 2px solid var(--chatbox-tint-brand, #007aff);
+  outline-offset: 2px;
 }
 
 .yachiyo-inline-icon-btn[data-copied="true"] {
@@ -332,12 +357,14 @@ html[data-yachiyo-appearance="flow-glass"][data-theme="dark"] .bubble-user-msg .
   position: relative;
   align-self: flex-start;
   border: 0;
+  border-radius: var(--yachiyo-r-pill, 999px);
   background: transparent;
   padding: 4px 0;
   font-size: 12px;
   font-weight: 500;
   color: var(--chatbox-tint-brand);
   cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
 }
 
 .yachiyo-tool-more-btn::after {
@@ -358,7 +385,6 @@ html[data-yachiyo-appearance="flow-glass"][data-theme="dark"] .bubble-user-msg .
   /* biome-ignore lint/suspicious/noDuplicateProperties: Chromium 83 fallback before color-mix() */
   background-color: color-mix(in srgb, var(--flow-field-fill, var(--chatbox-background-secondary)) 72%, transparent);
   overflow: visible;
-  overflow: clip;
   transition: border-color 160ms ease;
 }
 
@@ -374,6 +400,7 @@ html[data-yachiyo-appearance="flow-glass"][data-theme="dark"] .bubble-user-msg .
   min-height: 44px;
   padding: 8px 12px;
   border: 0;
+  border-radius: var(--yachiyo-r-control, 14px);
   background: transparent;
   color: var(--chatbox-tint-secondary);
   text-align: start;
@@ -381,6 +408,7 @@ html[data-yachiyo-appearance="flow-glass"][data-theme="dark"] .bubble-user-msg .
   overflow: visible;
   user-select: none;
   -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
 }
 
 .yachiyo-thinking-header-main {
@@ -440,6 +468,7 @@ html[data-yachiyo-appearance="flow-glass"][data-theme="dark"] .bubble-user-msg .
 .yachiyo-thinking-body {
   padding: 2px 12px 11px 16px;
   border-top: 1px solid var(--flow-divider, var(--chatbox-border-primary));
+  border-radius: 0 0 var(--yachiyo-r-control, 14px) var(--yachiyo-r-control, 14px);
 }
 
 .yachiyo-thinking-rail {
@@ -473,7 +502,6 @@ html[data-yachiyo-appearance="flow-glass"][data-theme="dark"] .bubble-user-msg .
   /* biome-ignore lint/suspicious/noDuplicateProperties: Chromium 83 fallback before color-mix() */
   background-color: color-mix(in srgb, var(--flow-field-fill, var(--chatbox-background-secondary)) 72%, transparent);
   overflow: visible;
-  overflow: clip;
   transition: border-color 160ms ease;
 }
 
@@ -494,12 +522,14 @@ html[data-yachiyo-appearance="flow-glass"][data-theme="dark"] .bubble-user-msg .
   min-height: 44px;
   padding: 8px 11px;
   border: 0;
+  border-radius: var(--yachiyo-r-control, 14px);
   background: transparent;
   color: var(--chatbox-tint-primary);
   text-align: start;
   cursor: pointer;
   user-select: none;
   -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
 }
 
 .yachiyo-tool-header:disabled {
@@ -585,6 +615,7 @@ html[data-yachiyo-appearance="flow-glass"][data-theme="dark"] .bubble-user-msg .
 .yachiyo-tool-panel {
   padding: 10px 12px 11px;
   border-top: 1px solid var(--flow-divider, var(--chatbox-border-primary));
+  border-radius: 0 0 var(--yachiyo-r-control, 14px) var(--yachiyo-r-control, 14px);
   background-color: var(--chatbox-background-primary);
   display: flex;
   flex-direction: column;
@@ -805,8 +836,8 @@ html[data-yachiyo-appearance="flow-glass"][data-theme="dark"] .bubble-user-msg .
 .yachiyo-welcome-prompt-pill {
   display: flex;
   align-items: center;
-  min-height: 44px;
-  padding: 9px 12px;
+  min-height: 46px;
+  padding: 10px 12px;
   border-radius: var(--yachiyo-r-control, 14px);
   border: 1px solid var(--flow-divider, var(--chatbox-border-primary));
   background-color: var(--chatbox-background-secondary);
@@ -818,7 +849,37 @@ html[data-yachiyo-appearance="flow-glass"][data-theme="dark"] .bubble-user-msg .
   line-height: 1.35;
   text-align: start;
   cursor: pointer;
-  transition: border-color 140ms ease, background-color 140ms ease, transform 100ms ease;
+  -webkit-tap-highlight-color: transparent;
+  transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease, transform 110ms ease;
+}
+
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-welcome-prompt-pill {
+  background-color: rgba(255, 255, 255, 0.7);
+  /* biome-ignore lint/suspicious/noDuplicateProperties: Chromium 83 fallback before color-mix() */
+  background-color: color-mix(in srgb, var(--flow-control-fill, rgba(255, 255, 255, 0.68)) 88%, transparent);
+  border-color: var(--flow-edge-mid, rgba(255, 255, 255, 0.56));
+  box-shadow:
+    inset 0 1px 0 var(--flow-edge-light, rgba(255, 255, 255, 0.85)),
+    var(--flow-shadow-card, 0 2px 10px -4px rgba(15, 28, 46, 0.08));
+}
+
+html[data-yachiyo-appearance="flow-glass"][data-theme="dark"] .yachiyo-welcome-prompt-pill {
+  background-color: rgba(40, 47, 58, 0.72);
+  /* biome-ignore lint/suspicious/noDuplicateProperties: Chromium 83 fallback before color-mix() */
+  background-color: color-mix(in srgb, var(--flow-control-fill, rgba(40, 47, 58, 0.68)) 88%, transparent);
+  border-color: var(--flow-edge-mid, rgba(255, 255, 255, 0.16));
+}
+
+html[data-yachiyo-appearance="moon-paper"] .yachiyo-welcome-prompt-pill {
+  background-color: var(--moon-card, var(--chatbox-background-primary));
+  border-color: var(--moon-line, var(--chatbox-border-primary));
+  box-shadow: 0 1px 2px rgba(40, 30, 18, 0.04);
+}
+
+html[data-yachiyo-appearance="moon-paper"][data-theme="dark"] .yachiyo-welcome-prompt-pill {
+  background-color: var(--moon-card, var(--chatbox-background-primary));
+  border-color: var(--moon-line, var(--chatbox-border-primary));
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.24);
 }
 
 .yachiyo-welcome-prompt-pill > * + * {

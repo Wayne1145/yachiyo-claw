@@ -54,7 +54,7 @@ import platform from '@/platform'
 import { router } from '@/router'
 import Sidebar from '@/Sidebar'
 import storage from '@/storage'
-import { getSession, QueryKeys } from '@/stores/chatStore'
+import { getSessionQueryOptions } from '@/stores/chatStore'
 import { initOnboardingStore, onboardingStore } from '@/stores/onboardingStore'
 import { initSettingsStore, settingsStore, useLanguage, useSettingsStore } from '@/stores/settingsStore'
 import { useUIStore } from '@/stores/uiStore'
@@ -72,10 +72,8 @@ function BackgroundImageOverlay() {
     isSessionPage && location.pathname !== '/session/new' ? location.pathname.slice('/session/'.length) : null
   // Select only backgroundImage so streaming message updates never re-render the overlay.
   const { data: sessionBackgroundImage } = useQuery({
-    queryKey: QueryKeys.ChatSession(sessionId ?? ''),
-    queryFn: () => (sessionId ? getSession(sessionId) : null),
+    ...getSessionQueryOptions(sessionId ?? ''),
     enabled: !!sessionId,
-    staleTime: Number.POSITIVE_INFINITY,
     select: (session) => session?.backgroundImage,
   })
   const effectiveKey =
@@ -271,7 +269,7 @@ function Root() {
       {!useAndroidAppShell && <BackgroundImageOverlay />}
       {useAndroidAppShell ? (
         <AndroidAppShell>
-          <ErrorBoundary name="main">
+          <ErrorBoundary key={location.pathname} name="main">
             <Outlet />
           </ErrorBoundary>
         </AndroidAppShell>
@@ -289,45 +287,22 @@ function Root() {
                 : {}),
             }}
           >
-            <ErrorBoundary name="main">
+            <ErrorBoundary key={location.pathname} name="main">
               <Outlet />
             </ErrorBoundary>
           </Box>
         </Grid>
       )}
-      {/* 对话设置 */}
-      {/* <AppStoreRatingDialog /> */}
-      {/* 代码预览 */}
-      {/* <ArtifactDialog /> */}
-      {/* 对话列表清理 */}
-      {/* <ChatConfigWindow /> */}
-      {/* 似乎未使用 */}
-      {/* <CleanWidnow /> */}
-      {/* 对话列表清理 */}
-      {/* <ClearConversationListWindow /> */}
-      {/* 导出聊天记录 */}
-      {/* <ExportChatDialog /> */}
-      {/* 编辑消息 */}
-      {/* <MessageEditDialog /> */}
-      {/* 添加链接 */}
-      {/* <OpenAttachLinkDialog /> */}
-      {/* 图片预览 */}
       <PictureDialog />
-      {/* 似乎是从后端拉一个弹窗的配置 */}
-      {/* 手机端举报内容 */}
-      {/* <ReportContentDialog /> */}
-      {/* 搜索 */}
       <SearchDialog />
-      {/* 没有配置模型时的欢迎弹窗 */}
-      {/* <WelcomeDialog /> */}
-      <Toasts /> {/* mui */}
+      <Toasts />
       <SettingsModal />
       <MobileUpdateDialog />
     </Box>
   )
 }
 
-const creteMantineTheme = (scale = 1) =>
+const createMantineTheme = (scale = 1) =>
   createTheme({
     /** Put your mantine theme override here */
     scale,
@@ -640,7 +615,7 @@ export const Route = createRootRoute({
     useEffect(() => {
       document.documentElement.style.setProperty('--chatbox-msg-font-size', `${fontSize}px`)
     }, [fontSize])
-    const mantineTheme = useMemo(() => creteMantineTheme(), [])
+    const mantineTheme = useMemo(() => createMantineTheme(), [])
 
     return (
       <MantineProvider theme={mantineTheme} forceColorScheme={realTheme}>

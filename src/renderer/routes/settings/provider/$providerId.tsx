@@ -36,7 +36,6 @@ import {
   IconCheck,
   IconCircleCheck,
   IconCopy,
-  IconDiscount2,
   IconExternalLink,
   IconLogin,
   IconLogout,
@@ -94,6 +93,48 @@ const BUILTIN_API_HOST_PROVIDERS = new Set<string>([
 ])
 
 const OAUTH_ONLY_PROVIDERS = new Set<string>([ModelProviderEnum.QwenPortal])
+
+const NON_SUB2API_OFFICIAL_HOSTS = new Set([
+  'api.openai.com',
+  'api.anthropic.com',
+  'generativelanguage.googleapis.com',
+  'api.x.ai',
+  'api.deepseek.com',
+  'api.groq.com',
+  'api.mistral.ai',
+  'api.perplexity.ai',
+  'openrouter.ai',
+  'api.siliconflow.cn',
+  'open.bigmodel.cn',
+  'api.moonshot.cn',
+  'api.moonshot.ai',
+  'api.minimax.chat',
+  'api.minimaxi.com',
+  'dashscope.aliyuncs.com',
+  'ark.cn-beijing.volces.com',
+  'ai-gateway.vercel.sh',
+])
+
+function isSub2ApiBillingCandidate(params: {
+  id: string
+  isCustom?: boolean
+  apiKey?: string
+  apiHost?: string
+  defaultApiHost?: string
+}): boolean {
+  if (!params.apiKey?.trim()) return false
+  if (params.id === ModelProviderEnum.Yachiyo) return true
+  const rawHost = (params.apiHost || params.defaultApiHost || '').trim()
+  if (!rawHost) return false
+  if (params.isCustom) return true
+  if (!params.apiHost?.trim()) return false
+  try {
+    const hostname = new URL(rawHost.includes('://') ? rawHost : `https://${rawHost}`).hostname.toLowerCase()
+    return !NON_SUB2API_OFFICIAL_HOSTS.has(hostname)
+  } catch {
+    return false
+  }
+}
 
 const OAUTH_PROVIDER_FALLBACKS: Record<string, OAuthProviderInfo> = {
   claude: {
@@ -796,7 +837,7 @@ function ProviderSettings({ providerId }: { providerId: string }) {
                     </Text>
                   ) : (
                     providerSettings?.apiKey?.trim() && (
-                      <Badge size="xs" radius="xl" variant="light" color="green">
+                      <Badge size="xs" radius="xl" variant="light" color="teal">
                         {t('已配置')}
                       </Badge>
                     )
@@ -807,7 +848,7 @@ function ProviderSettings({ providerId }: { providerId: string }) {
                     <ActionIcon
                       size="sm"
                       variant="subtle"
-                      color={copiedApiKey ? 'green' : 'gray'}
+                      color={copiedApiKey ? 'teal' : 'gray'}
                       aria-label={String(t('Copy'))}
                       onClick={handleCopyApiKey}
                     >
@@ -907,14 +948,6 @@ function ProviderSettings({ providerId }: { providerId: string }) {
                 {normalizeAPIHost(providerSettings, baseInfo.type).apiHost +
                   normalizeAPIHost(providerSettings, baseInfo.type).apiPath}
               </code>
-              {providerSettings?.apiHost?.includes('aihubmix.com') && (
-                <Flex align="center" gap={4}>
-                  <ScalableIcon icon={IconDiscount2} size={14} color="var(--chatbox-tint-tertiary)" />
-                  <Text span size="xs" c="chatbox-tertiary">
-                    {t('AIHubMix integration in Chatbox offers 10% discount')}
-                  </Text>
-                </Flex>
-              )}
             </Stack>
 
             <Switch
@@ -1069,7 +1102,25 @@ function ProviderSettings({ providerId }: { providerId: string }) {
           </>
         )}
       </SettingsSection>
-      {providerSettings?.apiKey && <SettingsSection title={t('上游账单')}><Sub2ApiBillingCard host={providerId === ModelProviderEnum.Yachiyo ? YACHIYO_API_HOST : providerSettings.apiHost || baseInfo.defaultSettings?.apiHost} apiKey={providerSettings.apiKey} automatic={providerId === ModelProviderEnum.Yachiyo} /></SettingsSection>}
+      {isSub2ApiBillingCandidate({
+        id: providerId,
+        isCustom: baseInfo.isCustom,
+        apiKey: providerSettings?.apiKey,
+        apiHost: providerSettings?.apiHost,
+        defaultApiHost: baseInfo.defaultSettings?.apiHost,
+      }) && (
+        <SettingsSection title={t('上游账单')}>
+          <Sub2ApiBillingCard
+            host={
+              providerId === ModelProviderEnum.Yachiyo
+                ? YACHIYO_API_HOST
+                : providerSettings?.apiHost || baseInfo.defaultSettings?.apiHost
+            }
+            apiKey={providerSettings?.apiKey}
+            automatic={providerId === ModelProviderEnum.Yachiyo}
+          />
+        </SettingsSection>
+      )}
       <SettingsSection
         title={t('Models')}
         action={
@@ -1225,14 +1276,12 @@ function ProviderSettings({ providerId }: { providerId: string }) {
               }}
             />
             <AdaptiveModal.Actions>
-              <Flex gap="sm" justify="flex-end">
-                <Button variant="default" onClick={handleCancelOAuth}>
-                  {t('Cancel')}
-                </Button>
-                <Button loading={oauthLoading} disabled={!codeInputValue.trim()} onClick={handleCodeSubmit}>
-                  {t('Confirm')}
-                </Button>
-              </Flex>
+              <Button variant="default" onClick={handleCancelOAuth}>
+                {t('Cancel')}
+              </Button>
+              <Button loading={oauthLoading} disabled={!codeInputValue.trim()} onClick={handleCodeSubmit}>
+                {t('Confirm')}
+              </Button>
             </AdaptiveModal.Actions>
           </Stack>
         </AdaptiveModal>
@@ -1329,7 +1378,14 @@ function ProviderSettings({ providerId }: { providerId: string }) {
                               multiline
                               events={{ hover: true, focus: true, touch: true }}
                             >
-                              <ScalableIcon icon={IconX} className="cursor-help" color="var(--chatbox-tint-error)" />
+                              <ActionIcon
+                                variant="subtle"
+                                color="red"
+                                size="sm"
+                                aria-label={String(modelTestResult.visionTest.error || t('This model does not support vision'))}
+                              >
+                                <ScalableIcon icon={IconX} size={16} />
+                              </ActionIcon>
                             </Tooltip>
                             <Text size="sm" c="chatbox-secondary">
                               {t('This model does not support vision')}
@@ -1359,7 +1415,14 @@ function ProviderSettings({ providerId }: { providerId: string }) {
                               multiline
                               events={{ hover: true, focus: true, touch: true }}
                             >
-                              <ScalableIcon icon={IconX} className="cursor-help" color="var(--chatbox-tint-error)" />
+                              <ActionIcon
+                                variant="subtle"
+                                color="red"
+                                size="sm"
+                                aria-label={String(modelTestResult.toolTest.error || t('This model does not support tool use'))}
+                              >
+                                <ScalableIcon icon={IconX} size={16} />
+                              </ActionIcon>
                             </Tooltip>
                             <Text size="sm" c="chatbox-secondary">
                               {t('This model does not support tool use')}

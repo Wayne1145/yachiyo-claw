@@ -5,6 +5,7 @@ import android.content.Intent;
 import android.content.UriPermission;
 import android.net.Uri;
 import android.provider.DocumentsContract;
+import android.webkit.MimeTypeMap;
 import androidx.activity.result.ActivityResult;
 import androidx.core.content.FileProvider;
 import androidx.documentfile.provider.DocumentFile;
@@ -33,6 +34,11 @@ import java.nio.file.Files;
 import java.security.MessageDigest;
 import java.util.ArrayDeque;
 import java.util.Deque;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -49,6 +55,67 @@ public final class YachiyoWorkspacePlugin extends Plugin {
     private static final int MAX_FILES = 20_000;
     private static final long MAX_TOTAL_BYTES = 4L * 1024L * 1024L * 1024L;
     private static final int BUFFER_SIZE = 64 * 1024;
+    static final Set<String> SYNC_PRUNED_DIRS = Set.of(
+        "node_modules", ".git", ".gradle", "dist", ".next", ".cache",
+        "target", "__pycache__", ".venv", "venv", ".idea", ".cxx", ".nuxt", ".svelte-kit", "build"
+    );
+    private static final Map<String, String> EXTENSION_MIME_TYPES = Map.ofEntries(
+        Map.entry("html", "text/html"),
+        Map.entry("htm", "text/html"),
+        Map.entry("css", "text/css"),
+        Map.entry("scss", "text/x-scss"),
+        Map.entry("js", "text/javascript"),
+        Map.entry("mjs", "text/javascript"),
+        Map.entry("cjs", "text/javascript"),
+        Map.entry("jsx", "text/jsx"),
+        Map.entry("ts", "text/typescript"),
+        Map.entry("tsx", "text/tsx"),
+        Map.entry("json", "application/json"),
+        Map.entry("webmanifest", "application/manifest+json"),
+        Map.entry("xml", "application/xml"),
+        Map.entry("svg", "image/svg+xml"),
+        Map.entry("md", "text/markdown"),
+        Map.entry("txt", "text/plain"),
+        Map.entry("py", "text/x-python"),
+        Map.entry("kt", "text/x-kotlin"),
+        Map.entry("kts", "text/x-kotlin"),
+        Map.entry("java", "text/x-java-source"),
+        Map.entry("gradle", "text/x-gradle"),
+        Map.entry("sh", "text/x-shellscript"),
+        Map.entry("bash", "text/x-shellscript"),
+        Map.entry("yml", "text/yaml"),
+        Map.entry("yaml", "text/yaml"),
+        Map.entry("toml", "application/toml"),
+        Map.entry("csv", "text/csv"),
+        Map.entry("sql", "application/sql"),
+        Map.entry("c", "text/x-c"),
+        Map.entry("h", "text/x-c"),
+        Map.entry("cpp", "text/x-c++src"),
+        Map.entry("hpp", "text/x-c++hdr"),
+        Map.entry("rs", "text/x-rust"),
+        Map.entry("go", "text/x-go"),
+        Map.entry("png", "image/png"),
+        Map.entry("jpg", "image/jpeg"),
+        Map.entry("jpeg", "image/jpeg"),
+        Map.entry("gif", "image/gif"),
+        Map.entry("webp", "image/webp"),
+        Map.entry("ico", "image/x-icon"),
+        Map.entry("bmp", "image/bmp"),
+        Map.entry("avif", "image/avif"),
+        Map.entry("pdf", "application/pdf"),
+        Map.entry("zip", "application/zip"),
+        Map.entry("wasm", "application/wasm"),
+        Map.entry("apk", "application/vnd.android.package-archive"),
+        Map.entry("woff", "font/woff"),
+        Map.entry("woff2", "font/woff2"),
+        Map.entry("ttf", "font/ttf"),
+        Map.entry("otf", "font/otf"),
+        Map.entry("mp3", "audio/mpeg"),
+        Map.entry("wav", "audio/wav"),
+        Map.entry("ogg", "audio/ogg"),
+        Map.entry("mp4", "video/mp4"),
+        Map.entry("webm", "video/webm")
+    );
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private final ExecutorService probeExecutor = Executors.newCachedThreadPool();
     private BackgroundBrowser backgroundBrowser;
@@ -185,7 +252,7 @@ public final class YachiyoWorkspacePlugin extends Plugin {
     public void waitForPreviewReady(PluginCall call) {
         int port = call.getInt("port", 0);
         String path = call.getString("path", "/");
-        int timeoutMs = Math.max(1_000, Math.min(call.getInt("timeoutMs", 15_000), 30_000));
+        int timeoutMs = Math.max(1_000, Math.min(call.getInt("timeoutMs", 15_000), 45_000));
         if (port < 1 || port > 65_535 || path == null || !path.startsWith("/") || path.contains("\\") || path.contains("\0")) {
             call.resolve(new JSObject().put("ready", false).put("error", "preview_address_invalid"));
             return;
@@ -435,6 +502,7 @@ public final class YachiyoWorkspacePlugin extends Plugin {
         for (DocumentFile child : source.listFiles()) {
             String name = child.getName();
             if (!isSafeName(name)) throw new IOException("workspace_entry_invalid");
+            if (child.isDirectory() && SYNC_PRUNED_DIRS.contains(name)) continue;
             File target = WorkspacePathPolicy.resolve(destination, name);
             stats.reserve(child.isFile() ? Math.max(0, child.length()) : 0);
             if (child.isDirectory()) {
@@ -467,19 +535,30 @@ public final class YachiyoWorkspacePlugin extends Plugin {
     private void copyToTreeRecursive(File source, DocumentFile destination, CopyStats stats) throws IOException {
         File[] entries = source.listFiles();
         if (entries == null) return;
+        Map<String, DocumentFile> existing = new HashMap<>();
+        for (DocumentFile doc : destination.listFiles()) {
+            String docName = doc.getName();
+            if (docName != null && !docName.isEmpty()) {
+                existing.put(docName, doc);
+            }
+        }
+        Set<String> presentNames = new HashSet<>();
         for (File child : entries) {
-            if (Files.isSymbolicLink(child.toPath()) || !isSafeName(child.getName())) continue;
+            String name = child.getName();
+            if (Files.isSymbolicLink(child.toPath()) || !isSafeName(name) || name.endsWith(".yachiyo.tmp")) continue;
+            if (child.isDirectory() && SYNC_PRUNED_DIRS.contains(name)) continue;
+            presentNames.add(name);
             stats.reserve(child.isFile() ? child.length() : 0);
             if (child.isDirectory()) {
-                DocumentFile next = destination.findFile(child.getName());
+                DocumentFile next = existing.get(name);
                 if (next != null && !next.isDirectory()) throw new IOException("workspace_destination_conflict");
-                if (next == null) next = destination.createDirectory(child.getName());
+                if (next == null) next = destination.createDirectory(name);
                 if (next == null) throw new IOException("workspace_directory_create_failed");
                 copyToTreeRecursive(child, next, stats);
             } else if (child.isFile()) {
-                DocumentFile target = destination.findFile(child.getName());
+                DocumentFile target = existing.get(name);
                 if (target != null && !target.isFile()) throw new IOException("workspace_destination_conflict");
-                if (target == null) target = destination.createFile("application/octet-stream", child.getName());
+                if (target == null) target = destination.createFile(mimeTypeForFileName(name), name);
                 if (target == null) throw new IOException("workspace_file_create_failed");
                 OutputStream rawOutput = getContext().getContentResolver().openOutputStream(target.getUri(), "wt");
                 if (rawOutput == null) throw new IOException("workspace_file_open_failed");
@@ -489,6 +568,33 @@ public final class YachiyoWorkspacePlugin extends Plugin {
                 }
             }
         }
+        // Remove files/folders deleted in the sandbox mirror without touching pruned external directories (.git, node_modules, etc.).
+        for (Map.Entry<String, DocumentFile> entry : existing.entrySet()) {
+            String existingName = entry.getKey();
+            DocumentFile doc = entry.getValue();
+            if (presentNames.contains(existingName) || !isSafeName(existingName)) continue;
+            if (doc.isDirectory() && SYNC_PRUNED_DIRS.contains(existingName)) continue;
+            doc.delete();
+        }
+    }
+
+    static String mimeTypeForFileName(String fileName) {
+        if (fileName == null || fileName.isEmpty()) return "application/x-unknown";
+        int dot = fileName.lastIndexOf('.');
+        if (dot > 0 && dot < fileName.length() - 1) {
+            String ext = fileName.substring(dot + 1).toLowerCase(Locale.ROOT);
+            MimeTypeMap map = MimeTypeMap.getSingleton();
+            if (map != null) {
+                String systemMime = map.getMimeTypeFromExtension(ext);
+                if (systemMime != null && !systemMime.isEmpty() && !"application/octet-stream".equals(systemMime)) {
+                    return systemMime;
+                }
+            }
+            String mapped = EXTENSION_MIME_TYPES.get(ext);
+            if (mapped != null) return mapped;
+        }
+        // Use an unregistered subtype rather than application/octet-stream so OEM SAF providers never append ".bin".
+        return "application/x-unknown";
     }
 
     private static void createZip(File source, File outputFile) throws IOException {
@@ -505,6 +611,7 @@ public final class YachiyoWorkspacePlugin extends Plugin {
                 if (children == null) continue;
                 for (File child : children) {
                     if (Files.isSymbolicLink(child.toPath())) continue;
+                    if (child.isDirectory() && SYNC_PRUNED_DIRS.contains(child.getName())) continue;
                     String canonical = child.getCanonicalPath();
                     if (!canonical.startsWith(root)) throw new IOException("workspace_path_traversal");
                     String relative = canonical.substring(root.length()).replace(File.separatorChar, '/');

@@ -401,10 +401,271 @@ describe('Strangler-Fig Rust Core delegation: RAG, Document Parser & Tokenizer',
       tokenEstimate: 12,
     })
     expect(rustMocks.ragIndexDocument).toHaveBeenCalledWith(
-      expect.objectContaining({ id: `att:${created.id}`, knowledgeBaseId: 'session-att', includeChunks: true })
+      expect.objectContaining({ id: `att:${created.id}`, knowledgeBaseId: 'session-att', includeChunks: false })
     )
     await att.deleteAttachment(created.id)
     expect(rustMocks.ragDeleteDocument).toHaveBeenCalledWith({ documentId: `att:${created.id}` })
+  })
+
+  it('omits includeChunks when no embedding provider is active, avoids duplicating chunk content in state.parents, and resolves readParents via Rust', async () => {
+    rustMocks.isNativePlatform = true
+    rustMocks.status.mockResolvedValue(READY_STATUS)
+    const storage = createInMemoryRagStorage()
+    await storage.setStoreBlob('att-key-no-embed', 'Very large attachment text that should live only in Rust SQLite')
+
+    rustMocks.ragIndexDocument.mockResolvedValueOnce({
+      id: 'att:1',
+      knowledgeBaseId: 'session-att',
+      title: 'large.txt',
+      chunkCount: 2,
+      charCount: 63,
+      createdAt: 1,
+      updatedAt: 1,
+      chunks: [
+        { chunkId: 'att-c0', chunkIndex: 0, content: 'Should never be copied into JS parents' },
+        { chunkId: 'att-c1', chunkIndex: 1, content: 'Second chunk only in Rust' },
+      ],
+    })
+
+    const att = new MobileSessionAttachmentRagController(storage, { useRustCore: true })
+    const created = await att.create({
+      sessionId: 's1',
+      messageId: 'm1',
+      attachmentStorageKey: 'att-key-no-embed',
+      filename: 'large.txt',
+      mimeType: 'text/plain',
+      fileSize: 63,
+      tokenEstimate: 16,
+    })
+
+    expect(rustMocks.ragIndexDocument).toHaveBeenCalledWith(
+      expect.objectContaining({ id: `att:${created.id}`, includeChunks: false })
+    )
+    const snapshot = await att.getDebugSnapshot()
+    expect(snapshot.parentCount).toBe(0)
+
+    rustMocks.ragGetChunks.mockResolvedValueOnce({
+      items: [
+        {
+          chunkId: 'att-c0',
+          documentId: `att:${created.id}`,
+          chunkIndex: 0,
+          content: 'Fetched directly from Rust SQLite',
+        },
+      ],
+    })
+    const parents = await att.readParents({
+      parentIds: [created.id * 10_000 + 0],
+      attachmentIds: [created.id],
+    })
+    expect(parents).toHaveLength(1)
+    expect(parents[0]).toMatchObject({
+      id: created.id * 10_000 + 0,
+      attachmentId: created.id,
+      filename: 'large.txt',
+      parentOrder: 0,
+      text: 'Fetched directly from Rust SQLite',
+    })
+  })
+
+  it('handles concurrent deleteAttachment/clearAll during attachment create without TypeError or ghost records', async () => {
+    rustMocks.isNativePlatform = true
+    rustMocks.status.mockResolvedValue(READY_STATUS)
+    const storage = createInMemoryRagStorage()
+    await storage.setStoreBlob('att-concurrent-1', 'Concurrent Rust delete test content')
+    await storage.setStoreBlob('att-concurrent-2', 'Concurrent JS fallback delete test content')
+
+    const att = new MobileSessionAttachmentRagController(storage, { useRustCore: true })
+
+    // Case 1: deleted while Rust ragIndexDocument is in flight
+    let releaseRustIndex!: () => void
+    rustMocks.ragIndexDocument.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          releaseRustIndex = () =>
+            resolve({
+              id: 'att:1',
+              knowledgeBaseId: 'session-att',
+              title: 'race-rust.txt',
+              chunkCount: 1,
+              charCount: 35,
+              createdAt: 1,
+              updatedAt: 1,
+            })
+        })
+    )
+    rustMocks.ragDeleteDocument.mockResolvedValue({ deleted: true, documentId: 'att:1', deletedChunks: 1 })
+
+    const createRustPromise = att.create({
+      sessionId: 's-race',
+      messageId: 'm-race',
+      attachmentStorageKey: 'att-concurrent-1',
+      filename: 'race-rust.txt',
+      mimeType: 'text/plain',
+      fileSize: 35,
+      tokenEstimate: 9,
+    })
+    await vi.waitFor(() => {
+      expect(typeof releaseRustIndex).toBe('function')
+    })
+    await att.clearAll()
+    releaseRustIndex()
+
+    const rustDeletedResult = await createRustPromise
+    expect(rustDeletedResult.status).toBe('failed')
+    expect(rustDeletedResult.error).toBe('attachment_deleted')
+    expect((await att.getDebugSnapshot()).attachmentCount).toBe(0)
+    expect(rustMocks.ragDeleteDocument).toHaveBeenCalledWith({ documentId: `att:${rustDeletedResult.id}` })
+
+    // Case 2: deleted while Rust fails and JS fallback is preparing chunks
+    let rejectRustIndex!: (err: Error) => void
+    rustMocks.ragIndexDocument.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectRustIndex = reject
+        })
+    )
+    const createFallbackPromise = att.create({
+      sessionId: 's-race-2',
+      messageId: 'm-race-2',
+      attachmentStorageKey: 'att-concurrent-2',
+      filename: 'race-js.txt',
+      mimeType: 'text/plain',
+      fileSize: 42,
+      tokenEstimate: 11,
+    })
+    await vi.waitFor(() => {
+      expect(typeof rejectRustIndex).toBe('function')
+    })
+    await att.clearAll()
+    rejectRustIndex(new Error('rust_unavailable'))
+
+    const fallbackDeletedResult = await createFallbackPromise
+    expect(fallbackDeletedResult.status).toBe('failed')
+    expect(fallbackDeletedResult.error).toBe('attachment_deleted')
+    const finalSnapshot = await att.getDebugSnapshot()
+    expect(finalSnapshot.attachmentCount).toBe(0)
+    expect(finalSnapshot.parentCount).toBe(0)
+    expect(finalSnapshot.chunkCount).toBe(0)
+  })
+
+  it('merges legacy JS RAG documents with Rust hits whenever shardCount > 0 instead of hiding legacy docs', async () => {
+    rustMocks.isNativePlatform = true
+    rustMocks.status.mockResolvedValue(READY_STATUS)
+    const storage = createInMemoryRagStorage()
+
+    // 1. Seed a legacy JS-indexed KB document (creates shardCount > 0)
+    const legacyKb = new MobileKnowledgeBaseController(storage, { useRustCore: false })
+    await legacyKb.create({ name: 'Mixed KB', embeddingModel: '', rerankModel: '' })
+    const [base] = await legacyKb.list()
+    await storage.setStoreBlob('legacy-kb-doc', 'Legacy alpha quantum keyword stored in JS shard')
+    await legacyKb.uploadFile(base.id, {
+      name: 'legacy.txt',
+      path: 'legacy-kb-doc',
+      type: 'text/plain',
+      size: 50,
+    })
+
+    // 2. Add a newer Rust-indexed KB document into the same KB
+    const hybridKb = new MobileKnowledgeBaseController(storage, { useRustCore: true })
+    await storage.setStoreBlob('rust-kb-doc', 'Modern alpha quantum keyword stored in Rust SQLite')
+    rustMocks.ragIndexDocument.mockResolvedValueOnce({
+      id: 'kb-file:3',
+      knowledgeBaseId: `kb:${base.id}`,
+      title: 'modern.txt',
+      chunkCount: 1,
+      charCount: 50,
+      createdAt: 1,
+      updatedAt: 1,
+    })
+    await hybridKb.uploadFile(base.id, {
+      name: 'modern.txt',
+      path: 'rust-kb-doc',
+      type: 'text/plain',
+      size: 50,
+    })
+    const files = await hybridKb.listFiles(base.id)
+    const modernFile = files.find((f) => f.filename === 'modern.txt')!
+
+    rustMocks.ragSearch.mockResolvedValueOnce({
+      hits: [
+        {
+          documentId: `kb-file:${modernFile.id}`,
+          knowledgeBaseId: `kb:${base.id}`,
+          documentTitle: 'modern.txt',
+          chunkId: 'rust-hit-0',
+          chunkIndex: 0,
+          content: 'Modern alpha quantum keyword stored in Rust SQLite',
+          score: 0.9,
+          lexicalScore: 0.9,
+          vectorScore: 0,
+        },
+      ],
+    })
+
+    const kbResults = await hybridKb.search(base.id, 'alpha quantum')
+    const kbFilenames = kbResults.map((r) => r.filename)
+    expect(kbFilenames).toContain('modern.txt')
+    expect(kbFilenames).toContain('legacy.txt')
+
+    // 3. Same guarantee for mixed legacy JS + Rust session attachments
+    const legacyAtt = new MobileSessionAttachmentRagController(storage, { useRustCore: false })
+    await storage.setStoreBlob('legacy-att-doc', 'Legacy attachment quantum protocol note')
+    const oldAttachment = await legacyAtt.create({
+      sessionId: 's-mix',
+      messageId: 'm-1',
+      attachmentStorageKey: 'legacy-att-doc',
+      filename: 'old-att.txt',
+      mimeType: 'text/plain',
+      fileSize: 40,
+      tokenEstimate: 10,
+    })
+
+    const hybridAtt = new MobileSessionAttachmentRagController(storage, { useRustCore: true })
+    await storage.setStoreBlob('rust-att-doc', 'Rust attachment quantum protocol note')
+    rustMocks.ragIndexDocument.mockResolvedValueOnce({
+      id: 'att:99',
+      knowledgeBaseId: 'session-att',
+      title: 'new-att.txt',
+      chunkCount: 1,
+      charCount: 37,
+      createdAt: 1,
+      updatedAt: 1,
+    })
+    const newAttachment = await hybridAtt.create({
+      sessionId: 's-mix',
+      messageId: 'm-2',
+      attachmentStorageKey: 'rust-att-doc',
+      filename: 'new-att.txt',
+      mimeType: 'text/plain',
+      fileSize: 37,
+      tokenEstimate: 10,
+    })
+
+    rustMocks.ragSearch.mockResolvedValueOnce({
+      hits: [
+        {
+          documentId: `att:${newAttachment.id}`,
+          knowledgeBaseId: 'session-att',
+          documentTitle: 'new-att.txt',
+          chunkId: 'att-hit-0',
+          chunkIndex: 0,
+          content: 'Rust attachment quantum protocol note',
+          score: 0.95,
+          lexicalScore: 0.95,
+          vectorScore: 0,
+        },
+      ],
+    })
+
+    const attResults = await hybridAtt.query({
+      attachmentIds: [oldAttachment.id, newAttachment.id],
+      query: 'quantum protocol',
+      plan: { recallTopK: 10, finalTopK: 10 },
+    })
+    const attFilenames = attResults.map((r) => r.filename)
+    expect(attFilenames).toContain('new-att.txt')
+    expect(attFilenames).toContain('old-att.txt')
   })
 
   it('prefers filePath over Base64 for DOCX extraction, skips Base64 for >2MB files, and falls back when fallbackRequired is true', async () => {

@@ -4,7 +4,9 @@ import {
   configureNativeLiquidGlassOverlay,
   getNativeLiquidGlassCapabilities,
   MAX_NATIVE_LIQUID_GLASS_REGIONS,
+  type NativeLiquidGlassStateEvent,
   NOT_ANDROID_LIQUID_GLASS_CAPABILITIES,
+  onNativeLiquidGlassStateChanged,
   resetNativeLiquidGlassCapabilitiesCache,
   setNativeLiquidGlassRegions,
 } from './yachiyo_liquid_glass'
@@ -12,11 +14,13 @@ import {
 const bridgeState = vi.hoisted(() => ({
   platform: 'android',
   native: true,
+  stateListeners: new Set<(event: Partial<NativeLiquidGlassStateEvent>) => void>(),
   plugin: {
     getCapabilities: vi.fn(),
     configureOverlay: vi.fn(),
     setRegions: vi.fn(),
     clearRegions: vi.fn(),
+    addListener: vi.fn(),
   },
 }))
 
@@ -57,6 +61,17 @@ describe('YachiyoLiquidGlass bridge', () => {
       activeTier: 'HARDWARE_AGSL',
     })
     bridgeState.plugin.clearRegions.mockResolvedValue({ cleared: true })
+    bridgeState.stateListeners.clear()
+    bridgeState.plugin.addListener.mockImplementation(
+      async (_eventName: string, cb: (event: Partial<NativeLiquidGlassStateEvent>) => void) => {
+        bridgeState.stateListeners.add(cb)
+        return {
+          remove: async () => {
+            bridgeState.stateListeners.delete(cb)
+          },
+        }
+      }
+    )
   })
 
   it('probes and caches Android AGSL capabilities until refreshed', async () => {
@@ -191,5 +206,64 @@ describe('YachiyoLiquidGlass bridge', () => {
       activeTier: 'NOT_ANDROID',
     })
     await expect(clearNativeLiquidGlassRegions()).resolves.toEqual({ cleared: false })
+  })
+
+  it('forwards native thermal/power stateChanged events and updates cached capabilities', async () => {
+    const received: NativeLiquidGlassStateEvent[] = []
+    const handle = await onNativeLiquidGlassStateChanged((event) => {
+      received.push(event)
+    })
+
+    expect(bridgeState.plugin.addListener).toHaveBeenCalledWith('stateChanged', expect.any(Function))
+    for (const cb of bridgeState.stateListeners) {
+      cb({
+        nativeOverlayActive: false,
+        degraded: true,
+        activeTier: 'SURFACE_FALLBACK',
+        effectiveQuality: 'reduced',
+        thermalThrottled: true,
+        powerSaveMode: false,
+        reason: 'thermal',
+        capabilities: {
+          tier: 'HARDWARE_AGSL',
+          supportsAgsl: true,
+          supportsRenderEffect: true,
+          supportsCrossWindowBlur: true,
+          apiLevel: 35,
+          recommendedQuality: 'reduced',
+          powerSaveMode: false,
+          reducedMotion: false,
+          thermalThrottled: true,
+          shaderVersion: 'agsl-specular-rim-v3',
+        },
+      })
+    }
+
+    expect(received).toHaveLength(1)
+    expect(received[0]).toMatchObject({
+      nativeOverlayActive: false,
+      degraded: true,
+      activeTier: 'SURFACE_FALLBACK',
+      effectiveQuality: 'reduced',
+      thermalThrottled: true,
+      reason: 'thermal',
+    })
+
+    // Cached capabilities reflect the thermal event without another bridge round-trip.
+    const cached = await getNativeLiquidGlassCapabilities()
+    expect(cached.thermalThrottled).toBe(true)
+    expect(cached.recommendedQuality).toBe('reduced')
+    expect(bridgeState.plugin.getCapabilities).not.toHaveBeenCalled()
+
+    await handle.remove()
+    expect(bridgeState.stateListeners.size).toBe(0)
+  })
+
+  it('returns a safe no-op listener handle outside native Android', async () => {
+    bridgeState.native = false
+    bridgeState.platform = 'web'
+    const handle = await onNativeLiquidGlassStateChanged(() => undefined)
+    await expect(handle.remove()).resolves.toBeUndefined()
+    expect(bridgeState.plugin.addListener).not.toHaveBeenCalled()
   })
 })

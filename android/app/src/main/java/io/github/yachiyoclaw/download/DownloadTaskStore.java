@@ -1,6 +1,8 @@
 package io.github.yachiyoclaw.download;
 
 import android.content.Context;
+import android.os.Build;
+import androidx.work.ListenableWorker;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -173,6 +175,50 @@ public final class DownloadTaskStore {
     public static synchronized boolean shouldStop(Context context, String id) {
         String status = status(context, id);
         return "paused".equals(status) || "cancelled".equals(status);
+    }
+
+    /** Extracts WorkManager stopReason safely across API levels (returns -512 on API < 31). */
+    public static int stopReasonOf(ListenableWorker worker) {
+        if (worker == null || Build.VERSION.SDK_INT < 31) return -512;
+        try {
+            return worker.getStopReason();
+        } catch (RuntimeException ignored) {
+            return -512;
+        }
+    }
+
+    /**
+     * Pure-JVM policy identifying OS-initiated recoverable stops (timeout, quota, network/constraint
+     * changes, system preemption, Android 15+ FGS timeout) as distinct from app-initiated worker
+     * replacement (`STOP_REASON_CANCELLED_BY_APP == 1`) or explicit user pause/cancel.
+     */
+    public static boolean shouldRetrySystemStop(String storedStatus, boolean workerStopped, int stopReason) {
+        if (!workerStopped) return false;
+        if ("paused".equals(storedStatus)
+            || "cancelled".equals(storedStatus)
+            || "completed".equals(storedStatus)
+            || "failed".equals(storedStatus)) {
+            return false;
+        }
+        // STOP_REASON_CANCELLED_BY_APP (1) means our own app replaced/cancelled the worker;
+        // STOP_REASON_USER (13) or non-positive sentinel values are not OS constraint/timeout stops.
+        if (stopReason <= 1 || stopReason == 13) return false;
+        // Recoverable Android JobParameters / WorkInfo OS stops:
+        // 2=PREEMPT, 3=TIMEOUT, 4=DEVICE_STATE, 5..9=CONSTRAINTS (7=CONNECTIVITY, 9=STORAGE),
+        // 10=QUOTA, 11=BACKGROUND_RESTRICTION, 12=APP_STANDBY, 14=SYSTEM_PROCESSING,
+        // 15=ESTIMATED_APP_LAUNCH_TIME_CHANGED, >=16=Android 15+/16+ future OS/FGS stop codes.
+        return true;
+    }
+
+    /**
+     * A worker explicitly replaced by a newer successor (`STOP_REASON_CANCELLED_BY_APP`) must not
+     * overwrite the queued/downloading state owned by its successor, whereas recoverable OS stops
+     * MUST NOT be swallowed here so the worker can return `Result.retry()`.
+     */
+    public static boolean shouldIgnoreReplacedWorker(String storedStatus, boolean workerStopped, int stopReason) {
+        if (!workerStopped) return false;
+        if ("paused".equals(storedStatus) || "cancelled".equals(storedStatus)) return false;
+        return !shouldRetrySystemStop(storedStatus, workerStopped, stopReason);
     }
 
     /** A replaced Worker must not overwrite the queued/downloading state owned by its successor. */

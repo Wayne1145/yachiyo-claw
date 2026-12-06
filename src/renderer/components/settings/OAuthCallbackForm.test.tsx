@@ -84,14 +84,21 @@ vi.mock('@tanstack/react-router', () => ({
   createFileRoute: () => (options: unknown) => ({ options }),
   Link: ({ to, ...props }: AnchorHTMLAttributes<HTMLAnchorElement> & { to: string }) => <a href={to} {...props} />,
 }))
-vi.mock('@/components/common/AdaptiveModal', () => ({
-  AdaptiveModal: ({ opened, title, children }: { opened: boolean; title: string; children: ReactNode }) =>
+vi.mock('@/components/common/AdaptiveModal', () => {
+  const AdaptiveModal = ({ opened, title, children }: { opened: boolean; title: string; children: ReactNode }) =>
     opened ? (
       <div role="dialog" aria-label={title}>
         {children}
       </div>
-    ) : null,
-}))
+    ) : null
+  AdaptiveModal.Actions = ({ children }: { children: ReactNode }) => <div>{children}</div>
+  AdaptiveModal.CloseButton = ({ children, ...props }: { children?: ReactNode }) => (
+    <button type="button" {...props}>
+      {children || 'Cancel'}
+    </button>
+  )
+  return { AdaptiveModal }
+})
 
 const redirectUri = 'http://localhost:1455/auth/callback'
 const authorizationUrl = `https://auth.openai.com/oauth/authorize?redirect_uri=${encodeURIComponent(redirectUri)}&state=fixture-state`
@@ -355,7 +362,7 @@ describe('Sub2API account settings', () => {
 
   it('maps Claude 409 reset conflict codes to actionable feedback', async () => {
     await connect()
-    const platformInput = screen.getByRole('textbox', { name: '平台' })
+    const platformInput = screen.getByRole('combobox', { name: '平台' })
     reply({ items: [{ id: 5, name: 'Claude Main', platform: 'anthropic', type: 'oauth' }], pages: 1 })
     fireEvent.click(platformInput)
     fireEvent.click(await screen.findByRole('option', { name: 'Claude' }))
@@ -501,7 +508,7 @@ describe('ChatGPT / Codex dual-mode on-device OAuth UI', () => {
     expect(await screen.findByText(/当前通道：Codex 后端（chatgpt\.com）.*套餐：plus/)).toBeTruthy()
 
     // Switch sign-in method to official ChatGPT OAuth while Codex account stays saved.
-    fireEvent.click(screen.getByRole('textbox', { name: '登录方式' }))
+    fireEvent.click(screen.getByRole('combobox', { name: '登录方式' }))
     fireEvent.click(await screen.findByRole('option', { name: 'ChatGPT 官方应用授权' }))
     const addOfficial = await screen.findByRole('button', { name: '添加 ChatGPT 账号' })
     bridge.status.mockResolvedValueOnce({
@@ -540,7 +547,7 @@ describe('ChatGPT / Codex dual-mode on-device OAuth UI', () => {
       </MantineProvider>
     )
 
-    const profileSelect = await screen.findByRole('textbox', { name: '当前账号' })
+    const profileSelect = await screen.findByRole('combobox', { name: '当前账号' })
     fireEvent.click(profileSelect)
     fireEvent.click(await screen.findByRole('option', { name: 'old@example.com · 官方授权 · 未连接' }))
 

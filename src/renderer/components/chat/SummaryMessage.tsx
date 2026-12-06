@@ -1,5 +1,5 @@
 import NiceModal from '@ebay/nice-modal-react'
-import { ActionIcon, Button, Collapse, Flex, Group, Stack, Text, Tooltip } from '@mantine/core'
+import { ActionIcon, Button, Collapse, Flex, Stack, Text, Tooltip } from '@mantine/core'
 import type { Message } from '@shared/types'
 import { getMessageText } from '@shared/utils/message'
 import { IconChevronDown, IconChevronUp, IconPencil, IconTrash } from '@tabler/icons-react'
@@ -7,10 +7,11 @@ import { type FC, memo, useCallback, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import Markdown from '@/components/Markdown'
+import { useIsSmallScreen } from '@/hooks/useScreenChange'
 import { cn } from '@/lib/utils'
 import { useSettingsStore } from '@/stores/settingsStore'
+import { AdaptiveModal } from '../common/AdaptiveModal'
 import { ScalableIcon } from '../common/ScalableIcon'
-import { Modal } from '../layout/Overlay'
 
 interface SummaryMessageProps {
   msg: Message
@@ -22,6 +23,7 @@ interface SummaryMessageProps {
 
 const SummaryMessage: FC<SummaryMessageProps> = ({ msg, className, isLatestSummary, onDelete, sessionId }) => {
   const { t } = useTranslation()
+  const isSmallScreen = useIsSmallScreen()
   const [expanded, setExpanded] = useState(false)
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false)
   const { enableMarkdownRendering, enableLaTeXRendering, enableMermaidRendering } = useSettingsStore(
@@ -44,19 +46,22 @@ const SummaryMessage: FC<SummaryMessageProps> = ({ msg, className, isLatestSumma
   }, [sessionId, msg])
 
   const summaryBadge = (
-    <Flex
-      align="center"
-      gap="xxs"
-      className="cursor-pointer select-none px-3 py-1 rounded-full bg-chatbox-background-secondary hover:bg-chatbox-background-secondary-hover transition-colors"
+    <button
+      type="button"
+      className={cn(
+        'inline-flex cursor-pointer select-none items-center rounded-full border-0 bg-chatbox-background-secondary text-chatbox-tint-tertiary outline-none transition-colors hover:bg-chatbox-background-secondary-hover [-webkit-tap-highlight-color:transparent]',
+        isSmallScreen ? 'min-h-[44px] px-4 py-2' : 'px-3 py-1'
+      )}
+      aria-expanded={expanded}
       onClick={() => setExpanded(!expanded)}
     >
-      <ActionIcon variant="transparent" size="xs" c="chatbox-tertiary" p={0}>
+      <span className="mr-1 inline-flex items-center">
         <ScalableIcon icon={expanded ? IconChevronUp : IconChevronDown} size={14} />
-      </ActionIcon>
-      <Text size="xs" c="chatbox-tertiary" className="whitespace-nowrap">
+      </span>
+      <Text span size="xs" c="chatbox-tertiary" className="whitespace-nowrap">
         {t('Earlier messages summarized')}
       </Text>
-    </Flex>
+    </button>
   )
 
   return (
@@ -85,35 +90,37 @@ const SummaryMessage: FC<SummaryMessageProps> = ({ msg, className, isLatestSumma
 
           {isLatestSummary && (
             <Flex gap={0} mt="xs" className="opacity-100 sm:opacity-0 sm:group-hover/summary:opacity-100 transition-opacity">
-              <Tooltip label={t('Edit')} openDelay={1000} withArrow>
+              <Tooltip label={t('Edit')} openDelay={1000} withArrow disabled={isSmallScreen}>
                 <ActionIcon
                   variant="subtle"
-                  w="auto"
-                  h="auto"
-                  miw="auto"
-                  mih="auto"
-                  p={4}
+                  w={isSmallScreen ? 44 : 'auto'}
+                  h={isSmallScreen ? 44 : 'auto'}
+                  miw={isSmallScreen ? 44 : 'auto'}
+                  mih={isSmallScreen ? 44 : 'auto'}
+                  p={isSmallScreen ? 0 : 4}
                   bd={0}
                   color="chatbox-secondary"
+                  aria-label={String(t('Edit'))}
                   onClick={handleEdit}
                 >
-                  <ScalableIcon icon={IconPencil} size={16} />
+                  <ScalableIcon icon={IconPencil} size={isSmallScreen ? 18 : 16} />
                 </ActionIcon>
               </Tooltip>
               {onDelete && (
-                <Tooltip label={t('Delete')} openDelay={1000} withArrow>
+                <Tooltip label={t('Delete')} openDelay={1000} withArrow disabled={isSmallScreen}>
                   <ActionIcon
                     variant="subtle"
-                    w="auto"
-                    h="auto"
-                    miw="auto"
-                    mih="auto"
-                    p={4}
+                    w={isSmallScreen ? 44 : 'auto'}
+                    h={isSmallScreen ? 44 : 'auto'}
+                    miw={isSmallScreen ? 44 : 'auto'}
+                    mih={isSmallScreen ? 44 : 'auto'}
+                    p={isSmallScreen ? 0 : 4}
                     bd={0}
                     color="chatbox-secondary"
+                    aria-label={String(t('Delete'))}
                     onClick={() => setShowDeleteConfirm(true)}
                   >
-                    <ScalableIcon icon={IconTrash} size={16} />
+                    <ScalableIcon icon={IconTrash} size={isSmallScreen ? 18 : 16} />
                   </ActionIcon>
                 </Tooltip>
               )}
@@ -122,7 +129,7 @@ const SummaryMessage: FC<SummaryMessageProps> = ({ msg, className, isLatestSumma
         </div>
       </Collapse>
 
-      <Modal
+      <AdaptiveModal
         opened={showDeleteConfirm}
         onClose={() => setShowDeleteConfirm(false)}
         title={t('Delete Summary')}
@@ -131,16 +138,16 @@ const SummaryMessage: FC<SummaryMessageProps> = ({ msg, className, isLatestSumma
       >
         <Stack gap="md">
           <Text size="sm">{t('Deleting this summary will restore original messages to context calculation.')}</Text>
-          <Group justify="flex-end">
-            <Button variant="default" onClick={() => setShowDeleteConfirm(false)}>
+          <AdaptiveModal.Actions>
+            <Button variant="default" mih={isSmallScreen ? 44 : undefined} onClick={() => setShowDeleteConfirm(false)}>
               {t('Cancel')}
             </Button>
-            <Button color="red" onClick={handleConfirmDelete}>
+            <Button color="red" mih={isSmallScreen ? 44 : undefined} onClick={handleConfirmDelete}>
               {t('Delete')}
             </Button>
-          </Group>
+          </AdaptiveModal.Actions>
         </Stack>
-      </Modal>
+      </AdaptiveModal>
     </div>
   )
 }

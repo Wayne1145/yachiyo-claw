@@ -488,68 +488,69 @@ export async function executeAgentAction<T>(options: AgentExecutionOptions<T>): 
     parameters: options.parameters,
   }
   ToolCallRequestSchema.parse(request)
-  const parameterDigest = await digestAgentJson(options.parameters)
-  try {
-    requireBrokerToolAuthorization({
-      featureId: options.featureId,
-      toolId: options.toolId,
-      backend: options.backend,
-      principal,
-    })
-  } catch (error) {
-    appendAgentAudit({
-      at: Date.now(),
-      callId,
-      toolId: options.toolId,
-      principal,
-      backend: options.backend,
-      parameterDigest,
-      approvalDecision: 'deny',
-      status: 'denied',
-      errorCode: brokerErrorCode(error),
-    })
-    throw error
-  }
-  const policyEvaluation = await evaluateAgentToolPolicy({
-    conversationId: taskId,
-    toolId: options.toolId,
-    backend: options.backend,
-    parameters: options.parameters,
-    sideEffect: options.sideEffect,
-    headless: options.headless,
-    useRustCore: options.useRustCore,
-  })
-  if (!policyEvaluation.allowed) {
-    const policyCode = policyEvaluation.foregroundRequired
-      ? 'agent_foreground_required'
-      : policyEvaluation.reason || 'agent_policy_denied'
-    appendAgentAudit({
-      at: Date.now(),
-      callId,
-      toolId: options.toolId,
-      principal,
-      backend: options.backend,
-      parameterDigest,
-      approvalDecision: 'deny',
-      status: 'denied',
-      errorCode: brokerErrorCode(new Error(policyCode)),
-    })
-    throw new Error(policyCode)
-  }
-  const sideEffect = options.sideEffect !== false
-  // Parameter-deduplicated calls need a digest lock as well as a call lock.
-  // Otherwise two distinct tool-call ids can pass the checkpoint read before
-  // either one persists its applied state.
+  // Compute lockKey and chain synchronously onto the per-key promise queue BEFORE ANY await
+  // (digest / policy evaluation) so 3+ concurrent calls serialize strictly in FIFO arrival order.
   const lockKey = options.dedupeByParameters
-    ? `${taskId}\u0000${options.toolId}\u0000${parameterDigest}`
+    ? `${taskId}\u0000${options.toolId}\u0000${canonicalAgentJson(options.parameters)}`
     : `${taskId}\u0000${stepId}\u0000${callId}`
-  // Chain synchronously onto the tail of the per-key promise queue BEFORE any await so
-  // 3+ concurrent calls serialize strictly and an earlier rejection never poisons waiters.
   const previousLock = actionLocks.get(lockKey) ?? Promise.resolve()
 
+  let parameterDigest = ''
+  let auditLogged = false
   const run = previousLock
     .catch(() => undefined)
     .then(async () => {
+      parameterDigest = await digestAgentJson(options.parameters)
+      try {
+        requireBrokerToolAuthorization({
+          featureId: options.featureId,
+          toolId: options.toolId,
+          backend: options.backend,
+          principal,
+        })
+      } catch (error) {
+        auditLogged = true
+        appendAgentAudit({
+          at: Date.now(),
+          callId,
+          toolId: options.toolId,
+          principal,
+          backend: options.backend,
+          parameterDigest,
+          approvalDecision: 'deny',
+          status: 'denied',
+          errorCode: brokerErrorCode(error),
+        })
+        throw error
+      }
+      const policyEvaluation = await evaluateAgentToolPolicy({
+        conversationId: taskId,
+        toolId: options.toolId,
+        backend: options.backend,
+        parameters: options.parameters,
+        sideEffect: options.sideEffect,
+        headless: options.headless,
+        useRustCore: options.useRustCore,
+      })
+      if (!policyEvaluation.allowed) {
+        const policyCode = policyEvaluation.foregroundRequired
+          ? 'agent_foreground_required'
+          : policyEvaluation.reason || 'agent_policy_denied'
+        auditLogged = true
+        appendAgentAudit({
+          at: Date.now(),
+          callId,
+          toolId: options.toolId,
+          principal,
+          backend: options.backend,
+          parameterDigest,
+          approvalDecision: 'deny',
+          status: 'denied',
+          errorCode: brokerErrorCode(new Error(policyCode)),
+        })
+        throw new Error(policyCode)
+      }
+      const sideEffect = options.sideEffect !== false
       const store = options.checkpointStore || getAgentCheckpointStore()
     const previous = await store.get(taskId, stepId, callId)
     const matchingCheckpoint = options.dedupeByParameters
@@ -631,18 +632,20 @@ export async function executeAgentAction<T>(options: AgentExecutionOptions<T>): 
     })
     return result
   } catch (error) {
-    const errorCode = brokerErrorCode(error)
-    appendAgentAudit({
-      at: Date.now(),
-      callId,
-      toolId: options.toolId,
-      principal,
-      backend: options.backend,
-      parameterDigest,
-      approvalDecision: options.approvalDecision ?? 'not-required',
-      status: errorCode === 'agent_action_cancelled' ? 'cancelled' : 'error',
-      errorCode,
-    })
+    if (!auditLogged) {
+      const errorCode = brokerErrorCode(error)
+      appendAgentAudit({
+        at: Date.now(),
+        callId,
+        toolId: options.toolId,
+        principal,
+        backend: options.backend,
+        parameterDigest,
+        approvalDecision: options.approvalDecision ?? 'not-required',
+        status: errorCode === 'agent_action_cancelled' ? 'cancelled' : 'error',
+        errorCode,
+      })
+    }
     throw error
   } finally {
     if (actionLocks.get(lockKey) === run) actionLocks.delete(lockKey)

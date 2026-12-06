@@ -111,7 +111,14 @@ public final class YachiyoSandboxDownloadWorker extends Worker {
             if (DownloadTaskStore.shouldStop(getApplicationContext(), taskId)) return Result.success();
             long existing = DownloadTransfer.resumableBytes(archive, spec.size());
             DownloadTaskStore.update(getApplicationContext(), taskId, "sandbox", "Linux 沙箱基础环境", "downloading", existing, spec.size(), 0, null);
-            setForegroundAsync(DownloadNotifications.foreground(getApplicationContext(), taskId, "正在下载 Linux 沙箱基础环境", existing, spec.size()));
+            DownloadNotifications.promoteForeground(
+                this,
+                getApplicationContext(),
+                taskId,
+                "正在下载 Linux 沙箱基础环境",
+                existing,
+                spec.size()
+            );
             DownloadTransfer.download(
                 archive,
                 spec.size(),
@@ -122,7 +129,6 @@ public final class YachiyoSandboxDownloadWorker extends Worker {
                 (bytes, total, speed) -> {
                     DownloadTaskStore.update(getApplicationContext(), taskId, "sandbox", "Linux 沙箱基础环境", "downloading", bytes, total, speed, null);
                     DownloadNotifications.show(getApplicationContext(), taskId, "正在下载 Linux 沙箱基础环境", bytes, total, speed);
-                    setForegroundAsync(DownloadNotifications.foreground(getApplicationContext(), taskId, "正在下载 Linux 沙箱基础环境", bytes, total, speed));
                 },
                 () -> isStopped() || DownloadTaskStore.shouldStop(getApplicationContext(), taskId)
             );
@@ -131,12 +137,20 @@ public final class YachiyoSandboxDownloadWorker extends Worker {
             return Result.success();
         } catch (Exception error) {
             String stored = DownloadTaskStore.status(getApplicationContext(), taskId);
-            if (DownloadTaskStore.shouldIgnoreStoppedWorkerResult(stored, isStopped())) return Result.success();
+            int stopReason = DownloadTaskStore.stopReasonOf(this);
+            if (DownloadTaskStore.shouldRetrySystemStop(stored, isStopped(), stopReason)) {
+                long bytes = DownloadTransfer.resumableBytes(archive, spec.size());
+                DownloadTaskStore.update(getApplicationContext(), taskId, "sandbox", "Linux 沙箱基础环境", "queued", bytes, spec.size(), 0, null);
+                DownloadNotifications.cancel(getApplicationContext(), taskId);
+                return Result.retry();
+            }
+            if (DownloadTaskStore.shouldIgnoreReplacedWorker(stored, isStopped(), stopReason)) return Result.success();
             String status = "paused".equals(stored) || "cancelled".equals(stored) ? stored : (isStopped() ? "paused" : "failed");
             long bytes = DownloadTransfer.resumableBytes(archive, spec.size());
             String reason = safe(error);
             DownloadTaskStore.update(getApplicationContext(), taskId, "sandbox", "Linux 沙箱基础环境", status, bytes, spec.size(), 0, reason);
             if ("failed".equals(status)) DownloadNotifications.failed(getApplicationContext(), taskId, "Linux 沙箱基础环境下载失败");
+            else DownloadNotifications.cancel(getApplicationContext(), taskId);
             return "failed".equals(status) ? Result.failure() : Result.success();
         }
     }

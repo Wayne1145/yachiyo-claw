@@ -19,21 +19,17 @@ export const Route = createFileRoute('/settings/default-models')({
 function RouteComponent() {
   const { t } = useTranslation()
   const { setSettings, ...settings } = useSettingsStore((state) => state)
-  const productCopy = (key: string) => {
-    const translated = String(t(key))
-    return translated.replaceAll('Chatbox', 'Yachiyo Claw')
-  }
   const ocrAutoText = t('None')!
 
   return (
     <SettingsPage title={t('Default Models')} description={t('聊天、Agent 与辅助任务')}>
       <SettingsSection
         title={t('Default Chat Model')}
-        description={productCopy('Chatbox will use this model as the default for new chats.')}
+        description={t('新建聊天时将默认使用此模型。')}
         action={
           settings.defaultChatModel && (
             <Button
-              size="compact-xs"
+              size="xs"
               variant="subtle"
               color="gray"
               leftSection={<IconRestore size={14} />}
@@ -50,7 +46,6 @@ function RouteComponent() {
             transition: 'fade-down',
             duration: 200,
           }}
-          keepMounted
           width={320}
           showAuto={true}
           autoText={t('Auto (Use Last Used)')!}
@@ -90,12 +85,12 @@ function RouteComponent() {
                   {t('Default Thread Naming Model')}
                 </Text>
                 <Text c="chatbox-tertiary" size="xs" mt={2}>
-                  {productCopy('Chatbox will automatically use this model to rename threads.')}
+                  {t('将自动使用此模型为对话命名。')}
                 </Text>
               </div>
               {settings.threadNamingModel && (
                 <Button
-                  size="compact-xs"
+                  size="xs"
                   variant="subtle"
                   color="gray"
                   leftSection={<IconRestore size={13} />}
@@ -146,12 +141,12 @@ function RouteComponent() {
                   {t('Search Term Construction Model')}
                 </Text>
                 <Text c="chatbox-tertiary" size="xs" mt={2}>
-                  {productCopy('Chatbox will automatically use this model to construct search term.')}
+                  {t('将自动使用此模型构建搜索关键词。')}
                 </Text>
               </div>
               {settings.searchTermConstructionModel && (
                 <Button
-                  size="compact-xs"
+                  size="xs"
                   variant="subtle"
                   color="gray"
                   leftSection={<IconRestore size={13} />}
@@ -202,14 +197,12 @@ function RouteComponent() {
                   {t('OCR Model')}
                 </Text>
                 <Text c="chatbox-tertiary" size="xs" mt={2}>
-                  {productCopy(
-                    'Chatbox OCRs images with this model and sends the text to models without image support.'
-                  )}
+                  {t('使用此模型识别图片文字，并发送给不支持视觉的模型。')}
                 </Text>
               </div>
               {settings.ocrModel && (
                 <Button
-                  size="compact-xs"
+                  size="xs"
                   variant="subtle"
                   color="gray"
                   leftSection={<IconRestore size={13} />}

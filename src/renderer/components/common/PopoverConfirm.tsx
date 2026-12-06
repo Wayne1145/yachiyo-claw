@@ -1,6 +1,7 @@
-import { Button, type ButtonProps, Flex, Popover, type PopoverProps, Stack, Text } from '@mantine/core'
-import { t } from 'i18next'
+import { Button, type ButtonProps, type PopoverProps, Stack, Text } from '@mantine/core'
 import { cloneElement, type FC, isValidElement, type PropsWithChildren, type ReactElement, useState } from 'react'
+import { useTranslation } from 'react-i18next'
+import { AdaptiveModal } from './AdaptiveModal'
 
 export type PopoverConfirmProps = PropsWithChildren<
   PopoverProps & {
@@ -17,8 +18,8 @@ export const PopoverConfirm: FC<PopoverConfirmProps> = ({
   onConfirm,
   confirmButtonText,
   confirmButtonColor,
-  ...others
 }) => {
+  const { t } = useTranslation()
   const [opened, setOpened] = useState(false)
 
   const handleConfirm = () => {
@@ -26,7 +27,7 @@ export const PopoverConfirm: FC<PopoverConfirmProps> = ({
     if (onConfirm) onConfirm()
   }
 
-  // cloneElement 保证传递事件，不破坏原子元素的所有 CSS
+  // cloneElement preserves existing element styling while wiring the confirmation trigger.
   let target = children
   if (isValidElement(children)) {
     const childElement = children as ReactElement<{ onClick?: (e: React.MouseEvent) => void }>
@@ -37,44 +38,36 @@ export const PopoverConfirm: FC<PopoverConfirmProps> = ({
       },
     })
   } else {
-    // 不是 react element，警告
-    console.warn('Popconfirm 的 children 需要是一个 React 元素')
+    console.warn('PopoverConfirm requires a valid React element as children')
   }
 
   return (
-    <Popover position="bottom" withArrow withinPortal {...others} opened={opened} onChange={setOpened}>
-      <Popover.Target>{target}</Popover.Target>
-      <Popover.Dropdown>
-        <Stack>
-          <Text>{title}</Text>
-          <Flex justify="flex-end">
+    <>
+      {target}
+      <AdaptiveModal
+        opened={opened}
+        onClose={() => setOpened(false)}
+        title={t('Confirm')}
+        size="sm"
+        centered
+        className="settings-surface"
+      >
+        <Stack gap="md">
+          <Text size="sm" style={{ overflowWrap: 'anywhere' }}>
+            {title}
+          </Text>
+          <AdaptiveModal.Actions>
+            <Button variant="default" onClick={() => setOpened(false)}>
+              {t('Cancel')}
+            </Button>
             <Button color={confirmButtonColor} onClick={handleConfirm}>
               {confirmButtonText || t('Confirm')}
             </Button>
-          </Flex>
+          </AdaptiveModal.Actions>
         </Stack>
-      </Popover.Dropdown>
-    </Popover>
+      </AdaptiveModal>
+    </>
   )
-
-  // const [opened, setOpened] = useState(false)
-  // return (
-  //   <Popover withArrow {...others} opened={opened} onChange={setOpened}>
-  //     <Popover.Target>
-  //       <Button onClick={() => setOpened((o) => !o)}>Toggle popover</Button>
-  //     </Popover.Target>
-  //     <Popover.Dropdown>
-  //       <Stack>
-  //         <Text>{text}</Text>
-  //         <Flex justify="flex-end">
-  //           <Button color={confirmButtonColor} onClick={() => setOpened(false)}>
-  //             {confirmButtonText || t('Confirm')}
-  //           </Button>
-  //         </Flex>
-  //       </Stack>
-  //     </Popover.Dropdown>
-  //   </Popover>
-  // )
 }
 
 export default PopoverConfirm

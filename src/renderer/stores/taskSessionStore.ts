@@ -90,6 +90,7 @@ export function useTaskSessionHistory(pageSize: number = 20) {
     getNextPageParam: (lastPage) => lastPage.nextCursor,
     initialPageParam: 0,
     staleTime: 1000 * 60 * 5,
+    networkMode: 'always',
   })
 }
 
@@ -106,6 +107,7 @@ export function useTaskSessionRecord(id: string | null) {
     },
     enabled: !!id,
     staleTime: 1000 * 60 * 5,
+    networkMode: 'always',
   })
 }
 

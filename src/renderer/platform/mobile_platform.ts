@@ -425,7 +425,12 @@ export default class MobilePlatform extends MobileSQLiteStorage implements Platf
     return yachiyoSandboxNative.init(config)
   }
 
-  public async sandboxExec(params: { command: string; timeout?: number; alwaysAsk?: boolean }) {
+  public async sandboxExec(params: {
+    command: string
+    timeout?: number
+    alwaysAsk?: boolean
+    workingDirectory?: string
+  }) {
     const approved = await requestAgentApproval({
       principal: CORE_AGENT_PRINCIPAL,
       title: '执行 Linux 沙箱命令',
@@ -443,12 +448,22 @@ export default class MobilePlatform extends MobileSQLiteStorage implements Platf
       taskId: getActiveAgentRun() || getActiveAgentSession() || 'android-agent',
       sideEffect: true,
       dedupeByParameters: true,
-      execute: () => yachiyoSandboxNative.exec({ command: params.command, timeout: params.timeout }),
+      execute: () =>
+        yachiyoSandboxNative.exec({
+          command: params.command,
+          timeout: params.timeout,
+          ...(params.workingDirectory ? { workingDirectory: params.workingDirectory } : {}),
+        }),
       resultToJson: (result) => ({ exitCode: result.exitCode }),
     })
   }
 
-  public async sandboxStartBackground(params: { command: string; timeout?: number; alwaysAsk?: boolean }) {
+  public async sandboxStartBackground(params: {
+    command: string
+    timeout?: number
+    alwaysAsk?: boolean
+    workingDirectory?: string
+  }) {
     const approved = await requestAgentApproval({
       principal: CORE_AGENT_PRINCIPAL,
       title: '启动 Linux 沙箱后台任务',
@@ -466,7 +481,12 @@ export default class MobilePlatform extends MobileSQLiteStorage implements Platf
       taskId: getActiveAgentRun() || getActiveAgentSession() || 'android-agent',
       sideEffect: true,
       dedupeByParameters: true,
-      execute: () => yachiyoSandboxNative.startBackground({ command: params.command, timeout: params.timeout }),
+      execute: () =>
+        yachiyoSandboxNative.startBackground({
+          command: params.command,
+          timeout: params.timeout,
+          ...(params.workingDirectory ? { workingDirectory: params.workingDirectory } : {}),
+        }),
       isSuccess: (result) => result.accepted,
       resultToJson: (result) => ({ accepted: result.accepted, jobId: result.jobId }),
     })
@@ -601,31 +621,36 @@ export default class MobilePlatform extends MobileSQLiteStorage implements Platf
     return yachiyoSandboxNative.status()
   }
 
-  public async sandboxRead(params: { filePath: string }) {
+  public async sandboxRead(params: { filePath: string; workingDirectory?: string }) {
     return yachiyoSandboxNative.read(params)
   }
 
-  public async sandboxWrite(params: { filePath: string; content: string }) {
+  public async sandboxWrite(params: { filePath: string; content: string; workingDirectory?: string }) {
     return yachiyoSandboxNative.write(params)
   }
 
-  public async sandboxDelete(params: { filePath: string }) {
+  public async sandboxDelete(params: { filePath: string; workingDirectory?: string }) {
     return yachiyoSandboxNative.delete(params)
   }
 
-  public async sandboxEdit(params: { filePath: string; search: string; replace: string }) {
+  public async sandboxEdit(params: { filePath: string; search: string; replace: string; workingDirectory?: string }) {
     return yachiyoSandboxNative.edit(params)
   }
 
-  public async sandboxLs(params: { dirPath: string }) {
+  public async sandboxLs(params: { dirPath: string; workingDirectory?: string }) {
     return yachiyoSandboxNative.list(params)
   }
 
-  public async sandboxGrep(params: { pattern: string; dirPath?: string; include?: string }) {
+  public async sandboxGrep(params: {
+    pattern: string
+    dirPath?: string
+    include?: string
+    workingDirectory?: string
+  }) {
     return yachiyoSandboxNative.grep(params)
   }
 
-  public async sandboxFind(params: { dirPath: string; pattern?: string }) {
+  public async sandboxFind(params: { dirPath: string; pattern?: string; workingDirectory?: string }) {
     return yachiyoSandboxNative.find(params)
   }
 

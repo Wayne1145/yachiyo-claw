@@ -1,4 +1,4 @@
-import { Flex, Slider, Stack, type StackProps, Text, TextInput, type TextProps, Tooltip } from '@mantine/core'
+import { ActionIcon, Flex, Slider, Stack, type StackProps, Text, TextInput, type TextProps, Tooltip } from '@mantine/core'
 import { IconInfoCircle } from '@tabler/icons-react'
 import { type ChangeEvent, type KeyboardEvent, useCallback, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -99,7 +99,14 @@ export default function MaxContextMessageCountSlider({ value, onChange, classNam
           zIndex={3000}
           events={{ hover: true, focus: true, touch: true }}
         >
-          <ScalableIcon icon={IconInfoCircle} size={20} className="text-chatbox-tint-tertiary" />
+          <ActionIcon
+            variant="subtle"
+            color="gray"
+            size="xs"
+            aria-label={String(t('Max Message Count in Context'))}
+          >
+            <ScalableIcon icon={IconInfoCircle} size={17} />
+          </ActionIcon>
         </Tooltip>
       </Flex>
       <Flex gap="sm" align="center" className={className}>
@@ -120,15 +127,17 @@ export default function MaxContextMessageCountSlider({ value, onChange, classNam
           onChangeEnd={handleSliderChangeEnd}
         />
         <TextInput
-          w={64}
+          w={88}
           size="sm"
+          inputMode="numeric"
+          enterKeyHint="done"
           value={inputValue}
           onChange={handleInputChange}
           onBlur={handleInputBlur}
           onFocus={(e) => e.currentTarget.select()}
           onKeyUp={handleInputKeyUp}
           classNames={{
-            input: '!text-center !px-0',
+            input: '!text-center !px-1',
           }}
         />
       </Flex>

@@ -8,15 +8,19 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.ServiceInfo;
+import android.graphics.drawable.Icon;
 import androidx.work.ForegroundInfo;
+import androidx.work.ListenableWorker;
 import io.github.yachiyoclaw.MainActivity;
 import io.github.yachiyoclaw.liveisland.LiveIslandNotificationEnhancer;
 import io.github.yachiyoclaw.liveisland.LiveIslandSpec;
+import io.github.yachiyoclaw.liveisland.XiaomiHyperIslandPayload;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 
 /** One independent silent live notification per active transfer. */
 public final class DownloadNotifications {
@@ -72,6 +76,7 @@ public final class DownloadNotifications {
             .setOnlyAlertOnce(true)
             .setOngoing(true)
             .setContentIntent(pending);
+        attachLargeAppIcon(context, builder);
         LiveIslandNotificationEnhancer.enhance(
             context,
             builder,
@@ -95,6 +100,27 @@ public final class DownloadNotifications {
         int notificationId = notificationId(context, id);
         PendingIntent pending = downloadsIntent(context, notificationId);
         notifyQuietly(manager, notificationId, buildTransferNotification(context, id, title, bytes, total, bytesPerSecond, pending));
+    }
+
+    /**
+     * Promotes a WorkManager Worker to foreground safely by awaiting its ListenableFuture so async
+     * Android 12+ ForegroundServiceStartNotAllowedException is caught and degrades cleanly to a
+     * regular progress notification. Call once per worker run (never inside high-frequency progress loops).
+     */
+    public static void promoteForeground(
+        ListenableWorker worker,
+        Context context,
+        String id,
+        String title,
+        long bytes,
+        long total
+    ) {
+        try {
+            worker.setForegroundAsync(foreground(context, id, title, bytes, total))
+                .get(5, TimeUnit.SECONDS);
+        } catch (Throwable ignored) {
+            show(context, id, title, bytes, total, 0);
+        }
     }
 
     public static ForegroundInfo foreground(Context context, String id, String title, long bytes, long total) {
@@ -122,6 +148,7 @@ public final class DownloadNotifications {
             .setContentText("下载完成")
             .setContentIntent(pending)
             .setAutoCancel(true);
+        attachLargeAppIcon(context, builder);
         LiveIslandNotificationEnhancer.enhance(
             context,
             builder,
@@ -150,6 +177,7 @@ public final class DownloadNotifications {
             .setContentText("下载失败，点击查看详情")
             .setContentIntent(downloadsIntent(context, notificationId))
             .setAutoCancel(true);
+        attachLargeAppIcon(context, builder);
         LiveIslandNotificationEnhancer.enhance(
             context,
             builder,
@@ -165,6 +193,13 @@ public final class DownloadNotifications {
             )
         );
         notifyQuietly(manager, notificationId, LiveIslandNotificationEnhancer.buildAndVerify(builder));
+    }
+
+    private static void attachLargeAppIcon(Context context, Notification.Builder builder) {
+        Icon largeIcon = XiaomiHyperIslandPayload.resolveLargeAppIcon(context);
+        if (largeIcon != null) {
+            builder.setLargeIcon(largeIcon);
+        }
     }
 
     public static void cancel(Context context, String id) {

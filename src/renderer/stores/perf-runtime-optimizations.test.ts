@@ -619,4 +619,33 @@ describe('throttleWriteSessionAtom per-session serialization', () => {
 
     expect(setItemNow).not.toHaveBeenCalled()
   })
+
+  it('prevents stale async hydration from overwriting a synchronous cold-start write', async () => {
+    const hydrationGate = createDeferred<Session | null>()
+    const storageMock = {
+      getItem: vi.fn(() => hydrationGate.promise),
+      setItemNow: vi.fn(() => Promise.resolve()),
+    }
+    vi.doMock('@/storage', () => ({ default: storageMock }))
+
+    const { getDefaultStore } = await import('jotai')
+    const { cleanupSessionAtomCache, createSessionAtom } = await import('./atoms/throttleWriteSessionAtom')
+
+    const store = getDefaultStore()
+    const sessAtom = createSessionAtom('cold-write-1')
+
+    // Trigger initial read (starts async storage.getItem) then synchronously write fresh state before hydration resolves.
+    expect(store.get(sessAtom)).toBeNull()
+    const freshSession = createSessionFixture('cold-write-1', { name: 'Fresh Cold Write' })
+    store.set(sessAtom, freshSession)
+    expect(store.get(sessAtom)?.name).toBe('Fresh Cold Write')
+
+    // Now the stale initial storage.getItem resolves with older data (or null) — it MUST NOT clobber the write.
+    hydrationGate.resolve(createSessionFixture('cold-write-1', { name: 'Stale Storage Value' }))
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(store.get(sessAtom)?.name).toBe('Fresh Cold Write')
+    cleanupSessionAtomCache('cold-write-1')
+  })
 })

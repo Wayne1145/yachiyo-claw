@@ -1,7 +1,6 @@
 package io.github.yachiyoclaw.liveisland
 
 import android.content.Context
-import android.graphics.drawable.Icon
 import android.os.Bundle
 import java.util.concurrent.ConcurrentHashMap
 
@@ -173,9 +172,9 @@ object OemLiveIslandPayloads {
             extras.putString(VIVO_EXTRA_CLICK_RESP, spec.clickResp)
 
             val baseInfos = Bundle().apply {
-                val iconRes = XiaomiHyperIslandPayload.resolveDarkIslandIconRes(context)
-                if (iconRes != 0) {
-                    putParcelable(VIVO_BASE_ICON, Icon.createWithResource(context, iconRes))
+                val icon = XiaomiHyperIslandPayload.resolveIslandAppIcon(context, darkSurface = true)
+                if (icon != null) {
+                    putParcelable(VIVO_BASE_ICON, icon)
                 }
                 putString(VIVO_BASE_TITLE, spec.title)
                 putString(VIVO_BASE_CONTENT, spec.content)
@@ -231,9 +230,9 @@ object OemLiveIslandPayloads {
                 putString(HUAWEI_CAPSULE_TITLE, spec.capsuleTitle)
                 putString(HUAWEI_CAPSULE_CONTENT, spec.capsuleContent)
                 putInt(HUAWEI_CAPSULE_BG_COLOR, spec.capsuleBgColor)
-                val iconRes = XiaomiHyperIslandPayload.resolveDarkIslandIconRes(context)
-                if (iconRes != 0) {
-                    putParcelable(HUAWEI_CAPSULE_ICON, Icon.createWithResource(context, iconRes))
+                val icon = XiaomiHyperIslandPayload.resolveIslandAppIcon(context, darkSurface = true)
+                if (icon != null) {
+                    putParcelable(HUAWEI_CAPSULE_ICON, icon)
                 }
             }
             extras.putBundle(HUAWEI_EXTRA_CAPSULE, capsule)
@@ -282,9 +281,9 @@ object OemLiveIslandPayloads {
                 putString(FLYME_CAPSULE_CONTENT, spec.capsuleContent)
                 putInt(FLYME_CAPSULE_BG_COLOR, spec.capsuleBgColor)
                 putInt(FLYME_CAPSULE_CONTENT_COLOR, spec.capsuleContentColor)
-                val iconRes = XiaomiHyperIslandPayload.resolveDarkIslandIconRes(context)
-                if (iconRes != 0) {
-                    putParcelable(FLYME_CAPSULE_ICON, Icon.createWithResource(context, iconRes))
+                val icon = XiaomiHyperIslandPayload.resolveIslandAppIcon(context, darkSurface = true)
+                if (icon != null) {
+                    putParcelable(FLYME_CAPSULE_ICON, icon)
                 }
             }
             extras.putBundle(FLYME_EXTRA_CAPSULE, capsule)

@@ -1,12 +1,35 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import platform from '@/platform'
-import { requestInstallUpdate, useUpdateStore } from './updateStore'
+import {
+  formatUpdateBytes,
+  formatUpdateEta,
+  formatUpdatePackageSummary,
+  formatUpdateRouteSummary,
+  formatUpdateSpeed,
+  requestInstallUpdate,
+  sanitizeUpdateExternalHref,
+  selectUpdateApkVariant,
+  switchUpdateDownloadSource,
+  useUpdateStore,
+} from './updateStore'
 
 function resetStore() {
   useUpdateStore.setState({
     status: 'idle',
     progress: 0,
+    bytesDownloaded: 0,
+    bytesTotal: 0,
+    bytesPerSecond: 0,
     version: null,
+    notes: '',
+    releaseUrl: null,
+    apk: null,
+    variants: [],
+    sourceMode: 'mirror',
+    activeSourceKind: '',
+    activeSourceHost: '',
+    switchingSource: false,
+    paused: false,
     error: null,
     dismissedVersion: null,
   })
@@ -192,6 +215,89 @@ describe('updateStore', () => {
 
       const shouldSkip = status === 'downloading' && progress === 50
       expect(shouldSkip).toBe(false)
+    })
+  })
+
+  describe('CN acceleration route & formatting helpers', () => {
+    it('switches between CN mirror and direct GitHub source modes', async () => {
+      expect(useUpdateStore.getState().sourceMode).toBe('mirror')
+      await switchUpdateDownloadSource()
+      expect(useUpdateStore.getState()).toMatchObject({
+        sourceMode: 'direct',
+        activeSourceKind: 'direct',
+        activeSourceHost: 'github.com',
+        switchingSource: false,
+      })
+
+      await switchUpdateDownloadSource('mirror')
+      expect(useUpdateStore.getState()).toMatchObject({
+        sourceMode: 'mirror',
+        activeSourceKind: 'mirror',
+        switchingSource: false,
+      })
+    })
+
+    it('formats active mirror, fallback direct, speed, ETA, and slim package summaries', () => {
+      const mirrorRoute = formatUpdateRouteSummary('mirror', 'mirror', 'ghfast.top', 'zh-CN')
+      expect(mirrorRoute.isMirror).toBe(true)
+      expect(mirrorRoute.detail).toContain('ghfast.top')
+      expect(mirrorRoute.switchLabel).toContain('GitHub')
+
+      const fallbackRoute = formatUpdateRouteSummary('mirror', 'direct', 'github.com', 'zh-CN')
+      expect(fallbackRoute.isMirror).toBe(false)
+      expect(fallbackRoute.detail).toContain('github.com')
+
+      const directRoute = formatUpdateRouteSummary('direct', 'direct', 'github.com', 'en')
+      expect(directRoute.isMirror).toBe(false)
+      expect(directRoute.switchLabel).toContain('CN Mirror')
+
+      expect(formatUpdateBytes(42 * 1024 * 1024)).toBe('42.0 MB')
+      expect(formatUpdateSpeed(8 * 1024 * 1024)).toBe('8.0 MB/s')
+      expect(formatUpdateEta(20 * 1024 * 1024, 5 * 1024 * 1024, 'zh-CN')).toBe('约 4 秒')
+      expect(
+        formatUpdatePackageSummary(
+          {
+            name: 'yachiyo-claw-v0.0.30-arm64-slim-release.apk',
+            url: 'https://github.com/Wayne1145/yachiyo-claw/releases/download/v0.0.30/yachiyo-claw-v0.0.30-arm64-slim-release.apk',
+            size: 42 * 1024 * 1024,
+            abi: 'arm64-v8a',
+            isSlim: true,
+          },
+          'zh-CN'
+        )
+      ).toContain('ARM64')
+    })
+
+    it('allows switching between compatible verified APK variants', () => {
+      const slim = {
+        name: 'yachiyo-arm64-slim.apk',
+        url: 'https://github.com/Wayne1145/yachiyo-claw/releases/download/v0.0.30/yachiyo-arm64-slim.apk',
+        size: 42_000_000,
+        abi: 'arm64-v8a',
+        isSlim: true,
+      }
+      const universal = {
+        name: 'yachiyo-universal.apk',
+        url: 'https://github.com/Wayne1145/yachiyo-claw/releases/download/v0.0.30/yachiyo-universal.apk',
+        size: 105_000_000,
+        abi: 'universal',
+        isSlim: false,
+      }
+      useUpdateStore.setState({ apk: slim, variants: [slim, universal], bytesTotal: slim.size })
+      selectUpdateApkVariant(universal.url)
+      expect(useUpdateStore.getState().apk?.name).toBe('yachiyo-universal.apk')
+      expect(useUpdateStore.getState().bytesTotal).toBe(105_000_000)
+    })
+
+    it('restricts release-note markdown links to https:// without credentials', () => {
+      expect(sanitizeUpdateExternalHref('https://github.com/Wayne1145/yachiyo-claw/releases/tag/v0.0.30')).toBe(
+        'https://github.com/Wayne1145/yachiyo-claw/releases/tag/v0.0.30'
+      )
+      expect(sanitizeUpdateExternalHref('intent://scan/#Intent;scheme=zxing;end')).toBeNull()
+      expect(sanitizeUpdateExternalHref('javascript:alert(1)')).toBeNull()
+      expect(sanitizeUpdateExternalHref('file:///data/local/tmp/a.apk')).toBeNull()
+      expect(sanitizeUpdateExternalHref('http://github.com/Wayne1145/yachiyo-claw')).toBeNull()
+      expect(sanitizeUpdateExternalHref('https://user:pass@github.com/Wayne1145/yachiyo-claw')).toBeNull()
     })
   })
 })

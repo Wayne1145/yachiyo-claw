@@ -82,12 +82,14 @@ export function useAndroidRetainedScroll(key: string): RefObject<HTMLDivElement>
     if (!root) return
     const savedPositions = retainedScroll.get(key)
     const frame = window.requestAnimationFrame(() => {
-      if (!savedPositions) return
+      if (!savedPositions || !root.isConnected) return
       const nodes = getScrollableDescendants(root)
       savedPositions.forEach((position, index) => {
         const node = nodes[index]
         if (!node) return
-        node.scrollTo({ top: position.top, left: position.left, behavior: 'instant' })
+        // Direct scrollTop/scrollLeft assignment avoids Chromium 83-107 TypeError on non-standard scrollTo instant mode.
+        node.scrollTop = position.top
+        node.scrollLeft = position.left
       })
     })
 

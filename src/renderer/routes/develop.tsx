@@ -1,4 +1,9 @@
-import { createFileRoute } from '@tanstack/react-router'
+import { createFileRoute, Outlet, useChildMatches } from '@tanstack/react-router'
 import { CodingHome } from '@/components/yachiyo/CodingWorkspace'
 
-export const Route = createFileRoute('/develop')({ component: CodingHome })
+function DevelopRouteComponent() {
+  const hasChildRoute = useChildMatches({ select: (matches) => matches.length > 0 })
+  return hasChildRoute ? <Outlet /> : <CodingHome />
+}
+
+export const Route = createFileRoute('/develop')({ component: DevelopRouteComponent })

@@ -1,10 +1,14 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
+  acquireInteractiveBackground,
   buildLive2DActionPrompt,
+  clearInteractiveBackground,
   extractLive2DActions,
   getLive2DActionLabelKey,
   hideValidLive2DMarkers,
+  loadInteractiveBackground,
   parseLive2DActionMarkers,
+  saveInteractiveBackground,
   validateLive2DArchiveLimits,
 } from './live2d-models'
 
@@ -48,5 +52,45 @@ describe('Live2D action protocol', () => {
     expect(getLive2DActionLabelKey({ token: 'happy_wave', kind: 'motion', motionGroup: 'Tap', motionIndex: 0 })).toBe(
       'happy wave'
     )
+  })
+
+  it('keeps custom background blob URLs ref-counted so preview mounts/unmounts never revoke the live stage background', async () => {
+    let seq = 0
+    const createSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation(() => `blob:bg-${++seq}`)
+    const revokeSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined)
+    try {
+      await clearInteractiveBackground()
+      revokeSpy.mockClear()
+
+      const saved = await saveInteractiveBackground(new Blob(['bg-1'], { type: 'image/png' }))
+      expect(saved.url).toBe('blob:bg-1')
+
+      // Main stage and preview instance both acquire the same cached blob URL with zero revokes.
+      const mainHolder = await acquireInteractiveBackground()
+      const previewHolder = await acquireInteractiveBackground()
+      const directLoad = await loadInteractiveBackground()
+      expect(mainHolder.url).toBe('blob:bg-1')
+      expect(previewHolder.url).toBe('blob:bg-1')
+      expect(directLoad).toBe('blob:bg-1')
+      expect(revokeSpy).not.toHaveBeenCalled()
+
+      // Preview unmounts -> main stage still holds a ref, so blob:bg-1 must remain valid.
+      previewHolder.release()
+      expect(revokeSpy).not.toHaveBeenCalled()
+
+      // Replacing background defers revoking blob:bg-1 until mainHolder releases it.
+      const replaced = await saveInteractiveBackground(new Blob(['bg-2'], { type: 'image/png' }))
+      expect(replaced.url).toBe('blob:bg-2')
+      expect(revokeSpy).not.toHaveBeenCalledWith('blob:bg-1')
+
+      mainHolder.release()
+      expect(revokeSpy).toHaveBeenCalledWith('blob:bg-1')
+
+      await clearInteractiveBackground()
+      expect(revokeSpy).toHaveBeenCalledWith('blob:bg-2')
+    } finally {
+      createSpy.mockRestore()
+      revokeSpy.mockRestore()
+    }
   })
 })

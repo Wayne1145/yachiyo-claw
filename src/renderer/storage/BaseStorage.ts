@@ -42,7 +42,13 @@ export default class BaseStorage {
         if (key === 'settings') {
           log.info(`[CONFIG_DEBUG] getItem settings: value was null/undefined, using initialValue`)
         }
-        this.setItemNow(key, value)
+        // Never persist nullish fallback values (e.g. session reads with initialValue = null),
+        // which would pollute storage with "null" tombstones or overwrite a concurrent write.
+        if (initialValue !== null && initialValue !== undefined) {
+          void this.setItemNow(key, value).catch((writeError) => {
+            log.warn(`Failed to persist default value for key "${key}":`, writeError)
+          })
+        }
       } else if (key === 'settings') {
         const providers = (value as Record<string, unknown>)?.providers
         const providersCount =

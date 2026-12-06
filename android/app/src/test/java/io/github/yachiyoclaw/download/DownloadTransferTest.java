@@ -286,6 +286,24 @@ public class DownloadTransferTest {
         assertTrue("the configured retry path must have been exercised", server.requests.get() > 4);
     }
 
+    @Test public void recoversValidStalePartFileWithoutRedownloadingAndPurgesCorruptPartBeforeStart() throws Exception {
+        File validTarget = new File(folder.getRoot(), "recover-valid.bin");
+        File validPart = new File(validTarget.getPath() + ".part");
+        Files.write(validPart.toPath(), payload);
+        server.servedBytes.set(0);
+        DownloadTransfer.download(validTarget, payload.length, sha, 4, 100_000, factory(), noProgress, noStop);
+        assertEquals("verified stale .part must promote atomically with zero network bytes", 0, server.servedBytes.get());
+        assertArrayEquals(payload, Files.readAllBytes(validTarget.toPath()));
+        assertFalse(validPart.exists());
+
+        File corruptTarget = new File(folder.getRoot(), "recover-corrupt.bin");
+        File corruptPart = new File(corruptTarget.getPath() + ".part");
+        Files.write(corruptPart.toPath(), new byte[1024]);
+        DownloadTransfer.download(corruptTarget, payload.length, sha, 4, 100_000, factory(), noProgress, noStop);
+        assertArrayEquals(payload, Files.readAllBytes(corruptTarget.toPath()));
+        assertFalse(corruptPart.exists());
+    }
+
     // --- helpers ---
 
     private static String sha256(byte[] data) throws Exception {

@@ -37,22 +37,65 @@ describe('Android update download recovery', () => {
     vi.useRealTimers()
   })
 
-  it('restores an in-flight task and keeps polling', () => {
+  it('restores an in-flight task with speed and mirror telemetry and keeps polling', () => {
     expect(
       applyNativeUpdateDownloadStatus({
         ready: false,
         version: '0.0.11',
         status: 'downloading',
         progress: 43,
-      }),
+        bytesDownloaded: 18_000_000,
+        bytesTotal: 42_000_000,
+        bytesPerSecond: 6_500_000,
+        sourceMode: 'mirror',
+        activeSourceKind: 'mirror',
+        activeSourceHost: 'gh-proxy.com',
+      })
     ).toBe(true)
-    expect(useUpdateStore.getState()).toMatchObject({ status: 'downloading', version: '0.0.11', progress: 43 })
+    expect(useUpdateStore.getState()).toMatchObject({
+      status: 'downloading',
+      version: '0.0.11',
+      progress: 43,
+      bytesDownloaded: 18_000_000,
+      bytesTotal: 42_000_000,
+      bytesPerSecond: 6_500_000,
+      sourceMode: 'mirror',
+      activeSourceKind: 'mirror',
+      activeSourceHost: 'gh-proxy.com',
+      paused: false,
+    })
+  })
+
+  it('tracks paused state with preserved progress for instant resume', () => {
+    expect(
+      applyNativeUpdateDownloadStatus({
+        ready: false,
+        version: '0.0.11',
+        status: 'paused',
+        progress: 61,
+        bytesDownloaded: 25_620_000,
+        bytesTotal: 42_000_000,
+        bytesPerSecond: 0,
+        sourceMode: 'mirror',
+        activeSourceKind: 'mirror',
+        activeSourceHost: 'ghfast.top',
+      })
+    ).toBe(false)
+    expect(useUpdateStore.getState()).toMatchObject({
+      status: 'available',
+      version: '0.0.11',
+      progress: 61,
+      bytesDownloaded: 25_620_000,
+      bytesTotal: 42_000_000,
+      bytesPerSecond: 0,
+      paused: true,
+    })
   })
 
   it('re-surfaces a verified package even after the old dialog was dismissed', () => {
     useUpdateStore.setState({ dismissedVersion: '0.0.11' })
     expect(
-      applyNativeUpdateDownloadStatus({ ready: true, version: '0.0.11', status: 'completed', progress: 100 }),
+      applyNativeUpdateDownloadStatus({ ready: true, version: '0.0.11', status: 'completed', progress: 100 })
     ).toBe(false)
     expect(useUpdateStore.getState()).toMatchObject({
       status: 'downloaded',
@@ -90,7 +133,7 @@ describe('Android update download recovery', () => {
       () =>
         new Promise((resolve) => {
           resolvePoll = resolve
-        }),
+        })
     )
 
     startUpdateDownloadMonitor()

@@ -1,6 +1,6 @@
+import { Capacitor } from '@capacitor/core'
 import { useSettingsConfirmation } from '@/components/settings/useSettingsConfirmation'
 import { Badge, Button, Flex, SimpleGrid, Switch, Text } from '@mantine/core'
-import { spotlight } from '@mantine/spotlight'
 import { IconPlus } from '@tabler/icons-react'
 import { type FC, useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -71,6 +71,7 @@ const CustomServersSection: FC<Props> = (props) => {
   const mcpSettings = useMcpSettings()
   const onEnabledChange = useToggleMCPServer()
   const [modal, setModal] = useState<{ config: MCPServerConfig; mode: 'add' | 'edit' } | null>(null)
+  const [registryOpen, setRegistryOpen] = useState(false)
 
   useEffect(() => {
     if (props.installConfig) {
@@ -106,7 +107,7 @@ const CustomServersSection: FC<Props> = (props) => {
   }
 
   const triggerAddServer = useCallback((entry?: MCPRegistryEntry) => {
-    if (entry) {
+    if (entry && !Capacitor.isNativePlatform()) {
       setModal({
         mode: 'add',
         config: {
@@ -126,7 +127,7 @@ const CustomServersSection: FC<Props> = (props) => {
         mode: 'add',
         config: {
           id: uuid(),
-          name: '',
+          name: entry?.title ?? '',
           enabled: true,
           transport: { type: 'http', url: '' },
         },
@@ -166,10 +167,13 @@ const CustomServersSection: FC<Props> = (props) => {
         {t('Custom MCP Servers')}
       </Text>
       <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }} spacing="sm">
-        <button type="button" className="settings-subcard-dashed" onClick={spotlight.open}>
+        <button type="button" className="settings-subcard-dashed" onClick={() => setRegistryOpen(true)}>
           <Flex direction="column" justify="center" align="center" h="100%" gap={6}>
-            <span className="inline-flex h-7 w-7 items-center justify-center rounded-full bg-[var(--mantine-color-chatbox-brand-filled)] text-white">
-              <ScalableIcon icon={IconPlus} size={16} />
+            <span
+              className="inline-flex h-8 w-8 items-center justify-center rounded-full"
+              style={{ background: 'var(--settings-accent-soft)', color: 'var(--settings-accent)' }}
+            >
+              <ScalableIcon icon={IconPlus} size={17} />
             </span>
             <Text size="xs" c="chatbox-brand" fw={580}>
               {t('Add Server')}
@@ -187,7 +191,12 @@ const CustomServersSection: FC<Props> = (props) => {
           )
         })}
       </SimpleGrid>
-      <ServerRegistrySpotlight triggerAddServer={triggerAddServer} triggerImportJson={triggerImportJson} />
+      <ServerRegistrySpotlight
+        opened={registryOpen}
+        onClose={() => setRegistryOpen(false)}
+        triggerAddServer={triggerAddServer}
+        triggerImportJson={triggerImportJson}
+      />
       <ConfigModal
         mode={modal?.mode}
         config={modal ? modal.config : null}

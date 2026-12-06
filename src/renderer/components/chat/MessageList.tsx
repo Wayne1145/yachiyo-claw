@@ -182,9 +182,17 @@ const MessageList = forwardRef<MessageListRef, MessageListProps>((props, ref) =>
   const virtuoso = useRef<VirtuosoHandle>(null)
   const messageListRef = useRef<HTMLDivElement>(null)
   const androidHeaderClearanceRef = useRef(0)
+  const prevFooterClearanceRef = useRef(0)
+  const atBottomRef = useRef(false)
   const bottomScrollFrameRef = useRef<number>()
   const [messageViewportHeight, setMessageViewportHeight] = useState(0)
   const [isNewMessage, setIsNewMessage] = useState(false)
+  const hasGeneratingMessage = useMemo(
+    () => currentMessageList.some((message) => Boolean(message.generating)),
+    [currentMessageList]
+  )
+  const prevGeneratingRef = useRef(hasGeneratingMessage)
+  const prevSessionIdRef = useRef(currentSession.id)
 
   const setMessageListElement = useUIStore((s) => s.setMessageListElement)
   const setMessageScrolling = useUIStore((s) => s.setMessageScrolling)
@@ -298,6 +306,26 @@ const MessageList = forwardRef<MessageListRef, MessageListProps>((props, ref) =>
 
   const [atBottom, setAtBottom] = useState(false)
   const [atTop, setAtTop] = useState(false)
+
+  const handleAtBottomStateChange = useCallback((nextAtBottom: boolean) => {
+    atBottomRef.current = nextAtBottom
+    setAtBottom(nextAtBottom)
+  }, [])
+
+  useEffect(() => {
+    if (prevSessionIdRef.current !== currentSession.id) {
+      prevSessionIdRef.current = currentSession.id
+      setIsNewMessage(false)
+    }
+  }, [currentSession.id])
+
+  useEffect(() => {
+    const wasGenerating = prevGeneratingRef.current
+    prevGeneratingRef.current = hasGeneratingMessage
+    if ((wasGenerating && !hasGeneratingMessage) || (isNewMessage && !hasGeneratingMessage && atBottom)) {
+      setIsNewMessage(false)
+    }
+  }, [hasGeneratingMessage, isNewMessage, atBottom])
 
   const [showScrollToPrev, setShowScrollToPrev] = useState(false)
   const lastScrollTop = useRef<number>()
@@ -418,10 +446,16 @@ const MessageList = forwardRef<MessageListRef, MessageListProps>((props, ref) =>
         composerRect && composerRect.height > 0 && viewportRect.height > 0
           ? Math.max(0, Math.ceil(viewportRect.bottom - composerRect.top))
           : 0
-      element.style.setProperty(
-        '--yachiyo-message-footer-clearance',
-        composerOverlap > 0 ? `${composerOverlap + 12}px` : '0px'
-      )
+      const nextFooterClearance = composerOverlap > 0 ? composerOverlap + 12 : 0
+      element.style.setProperty('--yachiyo-message-footer-clearance', `${nextFooterClearance}px`)
+      if (
+        nextFooterClearance > prevFooterClearanceRef.current &&
+        prevFooterClearanceRef.current > 0 &&
+        atBottomRef.current
+      ) {
+        virtuoso.current?.scrollTo({ top: Infinity, behavior: 'auto' })
+      }
+      prevFooterClearanceRef.current = nextFooterClearance
     }
 
     updateClearances()
@@ -547,8 +581,8 @@ const MessageList = forwardRef<MessageListRef, MessageListProps>((props, ref) =>
       <BlockCodeCollapsedStateProvider defaultCollapsed={!!settingsStore.getState().autoCollapseCodeBlock}>
         <div
           className={cn(
-            'overflow-hidden h-full pr-0 pl-1 sm:pl-0 relative',
-            inAndroidAppShell && 'yachiyo-android-message-list'
+            'overflow-hidden h-full pr-0 relative',
+            inAndroidAppShell ? 'pl-0 yachiyo-android-message-list' : 'pl-1 sm:pl-0'
           )}
           ref={messageListRef}
         >
@@ -558,6 +592,7 @@ const MessageList = forwardRef<MessageListRef, MessageListProps>((props, ref) =>
             data={renderItems}
             ref={virtuoso}
             followOutput={inAndroidAppShell ? 'auto' : 'smooth'}
+            atBottomThreshold={inAndroidAppShell || isSmallScreen ? 48 : 16}
             components={inAndroidAppShell ? androidMessageListComponents : undefined}
             {...(sessionScrollPositionCache.has(currentSession.id)
               ? {
@@ -570,10 +605,12 @@ const MessageList = forwardRef<MessageListRef, MessageListProps>((props, ref) =>
                     ? { index: Math.max(0, renderItems.length - 1), align: 'end' as const }
                     : Math.max(0, renderItems.length - 1),
                 })}
-            increaseViewportBy={{ top: 2000, bottom: 2000 }}
+            increaseViewportBy={
+              inAndroidAppShell || isSmallScreen ? { top: 600, bottom: 600 } : { top: 2000, bottom: 2000 }
+            }
             itemContent={renderItemContent}
             atTopStateChange={setAtTop}
-            atBottomStateChange={setAtBottom}
+            atBottomStateChange={handleAtBottomStateChange}
             onScroll={handleScroll}
           />
 
@@ -622,8 +659,8 @@ const MessageList = forwardRef<MessageListRef, MessageListProps>((props, ref) =>
                           section: '!mr-xxs',
                         }}
                         size="xs"
-                        h="auto"
-                        py={6}
+                        mih={44}
+                        py={8}
                         c="chatbox-tertiary"
                         onClick={item.onClick}
                         leftSection={<ScalableIcon icon={item.icon} size={16} />}
@@ -659,7 +696,7 @@ function ForkNav(props: { sessionId: string; msgId: string; forks: NonNullable<S
   const prevLength = useRef(forks.lists.length)
   const { t } = useTranslation()
   const isSmallScreen = useIsSmallScreen()
-  const buttonSize = isSmallScreen ? 40 : 24
+  const buttonSize = isSmallScreen ? 44 : 24
   const iconSize = isSmallScreen ? 18 : 16
 
   useEffect(() => {
@@ -706,9 +743,12 @@ function ForkNav(props: { sessionId: string; msgId: string; forks: NonNullable<S
         <Text
           c={flash ? 'chatbox-secondary' : 'chatbox-tertiary'}
           size="xs"
-          px={isSmallScreen ? 8 : 4}
-          py={isSmallScreen ? 6 : 2}
-          className="cursor-pointer tabular-nums"
+          px={isSmallScreen ? 10 : 4}
+          py={isSmallScreen ? 8 : 2}
+          className={cn(
+            'cursor-pointer tabular-nums inline-flex items-center justify-center',
+            isSmallScreen && 'min-h-[44px] min-w-[44px]'
+          )}
         >
           {forks.position + 1} / {forks.lists.length}
         </Text>

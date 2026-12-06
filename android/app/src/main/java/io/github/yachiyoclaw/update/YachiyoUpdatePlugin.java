@@ -1,72 +1,456 @@
 package io.github.yachiyoclaw.update;
 
 import android.content.ClipData;
+import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.net.Uri;
+import android.os.Build;
 import android.provider.Settings;
 import androidx.core.content.FileProvider;
+import androidx.work.Data;
+import androidx.work.ExistingWorkPolicy;
+import androidx.work.OneTimeWorkRequest;
+import androidx.work.WorkManager;
+import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
-import io.github.yachiyoclaw.download.DownloadTaskStore;
 import io.github.yachiyoclaw.NativeCallValues;
+import io.github.yachiyoclaw.download.DownloadTaskStore;
+import io.github.yachiyoclaw.download.DownloadTransfer;
+import io.github.yachiyoclaw.download.YachiyoDownloadSettingsPlugin;
 import java.io.BufferedInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.Proxy;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.TimeZone;
+import java.util.concurrent.CompletionService;
+import java.util.concurrent.ExecutorCompletionService;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
-import androidx.work.Data;
-import androidx.work.ExistingWorkPolicy;
-import androidx.work.OneTimeWorkRequest;
-import androidx.work.WorkManager;
+import java.util.concurrent.TimeUnit;
+import org.json.JSONArray;
+import org.json.JSONObject;
 
 /**
  * Front-end control surface for the persistent, WorkManager-backed APK updater.
- * The actual transfer, digest, package-name and signing verification live in {@link YachiyoUpdateWorker};
- * this plugin only enqueues work, mirrors state to the UI, and launches the verified install intent.
+ * Release checks race official and CN-mirror endpoints with ABI-aware slim APK selection;
+ * multi-mirror parallel probing, ranged multi-thread transfer, digest verification, and
+ * signing-lineage verification live in {@link YachiyoUpdateWorker} and {@link UpdatePackageVerifier}.
  */
 @CapacitorPlugin(name = "YachiyoUpdate")
 public final class YachiyoUpdatePlugin extends Plugin {
-    private static final String PREFS = "yachiyo-update";
-    private static final String PREF_FILE = "verified-file";
-    private static final String PREF_DIGEST = "verified-digest";
-    private static final String PREF_PENDING_VERSION = "pending-version";
-    private static final String PREF_PENDING_URL = "pending-url";
-    private static final String PREF_PENDING_SIZE = "pending-size";
-    private static final String PREF_PENDING_DIGEST = "pending-digest";
-    private static final String PREF_PENDING_SIDECAR = "pending-sidecar";
+    static final String PREFS = "yachiyo-update";
+    static final String PREF_FILE = "verified-file";
+    static final String PREF_DIGEST = "verified-digest";
+    static final String PREF_PENDING_VERSION = "pending-version";
+    static final String PREF_PENDING_URL = "pending-url";
+    static final String PREF_PENDING_SIZE = "pending-size";
+    static final String PREF_PENDING_DIGEST = "pending-digest";
+    static final String PREF_PENDING_SIDECAR = "pending-sidecar";
+    static final String PREF_ACTIVE_SOURCE_KIND = "active-source-kind";
+    static final String PREF_ACTIVE_SOURCE_HOST = "active-source-host";
+
+    private static final String DOWNLOAD_PREF_GITHUB_MIRROR = "githubMirror";
+    private static final String DOWNLOAD_PREF_REGION_INITIALIZED = "regionInitialized";
+    private static final String DOWNLOAD_PREF_DETECTED_COUNTRY = "detectedCountry";
     private static final String APK_MIME = "application/vnd.android.package-archive";
     private static final String UPDATE_DIR = "verified-updates";
+    private static final int RELEASE_CHECK_CONNECT_TIMEOUT_MS = 6_000;
+    private static final int RELEASE_CHECK_READ_TIMEOUT_MS = 8_000;
+    private static final long RELEASE_CHECK_TOTAL_WAIT_MS = 12_000L;
+
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    private final ExecutorService metadataExecutor = Executors.newCachedThreadPool(runnable -> {
+        Thread thread = new Thread(runnable, "yachiyo-update-release-check");
+        thread.setDaemon(true);
+        return thread;
+    });
 
     static String workName(String version) { return "yachiyo-update-" + version; }
+
+    /** Resolves whether the updater should accelerate via Mainland China mirrors. */
+    static boolean shouldPreferMirror(Context context) {
+        SharedPreferences downloadPrefs = YachiyoDownloadSettingsPlugin.preferences(context);
+        boolean githubMirror = downloadPrefs.getBoolean(DOWNLOAD_PREF_GITHUB_MIRROR, false);
+        boolean regionInitialized = downloadPrefs.getBoolean(DOWNLOAD_PREF_REGION_INITIALIZED, false);
+        String detectedCountry = downloadPrefs.getString(DOWNLOAD_PREF_DETECTED_COUNTRY, "");
+        return UpdateDownloadPolicy.resolvePreferMirror(
+            null,
+            githubMirror,
+            regionInitialized,
+            detectedCountry,
+            Locale.getDefault(),
+            TimeZone.getDefault()
+        );
+    }
+
+    static String activeSourceMode(Context context) {
+        return shouldPreferMirror(context)
+            ? UpdateDownloadPolicy.SOURCE_MODE_MIRROR
+            : UpdateDownloadPolicy.SOURCE_MODE_DIRECT;
+    }
+
+    static void recordActiveTransferSource(Context context, URL candidate) {
+        String kind = UpdateDownloadPolicy.sourceKindForUrl(candidate);
+        String host = UpdateDownloadPolicy.sourceHostForUrl(candidate);
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(PREF_ACTIVE_SOURCE_KIND, kind)
+            .putString(PREF_ACTIVE_SOURCE_HOST, host)
+            .apply();
+    }
+
+    private static void persistDownloadSourcePreference(Context context, String mode) {
+        boolean mirror = UpdateDownloadPolicy.SOURCE_MODE_MIRROR.equals(mode);
+        YachiyoDownloadSettingsPlugin.preferences(context).edit()
+            .putBoolean(DOWNLOAD_PREF_GITHUB_MIRROR, mirror)
+            .putBoolean(DOWNLOAD_PREF_REGION_INITIALIZED, true)
+            .commit();
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(PREF_ACTIVE_SOURCE_KIND, mode)
+            .putString(PREF_ACTIVE_SOURCE_HOST, mirror ? "" : UpdateDownloadPolicy.GITHUB_HOST)
+            .apply();
+    }
+
+    @PluginMethod
+    public void getDownloadSource(PluginCall call) {
+        Context context = getContext();
+        String mode = activeSourceMode(context);
+        SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        String activeKind = prefs.getString(PREF_ACTIVE_SOURCE_KIND, mode);
+        String activeHost = prefs.getString(PREF_ACTIVE_SOURCE_HOST, "");
+        JSArray mirrors = new JSArray();
+        for (String host : UpdateDownloadPolicy.GITHUB_MIRROR_HOSTS) mirrors.put(host);
+        JSObject result = new JSObject();
+        result.put("mode", mode)
+            .put("githubMirror", UpdateDownloadPolicy.SOURCE_MODE_MIRROR.equals(mode))
+            .put("activeSourceKind", activeKind == null || activeKind.isEmpty() ? mode : activeKind)
+            .put("activeSourceHost", activeHost == null ? "" : activeHost)
+            .put("availableMirrors", mirrors);
+        call.resolve(result);
+    }
+
+    @PluginMethod
+    public void setDownloadSource(PluginCall call) {
+        try {
+            String mode = UpdateDownloadPolicy.normalizeSourceMode(call.getString("mode"));
+            Context context = getContext();
+            persistDownloadSourcePreference(context, mode);
+            boolean switchedActiveDownload = false;
+            String pendingVersion = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getString(PREF_PENDING_VERSION, "");
+            if (pendingVersion != null && !pendingVersion.isEmpty()) {
+                String status = DownloadTaskStore.status(context, "update-" + pendingVersion);
+                if ("queued".equals(status) || "downloading".equals(status)) {
+                    enqueuePersistedUpdate(context, pendingVersion);
+                    switchedActiveDownload = true;
+                }
+            }
+            JSObject result = new JSObject();
+            result.put("mode", mode)
+                .put("githubMirror", UpdateDownloadPolicy.SOURCE_MODE_MIRROR.equals(mode))
+                .put("switchedActiveDownload", switchedActiveDownload)
+                .put("activeSourceKind", mode)
+                .put("activeSourceHost", UpdateDownloadPolicy.SOURCE_MODE_DIRECT.equals(mode) ? UpdateDownloadPolicy.GITHUB_HOST : "");
+            call.resolve(result);
+        } catch (Exception error) {
+            call.reject(fixedReason(error, "update_source_mode_invalid"));
+        }
+    }
+
+    /**
+     * Checks GitHub Releases natively using parallel official + CN-mirror metadata requests, honoring
+     * configured HTTP proxy and preferring compact exact-ABI slim APKs (e.g. {@code arm64-slim}).
+     */
+    @PluginMethod
+    public void checkLatestRelease(PluginCall call) {
+        if (metadataExecutor.isShutdown()) {
+            call.reject("update_plugin_disposed");
+            return;
+        }
+        final Context appContext = getContext().getApplicationContext();
+        final String requestedVersion = call.getString("currentVersion", "");
+        try {
+            metadataExecutor.execute(() -> {
+                try {
+                    String currentVersion = resolveInstalledVersion(appContext, requestedVersion);
+                    String primaryAbi = resolvePrimaryAbi();
+                    boolean preferMirror = shouldPreferMirror(appContext);
+                    Proxy proxy = YachiyoUpdateWorker.resolveProxy(YachiyoDownloadSettingsPlugin.proxy(appContext));
+                    List<URL> endpoints = UpdateDownloadPolicy.releaseApiCandidateUrls(preferMirror);
+                    ReleaseFetchOutcome outcome = fetchLatestReleaseJson(endpoints, proxy);
+                    String mode = preferMirror ? UpdateDownloadPolicy.SOURCE_MODE_MIRROR : UpdateDownloadPolicy.SOURCE_MODE_DIRECT;
+                    if (outcome.notFound) {
+                        JSObject upToDate = new JSObject();
+                        upToDate.put("available", false)
+                            .put("upToDate", true)
+                            .put("currentVersion", currentVersion)
+                            .put("primaryAbi", primaryAbi)
+                            .put("sourceMode", mode)
+                            .put("metadataHost", outcome.host);
+                        call.resolve(upToDate);
+                        return;
+                    }
+                    JSObject response = buildReleaseCheckResponse(
+                        outcome.body,
+                        currentVersion,
+                        primaryAbi,
+                        mode,
+                        outcome.host
+                    );
+                    call.resolve(response);
+                } catch (Exception error) {
+                    call.reject(fixedReason(error, "update_check_failed"));
+                }
+            });
+        } catch (RejectedExecutionException rejected) {
+            call.reject("update_plugin_disposed");
+        }
+    }
+
+    private static String resolveInstalledVersion(Context context, String fallback) {
+        try {
+            android.content.pm.PackageInfo info = context.getPackageManager().getPackageInfo(context.getPackageName(), 0);
+            if (info != null && info.versionName != null && !info.versionName.trim().isEmpty()) {
+                return info.versionName.trim();
+            }
+        } catch (Exception ignored) {}
+        return fallback == null ? "" : fallback.trim();
+    }
+
+    private static String resolvePrimaryAbi() {
+        String[] abis = Build.SUPPORTED_ABIS;
+        if (abis != null && abis.length > 0 && abis[0] != null && !abis[0].trim().isEmpty()) {
+            return abis[0].trim();
+        }
+        return "arm64-v8a";
+    }
+
+    private static final class ReleaseFetchOutcome {
+        final boolean notFound;
+        final String body;
+        final String host;
+
+        ReleaseFetchOutcome(boolean notFound, String body, String host) {
+            this.notFound = notFound;
+            this.body = body;
+            this.host = host;
+        }
+    }
+
+    private ReleaseFetchOutcome fetchLatestReleaseJson(List<URL> endpoints, Proxy proxy) throws Exception {
+        ExecutorService racePool = Executors.newFixedThreadPool(Math.min(endpoints.size(), 6), runnable -> {
+            Thread thread = new Thread(runnable, "yachiyo-update-api-race");
+            thread.setDaemon(true);
+            return thread;
+        });
+        CompletionService<ReleaseFetchOutcome> completion = new ExecutorCompletionService<>(racePool);
+        List<Future<ReleaseFetchOutcome>> futures = new ArrayList<>();
+        try {
+            for (URL endpoint : endpoints) {
+                futures.add(completion.submit(() -> fetchSingleReleaseEndpoint(endpoint, proxy)));
+            }
+            long deadline = System.currentTimeMillis() + RELEASE_CHECK_TOTAL_WAIT_MS;
+            Exception lastError = null;
+            int completed = 0;
+            while (completed < futures.size()) {
+                long remaining = deadline - System.currentTimeMillis();
+                if (remaining <= 0) break;
+                Future<ReleaseFetchOutcome> ready = completion.poll(remaining, TimeUnit.MILLISECONDS);
+                if (ready == null) break;
+                completed++;
+                try {
+                    ReleaseFetchOutcome outcome = ready.get();
+                    if (!outcome.notFound) {
+                        return outcome;
+                    }
+                    if (UpdateDownloadPolicy.GITHUB_HOST.equals(outcome.host)) {
+                        return outcome;
+                    }
+                } catch (Exception failure) {
+                    Throwable cause = failure.getCause();
+                    lastError = cause instanceof Exception ? (Exception) cause : failure;
+                }
+            }
+            throw lastError != null ? lastError : new IOException("update_check_timeout");
+        } finally {
+            for (Future<ReleaseFetchOutcome> future : futures) future.cancel(true);
+            racePool.shutdownNow();
+        }
+    }
+
+    private static ReleaseFetchOutcome fetchSingleReleaseEndpoint(URL initial, Proxy proxy) throws Exception {
+        URL current = initial;
+        for (int redirects = 0; redirects <= UpdateDownloadPolicy.MAX_REDIRECTS; redirects++) {
+            UpdateDownloadPolicy.requireAllowedReleaseApiUrl(current);
+            HttpURLConnection connection = (HttpURLConnection) current.openConnection(proxy);
+            connection.setInstanceFollowRedirects(false);
+            connection.setConnectTimeout(RELEASE_CHECK_CONNECT_TIMEOUT_MS);
+            connection.setReadTimeout(RELEASE_CHECK_READ_TIMEOUT_MS);
+            connection.setRequestProperty("Accept", "application/vnd.github+json");
+            connection.setRequestProperty("Accept-Encoding", "identity");
+            connection.setRequestProperty("User-Agent", "Yachiyo-Claw-Android-Updater");
+            try {
+                int status = connection.getResponseCode();
+                if (status >= 300 && status < 400) {
+                    String location = connection.getHeaderField("Location");
+                    if (location == null || location.isEmpty()) throw new IllegalStateException("update_redirect_invalid");
+                    current = new URL(current, location);
+                    continue;
+                }
+                if (status == HttpURLConnection.HTTP_NOT_FOUND) {
+                    return new ReleaseFetchOutcome(true, "", UpdateDownloadPolicy.sourceHostForUrl(initial));
+                }
+                if (status != HttpURLConnection.HTTP_OK) {
+                    throw new IOException("github_release_http_" + status);
+                }
+                try (InputStream input = new BufferedInputStream(connection.getInputStream());
+                     ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+                    byte[] buffer = new byte[8192];
+                    int read;
+                    int total = 0;
+                    while ((read = input.read(buffer)) >= 0) {
+                        total += read;
+                        if (total > UpdateDownloadPolicy.MAX_RELEASE_JSON_BYTES) {
+                            throw new IllegalStateException("update_release_json_too_large");
+                        }
+                        output.write(buffer, 0, read);
+                    }
+                    String body = output.toString(StandardCharsets.UTF_8);
+                    // Ensure mirror did not return an HTML error page with HTTP 200.
+                    JSONObject parsed = new JSONObject(body);
+                    if (!parsed.has("tag_name")) {
+                        throw new IllegalStateException("update_release_json_invalid");
+                    }
+                    return new ReleaseFetchOutcome(false, body, UpdateDownloadPolicy.sourceHostForUrl(initial));
+                }
+            } finally {
+                connection.disconnect();
+            }
+        }
+        throw new IllegalStateException("update_redirect_limit");
+    }
+
+    private static JSObject buildReleaseCheckResponse(
+        String jsonBody,
+        String currentVersion,
+        String primaryAbi,
+        String sourceMode,
+        String metadataHost
+    ) throws Exception {
+        JSONObject release = new JSONObject(jsonBody);
+        JSObject base = new JSObject();
+        base.put("currentVersion", currentVersion)
+            .put("primaryAbi", primaryAbi)
+            .put("sourceMode", sourceMode)
+            .put("metadataHost", metadataHost);
+
+        boolean draft = release.optBoolean("draft", false);
+        boolean prerelease = release.optBoolean("prerelease", false);
+        String tagName = release.optString("tag_name", "").trim();
+        if (draft || prerelease || tagName.isEmpty() || !UpdateDownloadPolicy.isNewerVersion(currentVersion, tagName)) {
+            return base.put("available", false).put("upToDate", true);
+        }
+
+        JSONArray rawAssets = release.optJSONArray("assets");
+        List<UpdateDownloadPolicy.ReleaseAsset> assets = new ArrayList<>();
+        if (rawAssets != null) {
+            for (int i = 0; i < rawAssets.length(); i++) {
+                JSONObject item = rawAssets.optJSONObject(i);
+                if (item == null) continue;
+                assets.add(new UpdateDownloadPolicy.ReleaseAsset(
+                    item.optString("name", ""),
+                    item.optString("browser_download_url", ""),
+                    item.optLong("size", 0L),
+                    item.isNull("digest") ? null : item.optString("digest", null)
+                ));
+            }
+        }
+
+        List<UpdateDownloadPolicy.VerifiedApkAsset> verified =
+            UpdateDownloadPolicy.selectVerifiedApkAssets(assets, primaryAbi);
+        if (verified.isEmpty()) {
+            return base.put("available", false).put("upToDate", true);
+        }
+
+        UpdateDownloadPolicy.VerifiedApkAsset chosen = verified.get(0);
+        String normalizedVersion = UpdateDownloadPolicy.safeVersion(UpdateDownloadPolicy.normalizeVersionTag(tagName));
+        String title = release.optString("name", "").trim();
+        if (title.isEmpty()) title = tagName;
+        String notes = release.optString("body", "").trim();
+        String releaseUrl = UpdateDownloadPolicy.sanitizeReleasePageUrl(release.optString("html_url", ""));
+
+        JSArray variantsArray = new JSArray();
+        for (UpdateDownloadPolicy.VerifiedApkAsset variant : verified) {
+            variantsArray.put(toApkJsObject(variant));
+        }
+
+        base.put("available", true)
+            .put("upToDate", false)
+            .put("version", normalizedVersion)
+            .put("tag", tagName)
+            .put("title", title)
+            .put("notes", notes)
+            .put("releaseUrl", releaseUrl)
+            .put("apk", toApkJsObject(chosen))
+            .put("variants", variantsArray);
+        return base;
+    }
+
+    private static JSObject toApkJsObject(UpdateDownloadPolicy.VerifiedApkAsset asset) {
+        JSObject apk = new JSObject();
+        apk.put("name", asset.name)
+            .put("url", asset.canonicalUrl)
+            .put("size", asset.size)
+            .put("abi", asset.abi)
+            .put("isSlim", asset.slim);
+        if (asset.sha256 != null) apk.put("sha256", asset.sha256);
+        if (asset.sha256SidecarUrl != null) apk.put("sha256SidecarUrl", asset.sha256SidecarUrl);
+        return apk;
+    }
 
     @PluginMethod
     public void downloadUpdate(PluginCall call) {
         final String version;
-        final URL apkUrl;
-        final URL sidecarUrl;
+        final URL canonicalApkUrl;
+        final URL canonicalSidecarUrl;
         final String providedDigest;
         final long expectedSize = Math.max(0L, NativeCallValues.getLong(call, "size", 0L));
         try {
             version = UpdateDownloadPolicy.safeVersion(call.getString("version"));
-            apkUrl = UpdateDownloadPolicy.requireInitialReleaseUrl(
-                io.github.yachiyoclaw.download.YachiyoDownloadSettingsPlugin.mirrorGithubReleaseUrl(getContext(), call.getString("url"))
-            );
+            String requestedMode = call.getString("sourceMode");
+            if (requestedMode != null && !requestedMode.trim().isEmpty()) {
+                persistDownloadSourcePreference(getContext(), UpdateDownloadPolicy.normalizeSourceMode(requestedMode));
+            }
+            // Persist the canonical official GitHub release URL so the worker can probe & fail over
+            // across CN mirrors and official GitHub dynamically, and honor live source switches.
+            canonicalApkUrl = UpdateDownloadPolicy.canonicalGithubReleaseUrl(call.getString("url"));
             providedDigest = UpdateDownloadPolicy.parseSha256(call.getString("sha256"));
             String sidecar = call.getString("sha256SidecarUrl");
-            sidecarUrl = sidecar == null || sidecar.trim().isEmpty() ? null : UpdateDownloadPolicy.requireInitialReleaseUrl(
-                io.github.yachiyoclaw.download.YachiyoDownloadSettingsPlugin.mirrorGithubReleaseUrl(getContext(), sidecar)
-            );
-            if (providedDigest == null && sidecarUrl == null) throw new IllegalArgumentException("update_digest_required");
-            if (expectedSize <= 0 || expectedSize > UpdateDownloadPolicy.MAX_APK_BYTES) throw new IllegalArgumentException("update_size_invalid");
+            canonicalSidecarUrl = sidecar == null || sidecar.trim().isEmpty()
+                ? null
+                : UpdateDownloadPolicy.canonicalGithubReleaseUrl(sidecar);
+            if (providedDigest == null && canonicalSidecarUrl == null) {
+                throw new IllegalArgumentException("update_digest_required");
+            }
+            if (expectedSize <= 0 || expectedSize > UpdateDownloadPolicy.MAX_APK_BYTES) {
+                throw new IllegalArgumentException("update_size_invalid");
+            }
         } catch (Exception error) {
             call.reject(fixedReason(error, "invalid_update_metadata"));
             return;
@@ -74,7 +458,7 @@ public final class YachiyoUpdatePlugin extends Plugin {
 
         try {
             File ready = loadAndVerifyPersistedFile();
-            if (ready.getName().contains("update-" + version + ".apk")) {
+            if (ready.getName().equals("update-" + version + ".apk")) {
                 JSObject event = new JSObject().put("version", version);
                 notifyListeners("downloaded", event, true);
                 call.resolve(event);
@@ -83,11 +467,27 @@ public final class YachiyoUpdatePlugin extends Plugin {
         } catch (Exception ignored) {}
 
         clearVerifiedUpdateIfDifferent(version);
-        persistPendingUpdate(version, apkUrl, expectedSize, providedDigest, sidecarUrl);
+        persistPendingUpdate(version, canonicalApkUrl, expectedSize, providedDigest, canonicalSidecarUrl);
+        File partial = new File(new File(getContext().getFilesDir(), UPDATE_DIR), "update-" + version + ".apk.partial");
+        long resumable = DownloadTransfer.resumableBytes(partial, expectedSize);
+        DownloadTaskStore.update(
+            getContext(),
+            "update-" + version,
+            "update",
+            "Yachiyo Claw " + version,
+            "queued",
+            resumable,
+            expectedSize,
+            0,
+            null
+        );
         enqueuePersistedUpdate(version);
         // The durable task owns the transfer. Resolving now avoids tying a long download to one
         // WebView bridge call; getDownloadStatus is the cross-process source of truth.
-        call.resolve(new JSObject().put("accepted", true).put("version", version));
+        call.resolve(new JSObject()
+            .put("accepted", true)
+            .put("version", version)
+            .put("sourceMode", activeSourceMode(getContext())));
     }
 
     /** Lets the front-end restore the install prompt after a restart when a verified APK is already on disk. */
@@ -100,19 +500,28 @@ public final class YachiyoUpdatePlugin extends Plugin {
         try {
             executor.execute(() -> {
                 JSObject result = new JSObject();
+                Context context = getContext();
+                SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+                String mode = activeSourceMode(context);
+                String activeKind = prefs.getString(PREF_ACTIVE_SOURCE_KIND, mode);
+                String activeHost = prefs.getString(PREF_ACTIVE_SOURCE_HOST, "");
+                result.put("sourceMode", mode)
+                    .put("activeSourceKind", activeKind == null || activeKind.isEmpty() ? mode : activeKind)
+                    .put("activeSourceHost", activeHost == null ? "" : activeHost);
                 try {
                     File apk = loadAndVerifyPersistedFile();
                     String name = apk.getName();
-                    String version = name.startsWith("update-") && name.endsWith(".apk") ? name.substring(7, name.length() - 4) : "";
+                    String version = name.startsWith("update-") && name.endsWith(".apk")
+                        ? name.substring(7, name.length() - 4)
+                        : "";
                     result.put("ready", true).put("version", version).put("status", "completed").put("progress", 100);
                 } catch (Exception ignored) {
                     clearUninstallableVerifiedUpdate();
-                    android.content.SharedPreferences prefs = getContext().getSharedPreferences(PREFS, 0);
                     String version = prefs.getString(PREF_PENDING_VERSION, "");
                     result.put("ready", false).put("version", version == null ? "" : version);
                     org.json.JSONObject task = version == null || version.isEmpty()
                         ? null
-                        : DownloadTaskStore.get(getContext(), "update-" + version);
+                        : DownloadTaskStore.get(context, "update-" + version);
                     if (task == null) {
                         result.put("status", "idle").put("progress", 0);
                     } else {
@@ -172,16 +581,19 @@ public final class YachiyoUpdatePlugin extends Plugin {
     private void deletePartial(String version) {
         File directory = new File(getContext().getFilesDir(), UPDATE_DIR);
         File partial = new File(directory, "update-" + version + ".apk.partial");
-        io.github.yachiyoclaw.download.DownloadTransfer.discard(partial);
+        DownloadTransfer.discard(partial);
     }
 
-    private void persistPendingUpdate(String version, URL apkUrl, long size, String digest, URL sidecarUrl) {
-        getContext().getSharedPreferences(PREFS, 0).edit()
+    private void persistPendingUpdate(String version, URL canonicalApkUrl, long size, String digest, URL canonicalSidecarUrl) {
+        String mode = activeSourceMode(getContext());
+        getContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putString(PREF_PENDING_VERSION, version)
-            .putString(PREF_PENDING_URL, apkUrl.toString())
+            .putString(PREF_PENDING_URL, canonicalApkUrl.toString())
             .putLong(PREF_PENDING_SIZE, size)
             .putString(PREF_PENDING_DIGEST, digest)
-            .putString(PREF_PENDING_SIDECAR, sidecarUrl == null ? "" : sidecarUrl.toString())
+            .putString(PREF_PENDING_SIDECAR, canonicalSidecarUrl == null ? "" : canonicalSidecarUrl.toString())
+            .putString(PREF_ACTIVE_SOURCE_KIND, mode)
+            .putString(PREF_ACTIVE_SOURCE_HOST, UpdateDownloadPolicy.SOURCE_MODE_DIRECT.equals(mode) ? UpdateDownloadPolicy.GITHUB_HOST : "")
             .apply();
     }
 
@@ -189,8 +601,8 @@ public final class YachiyoUpdatePlugin extends Plugin {
         requirePendingVersion(getContext(), version);
     }
 
-    private static void requirePendingVersion(android.content.Context context, String version) {
-        String pending = context.getSharedPreferences(PREFS, 0).getString(PREF_PENDING_VERSION, "");
+    private static void requirePendingVersion(Context context, String version) {
+        String pending = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(PREF_PENDING_VERSION, "");
         if (!version.equals(pending)) throw new IllegalStateException("update_metadata_missing");
     }
 
@@ -198,41 +610,49 @@ public final class YachiyoUpdatePlugin extends Plugin {
         enqueuePersistedUpdate(getContext(), version);
     }
 
-    private static void enqueuePersistedUpdate(android.content.Context context, String version) {
+    private static void enqueuePersistedUpdate(Context context, String version) {
         requirePendingVersion(context, version);
-        android.content.SharedPreferences prefs = context.getSharedPreferences(PREFS, 0);
+        SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         String url = prefs.getString(PREF_PENDING_URL, "");
         long size = prefs.getLong(PREF_PENDING_SIZE, 0);
         String digest = prefs.getString(PREF_PENDING_DIGEST, null);
         String sidecar = prefs.getString(PREF_PENDING_SIDECAR, "");
+        final String canonicalUrl;
+        final String canonicalSidecar;
         try {
-            UpdateDownloadPolicy.requireInitialReleaseUrl(url);
-            if (size <= 0 || size > UpdateDownloadPolicy.MAX_APK_BYTES) throw new IllegalArgumentException("update_size_invalid");
+            canonicalUrl = UpdateDownloadPolicy.canonicalGithubReleaseUrl(url).toString();
+            if (size <= 0 || size > UpdateDownloadPolicy.MAX_APK_BYTES) {
+                throw new IllegalArgumentException("update_size_invalid");
+            }
             if (UpdateDownloadPolicy.parseSha256(digest) == null && (sidecar == null || sidecar.isEmpty())) {
                 throw new IllegalArgumentException("update_digest_required");
             }
-            if (sidecar != null && !sidecar.isEmpty()) UpdateDownloadPolicy.requireInitialReleaseUrl(sidecar);
+            canonicalSidecar = sidecar == null || sidecar.isEmpty()
+                ? null
+                : UpdateDownloadPolicy.canonicalGithubReleaseUrl(sidecar).toString();
         } catch (Exception error) {
             throw new IllegalStateException(fixedReason(error, "invalid_update_metadata"));
         }
+        boolean preferMirror = shouldPreferMirror(context);
         Data input = new Data.Builder()
             .putString(YachiyoUpdateWorker.VERSION, version)
-            .putString(YachiyoUpdateWorker.URL_KEY, url)
+            .putString(YachiyoUpdateWorker.URL_KEY, canonicalUrl)
             .putLong(YachiyoUpdateWorker.SIZE, size)
             .putString(YachiyoUpdateWorker.DIGEST, digest)
-            .putString(YachiyoUpdateWorker.SIDECAR, sidecar == null || sidecar.isEmpty() ? null : sidecar)
+            .putString(YachiyoUpdateWorker.SIDECAR, canonicalSidecar)
+            .putBoolean(YachiyoUpdateWorker.PREFER_MIRROR, preferMirror)
             .build();
         OneTimeWorkRequest request = new OneTimeWorkRequest.Builder(YachiyoUpdateWorker.class)
             .setInputData(input)
-            .setConstraints(io.github.yachiyoclaw.download.YachiyoDownloadSettingsPlugin.constraints(context))
+            .setConstraints(YachiyoDownloadSettingsPlugin.constraints(context))
             .addTag("yachiyo-update")
             .build();
         WorkManager.getInstance(context).enqueueUniqueWork(workName(version), ExistingWorkPolicy.REPLACE, request);
     }
 
-    /** Replaces an active APK worker so the latest global network constraint is applied. */
-    public static void reapplyActiveDownloadConstraints(android.content.Context context) {
-        String version = context.getSharedPreferences(PREFS, 0).getString(PREF_PENDING_VERSION, "");
+    /** Replaces an active APK worker so the latest global network constraint or mirror setting is applied. */
+    public static void reapplyActiveDownloadConstraints(Context context) {
+        String version = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(PREF_PENDING_VERSION, "");
         if (version == null || version.isEmpty()) return;
         String status = DownloadTaskStore.status(context, "update-" + version);
         if ("queued".equals(status) || "downloading".equals(status)) enqueuePersistedUpdate(context, version);
@@ -248,7 +668,7 @@ public final class YachiyoUpdatePlugin extends Plugin {
     }
 
     private void clearUninstallableVerifiedUpdate() {
-        android.content.SharedPreferences prefs = getContext().getSharedPreferences(PREFS, 0);
+        SharedPreferences prefs = getContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         String path = prefs.getString(PREF_FILE, null);
         if (path != null) {
             try {
@@ -258,7 +678,7 @@ public final class YachiyoUpdatePlugin extends Plugin {
             } catch (Exception ignored) {}
         }
         String pendingVersion = prefs.getString(PREF_PENDING_VERSION, "");
-        android.content.SharedPreferences.Editor editor = prefs.edit().remove(PREF_FILE).remove(PREF_DIGEST);
+        SharedPreferences.Editor editor = prefs.edit().remove(PREF_FILE).remove(PREF_DIGEST);
         if (pendingVersion != null && !pendingVersion.isEmpty()) {
             String status = DownloadTaskStore.status(getContext(), "update-" + pendingVersion);
             if ("completed".equals(status)) {
@@ -334,8 +754,9 @@ public final class YachiyoUpdatePlugin extends Plugin {
      * app-private verified-updates directory (the same {@code filesDir} location the worker writes to).
      */
     private File loadAndVerifyPersistedFile() throws Exception {
-        String path = getContext().getSharedPreferences(PREFS, 0).getString(PREF_FILE, null);
-        String expected = UpdateDownloadPolicy.parseSha256(getContext().getSharedPreferences(PREFS, 0).getString(PREF_DIGEST, null));
+        SharedPreferences prefs = getContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        String path = prefs.getString(PREF_FILE, null);
+        String expected = UpdateDownloadPolicy.parseSha256(prefs.getString(PREF_DIGEST, null));
         File verifiedRoot = new File(getContext().getFilesDir(), UPDATE_DIR).getCanonicalFile();
         File apk = path == null ? null : new File(path).getCanonicalFile();
         if (apk == null || expected == null || !apk.isFile() || !apk.getParentFile().equals(verifiedRoot)) {
@@ -368,6 +789,7 @@ public final class YachiyoUpdatePlugin extends Plugin {
     @Override
     protected void handleOnDestroy() {
         executor.shutdownNow();
+        metadataExecutor.shutdownNow();
         super.handleOnDestroy();
     }
 }

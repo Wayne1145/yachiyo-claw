@@ -24,16 +24,21 @@ export function AndroidSettingsPanes({ children, home }: { children: ReactNode; 
 
 export function AndroidSettingsHome() {
   const wide = useAndroidShellLayout() === 'wide'
-  if (wide)
+  if (wide) {
     return (
-      <div className="yachiyo-settings-detail settings-surface">
+      <div className="yachiyo-settings-detail settings-surface" data-settings-layout="wide">
         <Suspense fallback={null}>
           <ThemeCenter />
         </Suspense>
       </div>
     )
+  }
   return (
-    <main className="yachiyo-settings-home settings-home-host">
+    <main
+      className="yachiyo-settings-home settings-home-host"
+      data-settings-layout="stack"
+      data-yachiyo-settings-host="true"
+    >
       <SettingsNavigation />
     </main>
   )

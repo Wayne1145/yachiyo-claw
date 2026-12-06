@@ -21,7 +21,7 @@ const PARSER_DESCRIPTIONS: Record<DocumentParserType, string> = {
   none: 'Supports basic text files such as txt, markdown, JSON, and source code.',
   local:
     'Uses built-in document parsing feature, supports common file types. Free usage, no compute points will be consumed.',
-  'chatbox-ai': 'Legacy Chatbox cloud parsing configuration. New configurations use Local or MinerU.',
+  'chatbox-ai': 'Legacy cloud parsing configuration. New configurations use Local or MinerU.',
   mineru: 'Third-party cloud parsing service, supports PDF and most Office files. Requires API token.',
 }
 
@@ -42,11 +42,13 @@ export function DocumentParserSettings({ showTitle = true }: DocumentParserSetti
   const [connectionResult, setConnectionResult] = useState<boolean | undefined>()
 
   const parserOptions = useMemo(() => {
-    return ALL_PARSER_OPTIONS.filter((opt) => !opt.desktopOnly)
+    const isDesktop = (platform.type as string) === 'desktop'
+    return ALL_PARSER_OPTIONS.filter((opt) => (isDesktop ? !opt.mobileWebOnly : !opt.desktopOnly))
   }, [])
 
   const currentParserType = documentParser?.type || getPlatformDefaultDocumentParser().type
   const currentOption = parserOptions.find((opt) => opt.value === currentParserType) ?? parserOptions[0]
+  const effectiveParserType = currentOption?.value ?? currentParserType
 
   const handleParserTypeChange = useCallback(
     (value: string | null) => {
@@ -114,7 +116,7 @@ export function DocumentParserSettings({ showTitle = true }: DocumentParserSetti
               </Badge>
             </div>
             <Text size="xs" c="chatbox-tertiary">
-              {t(PARSER_DESCRIPTIONS[currentParserType])}
+              {t(PARSER_DESCRIPTIONS[effectiveParserType])}
             </Text>
           </Stack>
         </div>
@@ -124,20 +126,20 @@ export function DocumentParserSettings({ showTitle = true }: DocumentParserSetti
             comboboxProps={{ withinPortal: true, withArrow: true }}
             data={parserOptions.map((opt) => ({
               value: opt.value,
-              label: t(opt.label),
+              label: String(t(opt.label)),
             }))}
-            value={currentParserType}
+            value={effectiveParserType}
             onChange={handleParserTypeChange}
             label={t('Parser Type')}
           />
 
           <Text size="xs" c="chatbox-tertiary">
-            {t(PARSER_DESCRIPTIONS[currentParserType])}
+            {t(PARSER_DESCRIPTIONS[effectiveParserType])}
           </Text>
         </>
       )}
 
-      {currentParserType === 'mineru' && (
+      {effectiveParserType === 'mineru' && (
         <Stack gap="xs">
           <Text size="sm" fw={600}>
             {t('MinerU API Token')}
@@ -172,7 +174,7 @@ export function DocumentParserSettings({ showTitle = true }: DocumentParserSetti
           ) : null}
           <Button
             variant="transparent"
-            size="compact-xs"
+            size="xs"
             px={0}
             className="self-start"
             onClick={() => platform.openLink('https://mineru.net/apiManage')}

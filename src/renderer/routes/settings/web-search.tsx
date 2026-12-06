@@ -1,5 +1,5 @@
 import { SettingsPage, SettingsSection } from '@/components/settings/SettingsPage'
-import { Badge, Button, Flex, Group, PasswordInput, Stack, Text, Title, Tooltip } from '@mantine/core'
+import { ActionIcon, Badge, Button, Flex, Group, PasswordInput, Stack, Text, Title, Tooltip } from '@mantine/core'
 import { IconCheck, IconInfoCircle, IconX } from '@tabler/icons-react'
 import { createFileRoute } from '@tanstack/react-router'
 import { ofetch } from 'ofetch'
@@ -116,7 +116,7 @@ function RouteComponent() {
           data={[
             { value: 'bing', label: String(t('Bing Search (Free)')) },
             { value: 'tavily', label: 'Tavily' },
-            { value: 'bocha', label: 'BoCha' },
+            { value: 'bocha', label: 'Bocha' },
             { value: 'querit', label: 'Querit' },
           ]}
           value={extension.webSearch.provider}
@@ -148,7 +148,7 @@ function RouteComponent() {
               <Badge
                 key={label}
                 variant="light"
-                color={supported ? 'teal' : 'gray'}
+                color={supported ? 'chatbox-brand' : 'gray'}
                 size="sm"
                 leftSection={supported ? <IconCheck size={12} /> : <IconX size={12} />}
               >
@@ -215,7 +215,7 @@ function RouteComponent() {
             ) : null}
             <Button
               variant="transparent"
-              size="compact-xs"
+              size="xs"
               px={0}
               className="self-start"
               onClick={() => platform.openLink('https://app.tavily.com')}
@@ -274,7 +274,7 @@ function RouteComponent() {
             ) : null}
             <Button
               variant="transparent"
-              size="compact-xs"
+              size="xs"
               px={0}
               className="self-start"
               onClick={() => platform.openLink('https://open.bochaai.com')}
@@ -335,7 +335,7 @@ function RouteComponent() {
 
             <Button
               variant="transparent"
-              size="compact-xs"
+              size="xs"
               px={0}
               className="self-start"
               onClick={() => platform.openLink('https://www.querit.ai')}
@@ -359,7 +359,14 @@ function RouteComponent() {
                       withArrow
                       events={{ hover: true, focus: true, touch: true }}
                     >
-                      <ScalableIcon icon={IconInfoCircle} size={16} className="text-chatbox-tint-tertiary" />
+                      <ActionIcon
+                        variant="subtle"
+                        color="gray"
+                        size="xs"
+                        aria-label={String(t('Maximum number of results to return.'))}
+                      >
+                        <ScalableIcon icon={IconInfoCircle} size={16} />
+                      </ActionIcon>
                     </Tooltip>
                   </Flex>
                   <AdaptiveSelect
@@ -404,7 +411,14 @@ function RouteComponent() {
                       withArrow
                       events={{ hover: true, focus: true, touch: true }}
                     >
-                      <ScalableIcon icon={IconInfoCircle} size={16} className="text-chatbox-tint-tertiary" />
+                      <ActionIcon
+                        variant="subtle"
+                        color="gray"
+                        size="xs"
+                        aria-label={String(t('Time range of the search. For example, the last month.'))}
+                      >
+                        <ScalableIcon icon={IconInfoCircle} size={16} />
+                      </ActionIcon>
                     </Tooltip>
                   </Flex>
                   <AdaptiveSelect

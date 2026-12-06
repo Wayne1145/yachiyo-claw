@@ -308,7 +308,7 @@ function CharactersSettings() {
                 {editing.name.trim() || t('新角色')}
               </Text>
               <Text size="xs" c="chatbox-tertiary">
-                {t('头像地址或 data URL')}
+                {editing.avatar === DEFAULT_CHARACTER.avatar ? t('默认头像') : t('自定义头像')}
               </Text>
             </div>
           </div>
@@ -399,10 +399,15 @@ function CharactersSettings() {
           <AdaptiveSelect
             label={t('默认 TTS')}
             value={editing.defaultTtsProvider}
+            allowDeselect={false}
             data={[
               { value: 'bing', label: String(t('Bing 免费语音')) },
               { value: 'android-system', label: String(t('Android 系统 TTS')) },
               { value: 'openai-compatible', label: String(t('OpenAI 兼容 TTS')) },
+              { value: 'aliyun', label: String(t('阿里云 / DashScope')) },
+              { value: 'volcengine', label: String(t('火山引擎 / Ark')) },
+              { value: 'gpt-sovits', label: 'GPT-SoVITS' },
+              { value: 'custom', label: String(t('自定义 HTTP API')) },
             ]}
             onChange={(value) => value && update({ defaultTtsProvider: value as CharacterProfile['defaultTtsProvider'] })}
           />

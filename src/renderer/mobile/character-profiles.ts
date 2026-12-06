@@ -2,6 +2,7 @@ import { YACHIYO_PERSONA_ID, YACHIYO_PERSONA_NAME, YACHIYO_SOUL } from '@shared/
 import { createMessage, type Session } from '@shared/types'
 import { getSession, updateSessionWithMessages } from '@/stores/chatStore'
 import { BUILT_IN_LIVE2D_MODEL_ID } from './live2d-models'
+import type { TTSProvider } from './speech-settings'
 
 export interface CharacterProfile {
   id: string
@@ -11,7 +12,7 @@ export interface CharacterProfile {
   live2dModelId: string
   defaultLlmProvider?: string
   defaultLlmModel?: string
-  defaultTtsProvider: 'bing' | 'android-system' | 'openai-compatible'
+  defaultTtsProvider: TTSProvider
   defaultTtsModel: string
 }
 

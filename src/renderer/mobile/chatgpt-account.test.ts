@@ -407,13 +407,8 @@ describe('ChatGPT account model transport', () => {
     })
   })
 
-  it('normalizes Codex requests purely in JS without codexNormalizeRequest JNI hops while still running RustCore SSRF validation', async () => {
+  it('normalizes Codex requests and verifies pinned upstream endpoints purely in JS with zero RustCore JNI round-trips', async () => {
     rustCoreAvailable.mockResolvedValue(true)
-    validateUrlSsrf.mockResolvedValue({
-      allowed: true,
-      normalizedUrl: `${CODEX_ACCOUNT_API_HOST}/responses`,
-      host: 'chatgpt.com',
-    })
     token.mockResolvedValue({ accessToken: 'codex-tok', authMode: 'codex', accountId: 'acct_rust' })
     request.mockResolvedValueOnce(new Response('ok'))
 
@@ -429,17 +424,10 @@ describe('ChatGPT account model transport', () => {
       }),
     })
 
-    // Negative-ROI codexNormalizeRequest JNI round-trip is permanently removed.
+    // Both negative-ROI codexNormalizeRequest and pinned-host validateUrlSsrf JNI hops are permanently removed.
+    expect(rustCoreAvailable).not.toHaveBeenCalled()
     expect(codexNormalizeRequest).not.toHaveBeenCalled()
-    expect(validateUrlSsrf).toHaveBeenCalledWith({
-      url: `${CODEX_ACCOUNT_API_HOST}/responses`,
-      policy: {
-        allowLocalhost: false,
-        allowPrivateLan: false,
-        allowHttp: false,
-        allowedHosts: ['api.openai.com', 'chatgpt.com'],
-      },
-    })
+    expect(validateUrlSsrf).not.toHaveBeenCalled()
     const [url, , headers, sentBody] = request.mock.calls[0]
     expect(url).toBe(`${CODEX_ACCOUNT_API_HOST}/responses`)
     expect(headers.get('authorization')).toBe('Bearer codex-tok')
@@ -456,56 +444,5 @@ describe('ChatGPT account model transport', () => {
       stream: true,
       store: false,
     })
-  })
-
-  it('enforces RustCore validateUrlSsrf denials and falls back to local pinned-endpoint checks when bridge errors or is absent', async () => {
-    rustCoreAvailable.mockResolvedValue(true)
-    token.mockResolvedValue({ accessToken: 'codex-tok', authMode: 'codex', accountId: 'acct_ssrf' })
-    codexNormalizeRequest.mockRejectedValue(new Error('skip_norm'))
-    validateUrlSsrf.mockResolvedValueOnce({
-      allowed: false,
-      code: 'host_not_allowed',
-      reason: 'blocked by policy',
-    })
-
-    await expect(
-      fetchChatGptAccount('https://api.openai.com/v1/responses', {
-        method: 'POST',
-        body: JSON.stringify({ model: 'gpt-5.4', input: 'blocked', stream: true }),
-      })
-    ).rejects.toThrow('chatgpt_account_endpoint_denied')
-    expect(request).not.toHaveBeenCalled()
-
-    // SSRF denial must also propagate out of listChatGptModels rather than masking as fallback models.
-    validateUrlSsrf.mockResolvedValueOnce({
-      allowed: false,
-      code: 'ssrf_loopback_blocked',
-      reason: 'blocked',
-    })
-    await expect(listChatGptModels()).rejects.toThrow('chatgpt_account_endpoint_denied')
-    expect(request).not.toHaveBeenCalled()
-
-    // If validateUrlSsrf throws a bridge failure, fall back seamlessly to local pinned-endpoint validation.
-    validateUrlSsrf.mockRejectedValueOnce(new Error('RUST_CORE_INTERNAL_ERROR'))
-    request.mockResolvedValueOnce(new Response('ok-ssrf-fallback'))
-    const res = await fetchChatGptAccount('https://api.openai.com/v1/responses', {
-      method: 'POST',
-      body: JSON.stringify({ model: 'gpt-5.4', input: 'ssrf-fallback', stream: true }),
-    })
-    expect(await res.text()).toBe('ok-ssrf-fallback')
-    expect(request).toHaveBeenCalledOnce()
-
-    // Non-native / unavailable RustCore skips native calls cleanly.
-    rustCoreAvailable.mockResolvedValue(false)
-    codexNormalizeRequest.mockClear()
-    validateUrlSsrf.mockClear()
-    request.mockResolvedValueOnce(new Response('ok-local'))
-    const localRes = await fetchChatGptAccount('https://api.openai.com/v1/responses', {
-      method: 'POST',
-      body: JSON.stringify({ model: 'gpt-5.4', input: 'local-only', stream: true }),
-    })
-    expect(await localRes.text()).toBe('ok-local')
-    expect(codexNormalizeRequest).not.toHaveBeenCalled()
-    expect(validateUrlSsrf).not.toHaveBeenCalled()
   })
 })

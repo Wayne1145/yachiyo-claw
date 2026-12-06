@@ -1,5 +1,6 @@
+import { Capacitor } from '@capacitor/core'
 import { SettingsPage, SettingsSection } from '@/components/settings/SettingsPage'
-import { Box, Button, FileButton, Flex, Slider, Stack, Switch, Text, Tooltip } from '@mantine/core'
+import { ActionIcon, Box, Button, FileButton, Flex, Slider, Stack, Switch, Text, Tooltip } from '@mantine/core'
 import { chatSessionSettings } from '@shared/defaults'
 import { IconInfoCircle } from '@tabler/icons-react'
 import { createFileRoute } from '@tanstack/react-router'
@@ -29,6 +30,7 @@ function RouteComponent() {
   const assistantAvatarResetRef = useRef<() => void>(null)
   const backgroundResetRef = useRef<() => void>(null)
   const markdownEnabled = settings.enableMarkdownRendering !== false
+  const isNativeMobile = Capacitor.isNativePlatform()
 
   return (
     <SettingsPage title={t('Chat Settings')} description={t('消息、渲染与上下文')}>
@@ -64,7 +66,14 @@ function RouteComponent() {
               zIndex={3000}
               events={{ hover: true, focus: true, touch: true }}
             >
-              <ScalableIcon icon={IconInfoCircle} size={18} className="text-chatbox-tint-tertiary" />
+              <ActionIcon
+                variant="subtle"
+                color="gray"
+                size="xs"
+                aria-label={String(t('Temperature'))}
+              >
+                <ScalableIcon icon={IconInfoCircle} size={17} />
+              </ActionIcon>
             </Tooltip>
           </Flex>
 
@@ -87,7 +96,9 @@ function RouteComponent() {
               zIndex={3000}
               events={{ hover: true, focus: true, touch: true }}
             >
-              <ScalableIcon icon={IconInfoCircle} size={18} className="text-chatbox-tint-tertiary" />
+              <ActionIcon variant="subtle" color="gray" size="xs" aria-label="Top P">
+                <ScalableIcon icon={IconInfoCircle} size={17} />
+              </ActionIcon>
             </Tooltip>
           </Flex>
 
@@ -389,15 +400,17 @@ function RouteComponent() {
               })
             }
           />
-          <Switch
-            label={t('Spell Check')}
-            checked={settings.spellCheck}
-            onChange={(event) =>
-              setSettings({
-                spellCheck: event.currentTarget.checked,
-              })
-            }
-          />
+          {!isNativeMobile && (
+            <Switch
+              label={t('Spell Check')}
+              checked={settings.spellCheck}
+              onChange={(event) =>
+                setSettings({
+                  spellCheck: event.currentTarget.checked,
+                })
+              }
+            />
+          )}
           <Switch
             label={t('Inject default metadata')}
             checked={settings.injectDefaultMetadata}
@@ -487,7 +500,14 @@ function ContextManagementSection() {
               zIndex={3000}
               events={{ hover: true, focus: true, touch: true }}
             >
-              <ScalableIcon icon={IconInfoCircle} size={18} className="text-chatbox-tint-tertiary" />
+              <ActionIcon
+                variant="subtle"
+                color="gray"
+                size="xs"
+                aria-label={String(t('Compaction Threshold'))}
+              >
+                <ScalableIcon icon={IconInfoCircle} size={17} />
+              </ActionIcon>
             </Tooltip>
           </Flex>
           <span className="settings-font-value">{thresholdPercent}%</span>

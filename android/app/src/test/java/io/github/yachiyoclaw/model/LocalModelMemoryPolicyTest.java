@@ -54,9 +54,9 @@ public final class LocalModelMemoryPolicyTest {
     @Test
     public void alignsLiteRtContextBucketAcrossLoadAndInferByDeviceRam() {
         long ram12Gb = 12L << 30;
-        // loadModel() (0) and infer() (2048 or 4096) resolve to the exact same 4096 bucket -> zero engine rebuild.
+        // Default (0) and 4096 resolve to 4096; explicit ekv2048 stays strictly at 2048 so static-graph models never inflate.
         assertEquals(4096, LocalModelMemoryPolicy.recommendedLiteRtContextTokens(ram12Gb, 0));
-        assertEquals(4096, LocalModelMemoryPolicy.recommendedLiteRtContextTokens(ram12Gb, 2048));
+        assertEquals(2048, LocalModelMemoryPolicy.recommendedLiteRtContextTokens(ram12Gb, 2048));
         assertEquals(4096, LocalModelMemoryPolicy.recommendedLiteRtContextTokens(ram12Gb, 4096));
         assertEquals(8192, LocalModelMemoryPolicy.recommendedLiteRtContextTokens(ram12Gb, 8192));
 

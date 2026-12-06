@@ -82,8 +82,16 @@ interface NativeSandboxPlugin {
   cancelDownload(): Promise<{ accepted: boolean }>
   resumeDownload(): Promise<NativeSandboxStatus & { success: boolean }>
   init(options: { workingDirectory: string }): Promise<{ success: boolean; workingDirectory?: string; error?: string }>
-  exec(options: { command: string; timeout?: number }): Promise<{ stdout: string; stderr: string; exitCode: number }>
-  startBackground(options: { command: string; timeout?: number }): Promise<{ accepted: boolean; jobId: string }>
+  exec(options: {
+    command: string
+    timeout?: number
+    workingDirectory?: string
+  }): Promise<{ stdout: string; stderr: string; exitCode: number }>
+  startBackground(options: {
+    command: string
+    timeout?: number
+    workingDirectory?: string
+  }): Promise<{ accepted: boolean; jobId: string }>
   startPluginJob(options: {
     pluginId: string
     command: string
@@ -106,11 +114,20 @@ interface NativeSandboxPlugin {
     stderrOffset: number
   }>
   stopJob(options: { jobId: string }): Promise<{ accepted: boolean; jobId: string }>
-  installAndroidToolchain(): Promise<{ accepted: boolean; jobId?: string; reason?: string }>
+  installAndroidToolchain(options?: {
+    workingDirectory?: string
+  }): Promise<{ accepted: boolean; jobId?: string; reason?: string }>
   kill(): Promise<{ killed: boolean }>
-  read(options: { filePath: string }): Promise<{ success: boolean; content?: string; error?: string }>
-  write(options: { filePath: string; content: string }): Promise<{ success: boolean; error?: string }>
-  delete(options: { filePath: string }): Promise<{ success: boolean; error?: string }>
+  read(options: {
+    filePath: string
+    workingDirectory?: string
+  }): Promise<{ success: boolean; content?: string; error?: string }>
+  write(options: {
+    filePath: string
+    content: string
+    workingDirectory?: string
+  }): Promise<{ success: boolean; error?: string }>
+  delete(options: { filePath: string; workingDirectory?: string }): Promise<{ success: boolean; error?: string }>
   readPluginFile(options: {
     pluginId: string
     filePath: string
@@ -123,14 +140,32 @@ interface NativeSandboxPlugin {
   cleanupPlugin(options: {
     pluginId: string
   }): Promise<{ success: boolean; stoppedJobs: number; removedWorkspace: boolean }>
-  edit(options: { filePath: string; search: string; replace: string }): Promise<{ success: boolean; error?: string }>
-  list(options: { dirPath: string }): Promise<{ success: boolean; content?: string; error?: string }>
-  grep(options: { pattern: string; dirPath?: string; include?: string }): Promise<{
+  edit(options: {
+    filePath: string
+    search: string
+    replace: string
+    workingDirectory?: string
+  }): Promise<{ success: boolean; error?: string }>
+  list(options: { dirPath: string; workingDirectory?: string }): Promise<{
     success: boolean
     content?: string
     error?: string
   }>
-  find(options: { dirPath: string; pattern?: string }): Promise<{ success: boolean; content?: string; error?: string }>
+  grep(options: {
+    pattern: string
+    dirPath?: string
+    include?: string
+    workingDirectory?: string
+  }): Promise<{
+    success: boolean
+    content?: string
+    error?: string
+  }>
+  find(options: {
+    dirPath: string
+    pattern?: string
+    workingDirectory?: string
+  }): Promise<{ success: boolean; content?: string; error?: string }>
   reset(): Promise<{ success: boolean; error?: string }>
   addListener(eventName: 'progress', listener: (event: NativeSandboxProgress) => void): Promise<PluginListenerHandle>
 }

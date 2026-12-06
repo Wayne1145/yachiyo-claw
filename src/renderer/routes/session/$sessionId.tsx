@@ -26,7 +26,7 @@ function RouteComponent() {
   const { t } = useTranslation()
   const { sessionId: currentSessionId } = Route.useParams()
   const navigate = useNavigate()
-  const { session: currentSession, isFetching } = useSession(currentSessionId)
+  const { session: currentSession, isPending, isFetching, isError, refetch } = useSession(currentSessionId)
   const setLastUsedChatModel = useStore(lastUsedModelStore, (state) => state.setChatModel)
   const setLastUsedPictureModel = useStore(lastUsedModelStore, (state) => state.setPictureModel)
 
@@ -189,16 +189,28 @@ function RouteComponent() {
       </Box>
       <ThreadHistoryDrawer session={currentSession} />
     </div>
-  ) : (
-    !isFetching && (
-      <Page title="">
-        <div className="flex flex-1 flex-col items-center justify-center min-h-[60vh]">
-          <div className="text-2xl font-semibold text-chatbox-tint-primary mb-4">{t('Conversation not found')}</div>
+  ) : isPending || isFetching ? null : isError ? (
+    <Page title="">
+      <div className="flex flex-1 flex-col items-center justify-center min-h-[60vh] gap-3">
+        <div className="text-xl font-semibold text-chatbox-tint-primary">{t('Failed to load')}</div>
+        <div className="flex items-center gap-3">
+          <Button variant="filled" onClick={() => void refetch()}>
+            {t('Retry')}
+          </Button>
           <Button variant="outline" onClick={goHome}>
             {t('Back to HomePage')}
           </Button>
         </div>
-      </Page>
-    )
+      </div>
+    </Page>
+  ) : (
+    <Page title="">
+      <div className="flex flex-1 flex-col items-center justify-center min-h-[60vh]">
+        <div className="text-2xl font-semibold text-chatbox-tint-primary mb-4">{t('Conversation not found')}</div>
+        <Button variant="outline" onClick={goHome}>
+          {t('Back to HomePage')}
+        </Button>
+      </div>
+    </Page>
   )
 }

@@ -1,38 +1,70 @@
 package io.github.yachiyoclaw.liveisland
 
+import android.app.Notification
+import android.app.PendingIntent
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
 import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Bundle
+import androidx.core.content.ContextCompat
 import io.github.yachiyoclaw.R
 
 /**
- * Authentic Xiaomi HyperOS 2/3 Super Island & Focus Notification payload builder.
+ * Authentic Xiaomi HyperOS 2/3 Super Island & Focus Notification payload builder + Yachiyo portrait
+ * app-icon renderer.
  *
- * Aligns strictly to mutually-exclusive HyperOS `param_v2` / `param_island` templates:
- * - `bigIslandArea` pairs `imageTextInfoLeft` (`pic` + `picDark`) with EITHER
- *   `progressTextInfo` (when determinate progress exists) OR `textInfo` (status-only) — never mixed.
- * - `baseInfo` uses `type: 1` with dual-tone `picInfo` (`ic_yachiyo_island_light` / `ic_yachiyo_island_dark`)
- *   so light focus cards never render an invisible white-on-white icon.
+ * - Pre-renders crisp circular Bitmaps directly from the real Yachiyo app launcher icon
+ *   (`R.mipmap.ic_launcher_foreground` / `R.mipmap.ic_launcher_round`) for `miui.focus.pics`
+ *   (80x80 px, well below Xiaomi's 100 KB Binder limit and immune to cross-process VectorDrawable
+ *   rasterization bugs) and notification `setLargeIcon` (96x96 px).
+ * - Aligns strictly to mutually-exclusive HyperOS `param_v2` / `param_island` templates:
+ *   `bigIslandArea` pairs `imageTextInfoLeft` (`pic` + `picDark`) with EITHER `progressTextInfo`
+ *   OR `textInfo` (never mixed), omits redundant `isCCW` on top-level `progressInfo`, and clamps
+ *   small-island Chinese pills to <= 4 CJK characters so narrow punch-hole islands never truncate.
  * - Pure-JVM JSON serializer with zero Android `org.json` runtime dependency.
  */
 object XiaomiHyperIslandPayload {
     const val EXTRA_FOCUS_PARAM = "miui.focus.param"
     const val EXTRA_FOCUS_PICS = "miui.focus.pics"
+    const val EXTRA_FOCUS_ACTIONS = "miui.focus.actions"
     const val EXTRA_FOCUS_ENABLE_FLOAT = "miui.focus.enableFloat"
     const val PIC_KEY_APP = "miui.focus.pic_app"
     const val PIC_KEY_APP_DARK = "miui.focus.pic_app_dark"
+    const val ACTION_KEY_PRIMARY = "miui.focus.action_primary"
     const val BUSINESS_ID = "yachiyo_ai"
     const val MAX_SHORT_TEXT_CHARS = 7
+    const val MAX_SMALL_ISLAND_CJK_CHARS = 4
+    const val MAX_SMALL_ISLAND_ASCII_CHARS = 6
     const val DEFAULT_ACCENT_COLOR = "#007AFF"
+    private const val ISLAND_ICON_SIZE_PX = 80
+    private const val LARGE_ICON_SIZE_PX = 96
     private const val DEFAULT_TITLE_COLOR_LIGHT = "#17202C"
     private const val DEFAULT_TITLE_COLOR_DARK = "#F4F6FA"
     private const val DEFAULT_CONTENT_COLOR_LIGHT = "#5D6876"
     private const val DEFAULT_CONTENT_COLOR_DARK = "#B8C2D0"
     private const val DEFAULT_PROGRESS_UNREACH_COLOR = "#33FFFFFF"
+    private const val LIGHT_ICON_BG_ARGB = 0xFFF8FAFC.toInt()
+    private const val DARK_ICON_BG_ARGB = 0xFF1B2230.toInt()
+    private const val LIGHT_ICON_RING_ARGB = 0x1F17202C
+    private const val DARK_ICON_RING_ARGB = 0x33FFFFFF
     private const val FOCUS_AUTHORITY_URI = "content://miui.statusbar.notification.public"
     private const val FOCUS_CALL_METHOD = "canShowFocus"
     private const val FOCUS_RESULT_KEY = "canShowFocus"
+
+    @Volatile
+    private var cachedLightIslandBitmap: Bitmap? = null
+
+    @Volatile
+    private var cachedDarkIslandBitmap: Bitmap? = null
+
+    @Volatile
+    private var cachedLargeNotificationBitmap: Bitmap? = null
 
     data class FocusPayloadInput(
         val title: String,
@@ -49,6 +81,8 @@ object XiaomiHyperIslandPayload {
         val updatable: Boolean = true,
         val picKey: String = PIC_KEY_APP,
         val picDarkKey: String = PIC_KEY_APP_DARK,
+        val actionTitle: String? = null,
+        val actionKey: String = ACTION_KEY_PRIMARY,
     )
 
     /**
@@ -63,30 +97,31 @@ object XiaomiHyperIslandPayload {
         } else {
             null
         }
-        val safeShortText = clampShortText(
-            raw = input.shortText.ifBlank {
-                if (clampedProgress != null) "$clampedProgress%" else safeTitle
-            },
-            maxChars = MAX_SHORT_TEXT_CHARS,
-        )
+        val rawShortCandidate = input.shortText.ifBlank {
+            if (clampedProgress != null) "$clampedProgress%" else safeTitle
+        }
+        val safeShortText = clampShortText(raw = rawShortCandidate, maxChars = MAX_SHORT_TEXT_CHARS)
+        val safeSmallIslandText = clampSmallIslandText(rawShortCandidate)
         val safeTicker = sanitizeText(
-            input.ticker.ifBlank { "$safeTitle · $safeShortText" },
+            input.ticker.ifBlank { "$safeTitle · $safeSmallIslandText" },
             maxChars = 80,
             fallback = safeTitle,
         )
         val safeAodTitle = sanitizeText(
-            input.aodTitle.ifBlank { safeShortText },
+            input.aodTitle.ifBlank { safeSmallIslandText },
             maxChars = 24,
-            fallback = safeShortText,
+            fallback = safeSmallIslandText,
         )
         val safeBusiness = sanitizeBusinessId(input.business)
         val safePicLightKey = sanitizeText(input.picKey, maxChars = 48, fallback = PIC_KEY_APP)
         val safePicDarkKey = sanitizeText(input.picDarkKey, maxChars = 48, fallback = PIC_KEY_APP_DARK)
+        val safeActionTitle = sanitizeText(input.actionTitle, maxChars = 16, fallback = "")
+        val safeActionKey = sanitizeText(input.actionKey, maxChars = 48, fallback = ACTION_KEY_PRIMARY)
         val accent = normalizeHexColor(input.accentColor, DEFAULT_ACCENT_COLOR)
         val effectiveEnableFloat = input.enableFloat && input.updatable
         val effectiveIslandFirstFloat = input.islandFirstFloat && input.updatable
 
-        val sb = StringBuilder(720)
+        val sb = StringBuilder(768)
         sb.append('{')
         appendFieldName(sb, "param_v2")
         sb.append('{')
@@ -109,7 +144,7 @@ object XiaomiHyperIslandPayload {
         appendStringField(sb, "aodPic", safePicDarkKey)
         sb.append(',')
 
-        // baseInfo (type: 1 standard card with dual-tone picInfo)
+        // baseInfo (type: 1 standard card with Yachiyo portrait light/dark picInfo)
         appendFieldName(sb, "baseInfo")
         sb.append('{')
         appendIntField(sb, "type", 1)
@@ -136,7 +171,7 @@ object XiaomiHyperIslandPayload {
         appendStringField(sb, "colorContentDark", DEFAULT_CONTENT_COLOR_DARK)
         sb.append('}')
 
-        // Optional top-level progressInfo for determinate focus cards
+        // Optional top-level progressInfo for determinate focus cards (no redundant isCCW)
         if (clampedProgress != null) {
             sb.append(',')
             appendFieldName(sb, "progressInfo")
@@ -144,9 +179,26 @@ object XiaomiHyperIslandPayload {
             appendIntField(sb, "progress", clampedProgress)
             sb.append(',')
             appendStringField(sb, "colorProgress", accent)
-            sb.append(',')
-            appendBooleanField(sb, "isCCW", false)
             sb.append('}')
+        }
+
+        // Optional HyperOS Focus Card text-capsule action button (type=2; paired with Notification.Action in miui.focus.actions)
+        if (safeActionTitle.isNotEmpty()) {
+            sb.append(',')
+            appendFieldName(sb, "actions")
+            sb.append('[')
+            sb.append('{')
+            appendIntField(sb, "type", 2)
+            sb.append(',')
+            appendStringField(sb, "action", safeActionKey)
+            sb.append(',')
+            appendStringField(sb, "actionTitle", safeActionTitle)
+            sb.append(',')
+            appendStringField(sb, "actionBgColor", accent)
+            sb.append(',')
+            appendStringField(sb, "actionTitleColor", "#FFFFFF")
+            sb.append('}')
+            sb.append(']')
         }
 
         // param_island (strict mutually-exclusive HyperOS 2/3 Super Island templates)
@@ -176,7 +228,7 @@ object XiaomiHyperIslandPayload {
         sb.append(',')
         appendFieldName(sb, "textInfo")
         sb.append('{')
-        appendStringField(sb, "title", sanitizeText(safeTitle, maxChars = 18, fallback = "Yachiyo"))
+        appendStringField(sb, "title", sanitizeText(safeTitle, maxChars = 16, fallback = "Yachiyo"))
         sb.append(',')
         appendBooleanField(sb, "narrowFont", false)
         sb.append('}')
@@ -193,8 +245,6 @@ object XiaomiHyperIslandPayload {
             appendStringField(sb, "colorReach", accent)
             sb.append(',')
             appendStringField(sb, "colorUnReach", DEFAULT_PROGRESS_UNREACH_COLOR)
-            sb.append(',')
-            appendBooleanField(sb, "isCCW", false)
             sb.append('}')
             sb.append(',')
             appendFieldName(sb, "textInfo")
@@ -214,7 +264,7 @@ object XiaomiHyperIslandPayload {
         }
         sb.append('}')
 
-        // smallIslandArea: dark-pill visible icon + compact short text
+        // smallIslandArea: Yachiyo portrait icon + concise <=4 CJK / <=6 ASCII pill text
         sb.append(',')
         appendFieldName(sb, "smallIslandArea")
         sb.append('{')
@@ -229,7 +279,7 @@ object XiaomiHyperIslandPayload {
         sb.append(',')
         appendFieldName(sb, "textInfo")
         sb.append('{')
-        appendStringField(sb, "title", safeShortText)
+        appendStringField(sb, "title", safeSmallIslandText)
         sb.append(',')
         appendBooleanField(sb, "showHighlightColor", true)
         sb.append('}')
@@ -264,23 +314,49 @@ object XiaomiHyperIslandPayload {
     }
 
     /**
-     * Builds the compact dual-tone `miui.focus.pics` Bundle using lightweight vector drawables
-     * (`ic_yachiyo_island_light` for light Focus Cards and `ic_yachiyo_island_dark` for dark islands),
-     * staying far below Xiaomi's 100 KB Binder payload limit.
+     * Builds the compact `miui.focus.pics` Bundle using pre-rendered 80x80 circular Bitmaps of
+     * the real Yachiyo portrait app icon (`Icon.createWithBitmap`), avoiding cross-process
+     * VectorDrawable rasterization bugs and staying comfortably under Xiaomi's 100 KB limit.
      */
     @JvmStatic
     fun buildFocusPicsBundle(context: Context): Bundle? {
         return try {
-            val lightRes = resolveLightIslandIconRes(context)
-            val darkRes = resolveDarkIslandIconRes(context)
-            if (lightRes == 0 && darkRes == 0) return null
+            val lightIcon = resolveIslandAppIcon(context, darkSurface = false)
+            val darkIcon = resolveIslandAppIcon(context, darkSurface = true)
+            if (lightIcon == null && darkIcon == null) return null
             Bundle(2).apply {
-                if (lightRes != 0) {
-                    putParcelable(PIC_KEY_APP, Icon.createWithResource(context, lightRes))
+                if (lightIcon != null) {
+                    putParcelable(PIC_KEY_APP, lightIcon)
                 }
-                if (darkRes != 0) {
-                    putParcelable(PIC_KEY_APP_DARK, Icon.createWithResource(context, darkRes))
+                if (darkIcon != null) {
+                    putParcelable(PIC_KEY_APP_DARK, darkIcon)
                 }
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    @JvmStatic
+    @JvmOverloads
+    fun buildFocusActionsBundle(
+        context: Context,
+        actionTitle: String?,
+        actionIntent: PendingIntent?,
+        actionKey: String = ACTION_KEY_PRIMARY,
+    ): Bundle? {
+        if (actionIntent == null) return null
+        val safeTitle = sanitizeText(actionTitle, maxChars = 16, fallback = "")
+        if (safeTitle.isEmpty()) return null
+        return try {
+            val actionIcon = try {
+                Icon.createWithResource(context.applicationContext ?: context, android.R.drawable.ic_menu_close_clear_cancel)
+            } catch (_: Throwable) {
+                null
+            }
+            val action = Notification.Action.Builder(actionIcon, safeTitle, actionIntent).build()
+            Bundle(1).apply {
+                putParcelable(actionKey, action)
             }
         } catch (_: Throwable) {
             null
@@ -294,18 +370,149 @@ object XiaomiHyperIslandPayload {
         return context.applicationInfo?.icon ?: android.R.drawable.stat_notify_sync
     }
 
+    /**
+     * Returns a cached 80x80 circular Yachiyo portrait [Icon] for Super Island / OEM live capsules.
+     */
     @JvmStatic
-    fun resolveLightIslandIconRes(context: Context): Int {
-        val light = R.drawable.ic_yachiyo_island_light
-        if (light != 0) return light
-        return resolveStatusBarSmallIconRes(context)
+    @JvmOverloads
+    fun resolveIslandAppIcon(context: Context, darkSurface: Boolean = true): Icon? {
+        return try {
+            val bitmap = resolveIslandAppIconBitmap(context, darkSurface)
+            if (bitmap != null) {
+                Icon.createWithBitmap(bitmap)
+            } else {
+                Icon.createWithResource(context, R.mipmap.ic_launcher_round)
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    /**
+     * Returns a cached 96x96 circular Yachiyo portrait [Icon] for `Notification.Builder.setLargeIcon`.
+     */
+    @JvmStatic
+    fun resolveLargeAppIcon(context: Context): Icon? {
+        return try {
+            val bitmap = resolveLargeAppIconBitmap(context)
+            if (bitmap != null) {
+                Icon.createWithBitmap(bitmap)
+            } else {
+                Icon.createWithResource(context, R.mipmap.ic_launcher_round)
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    /**
+     * Returns a cached 96x96 circular Yachiyo portrait [Bitmap] for notification large icons.
+     */
+    @JvmStatic
+    fun resolveLargeAppIconBitmap(context: Context): Bitmap? {
+        cachedLargeNotificationBitmap?.let { existing ->
+            if (!existing.isRecycled) return existing
+        }
+        val rendered = renderYachiyoPortraitBitmap(context, LARGE_ICON_SIZE_PX, darkSurface = false)
+        if (rendered != null) {
+            cachedLargeNotificationBitmap = rendered
+        }
+        return rendered
     }
 
     @JvmStatic
-    fun resolveDarkIslandIconRes(context: Context): Int {
-        val dark = R.drawable.ic_yachiyo_island_dark
-        if (dark != 0) return dark
-        return resolveStatusBarSmallIconRes(context)
+    fun resolveIslandAppIconBitmap(context: Context, darkSurface: Boolean): Bitmap? {
+        val cached = if (darkSurface) cachedDarkIslandBitmap else cachedLightIslandBitmap
+        if (cached != null && !cached.isRecycled) return cached
+        val rendered = renderYachiyoPortraitBitmap(context, ISLAND_ICON_SIZE_PX, darkSurface)
+        if (rendered != null) {
+            if (darkSurface) {
+                cachedDarkIslandBitmap = rendered
+            } else {
+                cachedLightIslandBitmap = rendered
+            }
+        }
+        return rendered
+    }
+
+    private fun renderYachiyoPortraitBitmap(context: Context, sizePx: Int, darkSurface: Boolean): Bitmap? {
+        return try {
+            val appContext = context.applicationContext ?: context
+            val res = appContext.resources ?: return null
+            val foreground = BitmapFactory.decodeResource(res, R.mipmap.ic_launcher_foreground)
+            val output = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+            try {
+                val canvas = Canvas(output)
+                val cx = sizePx / 2f
+                val cy = sizePx / 2f
+                val radius = sizePx / 2f
+
+                val clipPath = Path().apply {
+                    addCircle(cx, cy, radius, Path.Direction.CW)
+                }
+                val saveCount = canvas.save()
+                canvas.clipPath(clipPath)
+
+                val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    style = Paint.Style.FILL
+                    color = if (darkSurface) DARK_ICON_BG_ARGB else LIGHT_ICON_BG_ARGB
+                }
+                canvas.drawCircle(cx, cy, radius, bgPaint)
+
+                if (foreground != null) {
+                    // Adaptive icon foreground places the Yachiyo portrait inside the 66/108 safe zone;
+                    // scale 1.32x inside the circle so the portrait fills the badge cleanly without cropping.
+                    val drawSize = sizePx * 1.32f
+                    val inset = (sizePx - drawSize) / 2f
+                    val dst = RectF(inset, inset, inset + drawSize, inset + drawSize)
+                    val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+                    canvas.drawBitmap(foreground, null, dst, bitmapPaint)
+                } else {
+                    val fallbackDrawable = ContextCompat.getDrawable(appContext, R.mipmap.ic_launcher_round)
+                        ?: ContextCompat.getDrawable(appContext, R.mipmap.ic_launcher)
+                    if (fallbackDrawable != null) {
+                        fallbackDrawable.setBounds(0, 0, sizePx, sizePx)
+                        fallbackDrawable.draw(canvas)
+                    }
+                }
+
+                canvas.restoreToCount(saveCount)
+
+                val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    style = Paint.Style.STROKE
+                    strokeWidth = (sizePx * 0.02f).coerceAtLeast(1f)
+                    color = if (darkSurface) DARK_ICON_RING_ARGB else LIGHT_ICON_RING_ARGB
+                }
+                canvas.drawCircle(cx, cy, radius - ringPaint.strokeWidth / 2f, ringPaint)
+            } finally {
+                if (foreground != null && !foreground.isRecycled) {
+                    foreground.recycle()
+                }
+            }
+            output
+        } catch (_: Throwable) {
+            try {
+                val appContext = context.applicationContext ?: context
+                BitmapFactory.decodeResource(appContext.resources, R.mipmap.ic_launcher_round)
+            } catch (_: Throwable) {
+                null
+            }
+        }
+    }
+
+    /**
+     * Clamps narrow small-island pill text so CJK pills stay <= 4 Han characters (preventing
+     * truncation beside punch-hole cutouts) while compact ASCII/numeric pills keep <= 6 chars.
+     */
+    @JvmStatic
+    fun clampSmallIslandText(raw: String?): String {
+        val cleaned = collapseWhitespace(raw)
+        if (cleaned.isEmpty()) return "Yachiyo".take(MAX_SMALL_ISLAND_ASCII_CHARS)
+        val hasWideChar = cleaned.any { isWideCjkOrEmoji(it) }
+        val limit = if (hasWideChar) MAX_SMALL_ISLAND_CJK_CHARS else MAX_SMALL_ISLAND_ASCII_CHARS
+        val codePointCount = cleaned.codePointCount(0, cleaned.length)
+        if (codePointCount <= limit) return cleaned
+        return cleaned.substring(0, cleaned.offsetByCodePoints(0, limit))
     }
 
     /**
@@ -365,6 +572,11 @@ object XiaomiHyperIslandPayload {
         val count = cleaned.codePointCount(0, cleaned.length)
         if (count <= limit) return cleaned
         return cleaned.substring(0, cleaned.offsetByCodePoints(0, limit))
+    }
+
+    private fun isWideCjkOrEmoji(ch: Char): Boolean {
+        val code = ch.code
+        return code >= 0x2E80 || Character.isSurrogate(ch)
     }
 
     private fun sanitizeBusinessId(raw: String?): String {

@@ -5,6 +5,8 @@ import { StorageKeyGenerator } from '@/storage/StoreStorage'
 
 const MAX_CACHED_SESSION_ATOMS = 32
 const sessionAtomCache = new Map<string, WritableAtom<Session | null, [SetStateAction<Session | null>], void>>()
+/** Tracks session atoms written synchronously before initial async hydration resolves so stale reads never clobber writes. */
+const dirtySessionAtoms = new WeakSet<WritableAtom<Session | null, [SetStateAction<Session | null>], void>>()
 
 function evictOldestAtomEntry<T>(cache: Map<string, T>, maxEntries: number, preserveKey?: string) {
   if (cache.size <= maxEntries) {
@@ -35,7 +37,7 @@ const _createSessionAtom = (sessionId: string) => {
   // 第一次初始化的时候，从本地存储读取
   const store = getDefaultStore()
   void storage.getItem(StorageKeyGenerator.session(sessionId), null).then((value) => {
-    if (sessionAtomCache.get(sessionId) === at) {
+    if (sessionAtomCache.get(sessionId) === at && !dirtySessionAtoms.has(at)) {
       store.set(at, value)
     }
   })
@@ -169,8 +171,10 @@ export function createSessionAtom(sessionId: string) {
       return get(_createSessionAtom(sessionId))
     },
     (_get, set, update: SetStateAction<Session | null>) => {
+      const baseAtom = _createSessionAtom(sessionId)
+      dirtySessionAtoms.add(baseAtom)
       writeQueue.push(sessionId, update)
-      set(_createSessionAtom(sessionId), update)
+      set(baseAtom, update)
     }
   )
   throttleWriteSessionAtomCache.set(sessionId, throttleWriteSessionAtom)

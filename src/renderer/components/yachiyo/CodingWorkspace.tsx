@@ -2,24 +2,21 @@ import {
   ActionIcon,
   Alert,
   Badge,
-  Box,
   Button,
   Center,
   Group,
   Loader,
-  ScrollArea,
-  SegmentedControl,
+  Menu,
   Stack,
-  Tabs,
   Text,
   Textarea,
   TextInput,
-  Title,
 } from '@mantine/core'
 import {
   IconAlertTriangle,
   IconArchive,
   IconArrowBackUp,
+  IconArrowForwardUp,
   IconArrowLeft,
   IconBrandAndroid,
   IconBrowser,
@@ -29,6 +26,7 @@ import {
   IconCode,
   IconCopy,
   IconDeviceMobile,
+  IconDots,
   IconExternalLink,
   IconFile,
   IconFolderCode,
@@ -48,7 +46,18 @@ import {
   IconX,
 } from '@tabler/icons-react'
 import { useNavigate, useParams } from '@tanstack/react-router'
-import { type KeyboardEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { LayoutGroup, motion, useReducedMotion } from 'framer-motion'
+import {
+  Component,
+  type ErrorInfo,
+  type KeyboardEvent,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 import { useTranslation } from 'react-i18next'
 import { v4 as uuidv4 } from 'uuid'
 import { validateWorkspaceRelativePath } from '@shared/agent/workspace'
@@ -56,10 +65,12 @@ import {
   createMessage,
   getBuildTargetProfile,
   type BuildTargetId,
+  type CodingArtifact,
   type CodingBuildRun,
   type CodingChangeOperation,
   type CodingChangeSet,
   type CodingProjectRecord,
+  type Message,
   type MessageToolCallPart,
   type ToolchainCapabilitySnapshot,
 } from '@shared/types'
@@ -110,19 +121,27 @@ import {
   useCodingProjects,
 } from '@/stores/codingProjectStore'
 import type { NativeApkInspection } from '@/platform/native/yachiyo_artifact'
+import {
+  type AndroidCodingHeaderStatusTone,
+  useAndroidCodingHeaderSlot,
+} from './AndroidCodingHeaderContext'
+import { useAndroidDirtyGuard } from './android-dirty-guard'
 import { CodingProjectSummary } from './CodingProjectSummary'
+import {
+  LAYOUT_GROUPS,
+  LAYOUT_IDS,
+  resolveMobileTransition,
+  SPRING_SNAPPY,
+} from './mobile-motion'
 import { MessageProjectCards } from './ProjectPreviewCard'
 import './coding-workspace.css'
 
-const CREATE_TARGETS: BuildTargetId[] = [
-  'web-static',
-  'web-vite',
-  'web-pwa',
-  'node',
-  'python',
-  'android-capacitor',
-  'android-kotlin',
-]
+// Module-level empty arrays prevent render-time reference churn & infinite useEffect loops.
+const EMPTY_PROJECTS: readonly CodingProjectRecord[] = []
+const EMPTY_CHANGES: readonly CodingChangeSet[] = []
+const EMPTY_BUILDS: readonly CodingBuildRun[] = []
+const EMPTY_ARTIFACTS: readonly CodingArtifact[] = []
+const EMPTY_MESSAGES: readonly Message[] = []
 
 const IGNORED_EXPLORER_DIRS = new Set([
   'node_modules',
@@ -185,11 +204,28 @@ const BINARY_FILE_EXTENSIONS = new Set([
   'pyc',
 ])
 
+const ENTRY_FILE_CANDIDATES = [
+  'src/main.ts',
+  'src/main.tsx',
+  'src/App.tsx',
+  'src/index.ts',
+  'src/index.mjs',
+  'src/index.js',
+  'index.html',
+  'main.py',
+  'app.js',
+  'package.json',
+  'README.md',
+] as const
+
 const MAX_READONLY_RENDER_LINES = 1500
 const MAX_INITIAL_DIFF_LINES = 300
+const PREVIEW_READY_TIMEOUT_MS = 40_000
 const MOBILE_SYMBOL_KEYS = ['{ }', '( )', '[ ]', '=', '=>', ';', "'", '"', '/', ':'] as const
 
 type HomeCategoryFilter = 'all' | 'web' | 'android' | 'runtime'
+type WorkspaceTabId = 'conversation' | 'project' | 'changes' | 'run'
+type RunSubTabId = 'preview' | 'logs' | 'artifacts'
 
 interface QueuedAiPrompt {
   id: string
@@ -207,6 +243,50 @@ interface DirectoryEntry {
   path: string
   isDir: boolean
   size: number
+}
+
+interface DirtyPromptState {
+  onConfirm: () => void
+  onCancel: () => void
+}
+
+class CodingErrorBoundary extends Component<
+  { children: ReactNode; retryLabel: string; fallbackTitle: string },
+  { error: Error | null }
+> {
+  state: { error: Error | null } = { error: null }
+
+  static getDerivedStateFromError(error: Error) {
+    return { error }
+  }
+
+  componentDidCatch(_error: Error, _info: ErrorInfo) {
+    // Error is rendered cleanly in-place with a one-tap recovery control.
+  }
+
+  render() {
+    if (this.state.error) {
+      return (
+        <main className="coding-home coding-error-shell">
+          <div className="coding-error-card" data-glass="card" role="alert">
+            <IconAlertTriangle size={22} aria-hidden="true" />
+            <div className="coding-error-card-copy">
+              <strong>{this.props.fallbackTitle}</strong>
+              <p>{this.state.error.message || this.props.fallbackTitle}</p>
+            </div>
+            <Button
+              size="compact-sm"
+              variant="light"
+              onClick={() => this.setState({ error: null })}
+            >
+              {this.props.retryLabel}
+            </Button>
+          </div>
+        </main>
+      )
+    }
+    return this.props.children
+  }
 }
 
 function isBinaryFilePath(filePath: string): boolean {
@@ -241,11 +321,28 @@ function parseSandboxLsOutput(raw: string, parentDir: string): DirectoryEntry[] 
   })
 }
 
-function supportLabelKey(level: string) {
-  if (level === 'stable') return '正式支持'
-  if (level === 'beta') return 'Beta'
-  if (level === 'source-only') return '仅源码'
-  return '需要远程构建'
+function pickEntryFile(files: readonly string[]): string | null {
+  if (files.length === 0) return null
+  const textFiles = files.filter((item) => !isBinaryFilePath(item))
+  if (textFiles.length === 0) return null
+  const set = new Set(textFiles)
+  for (const candidate of ENTRY_FILE_CANDIDATES) {
+    if (set.has(candidate)) return candidate
+  }
+  const mainActivity = textFiles.find((item) => item.endsWith('/MainActivity.kt') || item === 'MainActivity.kt')
+  if (mainActivity) return mainActivity
+  return textFiles[0]
+}
+
+function compactTargetSubtitle(targetId: BuildTargetId): string {
+  if (targetId === 'web-static') return 'HTML · JS'
+  if (targetId === 'web-vite') return 'Vite · TS'
+  if (targetId === 'web-pwa') return 'PWA · TS'
+  if (targetId === 'node') return 'Node.js'
+  if (targetId === 'python') return 'Python 3'
+  if (targetId === 'android-capacitor') return 'Capacitor · APK'
+  if (targetId === 'android-kotlin') return 'Kotlin · APK'
+  return getBuildTargetProfile(targetId).label
 }
 
 function targetBadgeKind(targetId: BuildTargetId): 'web' | 'android' | 'python' | 'node' | 'other' {
@@ -256,7 +353,7 @@ function targetBadgeKind(targetId: BuildTargetId): 'web' | 'android' | 'python' 
   return 'other'
 }
 
-function TargetIcon({ targetId, size = 20 }: { targetId: BuildTargetId; size?: number }) {
+function TargetIcon({ targetId, size = 18 }: { targetId: BuildTargetId; size?: number }) {
   if (targetId.startsWith('android')) return <IconBrandAndroid size={size} aria-hidden="true" />
   if (targetId === 'python') return <IconFolderCode size={size} aria-hidden="true" />
   if (targetId === 'node') return <IconTerminal2 size={size} aria-hidden="true" />
@@ -337,14 +434,6 @@ function formatRelativeTime(timestamp: number, t: (key: string, opts?: Record<st
   return String(t('{{count}} 天前', { count: Math.floor(diffHr / 24) }))
 }
 
-function runStateBadgeColor(state: CodingBuildRun['state']): string {
-  if (state === 'completed') return 'green'
-  if (state === 'failed') return 'red'
-  if (state === 'running' || state === 'queued') return 'chatbox-brand'
-  if (state === 'needs-check') return 'yellow'
-  return 'gray'
-}
-
 function changeStateBadgeColor(state: CodingChangeSet['state']): string {
   if (state === 'applied') return 'green'
   if (state === 'pending' || state === 'applying') return 'yellow'
@@ -377,10 +466,71 @@ function toolCallDisplayLabel(
   return { label: part.toolName }
 }
 
-export function CodingHome() {
+/**
+ * Inserts text into a textarea while preserving the browser's native Undo/Redo stack
+ * via execCommand('insertText') with setRangeText fallback.
+ */
+function insertTextPreservingUndo(
+  el: HTMLTextAreaElement,
+  inserted: string,
+  caretOffsetFromStart: number,
+  onSync: (nextValue: string) => void
+): void {
+  if (document.activeElement !== el) {
+    el.focus()
+  }
+  const start = el.selectionStart ?? el.value.length
+  const end = el.selectionEnd ?? el.value.length
+  const before = el.value
+  const expectedValue = before.slice(0, start) + inserted + before.slice(end)
+  let appliedViaExecCommand = false
+  try {
+    if (typeof document.execCommand === 'function') {
+      const ok = document.execCommand('insertText', false, inserted)
+      appliedViaExecCommand = ok && el.value === expectedValue
+    }
+  } catch {
+    appliedViaExecCommand = false
+  }
+  if (!appliedViaExecCommand) {
+    if (typeof el.setRangeText === 'function') {
+      el.setRangeText(inserted, start, end, 'end')
+    } else {
+      el.value = expectedValue
+    }
+  }
+  const nextValue = el.value
+  const caret = start + caretOffsetFromStart
+  onSync(nextValue)
+  requestAnimationFrame(() => {
+    try {
+      el.setSelectionRange(caret, caret)
+    } catch {
+      // Ignore selection restoration errors if textarea unmounted.
+    }
+  })
+}
+
+async function openProjectInAgent(
+  project: CodingProjectRecord,
+  navigate: ReturnType<typeof useNavigate>
+): Promise<void> {
+  setAgentWorkingDirectory(project.workspaceKey)
+  saveAgentSessionConfig(project.taskId, {
+    enabled: true,
+    configured: true,
+    deviceControlEnabled: false,
+    workingDirectory: project.workspaceKey,
+  })
+  await platform.sandboxInit?.({ workingDirectory: project.workspaceKey })
+  taskSessionStore.getState().setCurrentTaskId(project.taskId)
+  await navigate({ to: '/task/$taskId', params: { taskId: project.taskId } })
+}
+
+function CodingHomeInner() {
   const navigate = useNavigate()
   const { t } = useTranslation()
-  const { data: projects = [], refetch } = useCodingProjects()
+  const { data: projects = EMPTY_PROJECTS, refetch } = useCodingProjects()
   const [opened, setOpened] = useState(false)
   const [wizardStep, setWizardStep] = useState<0 | 1>(0)
   const [checkingPreflight, setCheckingPreflight] = useState(false)
@@ -409,7 +559,7 @@ export function CodingHome() {
   useEffect(() => {
     let cancelled = false
     if (projects.length === 0) {
-      setProjectMetaMap({})
+      setProjectMetaMap((prev) => (Object.keys(prev).length === 0 ? prev : {}))
       return
     }
     void Promise.all(
@@ -432,7 +582,7 @@ export function CodingHome() {
     }
   }, [projects])
 
-  const openWizard = (template?: CodingTemplateCatalogItem) => {
+  const openWizard = useCallback((template?: CodingTemplateCatalogItem) => {
     setWizardStep(0)
     setCheckingPreflight(false)
     setError('')
@@ -441,10 +591,62 @@ export function CodingHome() {
       setSelectedTemplateId(template.id)
       setName(template.defaultName)
     } else {
-      setSelectedTemplateId(undefined)
+      const match = CODING_TEMPLATE_GALLERY.find((item) => item.targetId === targetId) || CODING_TEMPLATE_GALLERY[0]
+      setTargetId(match.targetId)
+      setSelectedTemplateId(match.id)
+      setName(match.defaultName)
     }
     setOpened(true)
-  }
+  }, [targetId])
+
+  const sandboxReady = Boolean(capability?.sandboxReady)
+  const homeHeaderStatus: AndroidCodingHeaderStatusTone = !capability
+    ? 'idle'
+    : sandboxReady
+      ? 'ready'
+      : 'warning'
+
+  const headerActions = useMemo(
+    () => (
+      <div className="coding-shell-header-actions">
+        <button
+          type="button"
+          className="coding-header-icon-btn"
+          aria-label={String(t('配置开发环境'))}
+          onClick={() => void navigate({ to: '/settings/developer-environment' })}
+        >
+          <span
+            className="coding-status-dot"
+            data-tone={sandboxReady ? 'ready' : 'offline'}
+            aria-hidden="true"
+          />
+          <IconSettings size={18} aria-hidden="true" />
+        </button>
+        <button
+          type="button"
+          className="coding-header-icon-btn coding-header-icon-btn-accent"
+          aria-label={String(t('新建项目'))}
+          onClick={() => openWizard()}
+        >
+          <IconPlus size={19} aria-hidden="true" />
+        </button>
+      </div>
+    ),
+    [navigate, openWizard, sandboxReady, t]
+  )
+
+  const inShellHeader = useAndroidCodingHeaderSlot(
+    useMemo(
+      () => ({
+        key: '/develop',
+        mode: 'home' as const,
+        title: String(t('开发')),
+        statusTone: homeHeaderStatus,
+        actions: headerActions,
+      }),
+      [headerActions, homeHeaderStatus, t]
+    )
+  )
 
   const isStepZeroInvalid =
     !name.trim() ||
@@ -512,7 +714,10 @@ export function CodingHome() {
     }
   }
 
+  const showFilterControls = projects.length >= 4
+
   const filteredProjects = useMemo(() => {
+    if (!showFilterControls) return projects
     const normalized = searchQuery.trim().toLowerCase()
     return projects.filter((project) => {
       const profile = getBuildTargetProfile(project.targetId)
@@ -524,116 +729,86 @@ export function CodingHome() {
         project.targetId.toLowerCase().includes(normalized)
       )
     })
-  }, [categoryFilter, projects, searchQuery])
+  }, [categoryFilter, projects, searchQuery, showFilterControls])
 
-  const freeGb = capability && capability.freeBytes > 0 ? (capability.freeBytes / 1024 ** 3).toFixed(1) : null
   const selectedProfile = getBuildTargetProfile(targetId)
-  const resolvedTemplateLabel =
-    selectedTemplateId ||
-    selectedProfile.templateId ||
-    CODING_TEMPLATE_GALLERY.find((item) => item.targetId === targetId)?.id ||
-    targetId
 
   return (
-    <main className="coding-home">
-      <Stack gap="lg">
-        <div className="coding-home-intro">
-          <Title order={1} size="h2">
-            {t('手机开发')}
-          </Title>
-          <Text c="dimmed" size="sm">
-            {t('在本机创建、审查、运行并交付 Web 与 Android 项目。')}
-          </Text>
-        </div>
+    <main className="coding-home" data-shell-header={inShellHeader ? 'true' : 'false'}>
+      {!inShellHeader && (
+        <header className="coding-fallback-header" data-glass="chrome">
+          <div className="coding-fallback-header-title">
+            <strong>{t('开发')}</strong>
+          </div>
+          {headerActions}
+        </header>
+      )}
 
+      <div className="coding-home-stack">
         {error && (
-          <Alert color="red" role="alert">
+          <Alert color="red" role="alert" className="coding-inline-alert">
             {error}
           </Alert>
         )}
 
-        <Box className="coding-capability-band">
-          <Group className="coding-capability-header" justify="space-between" wrap="nowrap">
-            <Group gap="xs" wrap="nowrap">
-              <span
-                className="coding-status-dot"
-                data-tone={capability?.sandboxReady ? 'ready' : 'offline'}
-                aria-hidden="true"
-              />
-              <Text fw={700}>{t('本地工具链')}</Text>
-            </Group>
-            <Button
-              className="coding-refresh-control"
-              aria-label={String(t('刷新本地工具链状态'))}
-              size="compact-sm"
-              variant="subtle"
-              onClick={refreshCapability}
-            >
-              <IconRefresh size={16} />
-            </Button>
-          </Group>
-          <Group className="coding-capability-status" gap="xs" mt="xs">
-            <Badge color={capability?.sandboxReady ? 'green' : 'gray'}>
-              Linux {t(capability?.sandboxReady ? '就绪' : '未安装')}
-            </Badge>
-            <Badge color={capability?.androidToolchainReady ? 'green' : 'gray'}>
-              Android SDK {t(capability?.androidToolchainReady ? '就绪' : '未安装')}
-            </Badge>
-            <Badge variant="light">{capability?.abi || t('检测中')}</Badge>
-            {freeGb && (
-              <Badge variant="light" className="coding-tabular">
-                {t('{{gb}} GB 可用', { gb: freeGb })}
-              </Badge>
-            )}
-          </Group>
-          {(!capability?.sandboxReady || !capability?.androidToolchainReady) && (
-            <Button
-              className="coding-environment-action"
-              mt="sm"
-              size="xs"
-              variant="light"
-              leftSection={<IconSettings size={15} />}
+        {/* Only shown when sandbox is not ready; 0px height when ready */}
+        {capability && !capability.sandboxReady && (
+          <div className="coding-sandbox-notice" role="status">
+            <button
+              type="button"
+              className="coding-sandbox-notice-link"
               onClick={() => void navigate({ to: '/settings/developer-environment' })}
             >
-              {t('配置开发环境')}
-            </Button>
-          )}
-        </Box>
+              <span className="coding-status-dot" data-tone="offline" aria-hidden="true" />
+              <span className="coding-sandbox-notice-text">{t('沙箱未安装')}</span>
+              <span className="coding-sandbox-notice-cta">
+                {t('配置开发环境')}
+                <IconChevronRight size={15} aria-hidden="true" />
+              </span>
+            </button>
+            <button
+              type="button"
+              className="coding-refresh-control"
+              aria-label={String(t('刷新本地工具链状态'))}
+              onClick={refreshCapability}
+            >
+              <IconRefresh size={16} aria-hidden="true" />
+            </button>
+          </div>
+        )}
 
-        <Group grow align="stretch" className="coding-home-actions">
-          <Button
+        {/* Pure CSS 2-column grid for equal half-width buttons at every viewport */}
+        <div className="coding-home-actions">
+          <button
+            type="button"
             className="coding-home-action coding-home-action-primary"
-            h={52}
-            leftSection={<IconCode size={20} />}
             onClick={() => openWizard()}
           >
-            {t('新建项目')}
-          </Button>
-          <Button
+            <IconPlus size={19} aria-hidden="true" />
+            <span>{t('新建项目')}</span>
+          </button>
+          <button
+            type="button"
             className="coding-home-action coding-home-action-secondary"
-            h={52}
-            variant="light"
-            leftSection={<IconFolderOpen size={20} />}
-            loading={busy === 'import'}
+            data-glass="chrome"
+            disabled={busy === 'import'}
             onClick={() => void importProject()}
           >
-            {t('导入目录')}
-          </Button>
-        </Group>
+            {busy === 'import' ? <Loader size={16} /> : <IconFolderOpen size={19} aria-hidden="true" />}
+            <span>{t('导入目录')}</span>
+          </button>
+        </div>
 
-        <section className="coding-recent-projects">
-          <Group justify="space-between" align="center" mb="sm" gap="xs">
-            <Text fw={700}>{t('最近项目')}</Text>
-            {projects.length > 0 && (
-              <Badge variant="light" color="gray" className="coding-tabular">
-                {projects.length}
-              </Badge>
-            )}
-          </Group>
+        <section className="coding-recent-projects" aria-label={String(t('最近项目'))}>
+          <div className="coding-section-head">
+            <span className="coding-section-title">{t('最近项目')}</span>
+            {projects.length > 0 && <span className="coding-section-count coding-tabular">{projects.length}</span>}
+          </div>
 
-          {projects.length > 0 && (
-            <Stack gap="xs" mb="sm" className="coding-home-filter-bar">
+          {showFilterControls && (
+            <div className="coding-home-filter-bar">
               <TextInput
+                className="coding-search-input"
                 value={searchQuery}
                 onChange={(event) => setSearchQuery(event.currentTarget.value)}
                 placeholder={String(t('搜索项目名称或目标'))}
@@ -641,7 +816,7 @@ export function CodingHome() {
                 rightSection={
                   searchQuery ? (
                     <ActionIcon
-                      size={36}
+                      size={40}
                       variant="subtle"
                       color="gray"
                       aria-label={String(t('清除搜索'))}
@@ -672,135 +847,156 @@ export function CodingHome() {
                   </button>
                 ))}
               </div>
-            </Stack>
+            </div>
           )}
 
-          <Stack gap="sm">
-            {projects.length === 0 && (
-              <Box className="coding-empty-state">
-                <IconFolderOpen aria-hidden="true" size={20} />
-                <Text c="dimmed" size="sm">
-                  {t('还没有开发项目。')}
-                </Text>
-              </Box>
-            )}
-            {projects.length > 0 && filteredProjects.length === 0 && (
-              <Box className="coding-empty-state coding-empty-state-filter">
-                <IconSearch aria-hidden="true" size={18} />
-                <Text c="dimmed" size="sm" style={{ flex: 1 }}>
-                  {t('未找到匹配的项目。')}
-                </Text>
-                <Button
-                  size="compact-sm"
-                  variant="subtle"
-                  onClick={() => {
-                    setSearchQuery('')
-                    setCategoryFilter('all')
-                  }}
-                >
-                  {t('清除筛选')}
-                </Button>
-              </Box>
-            )}
-            {filteredProjects.map((project) => {
-              const meta = projectMetaMap[project.id]
-              const profile = getBuildTargetProfile(project.targetId)
-              const kind = targetBadgeKind(project.targetId)
-              const statusTone =
-                project.status === 'building'
-                  ? 'building'
-                  : project.status === 'failed' || meta?.lastBuildState === 'failed'
-                    ? 'failed'
-                    : meta?.pendingChanges
-                      ? 'changing'
-                      : 'ready'
-              return (
-                <div className="coding-project-item" key={project.id}>
-                  <button
-                    type="button"
-                    className="coding-project-row"
-                    onClick={() => void navigate({ to: '/develop/$projectId', params: { projectId: project.id } })}
-                  >
-                    <div className="coding-target-icon" data-target-kind={kind} aria-hidden="true">
-                      <TargetIcon targetId={project.targetId} size={20} />
-                    </div>
-                    <span className="coding-project-row-copy">
-                      <span className="coding-project-row-title">
-                        <strong>{project.name}</strong>
-                        <i className="coding-status-dot" data-tone={statusTone} aria-hidden="true" />
+          {projects.length === 0 ? (
+            <div className="coding-empty-state" data-glass="card">
+              <IconFolderOpen aria-hidden="true" size={20} />
+              <span>{t('还没有开发项目。')}</span>
+            </div>
+          ) : filteredProjects.length === 0 ? (
+            <div className="coding-empty-state coding-empty-state-filter" data-glass="card">
+              <IconSearch aria-hidden="true" size={18} />
+              <span className="coding-empty-state-copy">{t('未找到匹配的项目。')}</span>
+              <button
+                type="button"
+                className="coding-inline-link-btn"
+                onClick={() => {
+                  setSearchQuery('')
+                  setCategoryFilter('all')
+                }}
+              >
+                {t('清除筛选')}
+              </button>
+            </div>
+          ) : (
+            <div className="coding-project-group" data-glass="card">
+              {filteredProjects.map((project) => {
+                const meta = projectMetaMap[project.id]
+                const kind = targetBadgeKind(project.targetId)
+                const statusTone =
+                  project.status === 'building'
+                    ? 'building'
+                    : project.status === 'failed' || meta?.lastBuildState === 'failed'
+                      ? 'failed'
+                      : meta?.pendingChanges
+                        ? 'changing'
+                        : null
+                return (
+                  <div className="coding-project-item" key={project.id}>
+                    <button
+                      type="button"
+                      className="coding-project-row"
+                      onClick={() => void navigate({ to: '/develop/$projectId', params: { projectId: project.id } })}
+                    >
+                      <span className="coding-target-icon" data-target-kind={kind} aria-hidden="true">
+                        <TargetIcon targetId={project.targetId} size={18} />
                       </span>
-                      <small className="coding-tabular">
-                        {profile.label} · {formatRelativeTime(project.updatedAt, t)}
-                      </small>
-                    </span>
-                    <div className="coding-project-row-badges">
+                      <span className="coding-project-row-copy">
+                        <span className="coding-project-row-title">
+                          <strong>{project.name}</strong>
+                          {statusTone && <i className="coding-status-dot" data-tone={statusTone} aria-hidden="true" />}
+                        </span>
+                        <small className="coding-tabular">
+                          {compactTargetSubtitle(project.targetId)} · {formatRelativeTime(project.updatedAt, t)}
+                        </small>
+                      </span>
                       {meta && meta.pendingChanges > 0 ? (
-                        <Badge size="xs" variant="light" color="yellow" className="coding-tabular">
+                        <span className="coding-row-pill coding-row-pill-warn coding-tabular">
                           {t('{{count}} 项待审', { count: meta.pendingChanges })}
-                        </Badge>
+                        </span>
                       ) : project.dirtyExternalSync ? (
-                        <Badge size="xs" variant="light" color="yellow">
-                          {t('待同步')}
-                        </Badge>
-                      ) : (
-                        <Badge size="xs" variant="light">
-                          {t(supportLabelKey(project.supportLevel))}
-                        </Badge>
-                      )}
-                    </div>
-                  </button>
-                  <ActionIcon
-                    className="coding-project-delete"
-                    size={44}
-                    variant="subtle"
-                    color="red"
-                    aria-label={String(t('删除 {{name}}', { name: project.name }))}
-                    onClick={() => setDeleteTarget(project)}
-                  >
-                    <IconTrash size={17} />
-                  </ActionIcon>
-                </div>
-              )
-            })}
-          </Stack>
+                        <span className="coding-row-pill coding-row-pill-warn">{t('待同步')}</span>
+                      ) : null}
+                    </button>
+                    <Menu position="bottom-end" withinPortal shadow="md">
+                      <Menu.Target>
+                        <button
+                          type="button"
+                          className="coding-row-more-btn"
+                          aria-label={String(t('展开更多工具'))}
+                        >
+                          <IconDots size={18} aria-hidden="true" />
+                        </button>
+                      </Menu.Target>
+                      <Menu.Dropdown className="coding-glass-menu">
+                        <Menu.Item
+                          leftSection={<IconRobot size={15} />}
+                          onClick={() => void openProjectInAgent(project, navigate)}
+                        >
+                          {t('使用此项目')}
+                        </Menu.Item>
+                        <Menu.Item
+                          color="red"
+                          leftSection={<IconTrash size={15} />}
+                          onClick={() => setDeleteTarget(project)}
+                        >
+                          {t('删除项目')}
+                        </Menu.Item>
+                      </Menu.Dropdown>
+                    </Menu>
+                  </div>
+                )
+              })}
+            </div>
+          )}
         </section>
 
-        <section className="coding-template-gallery">
-          <div className="coding-section-heading">
-            <Text fw={700}>{t('模板画廊')}</Text>
-            <Text size="xs" c="dimmed">
-              {t('一键选择起点模板，立刻开启本地开发。')}
-            </Text>
+        <section className="coding-template-gallery" aria-label={String(t('模板画廊'))}>
+          <div className="coding-section-head">
+            <span className="coding-section-title">{t('模板画廊')}</span>
           </div>
-          <div className="coding-template-grid">
-            {CODING_TEMPLATE_GALLERY.map((template) => {
-              const kind = targetBadgeKind(template.targetId)
-              const blockedBySdk = Boolean(
-                template.requiresAndroidSdk && capability && !capability.androidToolchainReady
-              )
-              return (
-                <button
-                  key={template.id}
-                  type="button"
-                  className="coding-template-card"
-                  onClick={() => openWizard(template)}
-                >
-                  <div className="coding-template-card-head">
-                    <div className="coding-target-icon" data-target-kind={kind} aria-hidden="true">
-                      <TargetIcon targetId={template.targetId} size={18} />
-                    </div>
-                    <Badge size="xs" variant="light" color={blockedBySdk ? 'gray' : 'chatbox-brand'}>
-                      {template.badge}
-                    </Badge>
-                  </div>
-                  <strong>{t(template.titleKey)}</strong>
-                  <p>{t(template.descriptionKey)}</p>
-                </button>
-              )
-            })}
-          </div>
+          {projects.length > 0 ? (
+            <div className="coding-template-strip" data-yachiyo-tab-swipe="block">
+              {CODING_TEMPLATE_GALLERY.map((template) => {
+                const kind = targetBadgeKind(template.targetId)
+                return (
+                  <button
+                    key={template.id}
+                    type="button"
+                    className="coding-template-chip-card"
+                    data-glass="card"
+                    onClick={() => openWizard(template)}
+                  >
+                    <span className="coding-template-chip-head">
+                      <span className="coding-target-icon coding-target-icon-sm" data-target-kind={kind} aria-hidden="true">
+                        <TargetIcon targetId={template.targetId} size={15} />
+                      </span>
+                      <span className="coding-template-badge">{template.badge}</span>
+                    </span>
+                    <strong className="coding-template-chip-title">{t(template.titleKey)}</strong>
+                  </button>
+                )
+              })}
+            </div>
+          ) : (
+            <div className="coding-template-grid">
+              {CODING_TEMPLATE_GALLERY.map((template) => {
+                const kind = targetBadgeKind(template.targetId)
+                return (
+                  <button
+                    key={template.id}
+                    type="button"
+                    className="coding-template-card"
+                    data-glass="card"
+                    onClick={() => openWizard(template)}
+                  >
+                    <span className="coding-template-card-head">
+                      <span className="coding-target-icon coding-target-icon-sm" data-target-kind={kind} aria-hidden="true">
+                        <TargetIcon targetId={template.targetId} size={16} />
+                      </span>
+                      <span className="coding-template-badge">{template.badge}</span>
+                    </span>
+                    <strong>{t(template.titleKey)}</strong>
+                    <p>{t(template.descriptionKey)}</p>
+                  </button>
+                )
+              })}
+            </div>
+          )}
         </section>
-      </Stack>
+      </div>
 
       <AdaptiveModal
         className="coding-create-modal"
@@ -818,28 +1014,38 @@ export function CodingHome() {
               {wizardStep + 1} / 2
             </Badge>
           </Group>
+
           {wizardStep === 0 ? (
             <Stack gap="sm">
-              <SegmentedControl
-                value={targetId}
-                onChange={(value) => {
-                  const nextTarget = value as BuildTargetId
-                  setTargetId(nextTarget)
-                  const match = CODING_TEMPLATE_GALLERY.find((item) => item.targetId === nextTarget)
-                  setSelectedTemplateId(match?.id)
-                }}
-                data={CREATE_TARGETS.map((id) => ({
-                  value: id,
-                  label: getBuildTargetProfile(id).label.replace(' Android APK', ''),
-                }))}
-                fullWidth
-                orientation="vertical"
-              />
-              <Text size="xs" c="dimmed">
-                {t('固定模板 {{templateId}}，创建后立即执行最小构建。', {
-                  templateId: resolvedTemplateLabel,
+              <div className="coding-target-picker-grid" role="radiogroup" aria-label={String(t('目标'))}>
+                {CODING_TEMPLATE_GALLERY.map((item) => {
+                  const selected = targetId === item.targetId
+                  const kind = targetBadgeKind(item.targetId)
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      className="coding-target-option"
+                      data-selected={selected ? 'true' : 'false'}
+                      onClick={() => {
+                        setTargetId(item.targetId)
+                        setSelectedTemplateId(item.id)
+                      }}
+                    >
+                      <span className="coding-target-icon coding-target-icon-sm" data-target-kind={kind} aria-hidden="true">
+                        <TargetIcon targetId={item.targetId} size={16} />
+                      </span>
+                      <span className="coding-target-option-copy">
+                        <strong>{t(item.titleKey)}</strong>
+                        <small>{item.badge}</small>
+                      </span>
+                      {selected && <IconCheck size={15} className="coding-target-option-check" aria-hidden="true" />}
+                    </button>
+                  )
                 })}
-              </Text>
+              </div>
               <TextInput label={t('项目名称')} value={name} onChange={(event) => setName(event.currentTarget.value)} />
               {targetId.startsWith('android') && (
                 <TextInput
@@ -957,6 +1163,15 @@ export function CodingHome() {
   )
 }
 
+export function CodingHome() {
+  const { t } = useTranslation()
+  return (
+    <CodingErrorBoundary retryLabel={String(t('重试'))} fallbackTitle={String(t('开发'))}>
+      <CodingHomeInner />
+    </CodingErrorBoundary>
+  )
+}
+
 function ConversationView({
   taskId,
   hasFailedBuild,
@@ -970,28 +1185,18 @@ function ConversationView({
   queuedPrompt: QueuedAiPrompt | null
   onConsumeQueuedPrompt: () => void
   onRequestBuildErrorPrompt: () => Promise<string>
-  onSwitchTab: (tab: 'conversation' | 'project' | 'changes' | 'run') => void
+  onSwitchTab: (tab: WorkspaceTabId) => void
 }) {
   const { t } = useTranslation()
   const { data: session } = useTaskSessionRecord(taskId)
   const [input, setInput] = useState('')
   const [sending, setSending] = useState(false)
   const [sendError, setSendError] = useState('')
-  const scrollAreaRef = useRef<HTMLDivElement>(null)
+  const viewportRef = useRef<HTMLDivElement>(null)
   const shouldAutoScrollRef = useRef(true)
   const lastConsumedPromptIdRef = useRef('')
 
-  useEffect(() => {
-    const viewport = scrollAreaRef.current?.querySelector('.mantine-ScrollArea-viewport')
-    if (!viewport) return
-    const onScroll = () => {
-      shouldAutoScrollRef.current = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight < 80
-    }
-    viewport.addEventListener('scroll', onScroll, { passive: true })
-    return () => viewport.removeEventListener('scroll', onScroll)
-  }, [])
-
-  const messages = session?.messages ?? []
+  const messages = (session?.messages ?? EMPTY_MESSAGES) as readonly Message[]
   const lastMessage = messages[messages.length - 1]
   const isStreaming = Boolean(messages.some((item) => item.generating))
   const scrollTrigger = `${messages.length}:${lastMessage?.id ?? ''}:${lastMessage ? getMessageText(lastMessage).length : 0}:${lastMessage?.error ?? ''}:${lastMessage?.contentParts?.length ?? 0}`
@@ -999,7 +1204,7 @@ function ConversationView({
   useEffect(() => {
     if (!scrollTrigger || !shouldAutoScrollRef.current) return
     requestAnimationFrame(() => {
-      const viewport = scrollAreaRef.current?.querySelector('.mantine-ScrollArea-viewport')
+      const viewport = viewportRef.current
       if (viewport && shouldAutoScrollRef.current) {
         viewport.scrollTop = viewport.scrollHeight
       }
@@ -1057,7 +1262,7 @@ function ConversationView({
         id: 'mobile-fit',
         label: String(t('优化移动端适配')),
         highlight: false,
-        action: async () => {
+        action: () => {
           setInput(String(t('请检查当前项目的移动端响应式布局、触控目标和深浅色适配，并提出最小改动方案。')))
         },
       },
@@ -1065,7 +1270,7 @@ function ConversationView({
         id: 'unit-tests',
         label: String(t('补充单元测试')),
         highlight: false,
-        action: async () => {
+        action: () => {
           setInput(String(t('请为当前项目的核心逻辑补充简洁可靠的单元测试，并说明运行方式。')))
         },
       },
@@ -1073,7 +1278,7 @@ function ConversationView({
         id: 'explain-structure',
         label: String(t('解释项目结构')),
         highlight: false,
-        action: async () => {
+        action: () => {
           setInput(String(t('请概览当前项目的目录结构、入口文件、依赖与构建流程。')))
         },
       },
@@ -1081,35 +1286,41 @@ function ConversationView({
     [hasFailedBuild, onRequestBuildErrorPrompt, t]
   )
 
+  const visiblePrompts = useMemo(() => {
+    if (messages.length === 0) return quickPrompts
+    if (hasFailedBuild) return quickPrompts.filter((chip) => chip.id === 'fix-build')
+    return []
+  }, [hasFailedBuild, messages.length, quickPrompts])
+
   return (
-    <Stack className="coding-pane" gap="xs">
+    <div className="coding-chat-pane">
       {isStreaming && (
-        <div className="coding-stream-status" role="status">
+        <div className="coding-stream-status" data-glass="chrome" role="status">
           <span className="coding-status-dot" data-tone="building" aria-hidden="true" />
-          <Text size="xs" fw={600}>
-            {t('AI 正在编写与分析…')}
-          </Text>
-          <Button
-            size="compact-xs"
-            variant="subtle"
-            color="red"
-            leftSection={<IconPlayerStop size={13} />}
-            onClick={() => void handleStopGeneration()}
-          >
-            {t('停止')}
-          </Button>
+          <span className="coding-stream-status-text">{t('AI 正在编写与分析…')}</span>
+          <button type="button" className="coding-stream-stop" onClick={() => void handleStopGeneration()}>
+            <IconPlayerStop size={13} aria-hidden="true" />
+            <span>{t('停止')}</span>
+          </button>
         </div>
       )}
 
-      <ScrollArea flex={1} ref={scrollAreaRef} className="coding-chat-scroll">
-        <Stack gap="sm" pb="xs">
+      <div
+        ref={viewportRef}
+        className="coding-chat-scroll"
+        onScroll={(event) => {
+          const el = event.currentTarget
+          shouldAutoScrollRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80
+        }}
+      >
+        <div className="coding-chat-messages">
           {!messages.length && (
-            <Box className="coding-chat-empty">
-              <IconRobot size={24} aria-hidden="true" />
-              <Text c="dimmed" size="sm" ta="center">
-                {t('开始与 Agent 对话，描述你要实现的功能。')}
-              </Text>
-            </Box>
+            <div className="coding-chat-empty">
+              <div className="coding-chat-empty-mark" aria-hidden="true">
+                <IconRobot size={24} />
+              </div>
+              <p>{t('开始与 Agent 对话，描述你要实现的功能。')}</p>
+            </div>
           )}
           {messages.map((message, msgIndex) => {
             const text = getMessageText(message, true, false)
@@ -1125,11 +1336,13 @@ function ConversationView({
                     .find((candidate) => candidate.role === 'user')
                 : undefined
             return (
-              <Box key={message.id} className="coding-message" data-role={message.role}>
-                <div className="coding-message-meta">
-                  <span>{message.role === 'user' ? t('你') : t('AI 编程助手')}</span>
-                  {message.generating && <span className="coding-message-live-dot" aria-hidden="true" />}
-                </div>
+              <article key={message.id} className="coding-message" data-role={message.role}>
+                {message.role === 'assistant' && (
+                  <div className="coding-message-meta">
+                    <span>{t('AI 编程助手')}</span>
+                    {message.generating && <span className="coding-message-live-dot" aria-hidden="true" />}
+                  </div>
+                )}
 
                 {reasoningParts.length > 0 && (
                   <details className="coding-reasoning-details">
@@ -1181,9 +1394,7 @@ function ConversationView({
                       </Markdown>
                     </div>
                   ) : (
-                    <Text size="sm" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
-                      {text}
-                    </Text>
+                    <div className="coding-user-bubble">{text}</div>
                   )
                 ) : message.generating ? (
                   <Text size="sm" c="dimmed">
@@ -1212,26 +1423,34 @@ function ConversationView({
                 )}
 
                 <MessageProjectCards message={message} sessionName={session?.name} />
-              </Box>
+              </article>
             )
           })}
-        </Stack>
-      </ScrollArea>
-
-      <div className="coding-prompt-chips" role="group" aria-label={String(t('AI 编程'))}>
-        {quickPrompts.map((chip) => (
-          <button
-            key={chip.id}
-            type="button"
-            className="coding-prompt-chip"
-            data-highlight={chip.highlight ? 'true' : 'false'}
-            onClick={() => void chip.action()}
-          >
-            {chip.highlight && <IconWand size={13} aria-hidden="true" />}
-            <span>{chip.label}</span>
-          </button>
-        ))}
+        </div>
       </div>
+
+      {visiblePrompts.length > 0 && (
+        <div
+          className="coding-prompt-chips"
+          role="group"
+          aria-label={String(t('AI 编程'))}
+          data-yachiyo-tab-swipe="block"
+        >
+          {visiblePrompts.map((chip) => (
+            <button
+              key={chip.id}
+              type="button"
+              className="coding-prompt-chip"
+              data-glass="chrome"
+              data-highlight={chip.highlight ? 'true' : 'false'}
+              onClick={() => void chip.action()}
+            >
+              {chip.highlight && <IconWand size={13} aria-hidden="true" />}
+              <span>{chip.label}</span>
+            </button>
+          ))}
+        </div>
+      )}
 
       {sendError && (
         <Alert color="red" role="alert" className="coding-inline-alert">
@@ -1252,13 +1471,11 @@ function ConversationView({
         </Alert>
       )}
 
-      <Group align="flex-end" wrap="nowrap" gap="xs" className="coding-composer-row">
+      <div className="coding-composer-shell" data-glass="chrome">
         <Textarea
-          flex={1}
-          style={{ minWidth: 0 }}
           className="coding-composer-input"
           autosize
-          minRows={2}
+          minRows={1}
           maxRows={5}
           placeholder={String(t('描述要实现或修改的内容'))}
           value={input}
@@ -1277,30 +1494,27 @@ function ConversationView({
           }}
         />
         {isStreaming ? (
-          <Button
+          <button
+            type="button"
+            className="coding-composer-send coding-composer-stop"
             aria-label={String(t('停止生成'))}
-            color="red"
-            variant="light"
-            px="sm"
-            style={{ minHeight: 44, minWidth: 44, flexShrink: 0 }}
             onClick={() => void handleStopGeneration()}
           >
-            <IconPlayerStop size={19} />
-          </Button>
+            <IconPlayerStop size={18} aria-hidden="true" />
+          </button>
         ) : (
-          <Button
+          <button
+            type="button"
+            className="coding-composer-send"
             aria-label={String(t('发送'))}
-            px="sm"
-            style={{ minHeight: 44, minWidth: 44, flexShrink: 0 }}
-            loading={sending}
-            disabled={!input.trim()}
+            disabled={!input.trim() || sending}
             onClick={() => void dispatchText(input)}
           >
-            <IconSend size={19} />
-          </Button>
+            {sending ? <Loader size={16} color="white" /> : <IconSend size={18} aria-hidden="true" />}
+          </button>
         )}
-      </Group>
-    </Stack>
+      </div>
+    </div>
   )
 }
 
@@ -1317,10 +1531,11 @@ function ProjectView({
   const [treeEntries, setTreeEntries] = useState<Record<string, DirectoryEntry[]>>({})
   const [expandedDirs, setExpandedDirs] = useState<Record<string, boolean>>({})
   const [flatFiles, setFlatFiles] = useState<string[]>([])
+  const [loadingFiles, setLoadingFiles] = useState(true)
   const [listMode, setListMode] = useState<'tree' | 'flat'>('flat')
   const [listError, setListError] = useState('')
   const [fileFilter, setFileFilter] = useState('')
-  const [explorerCollapsed, setExplorerCollapsed] = useState(false)
+  const [drawerOpen, setDrawerOpen] = useState(false)
   const [selected, setSelected] = useState('')
   const [selectedIsBinary, setSelectedIsBinary] = useState(false)
   const [content, setContent] = useState('')
@@ -1341,9 +1556,13 @@ function ProjectView({
   const [deletingFile, setDeletingFile] = useState(false)
   const gutterRef = useRef<HTMLDivElement>(null)
   const editorTextareaRef = useRef<HTMLTextAreaElement>(null)
+  const expandedDirsRef = useRef<Record<string, boolean>>({})
+  expandedDirsRef.current = expandedDirs
+  const autoOpenedRef = useRef(false)
+  const selectedRef = useRef('')
+  selectedRef.current = selected
 
   const isDirty = editing && content !== savedContent
-  const isTouch = isTouchDeviceViewport()
 
   useEffect(() => {
     onDirtyChange(isDirty)
@@ -1352,90 +1571,12 @@ function ProjectView({
 
   useEffect(() => {
     onEditingChange(editing)
-    if (editing && typeof window !== 'undefined' && window.innerWidth <= 520) {
-      setExplorerCollapsed(true)
-    }
     return () => onEditingChange(false)
   }, [editing, onEditingChange])
 
-  const loadDirectory = useCallback(
-    async (dirPath: string): Promise<DirectoryEntry[] | null> => {
-      if (typeof platform.sandboxLs !== 'function') return null
-      const result = await platform.sandboxLs({ dirPath })
-      if (!result?.success) {
-        setListError(result?.error || String(t('文件列表加载失败。')))
-        return null
-      }
-      const parsed = parseSandboxLsOutput(result.content || '', dirPath)
-      setTreeEntries((prev) => ({ ...prev, [dirPath]: parsed }))
-      return parsed
-    },
-    [t]
-  )
-
-  const refresh = useCallback(async () => {
-    setListError('')
-    await platform.sandboxInit?.({ workingDirectory: project.workspaceKey })
-    if (typeof platform.sandboxLs === 'function') {
-      const rootEntries = await loadDirectory('.')
-      if (rootEntries !== null) {
-        setListMode('tree')
-        setExpandedDirs({})
-        // Also warm flat list in background when small/pruned so instant search works cleanly.
-        const findResult = await platform.sandboxFind?.({ dirPath: '.', pattern: '*' }).catch(() => null)
-        if (findResult?.success) {
-          setFlatFiles(
-            (findResult.content || '')
-              .split('\n')
-              .map((item) => item.trim().replace(/^\.\//, ''))
-              .filter(Boolean)
-              .sort((a, b) => a.localeCompare(b))
-              .slice(0, 1000)
-          )
-        }
-        return
-      }
-    }
-    const result = await platform.sandboxFind?.({ dirPath: '.', pattern: '*' })
-    if (result && !result.success) {
-      setListError(result.error || String(t('文件列表加载失败。')))
-      setFlatFiles([])
-      return
-    }
-    setListMode('flat')
-    setFlatFiles(
-      result?.success
-        ? (result.content || '')
-            .split('\n')
-            .map((item) => item.trim().replace(/^\.\//, ''))
-            .filter(Boolean)
-            .sort((a, b) => a.localeCompare(b))
-            .slice(0, 1000)
-        : []
-    )
-  }, [loadDirectory, project.workspaceKey, t])
-
-  useEffect(() => {
-    void refresh()
-  }, [refresh])
-
-  const toggleDirectory = async (dirPath: string) => {
-    const nextOpen = !expandedDirs[dirPath]
-    setExpandedDirs((prev) => ({ ...prev, [dirPath]: nextOpen }))
-    if (nextOpen && !treeEntries[dirPath]) {
-      await platform.sandboxInit?.({ workingDirectory: project.workspaceKey })
-      await loadDirectory(dirPath)
-    }
-  }
-
-  const filteredFiles = useMemo(() => {
-    const query = fileFilter.trim().toLowerCase()
-    if (!query) return flatFiles
-    return flatFiles.filter((path) => path.toLowerCase().includes(query))
-  }, [fileFilter, flatFiles])
-
   const openFileNow = useCallback(
     async (path: string, startEditing = false) => {
+      setDrawerOpen(false)
       if (isBinaryFilePath(path)) {
         setSelected(path)
         setSelectedIsBinary(true)
@@ -1447,7 +1588,7 @@ function ProjectView({
       }
       try {
         await platform.sandboxInit?.({ workingDirectory: project.workspaceKey })
-        const result = await platform.sandboxRead?.({ filePath: path })
+        const result = await platform.sandboxRead?.({ filePath: path, workingDirectory: project.workspaceKey })
         if (result && !result.success) {
           if (result.error === 'sandbox_binary_file') {
             setSelected(path)
@@ -1477,8 +1618,118 @@ function ProjectView({
     [project.workspaceKey, t]
   )
 
+  const loadDirectory = useCallback(
+    async (dirPath: string): Promise<DirectoryEntry[] | null> => {
+      if (typeof platform.sandboxLs !== 'function') return null
+      const result = await platform.sandboxLs({ dirPath, workingDirectory: project.workspaceKey })
+      if (!result?.success) {
+        setListError(result?.error || String(t('文件列表加载失败。')))
+        return null
+      }
+      const parsed = parseSandboxLsOutput(result.content || '', dirPath)
+      setTreeEntries((prev) => ({ ...prev, [dirPath]: parsed }))
+      return parsed
+    },
+    [project.workspaceKey, t]
+  )
+
+  const refresh = useCallback(async () => {
+    setLoadingFiles(true)
+    setListError('')
+    try {
+      await platform.sandboxInit?.({ workingDirectory: project.workspaceKey })
+      let discoveredFiles: string[] = []
+      if (typeof platform.sandboxLs === 'function') {
+        const rootEntries = await loadDirectory('.')
+        if (rootEntries !== null) {
+          setListMode('tree')
+          // Preserve currently expanded folders and refresh their contents without collapsing the tree.
+          const openDirs = Object.entries(expandedDirsRef.current)
+            .filter(([, isOpen]) => isOpen)
+            .map(([dir]) => dir)
+          if (openDirs.length > 0) {
+            await Promise.all(openDirs.map((dir) => loadDirectory(dir).catch(() => null)))
+          }
+          const findResult = await platform.sandboxFind
+            ?.({ dirPath: '.', pattern: '*', workingDirectory: project.workspaceKey })
+            .catch(() => null)
+          if (findResult?.success) {
+            discoveredFiles = (findResult.content || '')
+              .split('\n')
+              .map((item) => item.trim().replace(/^\.\//, ''))
+              .filter(Boolean)
+              .sort((a, b) => a.localeCompare(b))
+              .slice(0, 1000)
+            setFlatFiles(discoveredFiles)
+          } else {
+            discoveredFiles = rootEntries.filter((entry) => !entry.isDir).map((entry) => entry.path)
+          }
+          if (!autoOpenedRef.current && !selectedRef.current) {
+            const entryFile = pickEntryFile(discoveredFiles)
+            if (entryFile) {
+              autoOpenedRef.current = true
+              void openFileNow(entryFile)
+            }
+          }
+          return
+        }
+      }
+      const result = await platform.sandboxFind?.({
+        dirPath: '.',
+        pattern: '*',
+        workingDirectory: project.workspaceKey,
+      })
+      if (result && !result.success) {
+        setListError(result.error || String(t('文件列表加载失败。')))
+        setFlatFiles([])
+        return
+      }
+      setListMode('flat')
+      discoveredFiles = result?.success
+        ? (result.content || '')
+            .split('\n')
+            .map((item) => item.trim().replace(/^\.\//, ''))
+            .filter(Boolean)
+            .sort((a, b) => a.localeCompare(b))
+            .slice(0, 1000)
+        : []
+      setFlatFiles(discoveredFiles)
+      if (!autoOpenedRef.current && !selectedRef.current) {
+        const entryFile = pickEntryFile(discoveredFiles)
+        if (entryFile) {
+          autoOpenedRef.current = true
+          void openFileNow(entryFile)
+        }
+      }
+    } finally {
+      setLoadingFiles(false)
+    }
+  }, [loadDirectory, openFileNow, project.workspaceKey, t])
+
+  useEffect(() => {
+    void refresh()
+  }, [refresh])
+
+  const toggleDirectory = async (dirPath: string) => {
+    const nextOpen = !expandedDirs[dirPath]
+    setExpandedDirs((prev) => ({ ...prev, [dirPath]: nextOpen }))
+    if (nextOpen && !treeEntries[dirPath]) {
+      await platform.sandboxInit?.({ workingDirectory: project.workspaceKey })
+      await loadDirectory(dirPath)
+    }
+  }
+
+  const filteredFiles = useMemo(() => {
+    const query = fileFilter.trim().toLowerCase()
+    if (!query) return flatFiles
+    return flatFiles.filter((path) => path.toLowerCase().includes(query))
+  }, [fileFilter, flatFiles])
+
   const requestOpen = (path: string) => {
-    if (path === selected) return
+    if (path === selected) {
+      setDrawerOpen(false)
+      return
+    }
     if (isDirty) {
       setPendingAction({ kind: 'open', path })
       return
@@ -1487,6 +1738,7 @@ function ProjectView({
   }
 
   const requestNewFile = () => {
+    setDrawerOpen(false)
     if (isDirty) {
       setPendingAction({ kind: 'new-file' })
       return
@@ -1501,7 +1753,11 @@ function ProjectView({
     setFeedback(null)
     try {
       await platform.sandboxInit?.({ workingDirectory: project.workspaceKey })
-      const result = await platform.sandboxWrite?.({ filePath: selected, content })
+      const result = await platform.sandboxWrite?.({
+        filePath: selected,
+        content,
+        workingDirectory: project.workspaceKey,
+      })
       if (!result?.success) throw new Error(result?.error || String(t('文件保存失败。')))
       if (project.source.kind === 'saf') {
         await codingProjectStorage.put('projects', { ...project, dirtyExternalSync: true, updatedAt: Date.now() })
@@ -1532,7 +1788,11 @@ function ProjectView({
     setNewFileError('')
     try {
       await platform.sandboxInit?.({ workingDirectory: project.workspaceKey })
-      const result = await platform.sandboxWrite?.({ filePath: validated, content: '' })
+      const result = await platform.sandboxWrite?.({
+        filePath: validated,
+        content: '',
+        workingDirectory: project.workspaceKey,
+      })
       if (!result?.success) throw new Error(result?.error || String(t('创建文件失败。')))
       if (project.source.kind === 'saf') {
         await codingProjectStorage.put('projects', { ...project, dirtyExternalSync: true, updatedAt: Date.now() })
@@ -1555,7 +1815,7 @@ function ProjectView({
     setDeletingFile(true)
     try {
       await platform.sandboxInit?.({ workingDirectory: project.workspaceKey })
-      const result = await platform.sandboxDelete?.({ filePath: target })
+      const result = await platform.sandboxDelete?.({ filePath: target, workingDirectory: project.workspaceKey })
       if (!result?.success) throw new Error(result?.error || String(t('删除文件失败。')))
       if (project.source.kind === 'saf') {
         await codingProjectStorage.put('projects', { ...project, dirtyExternalSync: true, updatedAt: Date.now() })
@@ -1591,24 +1851,30 @@ function ProjectView({
     }
   }
 
+  const runEditorHistoryCommand = useCallback((command: 'undo' | 'redo') => {
+    const el = editorTextareaRef.current
+    if (!el) return
+    if (document.activeElement !== el) el.focus()
+    try {
+      if (typeof document.execCommand === 'function') {
+        document.execCommand(command)
+      }
+    } catch {
+      // Ignore unsupported execCommand environments.
+    }
+    setContent(el.value)
+  }, [])
+
   const insertSnippet = useCallback((snippet: string) => {
     const el = editorTextareaRef.current
-    if (!el) {
-      setContent((prev) => prev + snippet)
-      return
-    }
-    const start = el.selectionStart ?? content.length
-    const end = el.selectionEnd ?? content.length
     const pairCenterOffset = snippet === '{ }' || snippet === '( )' || snippet === '[ ]' ? 1 : snippet.length
     const inserted = snippet === '{ }' ? '{}' : snippet === '( )' ? '()' : snippet === '[ ]' ? '[]' : snippet
-    const next = content.slice(0, start) + inserted + content.slice(end)
-    setContent(next)
-    const caret = start + pairCenterOffset
-    requestAnimationFrame(() => {
-      el.focus()
-      el.setSelectionRange(caret, caret)
-    })
-  }, [content])
+    if (!el) {
+      setContent((prev) => prev + inserted)
+      return
+    }
+    insertTextPreservingUndo(el, inserted, pairCenterOffset, setContent)
+  }, [])
 
   const handleEditorKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
@@ -1624,19 +1890,15 @@ function ProjectView({
     if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
       const el = event.currentTarget
       const start = el.selectionStart ?? 0
-      const end = el.selectionEnd ?? 0
-      const lineStart = content.lastIndexOf('\n', start - 1) + 1
-      const currentLine = content.slice(lineStart, start)
+      const lineStart = el.value.lastIndexOf('\n', start - 1) + 1
+      const currentLine = el.value.slice(lineStart, start)
       const baseIndent = currentLine.match(/^\s*/)?.[0] || ''
-      const extraIndent = /[{:(\[]\s*$/.test(currentLine) ? '  ' : ''
-      const insertion = `\n${baseIndent}${extraIndent}`
-      event.preventDefault()
-      const next = content.slice(0, start) + insertion + content.slice(end)
-      setContent(next)
-      const caret = start + insertion.length
-      requestAnimationFrame(() => {
-        el.setSelectionRange(caret, caret)
-      })
+      const extraIndent = /[{:([]\s*$/.test(currentLine) ? '  ' : ''
+      if (baseIndent.length > 0 || extraIndent.length > 0) {
+        event.preventDefault()
+        const insertion = `\n${baseIndent}${extraIndent}`
+        insertTextPreservingUndo(el, insertion, insertion.length, setContent)
+      }
     }
   }
 
@@ -1651,16 +1913,16 @@ function ProjectView({
             type="button"
             key={`dir:${entry.path}`}
             className="coding-tree-dir-row"
-            style={{ paddingLeft: 9 + depth * 14 }}
+            style={{ paddingLeft: 12 + depth * 14 }}
             aria-expanded={isOpen}
             onClick={() => void toggleDirectory(entry.path)}
           >
             {isOpen ? (
-              <IconChevronDown size={14} aria-hidden="true" />
+              <IconChevronDown size={15} aria-hidden="true" />
             ) : (
-              <IconChevronRight size={14} aria-hidden="true" />
+              <IconChevronRight size={15} aria-hidden="true" />
             )}
-            <IconFolderOpen size={14} aria-hidden="true" />
+            <IconFolderOpen size={15} aria-hidden="true" />
             <span>{entry.name}</span>
           </button>
         )
@@ -1673,11 +1935,12 @@ function ProjectView({
           <button
             type="button"
             key={`file:${entry.path}`}
-            style={{ paddingLeft: 12 + depth * 14 }}
+            className="coding-tree-file-row"
+            style={{ paddingLeft: 14 + depth * 14 }}
             data-active={selected === entry.path ? 'true' : 'false'}
             onClick={() => requestOpen(entry.path)}
           >
-            <IconFile size={14} aria-hidden="true" />
+            <IconFile size={15} aria-hidden="true" />
             <span>{entry.name}</span>
             <small className="coding-file-ext">{lang.ext}</small>
           </button>
@@ -1692,186 +1955,169 @@ function ProjectView({
     () => (codeLines.length > MAX_READONLY_RENDER_LINES ? codeLines.slice(0, MAX_READONLY_RENDER_LINES) : codeLines),
     [codeLines]
   )
-  const language = selected ? detectFileLanguage(selected) : null
   const rootEntriesCount = listMode === 'tree' ? (treeEntries['.']?.length ?? 0) : flatFiles.length
   const totalCountBadge = flatFiles.length > 0 ? flatFiles.length : rootEntriesCount
   const showFlatSearchList = Boolean(fileFilter.trim()) || listMode === 'flat'
 
-  return (
-    <div className="coding-project-pane" data-explorer-collapsed={explorerCollapsed ? 'true' : 'false'}>
-      <aside className="coding-explorer-pane">
-        <Group justify="space-between" p="xs" gap="xs" wrap="nowrap" className="coding-explorer-header">
-          <Group gap={6} wrap="nowrap" style={{ minWidth: 0 }}>
-            <ActionIcon
-              size={36}
-              variant="subtle"
-              aria-label={String(t(explorerCollapsed ? '展开文件栏' : '收起文件栏'))}
-              onClick={() => setExplorerCollapsed((prev) => !prev)}
-            >
-              {explorerCollapsed ? <IconChevronRight size={16} /> : <IconChevronDown size={16} />}
-            </ActionIcon>
-            <Text fw={700} size="sm" truncate>
-              {t('项目文件')}
+  const fileExplorerBody = (
+    <div className="coding-explorer-sheet-body">
+      <div className="coding-explorer-sheet-toolbar">
+        <TextInput
+          className="coding-explorer-search-input"
+          value={fileFilter}
+          onChange={(event) => setFileFilter(event.currentTarget.value)}
+          placeholder={String(t('筛选文件'))}
+          leftSection={<IconSearch size={15} />}
+          rightSection={
+            fileFilter ? (
+              <ActionIcon
+                size={36}
+                variant="subtle"
+                color="gray"
+                aria-label={String(t('清除搜索'))}
+                onClick={() => setFileFilter('')}
+              >
+                <IconX size={14} />
+              </ActionIcon>
+            ) : null
+          }
+        />
+        <button
+          type="button"
+          className="coding-explorer-icon-btn"
+          aria-label={String(t('新建文件'))}
+          onClick={requestNewFile}
+        >
+          <IconPlus size={18} aria-hidden="true" />
+        </button>
+        <button
+          type="button"
+          className="coding-explorer-icon-btn"
+          aria-label={String(t('刷新文件列表'))}
+          onClick={() => void refresh()}
+        >
+          <IconRefresh size={17} aria-hidden="true" />
+        </button>
+      </div>
+
+      <div className="coding-explorer-list">
+        {listError ? (
+          <Text size="xs" c="red" px="xs" py="sm" role="alert">
+            {listError}
+          </Text>
+        ) : loadingFiles && totalCountBadge === 0 ? (
+          <Group justify="center" py="lg">
+            <Loader size="xs" />
+          </Group>
+        ) : showFlatSearchList ? (
+          flatFiles.length === 0 ? (
+            <Text size="xs" c="dimmed" px="xs" py="sm">
+              {loadingFiles ? t('正在工作...') : t('暂无文件。')}
             </Text>
-            <Badge size="xs" variant="light" color="gray" className="coding-tabular">
-              {totalCountBadge}
-            </Badge>
-          </Group>
-          <Group gap={2} wrap="nowrap">
-            <ActionIcon
-              size={36}
-              variant="subtle"
-              aria-label={String(t('新建文件'))}
-              onClick={requestNewFile}
-            >
-              <IconPlus size={16} />
-            </ActionIcon>
-            <ActionIcon
-              size={36}
-              variant="subtle"
-              aria-label={String(t('刷新文件列表'))}
-              onClick={() => void refresh()}
-            >
-              <IconRefresh size={16} />
-            </ActionIcon>
-          </Group>
-        </Group>
-
-        {!explorerCollapsed && (
-          <>
-            {totalCountBadge > 0 && (
-              <div className="coding-explorer-search">
-                <TextInput
-                  size="xs"
-                  value={fileFilter}
-                  onChange={(event) => setFileFilter(event.currentTarget.value)}
-                  placeholder={String(t('筛选文件'))}
-                  leftSection={<IconSearch size={13} />}
-                  rightSection={
-                    fileFilter ? (
-                      <ActionIcon
-                        size={26}
-                        variant="subtle"
-                        color="gray"
-                        aria-label={String(t('清除搜索'))}
-                        onClick={() => setFileFilter('')}
-                      >
-                        <IconX size={12} />
-                      </ActionIcon>
-                    ) : null
-                  }
-                />
-              </div>
-            )}
-
-            <div className="coding-explorer-list">
-              {listError ? (
-                <Text size="xs" c="red" px="xs" pb="sm" role="alert">
-                  {listError}
-                </Text>
-              ) : showFlatSearchList ? (
-                flatFiles.length === 0 ? (
-                  <Text size="xs" c="dimmed" px="xs" pb="sm">
-                    {t('暂无文件。')}
-                  </Text>
-                ) : filteredFiles.length === 0 ? (
-                  <Text size="xs" c="dimmed" px="xs" pb="sm">
-                    {t('没有匹配的文件。')}
-                  </Text>
-                ) : (
-                  filteredFiles.map((path) => {
-                    const lang = detectFileLanguage(path)
-                    return (
-                      <button
-                        type="button"
-                        key={path}
-                        data-active={selected === path ? 'true' : 'false'}
-                        onClick={() => requestOpen(path)}
-                      >
-                        <IconFile size={14} aria-hidden="true" />
-                        <span>{path}</span>
-                        <small className="coding-file-ext">{lang.ext}</small>
-                      </button>
-                    )
-                  })
-                )
-              ) : rootEntriesCount === 0 ? (
-                <Text size="xs" c="dimmed" px="xs" pb="sm">
-                  {t('暂无文件。')}
-                </Text>
-              ) : (
-                renderTreeLevel('.', 0)
-              )}
-            </div>
-          </>
+          ) : filteredFiles.length === 0 ? (
+            <Text size="xs" c="dimmed" px="xs" py="sm">
+              {t('没有匹配的文件。')}
+            </Text>
+          ) : (
+            filteredFiles.map((path) => {
+              const lang = detectFileLanguage(path)
+              return (
+                <button
+                  type="button"
+                  key={path}
+                  className="coding-tree-file-row"
+                  data-active={selected === path ? 'true' : 'false'}
+                  onClick={() => requestOpen(path)}
+                >
+                  <IconFile size={15} aria-hidden="true" />
+                  <span>{path}</span>
+                  <small className="coding-file-ext">{lang.ext}</small>
+                </button>
+              )
+            })
+          )
+        ) : rootEntriesCount === 0 ? (
+          <Text size="xs" c="dimmed" px="xs" py="sm">
+            {t('暂无文件。')}
+          </Text>
+        ) : (
+          renderTreeLevel('.', 0)
         )}
+      </div>
+    </div>
+  )
+
+  return (
+    <div className="coding-code-workspace">
+      {/* Desktop/wide inline sidebar only; completely hidden on portrait mobile */}
+      <aside className="coding-wide-explorer" data-glass="card" aria-label={String(t('项目文件'))}>
+        <div className="coding-wide-explorer-head">
+          <strong>{t('项目文件')}</strong>
+          <span className="coding-section-count coding-tabular">{totalCountBadge}</span>
+        </div>
+        {fileExplorerBody}
       </aside>
 
       <section className="coding-editor-pane">
-        {selected ? (
-          <Stack h="100%" gap="xs" className="coding-editor-stack">
-            <div className="coding-editor-toolbar">
-              <div className="coding-editor-file-meta">
-                <div className="coding-editor-path-row">
-                  {isDirty && <span className="coding-dirty-dot" title={String(t('未保存'))} aria-hidden="true" />}
-                  <Text fw={700} size="sm" className="coding-editor-path">
-                    {selected}
-                  </Text>
-                  {language && (
-                    <Badge size="xs" variant="light">
-                      {language.label}
-                    </Badge>
-                  )}
-                  {isDirty && (
-                    <Badge size="xs" variant="light" color="yellow">
-                      {t('未保存')}
-                    </Badge>
-                  )}
-                </div>
-                {!selectedIsBinary && (
-                  <Text size="xs" c="dimmed" className="coding-tabular">
-                    {t('{{lines}} 行 · {{chars}} 字符', { lines: codeLines.length, chars: content.length })}
-                    {editing && !isTouch ? ` · ${t('快捷键 Ctrl/Cmd + S 保存')}` : ''}
-                  </Text>
-                )}
-              </div>
-              <Group gap={6} wrap="wrap" className="coding-editor-actions">
-                {!selectedIsBinary && (
+        {/* Single-row 44px file breadcrumb bar + exactly 2 equal-height controls */}
+        <div className="coding-file-bar">
+          <button
+            type="button"
+            className="coding-file-breadcrumb"
+            aria-label={String(t('项目文件'))}
+            onClick={() => setDrawerOpen(true)}
+          >
+            <IconFolderOpen size={16} aria-hidden="true" />
+            {isDirty && <span className="coding-dirty-dot" title={String(t('未保存'))} aria-hidden="true" />}
+            <span className="coding-file-breadcrumb-path">
+              {selected || (loadingFiles ? String(t('正在工作...')) : String(t('项目文件')))}
+            </span>
+            <IconChevronDown size={15} className="coding-file-breadcrumb-caret" aria-hidden="true" />
+          </button>
+
+          <div className="coding-file-bar-actions">
+            {selected && !selectedIsBinary && (
+              <button
+                type="button"
+                className="coding-file-primary-btn"
+                data-editing={editing ? 'true' : 'false'}
+                disabled={saving}
+                onClick={() => (editing ? void save() : setEditing(true))}
+              >
+                {saving ? <Loader size={13} color="white" /> : null}
+                <span>{t(editing ? '保存' : '编辑')}</span>
+              </button>
+            )}
+            <Menu position="bottom-end" withinPortal shadow="md">
+              <Menu.Target>
+                <button
+                  type="button"
+                  className="coding-file-more-btn"
+                  aria-label={String(t('展开更多工具'))}
+                >
+                  <IconDots size={18} aria-hidden="true" />
+                </button>
+              </Menu.Target>
+              <Menu.Dropdown className="coding-glass-menu">
+                {selected && !selectedIsBinary && (
                   <>
-                    <Button
-                      size="compact-xs"
-                      variant={softWrap ? 'light' : 'subtle'}
-                      color={softWrap ? 'chatbox-brand' : 'gray'}
+                    <Menu.Item
+                      leftSection={softWrap ? <IconCheck size={15} /> : <IconCode size={15} />}
                       onClick={() => setSoftWrap((prev) => !prev)}
                     >
                       {t('自动换行')}
-                    </Button>
-                    <Button
-                      size="compact-xs"
-                      variant="subtle"
-                      color="gray"
-                      leftSection={copied ? <IconCheck size={13} /> : <IconCopy size={13} />}
+                    </Menu.Item>
+                    <Menu.Item
+                      leftSection={copied ? <IconCheck size={15} /> : <IconCopy size={15} />}
                       onClick={() => void handleCopyContent()}
                     >
                       {t(copied ? '已复制' : '复制')}
-                    </Button>
+                    </Menu.Item>
                   </>
                 )}
-                <ActionIcon
-                  size={36}
-                  variant="subtle"
-                  color="red"
-                  aria-label={String(t('删除文件'))}
-                  onClick={() => setDeleteFileTarget(selected)}
-                >
-                  <IconTrash size={15} />
-                </ActionIcon>
-                {!selectedIsBinary && editing && (
-                  <Button
-                    size="compact-sm"
-                    variant="subtle"
-                    color="gray"
-                    disabled={saving}
+                {selected && !selectedIsBinary && editing && (
+                  <Menu.Item
+                    leftSection={<IconArrowBackUp size={15} />}
                     onClick={() => {
                       setContent(savedContent)
                       setEditing(false)
@@ -1879,115 +2125,187 @@ function ProjectView({
                     }}
                   >
                     {t(isDirty ? '撤销修改' : '取消')}
-                  </Button>
+                  </Menu.Item>
                 )}
-                {!selectedIsBinary && (
-                  <Button
-                    size="compact-sm"
-                    variant={editing ? 'filled' : 'light'}
-                    loading={saving}
-                    onClick={() => (editing ? void save() : setEditing(true))}
+                <Menu.Item leftSection={<IconPlus size={15} />} onClick={requestNewFile}>
+                  {t('新建文件')}
+                </Menu.Item>
+                {selected && (
+                  <Menu.Item
+                    color="red"
+                    leftSection={<IconTrash size={15} />}
+                    onClick={() => setDeleteFileTarget(selected)}
                   >
-                    {t(editing ? '保存' : '编辑')}
-                  </Button>
+                    {t('删除文件')}
+                  </Menu.Item>
                 )}
-              </Group>
-            </div>
+              </Menu.Dropdown>
+            </Menu>
+          </div>
+        </div>
 
-            {feedback && (
-              <Text
-                size="xs"
-                c={feedback.kind === 'error' ? 'red' : 'dimmed'}
-                role={feedback.kind === 'error' ? 'alert' : 'status'}
-              >
-                {feedback.text}
+        {feedback && (
+          <div
+            className="coding-editor-feedback"
+            data-kind={feedback.kind}
+            role={feedback.kind === 'error' ? 'alert' : 'status'}
+          >
+            {feedback.text}
+          </div>
+        )}
+
+        {selected ? (
+          selectedIsBinary ? (
+            <div className="coding-editor-empty">
+              <IconArchive size={22} aria-hidden="true" />
+              <Text size="sm" c="dimmed" ta="center">
+                {t('该文件为二进制格式，暂不支持在文本编辑器中打开或修改。')}
               </Text>
-            )}
+            </div>
+          ) : editing ? (
+            <div className="coding-editor-active-wrap">
+              <div className="coding-code-frame" data-wrap={softWrap ? 'true' : 'false'}>
+                {!softWrap && (
+                  <div className="coding-code-gutter coding-tabular" ref={gutterRef} aria-hidden="true">
+                    {codeLines.map((_, idx) => (
+                      <span key={`ln-${idx + 1}`}>{idx + 1}</span>
+                    ))}
+                  </div>
+                )}
+                <textarea
+                  ref={editorTextareaRef}
+                  value={content}
+                  onChange={(event) => setContent(event.currentTarget.value)}
+                  onKeyDown={handleEditorKeyDown}
+                  onScroll={(event) => {
+                    if (gutterRef.current) gutterRef.current.scrollTop = event.currentTarget.scrollTop
+                  }}
+                  className="coding-code-textarea"
+                  spellCheck={false}
+                  autoCapitalize="off"
+                  autoCorrect="off"
+                  wrap={softWrap ? 'soft' : 'off'}
+                  aria-label={selected}
+                />
+              </div>
 
-            {selectedIsBinary ? (
-              <Box className="coding-editor-empty">
-                <IconArchive size={22} aria-hidden="true" />
-                <Text size="sm" c="dimmed" ta="center">
-                  {t('该文件为二进制格式，暂不支持在文本编辑器中打开或修改。')}
-                </Text>
-              </Box>
-            ) : editing ? (
-              <>
-                <div className="coding-symbol-bar" role="toolbar" aria-label={String(t('插入缩进'))}>
-                  <button type="button" className="coding-symbol-btn" onClick={() => insertSnippet('  ')}>
-                    Tab
+              {/* Bottom thumb-zone Liquid Glass symbol toolbar — prevents keyboard blur on tap */}
+              <div
+                className="coding-symbol-bar"
+                data-glass="chrome"
+                data-yachiyo-tab-swipe="block"
+                role="toolbar"
+                aria-label={String(t('插入缩进'))}
+              >
+                <button
+                  type="button"
+                  className="coding-symbol-btn coding-symbol-btn-icon"
+                  aria-label={String(t('撤销'))}
+                  onPointerDown={(event) => event.preventDefault()}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => runEditorHistoryCommand('undo')}
+                >
+                  <IconArrowBackUp size={17} aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  className="coding-symbol-btn coding-symbol-btn-icon"
+                  aria-label="Redo"
+                  onPointerDown={(event) => event.preventDefault()}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => runEditorHistoryCommand('redo')}
+                >
+                  <IconArrowForwardUp size={17} aria-hidden="true" />
+                </button>
+                <span className="coding-symbol-divider" aria-hidden="true" />
+                <button
+                  type="button"
+                  className="coding-symbol-btn"
+                  onPointerDown={(event) => event.preventDefault()}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => insertSnippet('  ')}
+                >
+                  Tab
+                </button>
+                {MOBILE_SYMBOL_KEYS.map((symbol) => (
+                  <button
+                    key={symbol}
+                    type="button"
+                    className="coding-symbol-btn"
+                    onPointerDown={(event) => event.preventDefault()}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => insertSnippet(symbol)}
+                  >
+                    {symbol}
                   </button>
-                  {MOBILE_SYMBOL_KEYS.map((symbol) => (
-                    <button
-                      key={symbol}
-                      type="button"
-                      className="coding-symbol-btn"
-                      onClick={() => insertSnippet(symbol)}
-                    >
-                      {symbol}
-                    </button>
-                  ))}
-                </div>
-                <div className="coding-code-frame" data-wrap={softWrap ? 'true' : 'false'}>
-                  {!softWrap && (
-                    <div className="coding-code-gutter coding-tabular" ref={gutterRef} aria-hidden="true">
-                      {codeLines.map((_, idx) => (
-                        <span key={`ln-${idx + 1}`}>{idx + 1}</span>
-                      ))}
-                    </div>
-                  )}
-                  <textarea
-                    ref={editorTextareaRef}
-                    value={content}
-                    onChange={(event) => setContent(event.currentTarget.value)}
-                    onKeyDown={handleEditorKeyDown}
-                    onScroll={(event) => {
-                      if (gutterRef.current) gutterRef.current.scrollTop = event.currentTarget.scrollTop
-                    }}
-                    className="coding-code-textarea"
-                    spellCheck={false}
-                    autoCapitalize="off"
-                    autoCorrect="off"
-                    wrap={softWrap ? 'soft' : 'off'}
-                    aria-label={selected}
-                  />
-                </div>
-              </>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <div className="coding-readonly-wrap">
+              {codeLines.length > MAX_READONLY_RENDER_LINES && (
+                <Alert color="yellow" className="coding-inline-alert">
+                  {t('文件较大（{{lines}} 行），仅预览前 {{limit}} 行以保持流畅。', {
+                    lines: codeLines.length,
+                    limit: MAX_READONLY_RENDER_LINES,
+                  })}
+                </Alert>
+              )}
+              <div className="coding-code-readonly" data-wrap={softWrap ? 'true' : 'false'}>
+                {visibleReadonlyLines.map((line, idx) => (
+                  <div className="coding-code-line" key={`ro-${idx + 1}`}>
+                    <span className="coding-code-line-no coding-tabular" aria-hidden="true">
+                      {idx + 1}
+                    </span>
+                    <span className="coding-code-line-text">{line || ' '}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )
+        ) : (
+          <div className="coding-editor-empty">
+            {loadingFiles ? (
+              <Loader size="sm" />
             ) : (
               <>
-                {codeLines.length > MAX_READONLY_RENDER_LINES && (
-                  <Alert color="yellow" className="coding-inline-alert">
-                    {t('文件较大（{{lines}} 行），仅预览前 {{limit}} 行以保持流畅。', {
-                      lines: codeLines.length,
-                      limit: MAX_READONLY_RENDER_LINES,
-                    })}
-                  </Alert>
-                )}
-                <div className="coding-code-readonly" data-wrap={softWrap ? 'true' : 'false'}>
-                  {visibleReadonlyLines.map((line, idx) => (
-                    <div className="coding-code-line" key={`ro-${idx + 1}`}>
-                      <span className="coding-code-line-no coding-tabular" aria-hidden="true">
-                        {idx + 1}
-                      </span>
-                      <span className="coding-code-line-text">{line || ' '}</span>
-                    </div>
-                  ))}
-                </div>
+                <IconCode size={24} aria-hidden="true" />
+                <Text c="dimmed" size="sm">
+                  {t('选择一个文件查看内容。')}
+                </Text>
+                <Group gap="xs">
+                  <Button size="compact-sm" variant="light" onClick={() => setDrawerOpen(true)}>
+                    {t('项目文件')}
+                  </Button>
+                  <Button size="compact-sm" variant="subtle" leftSection={<IconPlus size={15} />} onClick={requestNewFile}>
+                    {t('新建文件')}
+                  </Button>
+                </Group>
               </>
             )}
-          </Stack>
-        ) : (
-          <Box className="coding-editor-empty">
-            <IconCode size={22} aria-hidden="true" />
-            <Text c="dimmed" size="sm">
-              {t('选择一个文件查看内容。')}
-            </Text>
-            <Button size="compact-sm" variant="light" leftSection={<IconPlus size={15} />} onClick={requestNewFile}>
-              {t('新建文件')}
-            </Button>
-          </Box>
+          </div>
         )}
       </section>
+
+      {/* 70vh Liquid Glass Bottom Sheet File Drawer */}
+      <AdaptiveModal
+        className="coding-file-sheet"
+        opened={drawerOpen}
+        onClose={() => setDrawerOpen(false)}
+        title={
+          <Group justify="center" gap={6}>
+            <Text fw={650} size="sm">
+              {t('项目文件')}
+            </Text>
+            <Badge size="xs" variant="light" color="gray" className="coding-tabular">
+              {totalCountBadge}
+            </Badge>
+          </Group>
+        }
+        centered
+      >
+        {fileExplorerBody}
+      </AdaptiveModal>
 
       <AdaptiveModal
         opened={newFileOpen}
@@ -2078,7 +2396,7 @@ function ProjectView({
   )
 }
 
-function OperationDiffCard({
+function OperationDiffBlock({
   change,
   operation,
   diff,
@@ -2106,8 +2424,8 @@ function OperationDiffCard({
   const hiddenLineCount = diff.lines.length - renderedLines.length
 
   return (
-    <Box className="coding-diff-card" mt="sm">
-      <div className="coding-diff-card-header">
+    <div className="coding-diff-section">
+      <div className="coding-diff-header">
         <button
           type="button"
           className="coding-diff-toggle"
@@ -2125,11 +2443,12 @@ function OperationDiffCard({
           </Badge>
           <span className="coding-diff-filepath">{operation.path}</span>
         </button>
-        <Group gap={6} wrap="nowrap" className="coding-diff-card-stats">
+
+        <div className="coding-diff-header-right">
           <span className="coding-diff-stat-add coding-tabular">+{diff.added}</span>
           <span className="coding-diff-stat-del coding-tabular">-{diff.removed}</span>
           {change.state === 'pending' && project && (
-            <Group gap={4} wrap="nowrap">
+            <div className="coding-diff-file-actions">
               <Button
                 size="compact-xs"
                 color="red"
@@ -2157,9 +2476,9 @@ function OperationDiffCard({
               >
                 {t('应用')}
               </Button>
-            </Group>
+            </div>
           )}
-        </Group>
+        </div>
       </div>
 
       {!collapsed && (
@@ -2167,17 +2486,20 @@ function OperationDiffCard({
           {diff.hunkCount === 0 ? (
             <div className="coding-diff-empty">{t('无内容变化。')}</div>
           ) : (
-            <>
+            <div className="coding-diff-scroll">
               {renderedLines.map((line, index) => (
                 <div
                   key={`${operation.path}:${line.kind}:${line.oldLine ?? ''}:${line.newLine ?? ''}:${index}`}
                   className="coding-diff-line"
                   data-kind={line.kind}
                 >
-                  <span className="coding-diff-ln coding-tabular" aria-hidden="true">
+                  <span className="coding-diff-ln coding-diff-ln-single coding-tabular" aria-hidden="true">
+                    {line.newLine ?? line.oldLine ?? ''}
+                  </span>
+                  <span className="coding-diff-ln coding-diff-ln-old coding-tabular" aria-hidden="true">
                     {line.oldLine ?? ''}
                   </span>
-                  <span className="coding-diff-ln coding-tabular" aria-hidden="true">
+                  <span className="coding-diff-ln coding-diff-ln-new coding-tabular" aria-hidden="true">
                     {line.newLine ?? ''}
                   </span>
                   <span className="coding-diff-code">{line.text}</span>
@@ -2190,18 +2512,18 @@ function OperationDiffCard({
                   </Button>
                 </div>
               )}
-            </>
+            </div>
           )}
         </div>
       )}
-    </Box>
+    </div>
   )
 }
 
 function ChangesView({ projectId }: { projectId: string }) {
   const { t } = useTranslation()
   const { data: project } = useCodingProject(projectId)
-  const { data: changes = [], refetch } = useCodingChangeSets(projectId)
+  const { data: changes = EMPTY_CHANGES, refetch } = useCodingChangeSets(projectId)
   const [busy, setBusy] = useState('')
   const [feedback, setFeedback] = useState<{ kind: 'error' | 'ok'; text: string } | null>(null)
 
@@ -2225,7 +2547,6 @@ function ChangesView({ projectId }: { projectId: string }) {
   const sortedChanges = useMemo(() => [...changes].sort((a, b) => b.createdAt - a.createdAt), [changes])
   const pendingCount = useMemo(() => changes.filter((item) => item.state === 'pending').length, [changes])
 
-  // Memoize unified diff computation ONCE per changeset list so renders never recompute O(N^2) LCS.
   const computedChangeDiffs = useMemo(() => {
     const map = new Map<
       string,
@@ -2247,133 +2568,137 @@ function ChangesView({ projectId }: { projectId: string }) {
   }, [sortedChanges])
 
   return (
-    <Stack className="coding-pane" gap="sm">
-      <Group justify="space-between" align="center">
-        <Group gap="xs">
-          <Text fw={700}>{t('变更集')}</Text>
-          {pendingCount > 0 && (
-            <Badge size="xs" variant="light" color="yellow" className="coding-tabular">
-              {t('{{count}} 项待审', { count: pendingCount })}
-            </Badge>
-          )}
-        </Group>
-        <Button
-          size="compact-sm"
-          variant="subtle"
-          aria-label={String(t('刷新变更'))}
-          onClick={() => void refetch()}
-        >
-          <IconRefresh size={16} />
-        </Button>
-      </Group>
-
-      {feedback && (
-        <Alert color={feedback.kind === 'error' ? 'red' : 'green'} role={feedback.kind === 'error' ? 'alert' : 'status'}>
-          {feedback.text}
-        </Alert>
-      )}
-
-      {sortedChanges.length === 0 && (
-        <Box className="coding-empty-state">
-          <IconGitBranch size={18} aria-hidden="true" />
-          <Text c="dimmed" size="sm">
-            {t('Agent 提出的文件修改会在这里等待审查。')}
-          </Text>
-        </Box>
-      )}
-
-      {sortedChanges.map((change) => {
-        const entry = computedChangeDiffs.get(change.id)
-        const totals = entry?.totals ?? { added: 0, removed: 0 }
-        return (
-          <Box key={change.id} className="coding-change">
-            <Group justify="space-between" align="flex-start" wrap="wrap" gap="xs">
-              <div style={{ flex: '1 1 180px', minWidth: 0, overflowWrap: 'anywhere' }}>
-                <Text fw={700} size="sm">
-                  {change.objective}
-                </Text>
-                <Group gap={6} mt={4} align="center">
-                  <Badge size="xs" variant="light" color={changeStateBadgeColor(change.state)}>
-                    {t(change.state)}
-                  </Badge>
-                  <Text size="xs" c="dimmed" className="coding-tabular">
-                    {t('{{count}} 个文件', { count: change.operations.length })} ·{' '}
-                    {formatRelativeTime(change.createdAt, t)}
-                  </Text>
-                  <span className="coding-diff-stat-add coding-tabular">+{totals.added}</span>
-                  <span className="coding-diff-stat-del coding-tabular">-{totals.removed}</span>
-                </Group>
-              </div>
-              {change.state === 'pending' && project && (
-                <Group gap="xs" wrap="wrap">
-                  <Button
-                    size="compact-sm"
-                    color="red"
-                    variant="light"
-                    leftSection={<IconX size={14} />}
-                    loading={busy === `reject:${change.id}`}
-                    disabled={Boolean(busy) && busy !== `reject:${change.id}`}
-                    onClick={() => void run(`reject:${change.id}`, () => rejectCodingChangeSet(change))}
-                  >
-                    {t('拒绝全部')}
-                  </Button>
-                  <Button
-                    size="compact-sm"
-                    leftSection={<IconCheck size={14} />}
-                    loading={busy === `apply:${change.id}`}
-                    disabled={Boolean(busy) && busy !== `apply:${change.id}`}
-                    onClick={() => void run(`apply:${change.id}`, () => applyCodingChangeSet(project, change))}
-                  >
-                    {t('应用全部')}
-                  </Button>
-                </Group>
-              )}
-              {change.state === 'applied' && project && (
-                <Button
-                  size="compact-sm"
-                  variant="light"
-                  color="gray"
-                  leftSection={<IconArrowBackUp size={14} />}
-                  loading={busy === `revert:${change.id}`}
-                  disabled={Boolean(busy) && busy !== `revert:${change.id}`}
-                  onClick={() =>
-                    void run(
-                      `revert:${change.id}`,
-                      () => revertCodingChangeSet(project, change),
-                      String(t('已撤销该变更集。'))
-                    )
-                  }
-                >
-                  {t('撤销改动')}
-                </Button>
-              )}
-            </Group>
-
-            {change.error && (
-              <Alert color="red" mt="xs">
-                {change.error}
-              </Alert>
+    <div className="coding-pane-scroll">
+      <div className="coding-changes-pane">
+        <div className="coding-section-head">
+          <Group gap="xs">
+            <span className="coding-section-title">{t('变更集')}</span>
+            {pendingCount > 0 && (
+              <Badge size="xs" variant="light" color="yellow" className="coding-tabular">
+                {t('{{count}} 项待审', { count: pendingCount })}
+              </Badge>
             )}
+          </Group>
+          <button
+            type="button"
+            className="coding-icon-action-btn"
+            aria-label={String(t('刷新变更'))}
+            onClick={() => void refetch()}
+          >
+            <IconRefresh size={16} aria-hidden="true" />
+          </button>
+        </div>
 
-            {change.operations.map((operation) => {
-              const precomputed = entry?.diffs.get(operation.path) ?? buildOperationUnifiedDiff(operation)
-              return (
-                <OperationDiffCard
-                  key={operation.path}
-                  change={change}
-                  operation={operation}
-                  diff={precomputed}
-                  defaultCollapsed={change.state !== 'pending'}
-                  project={project}
-                  busy={busy}
-                  onRun={run}
-                />
-              )
-            })}
-          </Box>
-        )
-      })}
-    </Stack>
+        {feedback && (
+          <Alert
+            color={feedback.kind === 'error' ? 'red' : 'green'}
+            role={feedback.kind === 'error' ? 'alert' : 'status'}
+            className="coding-inline-alert"
+          >
+            {feedback.text}
+          </Alert>
+        )}
+
+        {sortedChanges.length === 0 && (
+          <div className="coding-empty-state" data-glass="card">
+            <IconGitBranch size={18} aria-hidden="true" />
+            <span>{t('Agent 提出的文件修改会在这里等待审查。')}</span>
+          </div>
+        )}
+
+        {sortedChanges.map((change) => {
+          const entry = computedChangeDiffs.get(change.id)
+          const totals = entry?.totals ?? { added: 0, removed: 0 }
+          return (
+            <section key={change.id} className="coding-change-group" data-glass="card">
+              <div className="coding-change-head">
+                <div className="coding-change-meta">
+                  <strong className="coding-change-objective">{change.objective}</strong>
+                  <div className="coding-change-subline">
+                    <Badge size="xs" variant="light" color={changeStateBadgeColor(change.state)}>
+                      {t(change.state)}
+                    </Badge>
+                    <span className="coding-tabular">
+                      {t('{{count}} 个文件', { count: change.operations.length })} ·{' '}
+                      {formatRelativeTime(change.createdAt, t)}
+                    </span>
+                    <span className="coding-diff-stat-add coding-tabular">+{totals.added}</span>
+                    <span className="coding-diff-stat-del coding-tabular">-{totals.removed}</span>
+                  </div>
+                </div>
+                {change.state === 'pending' && project && (
+                  <div className="coding-change-batch-actions">
+                    <Button
+                      size="compact-sm"
+                      color="red"
+                      variant="light"
+                      leftSection={<IconX size={14} />}
+                      loading={busy === `reject:${change.id}`}
+                      disabled={Boolean(busy) && busy !== `reject:${change.id}`}
+                      onClick={() => void run(`reject:${change.id}`, () => rejectCodingChangeSet(change))}
+                    >
+                      {t('拒绝全部')}
+                    </Button>
+                    <Button
+                      size="compact-sm"
+                      leftSection={<IconCheck size={14} />}
+                      loading={busy === `apply:${change.id}`}
+                      disabled={Boolean(busy) && busy !== `apply:${change.id}`}
+                      onClick={() => void run(`apply:${change.id}`, () => applyCodingChangeSet(project, change))}
+                    >
+                      {t('应用全部')}
+                    </Button>
+                  </div>
+                )}
+                {change.state === 'applied' && project && (
+                  <Button
+                    size="compact-sm"
+                    variant="light"
+                    color="gray"
+                    leftSection={<IconArrowBackUp size={14} />}
+                    loading={busy === `revert:${change.id}`}
+                    disabled={Boolean(busy) && busy !== `revert:${change.id}`}
+                    onClick={() =>
+                      void run(
+                        `revert:${change.id}`,
+                        () => revertCodingChangeSet(project, change),
+                        String(t('已撤销该变更集。'))
+                      )
+                    }
+                  >
+                    {t('撤销改动')}
+                  </Button>
+                )}
+              </div>
+
+              {change.error && (
+                <Alert color="red" className="coding-inline-alert" m="xs">
+                  {change.error}
+                </Alert>
+              )}
+
+              <div className="coding-change-operations">
+                {change.operations.map((operation) => {
+                  const precomputed = entry?.diffs.get(operation.path) ?? buildOperationUnifiedDiff(operation)
+                  return (
+                    <OperationDiffBlock
+                      key={operation.path}
+                      change={change}
+                      operation={operation}
+                      diff={precomputed}
+                      defaultCollapsed={change.state !== 'pending'}
+                      project={project}
+                      busy={busy}
+                      onRun={run}
+                    />
+                  )
+                })}
+              </div>
+            </section>
+          )
+        })}
+      </div>
+    </div>
   )
 }
 
@@ -2381,41 +2706,65 @@ function RunView({
   projectId,
   capability,
   onAskAiToFix,
-  onStartQuickAction,
   quickActionTrigger,
 }: {
   projectId: string
   capability: ToolchainCapabilitySnapshot | null
   onAskAiToFix: (prompt: string) => void
-  onStartQuickAction?: () => void
   quickActionTrigger: { id: string; kind: 'build' | 'preview' } | null
 }) {
   const navigate = useNavigate()
   const { t } = useTranslation()
+  const reducedMotion = useReducedMotion()
+  const pillTransition = useMemo(() => resolveMobileTransition(SPRING_SNAPPY, reducedMotion), [reducedMotion])
   const { data: project } = useCodingProject(projectId)
-  const { data: builds = [], refetch } = useCodingBuildRuns(projectId)
-  const { data: artifacts = [], refetch: refetchArtifacts } = useCodingArtifacts(projectId)
+  const { data: builds = EMPTY_BUILDS, refetch } = useCodingBuildRuns(projectId)
+  const { data: artifacts = EMPTY_ARTIFACTS, refetch: refetchArtifacts } = useCodingArtifacts(projectId)
+
+  const profile = project ? getBuildTargetProfile(project.targetId) : null
+  const isWebProject = profile?.category === 'web'
+  const [subTab, setSubTab] = useState<RunSubTabId>('preview')
   const [selectedRunId, setSelectedRunId] = useState('')
   const [log, setLog] = useState('')
   const [errorsOnly, setErrorsOnly] = useState(false)
   const [copiedLog, setCopiedLog] = useState(false)
-  const [previewViewport, setPreviewViewport] = useState<'mobile' | 'full'>('mobile')
   const [previewReloadKey, setPreviewReloadKey] = useState(0)
   const [previewStartingPort, setPreviewStartingPort] = useState<number | null>(null)
+  const [previewStartingRun, setPreviewStartingRun] = useState<CodingBuildRun | null>(null)
   const [previewError, setPreviewError] = useState('')
   const [inspection, setInspection] = useState<(NativeApkInspection & { workspacePath: string }) | null>(null)
   const [busy, setBusy] = useState('')
+  const mountedRef = useRef(true)
+  const previewProbeCancelledRef = useRef(false)
+  const previewStartingRunRef = useRef<CodingBuildRun | null>(null)
+  previewStartingRunRef.current = previewStartingRun
   const lastTriggerRef = useRef('')
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      previewProbeCancelledRef.current = true
+    }
+  }, [])
   const logContainerRef = useRef<HTMLDivElement>(null)
   const logAutoScrollRef = useRef(true)
+  const logCursorRef = useRef<{ runId: string; stdoutOffset: number; stderrOffset: number; text: string }>({
+    runId: '',
+    stdoutOffset: 0,
+    stderrOffset: 0,
+    text: '',
+  })
+  const logReqSeqRef = useRef(0)
 
-  const profile = project ? getBuildTargetProfile(project.targetId) : null
+  // Non-web targets hide Preview and default straight to Logs.
+  const effectiveSubTab: RunSubTabId = !isWebProject && subTab === 'preview' ? 'logs' : subTab
+
   const sortedBuilds = useMemo(() => [...builds].sort((a, b) => b.startedAt - a.startedAt), [builds])
   const selectedRun = useMemo(
     () => sortedBuilds.find((item) => item.id === selectedRunId) || sortedBuilds[0] || null,
     [selectedRunId, sortedBuilds]
   )
-  // Honest preview status: ONLY an active queued/running preview run counts as live!
   const activePreviewRun = useMemo(
     () =>
       sortedBuilds.find(
@@ -2450,37 +2799,67 @@ function RunView({
     })
   }, [artifacts, inspection, projectId, refetchArtifacts])
 
-  const readLog = useCallback(async (run: CodingBuildRun) => {
+  // Incremental offset-based log polling (never re-fetches full log from offset=0 every 1.5s).
+  const readLog = useCallback(async (run: CodingBuildRun, reset = false) => {
     setSelectedRunId(run.id)
-    if (!run.nativeJobId) return
-    const out = await platform.sandboxReadJobOutput?.({ jobId: run.nativeJobId, stdoutOffset: 0, stderrOffset: 0 })
-    setLog(`${out?.stdout || ''}${out?.stderr || ''}`)
+    if (!run.nativeJobId) {
+      logCursorRef.current = { runId: run.id, stdoutOffset: 0, stderrOffset: 0, text: '' }
+      setLog('')
+      return
+    }
+    const reqId = ++logReqSeqRef.current
+    const sameRun = !reset && logCursorRef.current.runId === run.id
+    const stdoutOffset = sameRun ? logCursorRef.current.stdoutOffset : 0
+    const stderrOffset = sameRun ? logCursorRef.current.stderrOffset : 0
+    const out = await platform.sandboxReadJobOutput?.({
+      jobId: run.nativeJobId,
+      stdoutOffset,
+      stderrOffset,
+    })
+    if (reqId !== logReqSeqRef.current || !out) return
+    const chunk = `${out.stdout || ''}${out.stderr || ''}`
+    const baseText = sameRun ? logCursorRef.current.text : ''
+    const nextText = chunk ? `${baseText}${chunk}` : baseText
+    const nextStdoutOffset =
+      typeof out.stdoutOffset === 'number' ? out.stdoutOffset : stdoutOffset + (out.stdout?.length ?? 0)
+    const nextStderrOffset =
+      typeof out.stderrOffset === 'number' ? out.stderrOffset : stderrOffset + (out.stderr?.length ?? 0)
+    logCursorRef.current = {
+      runId: run.id,
+      stdoutOffset: nextStdoutOffset,
+      stderrOffset: nextStderrOffset,
+      text: nextText,
+    }
+    setLog(nextText)
   }, [])
 
-  // Initial & completion read + live 1.5s polling while selected run is actively executing.
+  const selectedRunRef = useRef<CodingBuildRun | null>(null)
+  selectedRunRef.current = selectedRun
+
   useEffect(() => {
-    if (!selectedRun?.nativeJobId) return
-    void readLog(selectedRun)
-    if (selectedRun.state !== 'queued' && selectedRun.state !== 'running') return
+    const activeRun = selectedRunRef.current
+    if (!activeRun?.nativeJobId) return
+    void readLog(activeRun, logCursorRef.current.runId !== activeRun.id)
+    if (activeRun.state !== 'queued' && activeRun.state !== 'running') return
     const timer = window.setInterval(() => {
-      void readLog(selectedRun)
+      const current = selectedRunRef.current
+      if (current) void readLog(current, false)
     }, 1_500)
     return () => window.clearInterval(timer)
   }, [selectedRun?.id, selectedRun?.nativeJobId, selectedRun?.state, selectedRun?.completedAt, readLog])
 
-  // Auto-scroll build log when user is near the bottom.
   useEffect(() => {
     const el = logContainerRef.current
     if (!el || !logAutoScrollRef.current) return
     el.scrollTop = el.scrollHeight
-  }, [log, errorsOnly])
+  }, [log, errorsOnly, effectiveSubTab])
 
   const start = useCallback(
     async (kind: 'install' | 'build' | 'test' | 'preview') => {
       if (!project || !profile) return
       setBusy(kind)
       setPreviewError('')
-      onStartQuickAction?.()
+      setSubTab(kind === 'preview' ? 'preview' : 'logs')
       try {
         let previewPort = 0
         let command = ''
@@ -2498,19 +2877,48 @@ function RunView({
         }
         if (!command) return
         const run = await startCodingBuildRun(project, kind, command, kind === 'build' ? 900_000 : 600_000)
+        logCursorRef.current = { runId: run.id, stdoutOffset: 0, stderrOffset: 0, text: '' }
+        setLog('')
         setSelectedRunId(run.id)
+
         if (kind === 'preview' && previewPort > 0) {
+          previewProbeCancelledRef.current = false
+          setPreviewStartingRun(run)
           setPreviewStartingPort(previewPort)
-          const probe = await waitForLocalPreviewReady({
-            port: previewPort,
-            path: '/',
-            timeoutMs: 15_000,
-            nativeJobId: run.nativeJobId,
-          })
-          setPreviewStartingPort(null)
-          if (!probe.ready) {
-            setPreviewError(formatCodingError(probe.error || 'preview_timeout', t))
-            await readLog(run)
+          let ready = false
+          let probeError = 'preview_timeout'
+          const deadline = Date.now() + PREVIEW_READY_TIMEOUT_MS
+          while (Date.now() < deadline) {
+            if (previewProbeCancelledRef.current || !mountedRef.current) break
+            const remaining = Math.max(1_000, Math.min(20_000, deadline - Date.now()))
+            const probe = await waitForLocalPreviewReady({
+              port: previewPort,
+              path: '/',
+              timeoutMs: remaining,
+              nativeJobId: run.nativeJobId,
+            })
+            if (previewProbeCancelledRef.current || !mountedRef.current) break
+            if (probe.ready) {
+              ready = true
+              break
+            }
+            probeError = probe.error || 'preview_timeout'
+            if (probeError === 'preview_process_exited') break
+          }
+          if (mountedRef.current) {
+            setPreviewStartingPort(null)
+            setPreviewStartingRun(null)
+          }
+          if (previewProbeCancelledRef.current || !mountedRef.current) {
+            await stopCodingBuildRun(run).catch(() => undefined)
+            if (mountedRef.current) await refetch()
+            return
+          }
+          if (!ready) {
+            // Always stop timed-out / broken preview jobs so no orphan server process leaks.
+            await stopCodingBuildRun(run).catch(() => undefined)
+            setPreviewError(formatCodingError(probeError, t))
+            await readLog(run, true)
             await refetch()
             return
           }
@@ -2528,13 +2936,16 @@ function RunView({
         }
         await refetch()
       } catch (reason) {
-        setPreviewStartingPort(null)
-        setLog(formatCodingError(reason, t))
+        if (mountedRef.current) {
+          setPreviewStartingPort(null)
+          setPreviewStartingRun(null)
+          setLog(formatCodingError(reason, t))
+        }
       } finally {
-        setBusy('')
+        if (mountedRef.current) setBusy('')
       }
     },
-    [onStartQuickAction, profile, project, readLog, refetch, t]
+    [profile, project, readLog, refetch, t]
   )
 
   useEffect(() => {
@@ -2546,7 +2957,11 @@ function RunView({
   const scanApk = async () => {
     if (!project || !platform.inspectWorkspaceApk) return
     await platform.sandboxInit?.({ workingDirectory: project.workspaceKey })
-    const found = await platform.sandboxFind?.({ dirPath: '.', pattern: '*.apk' })
+    const found = await platform.sandboxFind?.({
+      dirPath: '.',
+      pattern: '*.apk',
+      workingDirectory: project.workspaceKey,
+    })
     const path = (found?.content || '')
       .split('\n')
       .map((candidate) => candidate.trim())
@@ -2554,6 +2969,7 @@ function RunView({
       .at(-1)
     if (!path) {
       setLog(String(t('未找到 APK。请先完成 Debug 构建。')))
+      setSubTab('logs')
       return
     }
     const inspected = await platform.inspectWorkspaceApk({ workspaceKey: project.workspaceKey, path })
@@ -2633,306 +3049,351 @@ function RunView({
     selectedRun?.state === 'failed' || (log.trim().length > 0 && logAnalysis.errorCount > 0)
   )
 
+  const subTabs: ReadonlyArray<{ id: RunSubTabId; label: string; badge?: number | 'dot' }> = useMemo(() => {
+    const list: Array<{ id: RunSubTabId; label: string; badge?: number | 'dot' }> = []
+    if (isWebProject) {
+      list.push({ id: 'preview', label: String(t('预览')), badge: safePreviewUrl ? 'dot' : undefined })
+    }
+    list.push({
+      id: 'logs',
+      label: String(t('日志')),
+      badge: logAnalysis.errorCount > 0 ? logAnalysis.errorCount : undefined,
+    })
+    list.push({
+      id: 'artifacts',
+      label: String(t('产物')),
+      badge: artifacts.length > 0 ? artifacts.length : undefined,
+    })
+    return list
+  }, [artifacts.length, isWebProject, logAnalysis.errorCount, safePreviewUrl, t])
+
   return (
-    <Stack className="coding-pane" gap="sm">
-      {capability && !capability.sandboxReady && (
-        <Alert color="yellow" className="coding-readiness-banner" icon={<IconAlertTriangle size={18} />}>
-          <Group justify="space-between" align="center" gap="xs" wrap="wrap">
-            <Text size="xs" style={{ flex: '1 1 180px' }}>
-              {t('本地沙箱尚未安装，构建、终端运行与本地预览需要先完成开发环境配置。')}
-            </Text>
-            <Button
-              size="compact-xs"
-              variant="light"
-              leftSection={<IconSettings size={14} />}
-              onClick={() => void navigate({ to: '/settings/developer-environment' })}
-            >
-              {t('配置开发环境')}
-            </Button>
-          </Group>
-        </Alert>
-      )}
-
-      {capability && capability.sandboxReady && profile?.category === 'android' && !capability.androidToolchainReady && (
-        <Alert color="yellow" className="coding-readiness-banner" icon={<IconAlertTriangle size={18} />}>
-          <Group justify="space-between" align="center" gap="xs" wrap="wrap">
-            <Text size="xs" style={{ flex: '1 1 180px' }}>
-              {t('Android SDK 工具链尚未安装，编译 APK 需要先完成配置。')}
-            </Text>
-            <Button
-              size="compact-xs"
-              variant="light"
-              leftSection={<IconSettings size={14} />}
-              onClick={() => void navigate({ to: '/settings/developer-environment' })}
-            >
-              {t('配置开发环境')}
-            </Button>
-          </Group>
-        </Alert>
-      )}
-
-      <Group gap="xs" wrap="wrap" className="coding-run-actions">
-        <Button
-          leftSection={<IconPlayerPlay size={16} />}
-          loading={busy === 'build'}
-          disabled={!profile || profile.verification !== 'local-build-and-verify'}
-          onClick={() => void start('build')}
-        >
-          {t('构建')}
-        </Button>
-        {profile?.testCommand && (
-          <Button variant="light" loading={busy === 'test'} onClick={() => void start('test')}>
-            {t('测试')}
-          </Button>
-        )}
-        {profile?.category === 'web' && (
-          <Button
-            variant="light"
-            leftSection={<IconBrowser size={16} />}
-            loading={busy === 'preview'}
-            onClick={() => void start('preview')}
+    <div className="coding-run-pane">
+      {/* Top 36px Liquid Glass sub-switcher with layoutId="coding-run-mode-pill" */}
+      <div className="coding-run-top-bar">
+        <LayoutGroup id={LAYOUT_GROUPS.codingRunModes}>
+          <div
+            className="coding-sub-segmented"
+            data-glass="chrome"
+            data-columns={subTabs.length}
+            role="tablist"
+            aria-label={String(t('构建与预览'))}
           >
-            {t('预览')}
-          </Button>
-        )}
-        {profile?.installCommand && (
-          <Button variant="light" loading={busy === 'install'} onClick={() => void start('install')}>
-            {t('安装依赖')}
-          </Button>
-        )}
-      </Group>
+            {subTabs.map((item) => {
+              const active = effectiveSubTab === item.id
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  className="coding-sub-segmented-btn"
+                  data-active={active ? 'true' : 'false'}
+                  onClick={() => setSubTab(item.id)}
+                >
+                  {active && (
+                    <motion.span
+                      layoutId={LAYOUT_IDS.codingRunModePill}
+                      transition={pillTransition}
+                      className="coding-sub-segmented-pill"
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span className="coding-sub-segmented-label">
+                    <span>{item.label}</span>
+                    {item.badge === 'dot' ? (
+                      <i className="coding-tab-dot" data-tone="ready" aria-hidden="true" />
+                    ) : typeof item.badge === 'number' ? (
+                      <span className="coding-tab-count coding-tabular">{item.badge}</span>
+                    ) : null}
+                  </span>
+                </button>
+              )
+            })}
+          </div>
+        </LayoutGroup>
+      </div>
 
-      {profile?.verification === 'remote-build-required' && (
-        <Alert>{t('此目标需要远程构建。首版尚未配置 RemoteBuildProvider，只能准备源码。')}</Alert>
-      )}
-      {profile?.verification === 'local-source-only' && (
-        <Alert>{t('此目标在手机端仅支持源码编辑，不会标记为本机构建或验证成功。')}</Alert>
+      {capability && !capability.sandboxReady && (
+        <div className="coding-sandbox-notice coding-sandbox-notice-compact" role="status">
+          <button
+            type="button"
+            className="coding-sandbox-notice-link"
+            onClick={() => void navigate({ to: '/settings/developer-environment' })}
+          >
+            <span className="coding-status-dot" data-tone="offline" aria-hidden="true" />
+            <span className="coding-sandbox-notice-text">{t('沙箱未安装')}</span>
+            <span className="coding-sandbox-notice-cta">
+              {t('配置开发环境')}
+              <IconChevronRight size={14} aria-hidden="true" />
+            </span>
+          </button>
+        </div>
       )}
 
-      {profile?.category === 'web' && (
-        <Box className="coding-preview-panel">
+      {capability?.sandboxReady && profile?.category === 'android' && !capability.androidToolchainReady && (
+        <div className="coding-sandbox-notice coding-sandbox-notice-compact" role="status">
+          <button
+            type="button"
+            className="coding-sandbox-notice-link"
+            onClick={() => void navigate({ to: '/settings/developer-environment' })}
+          >
+            <span className="coding-status-dot" data-tone="offline" aria-hidden="true" />
+            <span className="coding-sandbox-notice-text">Android SDK {t('未安装')}</span>
+            <span className="coding-sandbox-notice-cta">
+              {t('配置开发环境')}
+              <IconChevronRight size={14} aria-hidden="true" />
+            </span>
+          </button>
+        </div>
+      )}
+
+      {effectiveSubTab === 'preview' && isWebProject && (
+        <div className="coding-preview-panel">
           <div className="coding-preview-toolbar">
-            <Group gap={6} wrap="nowrap" style={{ minWidth: 0 }}>
+            <div className="coding-preview-address">
               <span
                 className="coding-status-dot"
                 data-tone={previewStartingPort ? 'building' : safePreviewUrl ? 'ready' : 'offline'}
                 aria-hidden="true"
               />
-              <Text fw={700} size="sm">
-                {t('实时预览')}
-              </Text>
-              {safePreviewUrl && (
-                <Text size="xs" c="dimmed" className="coding-preview-url" dir="ltr">
-                  {safePreviewUrl.replace(/^http:\/\//, '')}
-                </Text>
-              )}
-            </Group>
-            <Group gap={4} wrap="nowrap" className="coding-preview-controls">
-              <div className="coding-viewport-toggle" role="group" aria-label={String(t('实时预览'))}>
+              <span className="coding-preview-url" dir="ltr">
+                {safePreviewUrl ? safePreviewUrl.replace(/^http:\/\//, '') : t('实时预览')}
+              </span>
+            </div>
+            <div className="coding-preview-controls">
+              {!safePreviewUrl && !previewStartingPort ? (
                 <button
                   type="button"
-                  data-active={previewViewport === 'mobile' ? 'true' : 'false'}
-                  onClick={() => setPreviewViewport('mobile')}
+                  className="coding-preview-start-btn"
+                  disabled={busy === 'preview'}
+                  onClick={() => void start('preview')}
                 >
-                  <IconDeviceMobile size={13} aria-hidden="true" />
-                  <span>{t('手机 375px')}</span>
+                  {busy === 'preview' ? <Loader size={13} color="white" /> : <IconPlayerPlay size={14} aria-hidden="true" />}
+                  <span>{t('预览')}</span>
                 </button>
-                <button
-                  type="button"
-                  data-active={previewViewport === 'full' ? 'true' : 'false'}
-                  onClick={() => setPreviewViewport('full')}
-                >
-                  <span>{t('铺满')}</span>
-                </button>
-              </div>
-              <ActionIcon
-                size={36}
-                variant="subtle"
-                aria-label={String(t('重新加载预览'))}
-                disabled={!safePreviewUrl}
-                onClick={() => setPreviewReloadKey((value) => value + 1)}
-              >
-                <IconRefresh size={15} />
-              </ActionIcon>
-              <ActionIcon
-                size={36}
-                variant="subtle"
-                aria-label={String(t('外部打开'))}
-                disabled={!safePreviewUrl}
-                onClick={() => void openExternalPreview()}
-              >
-                <IconExternalLink size={15} />
-              </ActionIcon>
-              {activePreviewRun && (
-                <ActionIcon
-                  size={36}
-                  variant="subtle"
-                  color="red"
-                  aria-label={String(t('停止预览'))}
-                  onClick={() => void stop(activePreviewRun)}
-                >
-                  <IconPlayerStop size={15} />
-                </ActionIcon>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    className="coding-icon-action-btn"
+                    aria-label={String(t('重新加载预览'))}
+                    disabled={!safePreviewUrl}
+                    onClick={() => setPreviewReloadKey((value) => value + 1)}
+                  >
+                    <IconRefresh size={16} aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    className="coding-icon-action-btn"
+                    aria-label={String(t('外部打开'))}
+                    disabled={!safePreviewUrl}
+                    onClick={() => void openExternalPreview()}
+                  >
+                    <IconExternalLink size={16} aria-hidden="true" />
+                  </button>
+                  {(activePreviewRun || previewStartingRun) && (
+                    <button
+                      type="button"
+                      className="coding-icon-action-btn coding-icon-action-danger"
+                      aria-label={String(t('停止预览'))}
+                      onClick={() => {
+                        previewProbeCancelledRef.current = true
+                        const targetRun = activePreviewRun || previewStartingRunRef.current
+                        setPreviewStartingPort(null)
+                        setPreviewStartingRun(null)
+                        if (targetRun) void stop(targetRun)
+                      }}
+                    >
+                      <IconPlayerStop size={16} aria-hidden="true" />
+                    </button>
+                  )}
+                </>
               )}
-            </Group>
+            </div>
           </div>
+
           {previewStartingPort ? (
-            <Group gap="xs" className="coding-preview-placeholder">
-              <Loader size="xs" />
+            <div className="coding-preview-empty">
+              <Loader size="sm" />
               <Text size="xs" c="dimmed" className="coding-tabular">
                 {t('正在启动预览服务（端口 {{port}}）…', { port: previewStartingPort })}
               </Text>
-            </Group>
+              <Button
+                size="compact-sm"
+                color="red"
+                variant="light"
+                leftSection={<IconPlayerStop size={14} />}
+                onClick={() => {
+                  previewProbeCancelledRef.current = true
+                  const targetRun = previewStartingRunRef.current || activePreviewRun
+                  setPreviewStartingPort(null)
+                  setPreviewStartingRun(null)
+                  if (targetRun) void stop(targetRun)
+                }}
+              >
+                {t('停止预览')}
+              </Button>
+            </div>
           ) : previewError ? (
-            <Alert color="red" m="xs" role="alert">
-              {previewError}
-            </Alert>
+            <div className="coding-preview-empty">
+              <Alert color="red" role="alert" className="coding-inline-alert">
+                {previewError}
+              </Alert>
+              <Group gap="xs">
+                <Button size="compact-sm" variant="light" onClick={() => setSubTab('logs')}>
+                  {t('查看日志')}
+                </Button>
+                <Button size="compact-sm" onClick={() => void start('preview')}>
+                  {t('重试')}
+                </Button>
+              </Group>
+            </div>
           ) : safePreviewUrl ? (
-            <div className="coding-preview-stage" data-viewport={previewViewport}>
+            <div className="coding-preview-stage">
               <iframe
                 key={`${safePreviewUrl}:${previewReloadKey}`}
                 src={safePreviewUrl}
                 title={String(t('实时预览'))}
-                sandbox="allow-scripts allow-forms allow-modals"
+                sandbox="allow-scripts allow-same-origin allow-forms allow-modals"
                 className="coding-preview-iframe"
               />
             </div>
           ) : (
-            <Text size="xs" c="dimmed" className="coding-preview-placeholder">
-              {t('启动本地预览服务后，可在此直接切换手机/铺满视口调试。')}
-            </Text>
-          )}
-        </Box>
-      )}
-
-      {showAiFixCta && (
-        <Box className="coding-ai-fix-banner" role="region" aria-label={String(t('把报错发给 AI 修复'))}>
-          <div className="coding-ai-fix-copy">
-            <Group gap={6} wrap="nowrap">
-              <IconWand size={16} aria-hidden="true" />
-              <Text fw={700} size="sm">
-                {t('把报错发给 AI 修复')}
+            <div className="coding-preview-empty">
+              <IconBrowser size={26} aria-hidden="true" />
+              <Text size="sm" c="dimmed" ta="center">
+                {t('暂无运行记录，点击上方“构建”或“预览”开始。')}
               </Text>
-              {logAnalysis.errorCount > 0 && (
-                <Badge size="xs" color="red" variant="light" className="coding-tabular">
-                  {t('{{count}} 错误', { count: logAnalysis.errorCount })}
-                </Badge>
-              )}
-            </Group>
-            <Text size="xs" c="dimmed">
-              {t('检测到构建失败或错误日志，可一键发送上下文给 AI 定位并生成修复补丁。')}
-            </Text>
-          </div>
-          <Button
-            size="compact-md"
-            color="chatbox-brand"
-            leftSection={<IconWand size={16} />}
-            onClick={handleSendErrorToAi}
-          >
-            {t('把报错发给 AI 修复')}
-          </Button>
-        </Box>
+              <Button
+                size="compact-md"
+                leftSection={<IconPlayerPlay size={15} />}
+                loading={busy === 'preview'}
+                onClick={() => void start('preview')}
+              >
+                {t('预览')}
+              </Button>
+            </div>
+          )}
+        </div>
       )}
 
-      <div className="coding-run-split">
-        <Stack gap="xs" className="coding-run-history">
-          <Text fw={700} size="sm">
-            {t('运行记录')}
-          </Text>
-          {sortedBuilds.length === 0 ? (
-            <Text size="xs" c="dimmed">
-              {t('暂无运行记录，点击上方“构建”或“预览”开始。')}
-            </Text>
-          ) : (
-            sortedBuilds.map((run) => {
-              const isSelected = selectedRun?.id === run.id
-              return (
-                <Group key={run.id} wrap="nowrap" gap={6}>
-                  <button
-                    type="button"
-                    className="coding-run-row"
-                    data-active={isSelected ? 'true' : 'false'}
-                    onClick={() => void readLog(run)}
-                  >
-                    <IconTerminal2 size={18} aria-hidden="true" />
-                    <span>
-                      <strong className="coding-run-row-head">
-                        <span>{t(run.kind)}</span>
-                        <Badge size="xs" variant="light" color={runStateBadgeColor(run.state)}>
-                          {t(run.state)}
-                        </Badge>
-                      </strong>
-                      <small className="coding-tabular">
-                        {formatRelativeTime(run.startedAt, t)} · {formatDurationMs(run.startedAt, run.completedAt)}
-                        {typeof run.exitCode === 'number' ? ` · exit ${run.exitCode}` : ''}
-                      </small>
-                    </span>
-                  </button>
-                  {(run.state === 'queued' || run.state === 'running') && (
-                    <Button
-                      size="compact-xs"
-                      color="red"
-                      variant="light"
-                      leftSection={<IconPlayerStop size={13} />}
-                      onClick={() => void stop(run)}
-                    >
-                      {t('停止')}
-                    </Button>
-                  )}
-                </Group>
-              )
-            })
-          )}
-        </Stack>
+      {effectiveSubTab === 'logs' && (
+        <div className="coding-log-shell">
+          <div className="coding-run-actions-strip" data-yachiyo-tab-swipe="block">
+            <Button
+              size="compact-sm"
+              leftSection={<IconPlayerPlay size={14} />}
+              loading={busy === 'build'}
+              disabled={!profile || profile.verification !== 'local-build-and-verify'}
+              onClick={() => void start('build')}
+            >
+              {t('构建')}
+            </Button>
+            {profile?.testCommand && (
+              <Button size="compact-sm" variant="light" loading={busy === 'test'} onClick={() => void start('test')}>
+                {t('测试')}
+              </Button>
+            )}
+            {isWebProject && (
+              <Button
+                size="compact-sm"
+                variant="light"
+                leftSection={<IconBrowser size={14} />}
+                loading={busy === 'preview'}
+                onClick={() => void start('preview')}
+              >
+                {t('预览')}
+              </Button>
+            )}
+            {profile?.installCommand && (
+              <Button
+                size="compact-sm"
+                variant="light"
+                loading={busy === 'install'}
+                onClick={() => void start('install')}
+              >
+                {t('安装依赖')}
+              </Button>
+            )}
+            {selectedRun && (selectedRun.state === 'queued' || selectedRun.state === 'running') && (
+              <Button
+                size="compact-sm"
+                color="red"
+                variant="light"
+                leftSection={<IconPlayerStop size={14} />}
+                onClick={() => void stop(selectedRun)}
+              >
+                {t('停止')}
+              </Button>
+            )}
+          </div>
 
-        {log && (
-          <Box className="coding-log-panel">
-            <div className="coding-log-header">
-              <Group gap={6} wrap="wrap">
-                <Text fw={700} size="sm">
-                  {t('构建日志')}
-                </Text>
-                {logAnalysis.errorCount > 0 && (
-                  <Badge size="xs" color="red" variant="light" className="coding-tabular">
-                    {t('{{count}} 错误', { count: logAnalysis.errorCount })}
-                  </Badge>
-                )}
-                {logAnalysis.warningCount > 0 && (
-                  <Badge size="xs" color="yellow" variant="light" className="coding-tabular">
-                    {t('{{count}} 警告', { count: logAnalysis.warningCount })}
-                  </Badge>
-                )}
-              </Group>
-              <Group gap={4} wrap="nowrap">
-                <Button
-                  size="compact-xs"
-                  variant={errorsOnly ? 'filled' : 'subtle'}
-                  color={errorsOnly ? 'red' : 'gray'}
-                  onClick={() => setErrorsOnly((prev) => !prev)}
+          {profile?.verification === 'remote-build-required' && (
+            <Alert className="coding-inline-alert">
+              {t('此目标需要远程构建。首版尚未配置 RemoteBuildProvider，只能准备源码。')}
+            </Alert>
+          )}
+          {profile?.verification === 'local-source-only' && (
+            <Alert className="coding-inline-alert">
+              {t('此目标在手机端仅支持源码编辑，不会标记为本机构建或验证成功。')}
+            </Alert>
+          )}
+
+          <div className="coding-log-toolbar">
+            {sortedBuilds.length > 0 ? (
+              <select
+                className="coding-run-select"
+                aria-label={String(t('运行记录'))}
+                value={selectedRun?.id || ''}
+                onChange={(event) => {
+                  const nextRun = sortedBuilds.find((item) => item.id === event.currentTarget.value)
+                  if (nextRun) void readLog(nextRun, true)
+                }}
+              >
+                {sortedBuilds.map((run) => (
+                  <option key={run.id} value={run.id}>
+                    {`${String(t(run.kind))} · ${String(t(run.state))} · ${formatRelativeTime(run.startedAt, t)} (${formatDurationMs(run.startedAt, run.completedAt)})`}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <span className="coding-log-toolbar-title">{t('构建日志')}</span>
+            )}
+
+            <div className="coding-log-toolbar-controls">
+              <button
+                type="button"
+                className="coding-log-toggle-pill"
+                data-active={errorsOnly ? 'true' : 'false'}
+                onClick={() => setErrorsOnly((prev) => !prev)}
+              >
+                {t('仅看错误')}
+                {logAnalysis.errorCount > 0 ? ` (${logAnalysis.errorCount})` : ''}
+              </button>
+              <button
+                type="button"
+                className="coding-icon-action-btn"
+                aria-label={String(t(copiedLog ? '已复制' : '复制日志'))}
+                disabled={!log}
+                onClick={() => void handleCopyLog()}
+              >
+                {copiedLog ? <IconCheck size={15} aria-hidden="true" /> : <IconCopy size={15} aria-hidden="true" />}
+              </button>
+              {selectedRun?.nativeJobId && (
+                <button
+                  type="button"
+                  className="coding-icon-action-btn"
+                  aria-label={String(t('刷新日志'))}
+                  onClick={() => void readLog(selectedRun, true)}
                 >
-                  {t('仅看错误')}
-                </Button>
-                <Button
-                  size="compact-xs"
-                  variant="subtle"
-                  color="gray"
-                  leftSection={copiedLog ? <IconCheck size={13} /> : <IconCopy size={13} />}
-                  onClick={() => void handleCopyLog()}
-                >
-                  {t(copiedLog ? '已复制' : '复制日志')}
-                </Button>
-                {selectedRun?.nativeJobId && (
-                  <ActionIcon
-                    size={36}
-                    variant="subtle"
-                    aria-label={String(t('刷新日志'))}
-                    onClick={() => void readLog(selectedRun)}
-                  >
-                    <IconRefresh size={15} />
-                  </ActionIcon>
-                )}
-              </Group>
+                  <IconRefresh size={15} aria-hidden="true" />
+                </button>
+              )}
             </div>
+          </div>
+
+          <div className="coding-log-surface">
             <div
               className="coding-log"
               role="log"
@@ -2942,7 +3403,9 @@ function RunView({
                 logAutoScrollRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60
               }}
             >
-              {visibleLogLines.length === 0 ? (
+              {!log ? (
+                <div className="coding-log-empty">{t('暂无运行记录，点击上方“构建”或“预览”开始。')}</div>
+              ) : visibleLogLines.length === 0 ? (
                 <div className="coding-log-empty">{t('当前过滤条件下没有匹配的错误或警告行。')}</div>
               ) : (
                 visibleLogLines.map((line) => (
@@ -2955,100 +3418,130 @@ function RunView({
                 ))
               )}
             </div>
-          </Box>
-        )}
-      </div>
 
-      <Group justify="space-between" mt="xs">
-        <Text fw={700} size="sm">
-          {t('产物')}
-        </Text>
-        {profile?.delivery === 'install-apk' && (
-          <Button size="compact-sm" variant="light" onClick={() => void scanApk()}>
-            {t('检查 APK')}
-          </Button>
-        )}
-      </Group>
-
-      {artifacts.length === 0 ? (
-        <Text c="dimmed" size="sm">
-          {t('构建完成后，可检查、分享或安装的产物会显示在这里。')}
-        </Text>
-      ) : (
-        <Stack gap={6}>
-          {artifacts.map((artifact) => (
-            <Group key={artifact.id} gap="xs" wrap="nowrap" align="center" className="coding-artifact-row">
-              <IconArchive size={16} style={{ flexShrink: 0 }} aria-hidden="true" />
-              <Text size="sm" style={{ flex: 1, minWidth: 0, overflowWrap: 'anywhere' }}>
-                {artifact.path}
-              </Text>
-              <Badge size="xs" variant="light" className="coding-tabular">
-                {formatBytes(artifact.size)} · {t(artifact.state)}
-              </Badge>
-            </Group>
-          ))}
-        </Stack>
-      )}
-
-      {inspection && (
-        <Box className="coding-change">
-          <Text fw={700} style={{ overflowWrap: 'anywhere' }}>
-            {inspection.packageName} · {inspection.versionName || inspection.versionCode}
-          </Text>
-          <Text size="xs" className="coding-tabular" style={{ overflowWrap: 'anywhere' }}>
-            SHA-256: {inspection.sha256}
-          </Text>
-          <Text size="xs" style={{ overflowWrap: 'anywhere' }}>
-            {t('签名')}: {inspection.signerSha256}
-          </Text>
-          <Text size="xs" style={{ overflowWrap: 'anywhere' }}>
-            {t('权限')} ({inspection.permissions.length}): {inspection.permissions.join(', ') || t('无')}
-          </Text>
-          {inspection.hostPackageBlocked && (
-            <Alert color="red" mt="xs">
-              {t('禁止安装与 Yachiyo Claw 相同包名的 APK。')}
-            </Alert>
-          )}
-          {!inspection.signatureMatchesInstalled && (
-            <Alert color="red" mt="xs">
-              {t('签名与已安装应用不匹配，不能覆盖安装。')}
-            </Alert>
-          )}
-          <Group mt="sm">
-            <Button
-              disabled={inspection.hostPackageBlocked || !inspection.signatureMatchesInstalled}
-              onClick={() => void installApk()}
-            >
-              {t('确认并打开系统安装器')}
-            </Button>
-            {inspection.installed && (
-              <Button variant="light" onClick={() => void platform.launchWorkspacePackage?.(inspection.packageName)}>
-                {t('启动应用')}
-              </Button>
+            {showAiFixCta && (
+              <button
+                type="button"
+                className="coding-ai-fix-fab"
+                data-glass="chrome"
+                onClick={handleSendErrorToAi}
+              >
+                <IconWand size={16} aria-hidden="true" />
+                <span>{t('把报错发给 AI 修复')}</span>
+              </button>
             )}
-          </Group>
-        </Box>
+          </div>
+        </div>
       )}
-    </Stack>
+
+      {effectiveSubTab === 'artifacts' && (
+        <div className="coding-pane-scroll">
+          <div className="coding-artifacts-pane">
+            <div className="coding-section-head">
+              <span className="coding-section-title">{t('产物')}</span>
+              {profile?.delivery === 'install-apk' && (
+                <Button size="compact-sm" variant="light" onClick={() => void scanApk()}>
+                  {t('检查 APK')}
+                </Button>
+              )}
+            </div>
+
+            {artifacts.length === 0 ? (
+              <div className="coding-empty-state" data-glass="card">
+                <IconArchive size={18} aria-hidden="true" />
+                <span>{t('构建完成后，可检查、分享或安装的产物会显示在这里。')}</span>
+              </div>
+            ) : (
+              <div className="coding-artifact-group" data-glass="card">
+                {artifacts.map((artifact) => (
+                  <div key={artifact.id} className="coding-artifact-row">
+                    <IconArchive size={17} aria-hidden="true" />
+                    <span className="coding-artifact-path">{artifact.path}</span>
+                    <Badge size="xs" variant="light" className="coding-tabular">
+                      {formatBytes(artifact.size)} · {t(artifact.state)}
+                    </Badge>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {inspection && (
+              <div className="coding-change-group coding-apk-inspection" data-glass="card">
+                <Text fw={700} style={{ overflowWrap: 'anywhere' }}>
+                  {inspection.packageName} · {inspection.versionName || inspection.versionCode}
+                </Text>
+                <Text size="xs" className="coding-tabular" style={{ overflowWrap: 'anywhere' }}>
+                  SHA-256: {inspection.sha256}
+                </Text>
+                <Text size="xs" style={{ overflowWrap: 'anywhere' }}>
+                  {t('签名')}: {inspection.signerSha256}
+                </Text>
+                <Text size="xs" style={{ overflowWrap: 'anywhere' }}>
+                  {t('权限')} ({inspection.permissions.length}): {inspection.permissions.join(', ') || t('无')}
+                </Text>
+                {inspection.hostPackageBlocked && (
+                  <Alert color="red" mt="xs">
+                    {t('禁止安装与 Yachiyo Claw 相同包名的 APK。')}
+                  </Alert>
+                )}
+                {!inspection.signatureMatchesInstalled && (
+                  <Alert color="red" mt="xs">
+                    {t('签名与已安装应用不匹配，不能覆盖安装。')}
+                  </Alert>
+                )}
+                <Group mt="sm">
+                  <Button
+                    disabled={inspection.hostPackageBlocked || !inspection.signatureMatchesInstalled}
+                    onClick={() => void installApk()}
+                  >
+                    {t('确认并打开系统安装器')}
+                  </Button>
+                  {inspection.installed && (
+                    <Button variant="light" onClick={() => void platform.launchWorkspacePackage?.(inspection.packageName)}>
+                      {t('启动应用')}
+                    </Button>
+                  )}
+                </Group>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
   )
 }
 
-export function CodingProjectWorkspace() {
+function CodingProjectWorkspaceInner() {
   const navigate = useNavigate()
   const { t } = useTranslation()
+  const reducedMotion = useReducedMotion()
+  const tabTransition = useMemo(() => resolveMobileTransition(SPRING_SNAPPY, reducedMotion), [reducedMotion])
   const { projectId } = useParams({ from: '/develop/$projectId' })
   const { data: project, isLoading, refetch } = useCodingProject(projectId)
-  const { data: changes = [] } = useCodingChangeSets(projectId)
-  const { data: builds = [] } = useCodingBuildRuns(projectId)
-  const [tab, setTab] = useState<string | null>('conversation')
+  const { data: changes = EMPTY_CHANGES } = useCodingChangeSets(projectId)
+  const { data: builds = EMPTY_BUILDS } = useCodingBuildRuns(projectId)
+  const [tab, setTab] = useState<WorkspaceTabId>('project')
   const [capability, setCapability] = useState<ToolchainCapabilitySnapshot | null>(null)
   const [hasUnsavedFile, setHasUnsavedFile] = useState(false)
   const [isEditingFile, setIsEditingFile] = useState(false)
-  const [pendingNavAction, setPendingNavAction] = useState<(() => void) | null>(null)
+  const [dirtyPrompt, setDirtyPrompt] = useState<DirtyPromptState | null>(null)
+  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false)
+  const [deletingProject, setDeletingProject] = useState(false)
   const [syncingOut, setSyncingOut] = useState(false)
   const [syncMessage, setSyncMessage] = useState<{ kind: 'error' | 'ok'; text: string } | null>(null)
   const [queuedPrompt, setQueuedPrompt] = useState<QueuedAiPrompt | null>(null)
   const [quickActionTrigger, setQuickActionTrigger] = useState<{ id: string; kind: 'build' | 'preview' } | null>(null)
+
+  const hasUnsavedRef = useRef(false)
+  hasUnsavedRef.current = hasUnsavedFile
+  const dirtyPromptRef = useRef<DirtyPromptState | null>(null)
+  dirtyPromptRef.current = dirtyPrompt
+
+  useEffect(() => {
+    return () => {
+      dirtyPromptRef.current?.onCancel()
+    }
+  }, [])
 
   useEffect(() => {
     if (project) void platform.sandboxInit?.({ workingDirectory: project.workspaceKey })
@@ -3060,7 +3553,7 @@ export function CodingProjectWorkspace() {
       .catch(() => undefined)
   }, [])
 
-  // Guard browser/WebView unload when an editor buffer has unsaved modifications.
+  // Browser/WebView unload guard for unsaved edits.
   useEffect(() => {
     if (!hasUnsavedFile) return
     const onBeforeUnload = (event: BeforeUnloadEvent) => {
@@ -3071,20 +3564,51 @@ export function CodingProjectWorkspace() {
     return () => window.removeEventListener('beforeunload', onBeforeUnload)
   }, [hasUnsavedFile])
 
-  const guardedNavigate = useCallback(
-    (action: () => void) => {
-      if (hasUnsavedFile) {
-        setPendingNavAction(() => action)
-        return
-      }
-      action()
-    },
-    [hasUnsavedFile]
+  // Global Android dirty guard protecting hardware back button, Shell header back, and bottom tab switches.
+  useAndroidDirtyGuard(
+    project ? `coding-workspace:${project.id}` : undefined,
+    useMemo(
+      () => ({
+        isDirty: () => hasUnsavedRef.current,
+        message: String(t('当前文件有未保存的修改，继续操作将丢失这些修改。')),
+        confirmLeave: () =>
+          new Promise<boolean>((resolve) => {
+            setDirtyPrompt({
+              onConfirm: () => {
+                hasUnsavedRef.current = false
+                setHasUnsavedFile(false)
+                resolve(true)
+              },
+              onCancel: () => resolve(false),
+            })
+          }),
+      }),
+      [t]
+    )
   )
+
+  const guardedNavigate = useCallback((action: () => void) => {
+    if (hasUnsavedRef.current) {
+      setDirtyPrompt({
+        onConfirm: () => {
+          hasUnsavedRef.current = false
+          setHasUnsavedFile(false)
+          action()
+        },
+        onCancel: () => undefined,
+      })
+      return
+    }
+    action()
+  }, [])
 
   const pendingChangesCount = useMemo(() => changes.filter((item) => item.state === 'pending').length, [changes])
   const latestBuild = useMemo(
     () => [...builds].filter((item) => item.kind !== 'preview').sort((a, b) => b.startedAt - a.startedAt)[0] || null,
+    [builds]
+  )
+  const hasActivePreview = useMemo(
+    () => builds.some((run) => run.kind === 'preview' && (run.state === 'queued' || run.state === 'running')),
     [builds]
   )
   const isBuildActive = Boolean(latestBuild && (latestBuild.state === 'queued' || latestBuild.state === 'running'))
@@ -3121,52 +3645,14 @@ export function CodingProjectWorkspace() {
     return String(t('请检查最近一次构建或运行中的潜在报错，并帮我提出修复改动。'))
   }, [builds, project, t])
 
-  if (isLoading) {
-    return (
-      <main className="coding-workspace">
-        <Center flex={1}>
-          <Loader />
-        </Center>
-      </main>
-    )
-  }
-  if (!project) {
-    return (
-      <main className="coding-workspace">
-        <Alert color="red" m="md">
-          {t('开发项目不存在或记录已损坏。')}
-        </Alert>
-      </main>
-    )
-  }
+  const profile = project ? getBuildTargetProfile(project.targetId) : null
+  const primaryActionKind: 'build' | 'preview' = profile?.category === 'web' ? 'preview' : 'build'
+  const canPrimaryAction = Boolean(
+    profile && (profile.verification === 'local-build-and-verify' || profile.category === 'web')
+  )
 
-  const profile = getBuildTargetProfile(project.targetId)
-  const statusTone =
-    capability && !capability.sandboxReady
-      ? 'offline'
-      : isBuildActive
-        ? 'building'
-        : hasFailedBuild
-          ? 'failed'
-          : pendingChangesCount > 0
-            ? 'changing'
-            : 'ready'
-
-  const statusLabel =
-    capability && !capability.sandboxReady
-      ? t('沙箱未安装')
-      : isBuildActive
-        ? t('构建中')
-        : hasFailedBuild
-          ? t('构建失败')
-          : pendingChangesCount > 0
-            ? t('待审查')
-            : t('沙箱就绪')
-
-  const primaryActionKind: 'build' | 'preview' = profile.id === 'web-static' ? 'preview' : 'build'
-  const canPrimaryAction = profile.verification === 'local-build-and-verify' || profile.category === 'web'
-
-  const syncOut = async () => {
+  const syncOut = useCallback(async () => {
+    if (!project) return
     setSyncingOut(true)
     setSyncMessage(null)
     try {
@@ -3184,150 +3670,314 @@ export function CodingProjectWorkspace() {
     } finally {
       setSyncingOut(false)
     }
-  }
+  }, [project, refetch, t])
 
-  const activateProjectNow = async () => {
-    setAgentWorkingDirectory(project.workspaceKey)
-    saveAgentSessionConfig(project.taskId, {
-      enabled: true,
-      configured: true,
-      deviceControlEnabled: false,
-      workingDirectory: project.workspaceKey,
+  const triggerPrimaryRun = useCallback(() => {
+    guardedNavigate(() => {
+      setTab('run')
+      setQuickActionTrigger({ id: uuidv4(), kind: primaryActionKind })
     })
-    await platform.sandboxInit?.({ workingDirectory: project.workspaceKey })
-    taskSessionStore.getState().setCurrentTaskId(project.taskId)
-    await navigate({ to: '/task/$taskId', params: { taskId: project.taskId } })
+  }, [guardedNavigate, primaryActionKind])
+
+  const headerStatusTone: AndroidCodingHeaderStatusTone =
+    capability && !capability.sandboxReady
+      ? 'warning'
+      : hasFailedBuild
+        ? 'error'
+        : isBuildActive
+          ? 'running'
+          : hasActivePreview
+            ? 'ready'
+            : pendingChangesCount > 0
+              ? 'warning'
+              : 'ready'
+
+  const projectHeaderActions = useMemo(() => {
+    if (!project) return null
+    return (
+      <div className="coding-shell-header-actions">
+        {canPrimaryAction && (
+          <button
+            type="button"
+            className="coding-header-run-pill"
+            data-running={isBuildActive ? 'true' : 'false'}
+            onClick={triggerPrimaryRun}
+          >
+            {isBuildActive ? (
+              <Loader size={13} />
+            ) : (
+              <IconPlayerPlay size={14} aria-hidden="true" />
+            )}
+            <span>{t(primaryActionKind === 'preview' ? '预览' : '构建')}</span>
+          </button>
+        )}
+        <Menu position="bottom-end" withinPortal shadow="md">
+          <Menu.Target>
+            <button
+              type="button"
+              className="coding-header-icon-btn"
+              aria-label={String(t('展开更多工具'))}
+            >
+              <IconDots size={18} aria-hidden="true" />
+            </button>
+          </Menu.Target>
+          <Menu.Dropdown className="coding-glass-menu">
+            <Menu.Item
+              leftSection={<IconRobot size={15} />}
+              onClick={() => guardedNavigate(() => void openProjectInAgent(project, navigate))}
+            >
+              {t('使用此项目')}
+            </Menu.Item>
+            {project.source.kind === 'saf' && (
+              <Menu.Item
+                leftSection={<IconFolderOpen size={15} />}
+                disabled={syncingOut}
+                onClick={() => void syncOut()}
+              >
+                {t('写回目录')}
+              </Menu.Item>
+            )}
+            <Menu.Item
+              leftSection={<IconSettings size={15} />}
+              onClick={() => guardedNavigate(() => void navigate({ to: '/settings/developer-environment' }))}
+            >
+              {t('配置开发环境')}
+            </Menu.Item>
+            <Menu.Item
+              color="red"
+              leftSection={<IconTrash size={15} />}
+              onClick={() => setDeleteConfirmOpen(true)}
+            >
+              {t('删除项目')}
+            </Menu.Item>
+          </Menu.Dropdown>
+        </Menu>
+      </div>
+    )
+  }, [
+    canPrimaryAction,
+    guardedNavigate,
+    isBuildActive,
+    navigate,
+    primaryActionKind,
+    project,
+    syncOut,
+    syncingOut,
+    t,
+    triggerPrimaryRun,
+  ])
+
+  const inShellHeader = useAndroidCodingHeaderSlot(
+    useMemo(
+      () =>
+        project
+          ? {
+              key: `/develop/${project.id}`,
+              mode: 'project' as const,
+              title: project.name,
+              subtitle: compactTargetSubtitle(project.targetId),
+              statusTone: headerStatusTone,
+              // AndroidAppShell handleBack runs confirmAndroidDirtyGuards before invoking onBack,
+              // so onBack navigates directly without triggering a duplicate confirmation prompt.
+              onBack: () => void navigate({ to: '/develop' }),
+              backAriaLabel: String(t('返回项目列表')),
+              actions: projectHeaderActions,
+            }
+          : null,
+      [headerStatusTone, navigate, project, projectHeaderActions, t]
+    )
+  )
+
+  const handleDeleteCurrentProject = async () => {
+    if (!project) return
+    setDeletingProject(true)
+    try {
+      await deleteCodingProject(project.id)
+      hasUnsavedRef.current = false
+      setHasUnsavedFile(false)
+      setDeleteConfirmOpen(false)
+      await navigate({ to: '/develop' })
+    } finally {
+      setDeletingProject(false)
+    }
   }
 
-  const triggerPrimaryRun = () => {
-    setTab('run')
-    setQuickActionTrigger({ id: uuidv4(), kind: primaryActionKind })
+  if (isLoading) {
+    return (
+      <main className="coding-workspace" data-shell-header={inShellHeader ? 'true' : 'false'}>
+        <Center flex={1}>
+          <Loader />
+        </Center>
+      </main>
+    )
   }
+
+  if (!project) {
+    return (
+      <main className="coding-workspace" data-shell-header={inShellHeader ? 'true' : 'false'}>
+        <Alert color="red" m="md">
+          {t('开发项目不存在或记录已损坏。')}
+        </Alert>
+      </main>
+    )
+  }
+
+  const workspaceTabs: ReadonlyArray<{
+    id: WorkspaceTabId
+    label: string
+    ariaLabel: string
+    dotTone?: 'changing' | 'building' | 'failed' | 'ready'
+    count?: number
+  }> = [
+    { id: 'conversation', label: 'AI', ariaLabel: String(t('AI 编程')) },
+    {
+      id: 'project',
+      label: String(t('文件')),
+      ariaLabel: String(t('文件')),
+      dotTone: hasUnsavedFile ? 'changing' : undefined,
+    },
+    {
+      id: 'changes',
+      label: String(t('改动')),
+      ariaLabel: String(t('变更 Diff')),
+      count: pendingChangesCount > 0 ? pendingChangesCount : undefined,
+    },
+    {
+      id: 'run',
+      label: String(t('运行')),
+      ariaLabel: String(t('构建与预览')),
+      dotTone: hasFailedBuild
+        ? 'failed'
+        : isBuildActive
+          ? 'building'
+          : hasActivePreview
+            ? 'ready'
+            : undefined,
+    },
+  ]
 
   return (
-    <main className="coding-workspace" data-editing={isEditingFile && tab === 'project' ? 'true' : 'false'}>
-      <header className="coding-project-header">
-        <div className="coding-project-header-left">
-          <ActionIcon
-            className="coding-back-button"
-            size={44}
-            variant="subtle"
+    <main
+      className="coding-workspace"
+      data-shell-header={inShellHeader ? 'true' : 'false'}
+      data-editing={isEditingFile && tab === 'project' ? 'true' : 'false'}
+    >
+      {/* Graceful compact 48px fallback header ONLY when rendered outside AndroidAppShell */}
+      {!inShellHeader && (
+        <header className="coding-fallback-header" data-glass="chrome">
+          <button
+            type="button"
+            className="coding-header-icon-btn"
             aria-label={String(t('返回项目列表'))}
             onClick={() => guardedNavigate(() => void navigate({ to: '/develop' }))}
           >
-            <IconArrowLeft size={20} />
-          </ActionIcon>
-          <div className="coding-project-title-block">
-            <div className="coding-project-title-line">
-              <Text fw={800} className="coding-project-name" title={project.name}>
-                {project.name}
-              </Text>
-              <span className="coding-status-pill" data-tone={statusTone}>
-                <i className="coding-status-dot" data-tone={statusTone} aria-hidden="true" />
-                <span>{statusLabel}</span>
-              </span>
-            </div>
-            <div className="coding-project-subtitle">
-              <span className="coding-target-chip" data-target-kind={targetBadgeKind(project.targetId)}>
-                <TargetIcon targetId={project.targetId} size={12} />
-                <span>{profile.label}</span>
-              </span>
-              <Badge size="xs" variant="light">
-                {t(supportLabelKey(project.supportLevel))}
-              </Badge>
-            </div>
+            <IconArrowLeft size={20} aria-hidden="true" />
+          </button>
+          <div className="coding-fallback-header-title">
+            <span className="coding-fallback-title-line">
+              <strong>{project.name}</strong>
+              <i
+                className="coding-status-dot"
+                data-tone={
+                  headerStatusTone === 'error'
+                    ? 'failed'
+                    : headerStatusTone === 'running'
+                      ? 'building'
+                      : headerStatusTone === 'warning'
+                        ? 'offline'
+                        : 'ready'
+                }
+                aria-hidden="true"
+              />
+            </span>
+            <small>{compactTargetSubtitle(project.targetId)}</small>
           </div>
-        </div>
-        <Group gap={6} wrap="nowrap" className="coding-project-header-actions">
-          <Button
-            size="compact-sm"
-            variant="light"
-            leftSection={<IconRobot size={15} />}
-            onClick={() => guardedNavigate(() => void activateProjectNow())}
-          >
-            {t('使用此项目')}
-          </Button>
-          {canPrimaryAction && (
-            <Button
-              size="compact-sm"
-              leftSection={primaryActionKind === 'preview' ? <IconBrowser size={15} /> : <IconPlayerPlay size={15} />}
-              loading={isBuildActive}
-              onClick={triggerPrimaryRun}
-            >
-              {t(primaryActionKind === 'preview' ? '预览' : '构建')}
-            </Button>
-          )}
-        </Group>
-      </header>
+          {projectHeaderActions}
+        </header>
+      )}
+
+      {/* Single-row equal 4-column Liquid Glass segmented tab bar with layoutId="coding-workspace-tab-pill" */}
+      <div className="coding-workspace-tabbar-wrap">
+        <LayoutGroup id={LAYOUT_GROUPS.codingWorkspaceTabs}>
+          <div className="coding-workspace-segmented" data-glass="chrome" role="tablist">
+            {workspaceTabs.map((item) => {
+              const active = tab === item.id
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  aria-label={item.ariaLabel}
+                  className="coding-workspace-tab-btn"
+                  data-active={active ? 'true' : 'false'}
+                  onClick={() => {
+                    if (item.id === tab) return
+                    guardedNavigate(() => setTab(item.id))
+                  }}
+                >
+                  {active && (
+                    <motion.span
+                      layoutId={LAYOUT_IDS.codingWorkspaceTabPill}
+                      transition={tabTransition}
+                      className="coding-workspace-tab-pill"
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span className="coding-workspace-tab-content">
+                    <span>{item.label}</span>
+                    {item.dotTone && <i className="coding-tab-dot" data-tone={item.dotTone} aria-hidden="true" />}
+                    {typeof item.count === 'number' && (
+                      <span className="coding-tab-count coding-tabular">{item.count}</span>
+                    )}
+                  </span>
+                </button>
+              )
+            })}
+          </div>
+        </LayoutGroup>
+      </div>
 
       {capability && !capability.sandboxReady && tab !== 'run' && (
-        <div className="coding-workspace-readiness">
-          <IconAlertTriangle size={16} aria-hidden="true" />
-          <Text size="xs" style={{ flex: 1, minWidth: 0 }}>
-            {t('本地沙箱尚未安装，构建、终端运行与本地预览需要先完成开发环境配置。')}
-          </Text>
-          <Button
-            size="compact-xs"
-            variant="light"
+        <div className="coding-sandbox-notice coding-sandbox-notice-compact" role="status">
+          <button
+            type="button"
+            className="coding-sandbox-notice-link"
             onClick={() => guardedNavigate(() => void navigate({ to: '/settings/developer-environment' }))}
           >
-            {t('配置开发环境')}
-          </Button>
+            <span className="coding-status-dot" data-tone="offline" aria-hidden="true" />
+            <span className="coding-sandbox-notice-text">{t('沙箱未安装')}</span>
+            <span className="coding-sandbox-notice-cta">
+              {t('配置开发环境')}
+              <IconChevronRight size={14} aria-hidden="true" />
+            </span>
+          </button>
         </div>
       )}
 
       {project.source.kind === 'saf' && project.dirtyExternalSync && (
-        <Alert color="yellow" className="coding-sync-alert">
-          <Group justify="space-between" align="center" gap="xs" wrap="wrap">
-            <Text size="xs">{t('项目修改尚未写回外部目录。')}</Text>
-            <Button size="compact-xs" variant="light" loading={syncingOut} onClick={() => void syncOut()}>
-              {t('写回目录')}
-            </Button>
-          </Group>
-        </Alert>
+        <div className="coding-sandbox-notice coding-sandbox-notice-compact" role="status">
+          <span className="coding-sandbox-notice-text">{t('项目修改尚未写回外部目录。')}</span>
+          <Button size="compact-xs" variant="light" loading={syncingOut} onClick={() => void syncOut()}>
+            {t('写回目录')}
+          </Button>
+        </div>
       )}
 
       {syncMessage && (
-        <Alert color={syncMessage.kind === 'error' ? 'red' : 'green'} className="coding-sync-alert">
+        <Alert color={syncMessage.kind === 'error' ? 'red' : 'green'} className="coding-inline-alert">
           {syncMessage.text}
         </Alert>
       )}
 
       <div className="coding-project-layout">
-        <CodingProjectSummary project={project} onShowRuns={() => setTab('run')} />
-        <Tabs value={tab} onChange={setTab} className="coding-tabs">
-          <Tabs.List grow>
-            <Tabs.Tab value="conversation" leftSection={<IconSend size={15} />}>
-              {t('AI 编程')}
-            </Tabs.Tab>
-            <Tabs.Tab value="project" leftSection={<IconFile size={15} />}>
-              <span className="coding-tab-label-wrap">
-                <span>{t('文件')}</span>
-                {hasUnsavedFile && <i className="coding-tab-dot" data-tone="changing" aria-hidden="true" />}
-              </span>
-            </Tabs.Tab>
-            <Tabs.Tab value="changes" leftSection={<IconGitBranch size={15} />}>
-              <span className="coding-tab-label-wrap">
-                <span>{t('变更 Diff')}</span>
-                {pendingChangesCount > 0 && (
-                  <span className="coding-tab-count coding-tabular">{pendingChangesCount}</span>
-                )}
-              </span>
-            </Tabs.Tab>
-            <Tabs.Tab value="run" leftSection={<IconTerminal2 size={15} />}>
-              <span className="coding-tab-label-wrap">
-                <span>{t('构建与预览')}</span>
-                {(isBuildActive || hasFailedBuild) && (
-                  <i
-                    className="coding-tab-dot"
-                    data-tone={hasFailedBuild ? 'failed' : 'building'}
-                    aria-hidden="true"
-                  />
-                )}
-              </span>
-            </Tabs.Tab>
-          </Tabs.List>
-          <Tabs.Panel value="conversation">
+        {/* CodingProjectSummary is hidden on portrait/rail via CSS, shown only on wide tablet/desktop sidebar */}
+        <div className="coding-wide-summary-slot">
+          <CodingProjectSummary project={project} onShowRuns={() => guardedNavigate(() => setTab('run'))} />
+        </div>
+
+        <div className="coding-workspace-stage">
+          {tab === 'conversation' && (
             <ConversationView
               key={project.taskId}
               taskId={project.taskId}
@@ -3337,19 +3987,17 @@ export function CodingProjectWorkspace() {
               onRequestBuildErrorPrompt={handleRequestBuildErrorPrompt}
               onSwitchTab={setTab}
             />
-          </Tabs.Panel>
-          <Tabs.Panel value="project">
+          )}
+          {tab === 'project' && (
             <ProjectView
               key={project.id}
               project={project}
               onDirtyChange={setHasUnsavedFile}
               onEditingChange={setIsEditingFile}
             />
-          </Tabs.Panel>
-          <Tabs.Panel value="changes">
-            <ChangesView key={project.id} projectId={project.id} />
-          </Tabs.Panel>
-          <Tabs.Panel value="run">
+          )}
+          {tab === 'changes' && <ChangesView key={project.id} projectId={project.id} />}
+          {tab === 'run' && (
             <RunView
               key={project.id}
               projectId={project.id}
@@ -3357,13 +4005,17 @@ export function CodingProjectWorkspace() {
               onAskAiToFix={handleAskAiToFix}
               quickActionTrigger={quickActionTrigger}
             />
-          </Tabs.Panel>
-        </Tabs>
+          )}
+        </div>
       </div>
 
       <AdaptiveModal
-        opened={Boolean(pendingNavAction)}
-        onClose={() => setPendingNavAction(null)}
+        opened={Boolean(dirtyPrompt)}
+        onClose={() => {
+          const prompt = dirtyPrompt
+          setDirtyPrompt(null)
+          prompt?.onCancel()
+        }}
         title={t('有未保存的更改')}
         centered
         size="sm"
@@ -3371,16 +4023,23 @@ export function CodingProjectWorkspace() {
         <Stack gap="sm">
           <Text size="sm">{t('当前文件有未保存的修改，继续操作将丢失这些修改。')}</Text>
           <AdaptiveModal.Actions>
-            <Button variant="subtle" color="gray" onClick={() => setPendingNavAction(null)}>
+            <Button
+              variant="subtle"
+              color="gray"
+              onClick={() => {
+                const prompt = dirtyPrompt
+                setDirtyPrompt(null)
+                prompt?.onCancel()
+              }}
+            >
               {t('继续编辑')}
             </Button>
             <Button
               color="red"
               onClick={() => {
-                const action = pendingNavAction
-                setPendingNavAction(null)
-                setHasUnsavedFile(false)
-                action?.()
+                const prompt = dirtyPrompt
+                setDirtyPrompt(null)
+                prompt?.onConfirm()
               }}
             >
               {t('放弃修改并继续')}
@@ -3388,6 +4047,35 @@ export function CodingProjectWorkspace() {
           </AdaptiveModal.Actions>
         </Stack>
       </AdaptiveModal>
+
+      <AdaptiveModal
+        opened={deleteConfirmOpen}
+        onClose={() => setDeleteConfirmOpen(false)}
+        title={t('删除项目')}
+        centered
+        size="sm"
+      >
+        <Stack gap="sm">
+          <Text size="sm">{t('确定要删除项目“{{name}}”的记录吗？', { name: project.name })}</Text>
+          <AdaptiveModal.Actions>
+            <Button variant="subtle" color="gray" onClick={() => setDeleteConfirmOpen(false)}>
+              {t('取消')}
+            </Button>
+            <Button color="red" loading={deletingProject} onClick={() => void handleDeleteCurrentProject()}>
+              {t('删除')}
+            </Button>
+          </AdaptiveModal.Actions>
+        </Stack>
+      </AdaptiveModal>
     </main>
+  )
+}
+
+export function CodingProjectWorkspace() {
+  const { t } = useTranslation()
+  return (
+    <CodingErrorBoundary retryLabel={String(t('重试'))} fallbackTitle={String(t('开发'))}>
+      <CodingProjectWorkspaceInner />
+    </CodingErrorBoundary>
   )
 }

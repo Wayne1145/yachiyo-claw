@@ -336,7 +336,12 @@ export async function startCodingBuildRun(
     const initialized = await platform.sandboxInit({ workingDirectory: project.workspaceKey })
     if (!initialized?.success) throw new Error(initialized?.error || 'coding_sandbox_unavailable')
   }
-  const native = await platform.sandboxStartBackground({ command, timeout, alwaysAsk: true })
+  const native = await platform.sandboxStartBackground({
+    command,
+    timeout,
+    alwaysAsk: true,
+    workingDirectory: project.workspaceKey,
+  })
   if (!native.accepted) throw new Error('coding_background_rejected')
   const now = Date.now()
   const run: CodingBuildRun = {

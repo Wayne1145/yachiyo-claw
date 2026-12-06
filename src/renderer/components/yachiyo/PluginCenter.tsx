@@ -328,6 +328,7 @@ function PluginDetail({ record, onChanged }: { record: InstalledPluginRecord; on
         onClose={() => setDeviceWarningOpen(false)}
         title={t('授予第三方插件设备控制')}
         centered
+        className="settings-surface"
       >
         <Stack gap="sm">
           <Alert color="red" title={t('此权限风险极高')}>
@@ -375,7 +376,7 @@ function PluginDetail({ record, onChanged }: { record: InstalledPluginRecord; on
           {t('活动日志')}
         </Text>
         {audit.length > 6 && (
-          <Button size="compact-xs" variant="subtle" onClick={() => setShowAllAudit((value) => !value)}>
+          <Button size="xs" variant="subtle" onClick={() => setShowAllAudit((value) => !value)}>
             {showAllAudit ? t('仅看最近') : t('查看全部')}
           </Button>
         )}
@@ -385,11 +386,11 @@ function PluginDetail({ record, onChanged }: { record: InstalledPluginRecord; on
           {t('暂无记录')}
         </Text>
       ) : (
-        <List listStyleType="none" spacing={6} style={{ maxHeight: showAllAudit ? 360 : 190, overflowY: 'auto' }}>
+        <List listStyleType="none" spacing={8}>
           {audit.slice(0, showAllAudit ? 100 : 6).map((entry, index) => (
             <List.Item key={`${entry.at ?? 0}:${entry.event ?? entry.toolName ?? entry.toolId ?? index}`}>
-              <Group justify="space-between" align="flex-start" wrap="nowrap">
-                <div style={{ minWidth: 0 }}>
+              <Group justify="space-between" align="flex-start" wrap="wrap" gap={4}>
+                <div style={{ flex: '1 1 180px', minWidth: 0 }}>
                   <Text size="xs" fw={600} lineClamp={1}>
                     {activityTitle(t, entry)}
                   </Text>
@@ -414,7 +415,7 @@ function PluginDetail({ record, onChanged }: { record: InstalledPluginRecord; on
             <Group key={`${version.manifest.version}:${version.packageSha256}`} justify="space-between">
               <Text size="xs">v{version.manifest.version}</Text>
               <Button
-                size="compact-xs"
+                size="xs"
                 variant="default"
                 leftSection={<IconArrowBackUp size={13} />}
                 onClick={() => void rollback(record.manifest.id, version.manifest.version).then(onChanged)}
@@ -825,7 +826,7 @@ export function PluginCenter({ focusPluginId }: { focusPluginId?: string } = {})
           px="md"
           style={{
             border: '1px solid var(--yachiyo-border, var(--chatbox-border-primary))',
-            borderRadius: 'var(--yachiyo-r-surface, 18px)',
+            borderRadius: 'var(--yachiyo-r-surface, 22px)',
             background: 'var(--yachiyo-surface, var(--chatbox-background-primary))',
             textAlign: 'center',
           }}
@@ -871,7 +872,7 @@ export function PluginCenter({ focusPluginId }: { focusPluginId?: string } = {})
             ? { label: t('连续失败已禁用'), color: 'red' }
             : record.enabled === false
               ? { label: t('已停用'), color: 'gray' }
-              : { label: t('正常'), color: 'green' }
+              : { label: t('正常'), color: 'teal' }
         const signerLabel = record.signerKeyId?.split(':')[0]?.slice(0, 24)
         const available = availableUpdates.get(record.manifest.id)
         const detailLabel = String(detailId === record.manifest.id ? t('收起') : t('权限与活动'))
@@ -1080,10 +1081,10 @@ export function PluginCenter({ focusPluginId }: { focusPluginId?: string } = {})
                   {available && (
                     <Badge color="chatbox-brand">{t('可更新至 v{{version}}', { version: available.version })}</Badge>
                   )}
-                  <Badge color={status.color} size="sm">
+                  <Badge color={status.color} variant="light" size="sm">
                     {status.label}
                   </Badge>
-                  <Badge color={record.signatureVerified ? 'green' : 'yellow'} size="sm">
+                  <Badge color={record.signatureVerified ? 'teal' : 'orange'} variant="light" size="sm">
                     {record.signatureVerified ? t('已验签') : t('未签名')}
                   </Badge>
                 </Group>
@@ -1254,7 +1255,7 @@ export function PluginCenter({ focusPluginId }: { focusPluginId?: string } = {})
 
       <section className="local-model-queue-row">
         <Stack gap="xs">
-          <details className="settings-inline-disclosure">
+          <details className="settings-inline-disclosure" style={{ borderTop: 0, paddingTop: 0 }}>
             <summary className="settings-inline-disclosure-summary">
               <Text span fw={650}>{t('高级与开发者安装')}</Text>
               <IconChevronDown size={18} className="settings-inline-disclosure-chevron" aria-hidden="true" />
@@ -1326,7 +1327,13 @@ export function PluginCenter({ focusPluginId }: { focusPluginId?: string } = {})
         </Stack>
       </section>
 
-      <AdaptiveModal opened={uninstallTarget !== null} onClose={() => setUninstallTarget(null)} title={t('卸载插件')} centered>
+      <AdaptiveModal
+        opened={uninstallTarget !== null}
+        onClose={() => setUninstallTarget(null)}
+        title={t('卸载插件')}
+        centered
+        className="settings-surface"
+      >
         {uninstallTarget && (
           <Stack gap="sm">
             <Text size="sm">
@@ -1365,6 +1372,7 @@ export function PluginCenter({ focusPluginId }: { focusPluginId?: string } = {})
         onClose={cancelInstall}
         title={updating ? t('更新插件') : t('安装插件')}
         centered
+        className="settings-surface"
       >
         {manifest && (
           <Stack gap="sm">
@@ -1416,7 +1424,7 @@ export function PluginCenter({ focusPluginId }: { focusPluginId?: string } = {})
               </Alert>
             )}
             {!pendingConsent?.verified.signatureVerified && (
-              <Alert color="yellow" title={t('无法验证发布者')}>
+              <Alert color="orange" variant="light" title={t('无法验证发布者')}>
                 {pendingConsent?.verified.source === 'sideload'
                   ? t(
                       '无法验证这个插件来自它声称的作者，也无法确认它在传递过程中没有被替换。请只安装你能独立核对来源的文件。'
