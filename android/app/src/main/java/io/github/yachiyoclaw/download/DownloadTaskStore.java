@@ -27,10 +27,32 @@ public final class DownloadTaskStore {
     static final int MAX_TERMINAL = 40;
     /** Target row ceiling; active/recoverable payloads may temporarily exceed it. */
     static final int MAX_TASKS = 120;
+    /** Minimum interval between async SharedPreferences.apply() writes for steady downloading ticks. */
+    static final long PROGRESS_PERSIST_INTERVAL_MS = 1_500L;
     /** Tracks the latest active WorkManager UUID per task so replaced Android 11 workers never clobber successors. */
     private static final ConcurrentHashMap<String, String> ACTIVE_WORKER_IDS = new ConcurrentHashMap<>();
+    /** Lock-free status cache so worker stop-signal polling never parses JSON or blocks on disk I/O. */
+    private static final ConcurrentHashMap<String, String> STATUS_CACHE = new ConcurrentHashMap<>();
+    /** Last async disk flush timestamp per active task to avoid hot-path SharedPreferences write storms. */
+    private static final ConcurrentHashMap<String, Long> LAST_PROGRESS_PERSIST_MS = new ConcurrentHashMap<>();
+    /** In-memory mirror of the task index so 500ms progress callbacks avoid reparsing and fsyncing JSON. */
+    private static JSONObject cachedRoot = null;
 
     private DownloadTaskStore() {}
+
+    /** Pure-JVM policy: only state transitions, errors, or non-downloading rows require synchronous commit(). */
+    static boolean requiresSyncCommit(String previousStatus, String nextStatus, String error) {
+        if (nextStatus == null || !"downloading".equals(nextStatus)) return true;
+        if (previousStatus == null || !previousStatus.equals(nextStatus)) return true;
+        return error != null && !error.isEmpty();
+    }
+
+    /** Pure-JVM throttle policy for asynchronous SharedPreferences.apply() writes during steady progress ticks. */
+    static boolean shouldPersistProgressTick(long lastPersistAtMs, long nowMs, long bytes, long total) {
+        if (total > 0L && bytes >= total) return true;
+        if (lastPersistAtMs <= 0L) return true;
+        return (nowMs - lastPersistAtMs) >= PROGRESS_PERSIST_INTERVAL_MS;
+    }
 
     /** Lightweight view of a stored task used by the pure eviction/ordering helpers. */
     static final class TaskMeta {
@@ -93,12 +115,34 @@ public final class DownloadTaskStore {
         updateInternal(context, id, kind, title, status, bytes, total, speed, error, true);
     }
 
+    private static JSONObject loadRoot(Context app) throws org.json.JSONException {
+        if (cachedRoot == null) {
+            cachedRoot = new JSONObject(prefs(app).getString(KEY, "{}"));
+            STATUS_CACHE.clear();
+            java.util.Iterator<String> keys = cachedRoot.keys();
+            while (keys.hasNext()) {
+                String key = keys.next();
+                JSONObject task = cachedRoot.optJSONObject(key);
+                if (task != null) {
+                    STATUS_CACHE.put(key, task.optString("status", ""));
+                }
+            }
+        }
+        return cachedRoot;
+    }
+
     private static void updateInternal(Context context, String id, String kind, String title, String status, long bytes, long total, long speed, String error, boolean retainGenericPayload) {
         Context app = context.getApplicationContext();
         try {
-            JSONObject root = new JSONObject(prefs(app).getString(KEY, "{}"));
-            reconcileGenericRows(app, root);
+            JSONObject root = loadRoot(app);
             long now = System.currentTimeMillis();
+            JSONObject existingTask = root.optJSONObject(id);
+            String previousStatus = existingTask == null ? null : existingTask.optString("status", null);
+            boolean syncCommit = existingTask == null || requiresSyncCommit(previousStatus, status, error);
+
+            if (syncCommit) {
+                reconcileGenericRows(app, root);
+            }
             JSONObject task = root.optJSONObject(id);
             if (task == null) task = new JSONObject().put("id", id).put("kind", kind).put("title", title).put("createdAt", now);
             task.put("kind", task.optString("kind", kind))
@@ -111,9 +155,27 @@ public final class DownloadTaskStore {
             if (retainGenericPayload) task.put("generic", true).put("retainedPayload", true);
             if (error == null) task.remove("error"); else task.put("error", error);
             root.put(id, task);
-            List<JSONObject> evicted = evict(root);
-            if (!prefs(app).edit().putString(KEY, root.toString()).commit()) return;
-            cleanupEvicted(app, evicted);
+            STATUS_CACHE.put(id, status == null ? "" : status);
+
+            if (syncCommit) {
+                List<JSONObject> evicted = evict(root);
+                for (JSONObject dropped : evicted) {
+                    String droppedId = dropped.optString("id", "");
+                    if (!droppedId.isEmpty()) {
+                        STATUS_CACHE.remove(droppedId);
+                        LAST_PROGRESS_PERSIST_MS.remove(droppedId);
+                    }
+                }
+                if (!prefs(app).edit().putString(KEY, root.toString()).commit()) return;
+                LAST_PROGRESS_PERSIST_MS.put(id, now);
+                cleanupEvicted(app, evicted);
+            } else {
+                Long lastPersist = LAST_PROGRESS_PERSIST_MS.get(id);
+                if (shouldPersistProgressTick(lastPersist == null ? 0L : lastPersist, now, bytes, total)) {
+                    LAST_PROGRESS_PERSIST_MS.put(id, now);
+                    prefs(app).edit().putString(KEY, root.toString()).apply();
+                }
+            }
         } catch (Exception ignored) {}
     }
 
@@ -142,12 +204,19 @@ public final class DownloadTaskStore {
     static synchronized void releaseGenericPayload(Context context, String id) {
         Context app = context.getApplicationContext();
         try {
-            JSONObject root = new JSONObject(prefs(app).getString(KEY, "{}"));
+            JSONObject root = loadRoot(app);
             JSONObject task = root.optJSONObject(id);
             if (task == null) return;
             task.put("retainedPayload", false).put("updatedAt", System.currentTimeMillis());
             root.put(id, task);
             List<JSONObject> evicted = evict(root);
+            for (JSONObject dropped : evicted) {
+                String droppedId = dropped.optString("id", "");
+                if (!droppedId.isEmpty()) {
+                    STATUS_CACHE.remove(droppedId);
+                    LAST_PROGRESS_PERSIST_MS.remove(droppedId);
+                }
+            }
             if (!prefs(app).edit().putString(KEY, root.toString()).commit()) return;
             cleanupEvicted(app, evicted);
         } catch (Exception ignored) {}
@@ -166,19 +235,32 @@ public final class DownloadTaskStore {
     }
 
     public static synchronized JSONObject get(Context context, String id) {
-        try { return new JSONObject(prefs(context.getApplicationContext()).getString(KEY, "{}")).optJSONObject(id); }
-        catch (Exception ignored) { return null; }
+        try {
+            JSONObject task = loadRoot(context.getApplicationContext()).optJSONObject(id);
+            return task == null ? null : new JSONObject(task.toString());
+        } catch (Exception ignored) {
+            return null;
+        }
     }
 
     public static synchronized String status(Context context, String id) {
+        String cached = STATUS_CACHE.get(id);
+        if (cached != null) return cached;
         JSONObject task = get(context, id);
-        return task == null ? "" : task.optString("status", "");
+        String resolved = task == null ? "" : task.optString("status", "");
+        if (id != null && !resolved.isEmpty()) STATUS_CACHE.put(id, resolved);
+        return resolved;
     }
 
-    /** Download workers poll this so pause/cancel from the unified screen takes effect immediately. */
-    public static synchronized boolean shouldStop(Context context, String id) {
-        String status = status(context, id);
-        return "paused".equals(status) || "cancelled".equals(status);
+    /** Download workers poll this in tight read loops; reads lock-free from STATUS_CACHE whenever populated. */
+    public static boolean shouldStop(Context context, String id) {
+        if (id == null) return false;
+        String cached = STATUS_CACHE.get(id);
+        if (cached != null) {
+            return "paused".equals(cached) || "cancelled".equals(cached);
+        }
+        String resolved = status(context, id);
+        return "paused".equals(resolved) || "cancelled".equals(resolved);
     }
 
     /** Sentinel returned on Android < 12 (API < 31) where WorkManager lacks getStopReason(). */
@@ -219,7 +301,7 @@ public final class DownloadTaskStore {
         if (context == null) return;
         Context app = context.getApplicationContext();
         try {
-            JSONObject root = new JSONObject(prefs(app).getString(KEY, "{}"));
+            JSONObject root = loadRoot(app);
             JSONObject task = root.optJSONObject(id);
             if (task != null) {
                 task.put("activeWorkerId", workerId);
@@ -247,7 +329,7 @@ public final class DownloadTaskStore {
         if (context == null) return;
         Context app = context.getApplicationContext();
         try {
-            JSONObject root = new JSONObject(prefs(app).getString(KEY, "{}"));
+            JSONObject root = loadRoot(app);
             JSONObject task = root.optJSONObject(id);
             if (task != null && workerId.equals(task.optString("activeWorkerId", ""))) {
                 task.remove("activeWorkerId");
@@ -353,11 +435,13 @@ public final class DownloadTaskStore {
     public static synchronized void remove(Context context, String id) {
         Context app = context.getApplicationContext();
         try {
-            JSONObject root = new JSONObject(prefs(app).getString(KEY, "{}"));
+            JSONObject root = loadRoot(app);
             JSONObject task = root.optJSONObject(id);
             // A generic payload awaiting retry/consumption must be explicitly discarded first.
             if (task != null && task.optBoolean("retainedPayload", false)) return;
             root.remove(id);
+            STATUS_CACHE.remove(id);
+            LAST_PROGRESS_PERSIST_MS.remove(id);
             if (!prefs(app).edit().putString(KEY, root.toString()).commit()) return;
             if (task != null) cleanupEvicted(app, java.util.Collections.singletonList(task));
         } catch (Exception ignored) {}
@@ -367,8 +451,10 @@ public final class DownloadTaskStore {
         JSONArray result = new JSONArray();
         try {
             Context app = context.getApplicationContext();
-            JSONObject root = new JSONObject(prefs(app).getString(KEY, "{}"));
-            if (reconcileGenericRows(app, root)) prefs(app).edit().putString(KEY, root.toString()).commit();
+            JSONObject root = loadRoot(app);
+            if (reconcileGenericRows(app, root)) {
+                prefs(app).edit().putString(KEY, root.toString()).commit();
+            }
             cleanupOrphanGenericFiles(app, root, GenericDownloadStore.snapshot(app));
             List<TaskMeta> metas = new ArrayList<>();
             java.util.Iterator<String> keys = root.keys();
@@ -381,7 +467,9 @@ public final class DownloadTaskStore {
                     task.optBoolean("retainedPayload", false)
                 ));
             }
-            for (TaskMeta meta : displayOrder(metas)) result.put(root.getJSONObject(meta.id));
+            for (TaskMeta meta : displayOrder(metas)) {
+                result.put(new JSONObject(root.getJSONObject(meta.id).toString()));
+            }
         } catch (Exception ignored) {}
         return result;
     }
@@ -413,11 +501,13 @@ public final class DownloadTaskStore {
                     .put("createdAt", now)
                     .put("updatedAt", now);
                 tasks.put(id, task);
+                STATUS_CACHE.put(id, complete ? "completed" : "paused");
                 changed = true;
             }
             if (!task.optBoolean("generic", false) || !task.optBoolean("retainedPayload", false)) {
                 task.put("generic", true).put("retainedPayload", true);
                 tasks.put(id, task);
+                STATUS_CACHE.put(id, task.optString("status", ""));
                 changed = true;
             }
         }

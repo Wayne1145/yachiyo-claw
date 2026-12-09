@@ -13,6 +13,9 @@
   --coding-r-surface: var(--yachiyo-r-surface, 22px);
   --coding-r-control: var(--yachiyo-r-control, 14px);
   --coding-r-pill: var(--yachiyo-r-pill, 999px);
+  --coding-ease-spring: var(--yachiyo-ease-spring, cubic-bezier(0.34, 1.56, 0.64, 1));
+  --coding-ease-apple: var(--yachiyo-ease-apple, cubic-bezier(0.22, 1, 0.36, 1));
+  --coding-press-scale: var(--yachiyo-press-scale, 0.968);
 
   --coding-accent: var(--flow-blue, var(--chatbox-tint-brand, #007aff));
   --coding-text: var(--flow-text, var(--chatbox-tint-primary, #161f29));
@@ -368,7 +371,7 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
     inset 0 0 0 1px var(--coding-edge-mid),
     0 0 0 0.5px var(--coding-edge-dark);
   cursor: pointer;
-  transition: transform 120ms ease-out, background-color 140ms ease-out;
+  transition: transform 280ms var(--coding-ease-spring), background-color 180ms var(--coding-ease-apple);
 }
 
 .coding-header-icon-btn-accent {
@@ -393,7 +396,7 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
   box-shadow: var(--coding-shadow-accent);
   cursor: pointer;
   white-space: nowrap;
-  transition: transform 120ms ease-out, opacity 140ms ease-out;
+  transition: transform 280ms var(--coding-ease-spring), opacity 180ms var(--coding-ease-apple);
 }
 
 .coding-header-run-pill > * + * {
@@ -402,7 +405,9 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
 
 .coding-header-icon-btn:active,
 .coding-header-run-pill:active {
-  transform: scale(0.95);
+  transition-duration: 80ms;
+  transition-timing-function: var(--coding-ease-apple);
+  transform: scale(var(--coding-press-scale));
 }
 
 /* ======================== Status Dots & Target Icons ======================== */
@@ -633,7 +638,10 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
   font-weight: 640;
   cursor: pointer;
   white-space: nowrap;
-  transition: transform 120ms ease-out, opacity 140ms ease-out, background-color 140ms ease-out;
+  transition:
+    transform 280ms var(--coding-ease-spring),
+    opacity 180ms var(--coding-ease-apple),
+    background-color 180ms var(--coding-ease-apple);
 }
 
 .coding-home-action > * + * {
@@ -641,7 +649,9 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
 }
 
 .coding-home-action:active {
-  transform: scale(0.98);
+  transition-duration: 80ms;
+  transition-timing-function: var(--coding-ease-apple);
+  transform: scale(var(--coding-press-scale));
 }
 
 .coding-home-action:disabled {
@@ -743,7 +753,10 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
   white-space: nowrap;
   cursor: pointer;
   flex-shrink: 0;
-  transition: background-color 140ms ease-out, color 140ms ease-out, border-color 140ms ease-out;
+  transition:
+    background-color 180ms var(--coding-ease-apple),
+    color 180ms var(--coding-ease-apple),
+    border-color 180ms var(--coding-ease-apple);
 }
 
 .coding-filter-pill[data-active='true'] {
@@ -792,7 +805,7 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
   color: inherit;
   text-align: left;
   cursor: pointer;
-  transition: background-color 120ms ease-out;
+  transition: background-color 180ms var(--coding-ease-apple);
 }
 
 .coding-project-row > * + * {
@@ -872,7 +885,7 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
   color: var(--coding-muted);
   cursor: pointer;
   flex-shrink: 0;
-  transition: background-color 120ms ease-out, color 120ms ease-out;
+  transition: background-color 180ms var(--coding-ease-apple), color 180ms var(--coding-ease-apple);
 }
 
 .coding-row-more-btn:active {
@@ -949,12 +962,14 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
   cursor: pointer;
   scroll-snap-align: start;
   box-shadow: var(--coding-shadow-card);
-  transition: transform 120ms ease-out;
+  transition: transform 280ms var(--coding-ease-spring);
 }
 
 .coding-template-chip-card:active,
 .coding-template-card:active {
-  transform: scale(0.98);
+  transition-duration: 80ms;
+  transition-timing-function: var(--coding-ease-apple);
+  transform: scale(var(--coding-press-scale));
 }
 
 .coding-template-chip-head,
@@ -1007,7 +1022,7 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
   text-align: left;
   cursor: pointer;
   box-shadow: var(--coding-shadow-card);
-  transition: transform 120ms ease-out;
+  transition: transform 280ms var(--coding-ease-spring);
 }
 
 .coding-template-card > * + * {
@@ -1051,7 +1066,10 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
   color: var(--coding-text);
   text-align: left;
   cursor: pointer;
-  transition: transform 120ms ease-out, border-color 140ms ease-out, background-color 140ms ease-out;
+  transition:
+    transform 280ms var(--coding-ease-spring),
+    border-color 180ms var(--coding-ease-apple),
+    background-color 180ms var(--coding-ease-apple);
 }
 
 .coding-target-option > * + * {
@@ -1059,7 +1077,9 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
 }
 
 .coding-target-option:active {
-  transform: scale(0.98);
+  transition-duration: 80ms;
+  transition-timing-function: var(--coding-ease-apple);
+  transform: scale(var(--coding-press-scale));
 }
 
 .coding-target-option[data-selected='true'] {
@@ -1129,7 +1149,7 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
   font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
-  transition: color 140ms ease-out;
+  transition: color 180ms var(--coding-ease-apple);
 }
 
 .coding-workspace-tab-btn[data-active='true'] {
@@ -1398,7 +1418,7 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
   background: color-mix(in srgb, var(--coding-accent) 13%, transparent);
   cursor: pointer;
   white-space: nowrap;
-  transition: transform 120ms ease-out;
+  transition: transform 280ms var(--coding-ease-spring);
 }
 
 .coding-file-primary-btn > * + * {
@@ -1411,7 +1431,9 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
 }
 
 .coding-file-primary-btn:active {
-  transform: scale(0.96);
+  transition-duration: 80ms;
+  transition-timing-function: var(--coding-ease-apple);
+  transform: scale(var(--coding-press-scale));
 }
 
 .coding-file-more-btn,
@@ -1500,6 +1522,13 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
   font-weight: 620;
   white-space: nowrap;
   cursor: pointer;
+  transition: transform 280ms var(--coding-ease-spring), opacity 180ms var(--coding-ease-apple);
+}
+
+.coding-disk-conflict-btn:active {
+  transition-duration: 80ms;
+  transition-timing-function: var(--coding-ease-apple);
+  transform: scale(var(--coding-press-scale));
 }
 
 .coding-disk-conflict-btn-primary {
@@ -2184,7 +2213,7 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
   color: #ffffff;
   cursor: pointer;
   flex-shrink: 0;
-  transition: transform 120ms ease-out, opacity 140ms ease-out;
+  transition: transform 280ms var(--coding-ease-spring), opacity 180ms var(--coding-ease-apple);
 }
 
 .coding-composer-send:disabled {
@@ -2197,7 +2226,9 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
 }
 
 .coding-composer-send:active:not(:disabled) {
-  transform: scale(0.94);
+  transition-duration: 80ms;
+  transition-timing-function: var(--coding-ease-apple);
+  transform: scale(var(--coding-press-scale));
 }
 
 /* ======================== Changes Tab (Zero Nested Scroll + 44px Touch Actions) ======================== */
@@ -2372,7 +2403,7 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
   font-weight: 640;
   cursor: pointer;
   white-space: nowrap;
-  transition: transform 120ms ease-out, opacity 140ms ease-out;
+  transition: transform 280ms var(--coding-ease-spring), opacity 180ms var(--coding-ease-apple);
 }
 
 .coding-diff-action-btn > * + * {
@@ -2380,7 +2411,9 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
 }
 
 .coding-diff-action-btn:active:not(:disabled) {
-  transform: scale(0.97);
+  transition-duration: 80ms;
+  transition-timing-function: var(--coding-ease-apple);
+  transform: scale(var(--coding-press-scale));
 }
 
 .coding-diff-action-btn:disabled {
@@ -2840,7 +2873,7 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
     inset 0 1px 0 rgba(255, 255, 255, 0.34),
     0 8px 22px -6px rgba(0, 0, 0, 0.48);
   cursor: pointer;
-  transition: transform 120ms ease-out;
+  transition: transform 280ms var(--coding-ease-spring);
 }
 
 .coding-ai-fix-fab > * + * {
@@ -2848,7 +2881,9 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
 }
 
 .coding-ai-fix-fab:active {
-  transform: scale(0.97);
+  transition-duration: 80ms;
+  transition-timing-function: var(--coding-ease-apple);
+  transform: scale(var(--coding-press-scale));
 }
 
 /* Artifacts Sub-Tab */
@@ -3077,6 +3112,7 @@ html[data-yachiyo-liquid-glass-quality='reduced'] .coding-stream-status {
   .coding-header-run-pill,
   .coding-composer-send,
   .coding-file-primary-btn,
+  .coding-disk-conflict-btn,
   .coding-diff-action-btn,
   .coding-ai-fix-fab {
     transition: none;
@@ -3091,6 +3127,7 @@ html[data-yachiyo-liquid-glass-quality='reduced'] .coding-stream-status {
   .coding-header-run-pill:active,
   .coding-composer-send:active,
   .coding-file-primary-btn:active,
+  .coding-disk-conflict-btn:active,
   .coding-diff-action-btn:active,
   .coding-ai-fix-fab:active {
     transform: none;

@@ -5,6 +5,7 @@ import android.content.Context;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
+import android.net.ProxyInfo;
 import androidx.work.Constraints;
 import androidx.work.NetworkType;
 import androidx.work.WorkManager;
@@ -15,18 +16,27 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import io.github.yachiyoclaw.NativeCallValues;
 import java.io.File;
+import java.io.IOException;
 import java.io.RandomAccessFile;
 import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
+import java.net.Inet4Address;
+import java.net.Inet6Address;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.Proxy;
+import java.net.ProxySelector;
+import java.net.URI;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
+import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.regex.Pattern;
 import org.json.JSONObject;
 
 /** Shared, process-persistent transport preferences. Callers retain their own URL and hash policy. */
@@ -61,6 +71,7 @@ public final class YachiyoDownloadSettingsPlugin extends Plugin {
     static final int DEFAULT_RETRY = 3;
     private static final int READ_CHUNK_MAX = 1024 * 1024;
     private static final int COUNTRY_RESPONSE_MAX = 16 * 1024;
+    private static final Pattern IPV4_LITERAL = Pattern.compile("^\\d{1,3}(?:\\.\\d{1,3}){3}$");
     private final ExecutorService regionExecutor = Executors.newSingleThreadExecutor();
 
     /** Records an in-app route requested from outside the webview (e.g. a download notification tap). */
@@ -74,6 +85,272 @@ public final class YachiyoDownloadSettingsPlugin extends Plugin {
 
     public static String proxy(android.content.Context context) {
         return preferences(context).getString(PROXY, "");
+    }
+
+    /**
+     * Checks whether the current active network is routed over an Android VPN transport
+     * (e.g. Clash/Mihomo/sing-box TUN). Using {@code getActiveNetwork()} respects per-app VPN bypass.
+     */
+    public static boolean isVpnTransportActive(Context context) {
+        if (context == null) return false;
+        try {
+            ConnectivityManager manager = context.getSystemService(ConnectivityManager.class);
+            if (manager == null) return false;
+            Network active = manager.getActiveNetwork();
+            if (active == null) return false;
+            NetworkCapabilities capabilities = manager.getNetworkCapabilities(active);
+            return capabilities != null && capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN);
+        } catch (RuntimeException ignored) {
+            return false;
+        }
+    }
+
+    /**
+     * Resolves the effective proxy for {@code targetUrl} by checking:
+     * 1) App custom proxy setting ({@code http://}, {@code https://}, {@code socks5://}, {@code socks://}),
+     * 2) JVM/Android default {@link ProxySelector}, and
+     * 3) Android system {@link ConnectivityManager#getDefaultProxy()} with exclusion-list filtering.
+     * Returns {@code null} when direct (no HTTP/SOCKS proxy); callers should NEVER force {@code Proxy.NO_PROXY}
+     * unless an explicit proxy bypass is intended.
+     */
+    public static Proxy resolveProxy(Context context, URL targetUrl) {
+        String custom = context == null ? "" : proxy(context);
+        String sysHost = null;
+        int sysPort = -1;
+        String[] exclusionList = null;
+        if (context != null) {
+            try {
+                ConnectivityManager manager = context.getSystemService(ConnectivityManager.class);
+                ProxyInfo info = manager == null ? null : manager.getDefaultProxy();
+                if (info != null && info.getHost() != null && !info.getHost().isBlank() && info.getPort() > 0) {
+                    sysHost = info.getHost();
+                    sysPort = info.getPort();
+                    exclusionList = info.getExclusionList();
+                }
+            } catch (RuntimeException ignored) {}
+        }
+        URI targetUri = null;
+        if (targetUrl != null) {
+            try { targetUri = targetUrl.toURI(); } catch (Exception ignored) {}
+        }
+        return resolveProxy(custom, sysHost, sysPort, exclusionList, ProxySelector.getDefault(), targetUri);
+    }
+
+    public static boolean hasActiveProxy(Context context, URL targetUrl) {
+        Proxy resolved = resolveProxy(context, targetUrl);
+        return resolved != null && resolved.type() != Proxy.Type.DIRECT;
+    }
+
+    /** Pure-JVM proxy resolver covering custom settings, ProxySelector, and Android system ProxyInfo. */
+    public static Proxy resolveProxy(
+        String customProxySetting,
+        String systemProxyHost,
+        int systemProxyPort,
+        String[] systemExclusionList,
+        ProxySelector selector,
+        URI targetUri
+    ) {
+        Proxy explicit = parseExplicitProxy(customProxySetting);
+        if (explicit != null) return explicit;
+        if (selector != null && targetUri != null) {
+            try {
+                List<Proxy> selected = selector.select(targetUri);
+                if (selected != null) {
+                    for (Proxy candidate : selected) {
+                        if (candidate != null && candidate.type() != Proxy.Type.DIRECT && candidate.address() != null) {
+                            return candidate;
+                        }
+                    }
+                }
+            } catch (RuntimeException ignored) {}
+        }
+        if (systemProxyHost != null && !systemProxyHost.isBlank() && systemProxyPort > 0 && systemProxyPort <= 65535) {
+            String targetHost = targetUri == null ? null : targetUri.getHost();
+            if (!isExcludedFromProxy(targetHost, systemExclusionList)) {
+                return new Proxy(Proxy.Type.HTTP, new InetSocketAddress(systemProxyHost.trim(), systemProxyPort));
+            }
+        }
+        return null;
+    }
+
+    /** Parses an explicit app proxy URL ({@code http/https/socks5/socks}); returns {@code null} when unset or invalid. */
+    public static Proxy parseExplicitProxy(String value) {
+        if (value == null || value.isBlank()) return null;
+        String trimmed = value.trim();
+        if (!isValidProxy(trimmed)) return null;
+        try {
+            URI uri = new URI(trimmed);
+            String scheme = uri.getScheme().toLowerCase(Locale.ROOT);
+            boolean socks = "socks5".equals(scheme) || "socks".equals(scheme);
+            int port = uri.getPort();
+            if (port <= 0) {
+                port = socks ? 1080 : ("https".equals(scheme) ? 443 : 80);
+            }
+            return new Proxy(
+                socks ? Proxy.Type.SOCKS : Proxy.Type.HTTP,
+                new InetSocketAddress(uri.getHost(), port)
+            );
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    static boolean isExcludedFromProxy(String targetHost, String[] exclusionList) {
+        if (targetHost == null || targetHost.isBlank() || exclusionList == null || exclusionList.length == 0) {
+            return false;
+        }
+        String host = targetHost.trim().toLowerCase(Locale.ROOT);
+        for (String rawPattern : exclusionList) {
+            if (rawPattern == null) continue;
+            String pattern = rawPattern.trim().toLowerCase(Locale.ROOT);
+            if (pattern.isEmpty()) continue;
+            if ("*".equals(pattern)) return true;
+            if (pattern.startsWith("*.")) {
+                String suffix = pattern.substring(1);
+                String bare = pattern.substring(2);
+                if (host.equals(bare) || host.endsWith(suffix)) return true;
+            } else if (pattern.startsWith(".")) {
+                if (host.equals(pattern.substring(1)) || host.endsWith(pattern)) return true;
+            } else if (host.equals(pattern) || host.endsWith("." + pattern)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Opens an HTTP connection using {@code activeProxy} when non-direct, or delegates to the JVM/Android
+     * default system proxy path ({@code url.openConnection()}) rather than forcing {@code Proxy.NO_PROXY}.
+     */
+    public static HttpURLConnection openConnection(URL url, Proxy activeProxy) throws IOException {
+        if (activeProxy != null && activeProxy.type() != Proxy.Type.DIRECT) {
+            return (HttpURLConnection) url.openConnection(activeProxy);
+        }
+        return (HttpURLConnection) url.openConnection();
+    }
+
+    public static boolean isIpLiteralHost(String host) {
+        if (host == null || host.isEmpty()) return false;
+        String lower = host.trim().toLowerCase(Locale.ROOT);
+        return lower.startsWith("[") || lower.contains(":") || IPV4_LITERAL.matcher(lower).matches();
+    }
+
+    /**
+     * Strict RFC global-unicast check blocking loopback, RFC1918 private LAN, link-local / cloud metadata,
+     * CGNAT, benchmark, TEST-NET, multicast, reserved, IPv6 ULA, discard, documentation, Teredo, NAT64,
+     * and 6to4/mapped/compat embeddings of non-global IPv4.
+     */
+    public static boolean isPrivateOrNonGlobalAddress(InetAddress address) {
+        if (address == null) return true;
+        if (address.isAnyLocalAddress()
+            || address.isLoopbackAddress()
+            || address.isLinkLocalAddress()
+            || address.isSiteLocalAddress()
+            || address.isMulticastAddress()) {
+            return true;
+        }
+        byte[] raw = address.getAddress();
+        if (address instanceof Inet4Address && raw.length == 4) {
+            return isPrivateOrReservedIpv4(raw, 0);
+        }
+        if (address instanceof Inet6Address && raw.length == 16) {
+            int b0 = raw[0] & 0xFF;
+            int b1 = raw[1] & 0xFF;
+            int b2 = raw[2] & 0xFF;
+            int b3 = raw[3] & 0xFF;
+            // IPv6 Unique Local Address fc00::/7
+            if ((b0 & 0xFE) == 0xFC) return true;
+            // IPv6 Discard-Only 100::/64 (RFC 6666)
+            if (b0 == 0x01 && b1 == 0x00 && allZero(raw, 2, 8)) return true;
+            // IPv6 Documentation 2001:db8::/32 (RFC 3849) & Teredo 2001:0000::/32
+            if (b0 == 0x20 && b1 == 0x01 && ((b2 == 0x0D && b3 == 0xB8) || (b2 == 0x00 && b3 == 0x00))) return true;
+            // IPv6 NAT64 well-known prefix 64:ff9b::/96 (RFC 6052) and local-use 64:ff9b:1::/48 (RFC 8215)
+            if (b0 == 0x00 && b1 == 0x64 && b2 == 0xFF && b3 == 0x9B) {
+                if ((raw[4] == 0x00 && raw[5] == 0x01) || allZero(raw, 4, 12)) return true;
+            }
+            // IPv6 6to4 2002::/16 embedding a non-global IPv4 address (RFC 3056)
+            if (b0 == 0x20 && b1 == 0x02 && isPrivateOrReservedIpv4(raw, 2)) return true;
+            // Deprecated IPv4-compatible ::/96 and IPv4-mapped ::ffff:0:0/96
+            if (allZero(raw, 0, 10)) {
+                boolean ipv4Mapped = (raw[10] & 0xFF) == 0xFF && (raw[11] & 0xFF) == 0xFF;
+                boolean ipv4Compat = raw[10] == 0 && raw[11] == 0;
+                if (ipv4Mapped || ipv4Compat) {
+                    return isPrivateOrReservedIpv4(raw, 12);
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Identifies standard Fake-IP pools used by Clash/Mihomo/sing-box/OpenClash/KernelSU TProxy
+     * ({@code 198.18.0.0/15}, {@code 2001:2::/48}, {@code fc00::/18}), plus VPN-only pools
+     * ({@code fd00::/8}, {@code 100.64.0.0/10}) when {@code vpnActive == true}.
+     * Real LAN, loopback, link-local, cloud metadata, TEST-NET, NAT64, and 6to4 NEVER match.
+     */
+    public static boolean isFakeIpAddress(InetAddress address, boolean vpnActive) {
+        if (address == null) return false;
+        byte[] raw = address.getAddress();
+        if (address instanceof Inet4Address && raw.length == 4) {
+            int b0 = raw[0] & 0xFF;
+            int b1 = raw[1] & 0xFF;
+            if (b0 == 198 && (b1 == 18 || b1 == 19)) return true; // 198.18.0.0/15
+            if (vpnActive && b0 == 100 && b1 >= 64 && b1 <= 127) return true; // 100.64.0.0/10 under active VPN
+            return false;
+        }
+        if (address instanceof Inet6Address && raw.length == 16) {
+            int b0 = raw[0] & 0xFF;
+            int b1 = raw[1] & 0xFF;
+            int b2 = raw[2] & 0xFF;
+            int b3 = raw[3] & 0xFF;
+            int b4 = raw[4] & 0xFF;
+            int b5 = raw[5] & 0xFF;
+            if (b0 == 0x20 && b1 == 0x01 && b2 == 0x00 && b3 == 0x02 && b4 == 0x00 && b5 == 0x00) {
+                return true; // 2001:2::/48
+            }
+            if (b0 == 0xFC && b1 == 0x00 && (b2 & 0xC0) == 0x00) {
+                return true; // fc00::/18 (RFC 4193 L=0, standard sing-box/Mihomo IPv6 Fake-IP)
+            }
+            if (vpnActive && b0 == 0xFD) {
+                return true; // fd00::/8 under active VPN
+            }
+            return false;
+        }
+        return false;
+    }
+
+    /**
+     * Evaluates whether a DNS-resolved IP address must be blocked for SSRF protection.
+     * Callers must only pass {@code allowFakeIp = true} for domain-name HTTPS requests (never bare IP literals).
+     */
+    public static boolean isBlockedResolvedAddress(InetAddress address, boolean allowFakeIp, boolean vpnActive) {
+        if (address == null) return true;
+        if (allowFakeIp && isFakeIpAddress(address, vpnActive)) return false;
+        return isPrivateOrNonGlobalAddress(address);
+    }
+
+    private static boolean allZero(byte[] raw, int startInclusive, int endExclusive) {
+        for (int i = startInclusive; i < endExclusive; i++) {
+            if (raw[i] != 0) return false;
+        }
+        return true;
+    }
+
+    private static boolean isPrivateOrReservedIpv4(byte[] raw, int offset) {
+        int b0 = raw[offset] & 0xFF;
+        int b1 = raw[offset + 1] & 0xFF;
+        int b2 = raw[offset + 2] & 0xFF;
+        if (b0 == 0 || b0 == 10 || b0 == 127) return true;
+        if (b0 == 100 && b1 >= 64 && b1 <= 127) return true; // RFC 6598 CGNAT 100.64.0.0/10
+        if (b0 == 169 && b1 == 254) return true; // Link-local / cloud metadata
+        if (b0 == 172 && b1 >= 16 && b1 <= 31) return true; // RFC 1918
+        if (b0 == 192 && b1 == 0 && (b2 == 0 || b2 == 2)) return true; // 192.0.0.0/24 & TEST-NET-1
+        if (b0 == 192 && b1 == 168) return true; // RFC 1918
+        if (b0 == 198 && (b1 == 18 || b1 == 19)) return true; // Benchmark 198.18.0.0/15
+        if (b0 == 198 && b1 == 51 && b2 == 100) return true; // TEST-NET-2
+        if (b0 == 203 && b1 == 0 && b2 == 113) return true; // TEST-NET-3
+        if (b0 >= 224) return true; // Multicast / reserved
+        return false;
     }
 
     /** Desired parallel connections per task, clamped to the supported 1-64 range. */
@@ -357,7 +634,7 @@ public final class YachiyoDownloadSettingsPlugin extends Plugin {
         boolean huggingFaceMirror = Boolean.TRUE.equals(call.getBoolean("huggingFaceMirror", huggingFaceMirror(getContext())));
         boolean githubMirror = Boolean.TRUE.equals(call.getBoolean("githubMirror", githubMirror(getContext())));
         boolean linuxMirror = Boolean.TRUE.equals(call.getBoolean("linuxMirror", linuxMirror(getContext())));
-        if (!proxy.isEmpty() && !validProxy(proxy)) {
+        if (!proxy.isEmpty() && !isValidProxy(proxy)) {
             call.reject("download_proxy_invalid");
             return;
         }
@@ -390,26 +667,32 @@ public final class YachiyoDownloadSettingsPlugin extends Plugin {
         call.resolve(settings(getContext()));
     }
 
-    private static boolean validProxy(String value) {
+    public static boolean isValidProxy(String value) {
         try {
-            java.net.URI uri = new java.net.URI(value);
+            URI uri = new URI(value);
             String scheme = uri.getScheme();
             int port = uri.getPort();
-            return ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme))
+            boolean validScheme = "http".equalsIgnoreCase(scheme)
+                || "https".equalsIgnoreCase(scheme)
+                || "socks5".equalsIgnoreCase(scheme)
+                || "socks".equalsIgnoreCase(scheme);
+            return validScheme
                 && uri.getHost() != null
                 && !uri.getHost().isBlank()
                 && uri.getRawUserInfo() == null
                 && (uri.getRawPath() == null || uri.getRawPath().isEmpty())
                 && uri.getRawQuery() == null
                 && uri.getRawFragment() == null
-                && port <= 65535;
+                && (port == -1 || (port > 0 && port <= 65535));
         } catch (Exception ignored) {
             return false;
         }
     }
 
     private String detectCountry() throws Exception {
-        HttpURLConnection connection = (HttpURLConnection) new URL(COUNTRY_TRACE_URL).openConnection(Proxy.NO_PROXY);
+        URL traceUrl = new URL(COUNTRY_TRACE_URL);
+        Proxy activeProxy = resolveProxy(getContext(), traceUrl);
+        HttpURLConnection connection = openConnection(traceUrl, activeProxy);
         connection.setConnectTimeout(5_000);
         connection.setReadTimeout(5_000);
         connection.setRequestProperty("Accept-Encoding", "identity");

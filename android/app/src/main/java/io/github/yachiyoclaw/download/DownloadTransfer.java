@@ -1,28 +1,37 @@
 package io.github.yachiyoclaw.download;
 
-import java.io.BufferedInputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.io.RandomAccessFile;
 import java.net.HttpURLConnection;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.security.DigestInputStream;
 import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.BitSet;
+import java.util.Base64;
 import java.util.List;
 import java.util.Properties;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicLongArray;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
 
 /**
@@ -31,11 +40,16 @@ import java.util.concurrent.locks.ReentrantLock;
  * in so the core is unit-testable against a plain local HTTP server.
  */
 public final class DownloadTransfer {
-    private static final int BUFFER = 256 * 1024;
+    private static final int BUFFER = 128 * 1024;
     private static final int PLAN_SCHEMA = 1;
+    private static final int CHUNK_PLAN_SCHEMA = 2;
     private static final String PLAN_FILE = "plan.properties";
     private static final String PLAN_TEMP_FILE = "plan.properties.tmp";
+    private static final String CHUNK_PLAN_FILE = "chunks.properties";
+    private static final String CHUNK_PLAN_TEMP_FILE = "chunks.properties.tmp";
+    private static final String CHUNK_DATA_FILE = "data.part";
     static final long MIN_SEGMENT = 4L * 1024L * 1024L;
+    public static final long DEFAULT_CHUNK_SIZE = 2L * 1024L * 1024L;
     /**
      * App-wide cap on segment transfers that are actively streaming at once, so several download
      * tasks cannot each open {@code maxThreads} sockets and starve the network. Each segment holds
@@ -47,6 +61,36 @@ public final class DownloadTransfer {
     public interface ConnectionFactory { HttpURLConnection open(long start, long end) throws Exception; }
     public interface ProgressListener { void onProgress(long transferred, long total, long bytesPerSecond) throws Exception; }
     public interface StopSignal { boolean stopped(); }
+
+    /** Transport-agnostic HTTP response handle supporting both {@link HttpURLConnection} and OkHttp. */
+    public interface TransferResponse extends AutoCloseable {
+        int statusCode() throws Exception;
+        String header(String name);
+        long contentLength();
+        InputStream body() throws Exception;
+        @Override void close();
+    }
+
+    public interface ResponseFactory {
+        TransferResponse open(long start, long end) throws Exception;
+    }
+
+    public static TransferResponse fromHttpUrlConnection(HttpURLConnection connection) {
+        return new TransferResponse() {
+            @Override public int statusCode() throws Exception { return connection.getResponseCode(); }
+            @Override public String header(String name) { return connection.getHeaderField(name); }
+            @Override public long contentLength() { return connection.getContentLengthLong(); }
+            @Override public InputStream body() throws Exception { return connection.getInputStream(); }
+            @Override public void close() { connection.disconnect(); }
+        };
+    }
+
+    /** Chooses a thread-independent chunk size so changing concurrency or failover sources preserves all completed chunks. */
+    public static long defaultChunkSize(long expectedSize) {
+        if (expectedSize >= 8L * 1024L * 1024L) return DEFAULT_CHUNK_SIZE;
+        if (expectedSize >= 1L * 1024L * 1024L) return 512L * 1024L;
+        return 64L * 1024L;
+    }
 
     private DownloadTransfer() {}
 
@@ -117,6 +161,537 @@ public final class DownloadTransfer {
         } finally {
             targetLock.unlock();
         }
+    }
+
+    /**
+     * Fixed-chunk positioned {@link FileChannel} transfer with dynamic work-stealing and optional
+     * pre-probed {@code rangeSupportKnown}. Because chunk boundaries depend only on {@code expectedSize}
+     * and {@code chunkSize} (never {@code maxThreads}), switching between mirrors and official GitHub
+     * with different thread counts preserves 100% of completed chunks with zero final merge copy I/O.
+     */
+    public static void download(
+        File target,
+        long expectedSize,
+        String expectedSha256,
+        int maxThreads,
+        int maxRetries,
+        long chunkSize,
+        Boolean rangeSupportKnown,
+        ResponseFactory responses,
+        ProgressListener progress,
+        StopSignal stop
+    ) throws Exception {
+        String targetKey = target.getCanonicalPath();
+        ReentrantLock targetLock = TARGET_LOCKS.computeIfAbsent(targetKey, ignored -> new ReentrantLock(true));
+        targetLock.lockInterruptibly();
+        try {
+            downloadChunkedLocked(
+                target,
+                expectedSize,
+                expectedSha256,
+                maxThreads,
+                maxRetries,
+                chunkSize,
+                rangeSupportKnown,
+                responses,
+                progress,
+                stop
+            );
+        } finally {
+            targetLock.unlock();
+        }
+    }
+
+    /** Convenience chunked overload accepting a standard {@link ConnectionFactory}. */
+    public static void download(
+        File target,
+        long expectedSize,
+        String expectedSha256,
+        int maxThreads,
+        int maxRetries,
+        long chunkSize,
+        Boolean rangeSupportKnown,
+        ConnectionFactory connections,
+        ProgressListener progress,
+        StopSignal stop
+    ) throws Exception {
+        ResponseFactory adapted = (start, end) -> fromHttpUrlConnection(connections.open(start, end));
+        download(
+            target,
+            expectedSize,
+            expectedSha256,
+            maxThreads,
+            maxRetries,
+            chunkSize,
+            rangeSupportKnown,
+            adapted,
+            progress,
+            stop
+        );
+    }
+
+    private static void downloadChunkedLocked(
+        File target,
+        long expectedSize,
+        String expectedSha256,
+        int maxThreads,
+        int maxRetries,
+        long requestedChunkSize,
+        Boolean rangeSupportKnown,
+        ResponseFactory responses,
+        ProgressListener progress,
+        StopSignal stop
+    ) throws Exception {
+        if (expectedSize <= 0) throw new IllegalArgumentException("download_size_required");
+        if (stop != null && stop.stopped()) throw new InterruptedException("download_paused");
+        File parent = target.getParentFile();
+        if (parent != null) parent.mkdirs();
+        if (reconcileStalePartLocked(target, expectedSize, expectedSha256, stop)) {
+            reportProgress(progress, expectedSize, expectedSize, 0);
+            return;
+        }
+        if (stop != null && stop.stopped()) throw new InterruptedException("download_paused");
+
+        int threads = Math.max(1, Math.min(64, maxThreads));
+        int retries = Math.max(0, Math.min(16, maxRetries));
+        long chunkSize = requestedChunkSize > 0 ? requestedChunkSize : defaultChunkSize(expectedSize);
+        File segmentDirectory = new File(target.getPath() + ".segments");
+
+        boolean supportsRange;
+        if (rangeSupportKnown != null) {
+            supportsRange = rangeSupportKnown;
+        } else if (threads > 1 && expectedSize > chunkSize) {
+            supportsRange = supportsRanges(responses, expectedSize, retries, stop);
+        } else {
+            supportsRange = false;
+        }
+
+        if (!supportsRange) {
+            transferSingleStreamDirect(target, segmentDirectory, expectedSize, expectedSha256, retries, responses, progress, stop);
+            return;
+        }
+
+        int chunkCount = (int) ((expectedSize + chunkSize - 1L) / chunkSize);
+        File dataPart = new File(segmentDirectory, CHUNK_DATA_FILE);
+        BitSet completed = prepareChunkDirectory(segmentDirectory, dataPart, expectedSize, chunkSize, chunkCount);
+
+        ConcurrentLinkedQueue<Integer> queue = new ConcurrentLinkedQueue<>();
+        long alreadyBytes = 0L;
+        for (int index = 0; index < chunkCount; index++) {
+            long len = chunkLength(index, chunkSize, expectedSize);
+            if (completed.get(index)) {
+                alreadyBytes += len;
+            } else {
+                queue.add(index);
+            }
+        }
+
+        AtomicLong transferred = new AtomicLong(alreadyBytes);
+        AtomicLong lastBytes = new AtomicLong(alreadyBytes);
+        AtomicLong lastAt = new AtomicLong(System.currentTimeMillis());
+        Object planLock = new Object();
+        AtomicReference<Exception> fatalError = new AtomicReference<>();
+        reportProgress(progress, alreadyBytes, expectedSize, 0);
+
+        if (!queue.isEmpty()) {
+            int workerCount = Math.min(threads, queue.size());
+            ExecutorService executor = Executors.newFixedThreadPool(workerCount, runnable -> {
+                Thread thread = new Thread(runnable, "yachiyo-chunk-worker");
+                thread.setDaemon(true);
+                return thread;
+            });
+            List<Future<Void>> futures = new ArrayList<>();
+            AtomicBoolean planClosed = new AtomicBoolean(false);
+            try (RandomAccessFile raf = new RandomAccessFile(dataPart, "rw");
+                 FileChannel channel = raf.getChannel()) {
+                try {
+                    for (int worker = 0; worker < workerCount; worker++) {
+                        futures.add(executor.submit((Callable<Void>) () -> {
+                            byte[] buffer = new byte[BUFFER];
+                            while (true) {
+                                if (fatalError.get() != null || planClosed.get() || Thread.currentThread().isInterrupted()) return null;
+                                if (stop != null && stop.stopped()) throw new InterruptedException("download_paused");
+                                Integer nextChunk = queue.poll();
+                                if (nextChunk == null) return null;
+                                try {
+                                    boolean chunkDone = transferChunkWithRetry(
+                                        nextChunk,
+                                        chunkSize,
+                                        expectedSize,
+                                        channel,
+                                        buffer,
+                                        responses,
+                                        progress,
+                                        stop,
+                                        transferred,
+                                        lastBytes,
+                                        lastAt,
+                                        retries,
+                                        fatalError,
+                                        planClosed
+                                    );
+                                    if (!chunkDone) return null;
+                                    synchronized (planLock) {
+                                        if (planClosed.get()
+                                            || fatalError.get() != null
+                                            || Thread.currentThread().isInterrupted()
+                                            || (stop != null && stop.stopped())) {
+                                            return null;
+                                        }
+                                        completed.set(nextChunk);
+                                        writeChunkPlan(segmentDirectory, expectedSize, chunkSize, completed);
+                                    }
+                                } catch (Exception failure) {
+                                    fatalError.compareAndSet(null, failure);
+                                    throw failure;
+                                }
+                            }
+                        }));
+                    }
+                    for (Future<Void> future : futures) {
+                        try {
+                            future.get();
+                        } catch (ExecutionException error) {
+                            Throwable cause = error.getCause();
+                            throw cause instanceof Exception ? (Exception) cause : error;
+                        }
+                    }
+                    if (fatalError.get() != null) throw fatalError.get();
+                    channel.force(false);
+                } finally {
+                    synchronized (planLock) {
+                        planClosed.set(true);
+                    }
+                    for (Future<Void> future : futures) if (!future.isDone()) future.cancel(true);
+                    executor.shutdownNow();
+                    try {
+                        executor.awaitTermination(2L, TimeUnit.SECONDS);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+            }
+        }
+
+        if (fatalError.get() != null) throw fatalError.get();
+        if (stop != null && stop.stopped()) throw new InterruptedException("download_paused");
+        finalizeChunkedData(target, segmentDirectory, dataPart, expectedSize, expectedSha256, stop);
+        reportProgress(progress, expectedSize, expectedSize, 0);
+    }
+
+    private static boolean transferChunkWithRetry(
+        int chunkIndex,
+        long chunkSize,
+        long expectedSize,
+        FileChannel channel,
+        byte[] buffer,
+        ResponseFactory responses,
+        ProgressListener progress,
+        StopSignal stop,
+        AtomicLong transferred,
+        AtomicLong lastBytes,
+        AtomicLong lastAt,
+        int maxRetries,
+        AtomicReference<Exception> fatalError,
+        AtomicBoolean planClosed
+    ) throws Exception {
+        int attempt = 0;
+        while (true) {
+            long accounted = 0L;
+            try {
+                if (fatalError.get() != null || planClosed.get() || Thread.currentThread().isInterrupted()) return false;
+                if (stop != null && stop.stopped()) throw new InterruptedException("download_paused");
+                long start = (long) chunkIndex * chunkSize;
+                long end = Math.min(expectedSize - 1L, start + chunkSize - 1L);
+                long expectedLen = end - start + 1L;
+                GLOBAL_SEGMENTS.acquire();
+                try (TransferResponse response = responses.open(start, end)) {
+                    int status = response.statusCode();
+                    if (status == HttpURLConnection.HTTP_OK && start == 0L && expectedLen == expectedSize) {
+                        long contentLength = response.contentLength();
+                        if (contentLength >= 0 && contentLength != expectedSize) {
+                            throw new IllegalStateException("download_size_mismatch");
+                        }
+                    } else if (status != HttpURLConnection.HTTP_PARTIAL) {
+                        throw new IllegalStateException(
+                            status == HttpURLConnection.HTTP_OK ? "download_range_unsupported" : "download_http_" + status
+                        );
+                    } else {
+                        validatePartialResponse(response, start, end, expectedSize);
+                    }
+                    try (InputStream input = response.body()) {
+                        long offset = start;
+                        int read;
+                        while ((read = input.read(buffer)) >= 0) {
+                            if (stop != null && stop.stopped()) throw new InterruptedException("download_paused");
+                            if (fatalError.get() != null || planClosed.get() || Thread.currentThread().isInterrupted()) {
+                                if (accounted > 0L) {
+                                    transferred.addAndGet(-accounted);
+                                    accounted = 0L;
+                                }
+                                return false;
+                            }
+                            if (read == 0) continue;
+                            if (accounted + read > expectedLen) {
+                                throw new IllegalStateException("download_size_mismatch");
+                            }
+                            writeFully(channel, buffer, read, offset);
+                            offset += read;
+                            accounted += read;
+                            long current = transferred.addAndGet(read);
+                            long now = System.currentTimeMillis();
+                            long previousAt = lastAt.get();
+                            if (now - previousAt >= 500 && lastAt.compareAndSet(previousAt, now)) {
+                                long previousBytes = lastBytes.getAndSet(current);
+                                reportProgress(
+                                    progress,
+                                    current,
+                                    expectedSize,
+                                    Math.max(0, (current - previousBytes) * 1000 / Math.max(1, now - previousAt))
+                                );
+                            }
+                        }
+                    }
+                    if (fatalError.get() != null || planClosed.get() || Thread.currentThread().isInterrupted()) {
+                        if (accounted > 0L) {
+                            transferred.addAndGet(-accounted);
+                            accounted = 0L;
+                        }
+                        return false;
+                    }
+                    if (accounted != expectedLen) {
+                        throw new IllegalStateException("download_size_mismatch");
+                    }
+                    return true;
+                } finally {
+                    GLOBAL_SEGMENTS.release();
+                }
+            } catch (Exception error) {
+                if (accounted > 0L) {
+                    transferred.addAndGet(-accounted);
+                }
+                if (fatalError.get() != null || planClosed.get() || !isRetryable(error, attempt, maxRetries, stop)) {
+                    throw error;
+                }
+                attempt++;
+                Thread.sleep(Math.min(4_000L, 250L << Math.min(attempt - 1, 4)));
+            }
+        }
+    }
+
+    private static void transferSingleStreamDirect(
+        File target,
+        File segmentDirectory,
+        long expectedSize,
+        String expectedSha256,
+        int maxRetries,
+        ResponseFactory responses,
+        ProgressListener progress,
+        StopSignal stop
+    ) throws Exception {
+        if (!segmentDirectory.isDirectory() && !segmentDirectory.mkdirs()) {
+            throw new IllegalStateException("download_segment_storage_unavailable");
+        }
+        File dataPart = new File(segmentDirectory, CHUNK_DATA_FILE);
+        int attempt = 0;
+        while (true) {
+            if (stop != null && stop.stopped()) throw new InterruptedException("download_paused");
+            try {
+                GLOBAL_SEGMENTS.acquire();
+                try (TransferResponse response = responses.open(0L, expectedSize - 1L)) {
+                    int status = response.statusCode();
+                    if (status == HttpURLConnection.HTTP_PARTIAL) {
+                        validatePartialResponse(response, 0L, expectedSize - 1L, expectedSize);
+                    } else if (status == HttpURLConnection.HTTP_OK) {
+                        long contentLength = response.contentLength();
+                        if (contentLength >= 0 && contentLength != expectedSize) {
+                            throw new IllegalStateException("download_size_mismatch");
+                        }
+                    } else {
+                        throw new IllegalStateException("download_http_" + status);
+                    }
+                    long written = 0L;
+                    long lastBytes = 0L;
+                    long lastAt = System.currentTimeMillis();
+                    reportProgress(progress, 0L, expectedSize, 0L);
+                    try (InputStream input = response.body();
+                         FileOutputStream output = new FileOutputStream(dataPart, false)) {
+                        byte[] buffer = new byte[BUFFER];
+                        int read;
+                        while ((read = input.read(buffer)) >= 0) {
+                            if (stop != null && stop.stopped()) throw new InterruptedException("download_paused");
+                            if (read == 0) continue;
+                            if (written + read > expectedSize) {
+                                throw new IllegalStateException("download_size_mismatch");
+                            }
+                            output.write(buffer, 0, read);
+                            written += read;
+                            long now = System.currentTimeMillis();
+                            if (now - lastAt >= 500) {
+                                reportProgress(progress, written, expectedSize, Math.max(0, (written - lastBytes) * 1000 / Math.max(1, now - lastAt)));
+                                lastBytes = written;
+                                lastAt = now;
+                            }
+                        }
+                        if (written != expectedSize) {
+                            throw new IllegalStateException("download_size_mismatch");
+                        }
+                        output.getFD().sync();
+                    }
+                } finally {
+                    GLOBAL_SEGMENTS.release();
+                }
+                break;
+            } catch (Exception error) {
+                if (!isRetryable(error, attempt, maxRetries, stop)) throw error;
+                attempt++;
+                Thread.sleep(Math.min(4_000L, 250L << Math.min(attempt - 1, 4)));
+            }
+        }
+        finalizeChunkedData(target, segmentDirectory, dataPart, expectedSize, expectedSha256, stop);
+        reportProgress(progress, expectedSize, expectedSize, 0L);
+    }
+
+    private static void finalizeChunkedData(
+        File target,
+        File segmentDirectory,
+        File dataPart,
+        long expectedSize,
+        String expectedSha256,
+        StopSignal stop
+    ) throws Exception {
+        boolean verified = dataPart.isFile() && dataPart.length() == expectedSize && verify(dataPart, expectedSha256, stop);
+        if (!verified) {
+            deleteRecursively(segmentDirectory);
+            throw new SecurityException("download_integrity_failed");
+        }
+        Files.move(dataPart.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING);
+        deleteRecursively(segmentDirectory);
+    }
+
+    private static void writeFully(FileChannel channel, byte[] data, int length, long position) throws IOException {
+        ByteBuffer buf = ByteBuffer.wrap(data, 0, length);
+        long pos = position;
+        while (buf.hasRemaining()) {
+            int written = channel.write(buf, pos);
+            if (written <= 0) throw new IOException("download_disk_write_stalled");
+            pos += written;
+        }
+    }
+
+    private static long chunkLength(int chunkIndex, long chunkSize, long expectedSize) {
+        long start = (long) chunkIndex * chunkSize;
+        return Math.min(chunkSize, Math.max(0L, expectedSize - start));
+    }
+
+    private static final class ChunkPlan {
+        final long expectedSize;
+        final long chunkSize;
+        final BitSet completed;
+
+        ChunkPlan(long expectedSize, long chunkSize, BitSet completed) {
+            this.expectedSize = expectedSize;
+            this.chunkSize = chunkSize;
+            this.completed = completed;
+        }
+    }
+
+    private static BitSet prepareChunkDirectory(
+        File directory,
+        File dataPart,
+        long expectedSize,
+        long chunkSize,
+        int chunkCount
+    ) throws Exception {
+        ChunkPlan stored = readChunkPlan(directory);
+        boolean reusable = stored != null
+            && stored.expectedSize == expectedSize
+            && stored.chunkSize == chunkSize
+            && dataPart.isFile()
+            && dataPart.length() <= expectedSize;
+        BitSet completed;
+        if (reusable) {
+            completed = stored.completed;
+            long fileLen = dataPart.length();
+            for (int i = completed.nextSetBit(0); i >= 0; i = completed.nextSetBit(i + 1)) {
+                long endExclusive = Math.min(expectedSize, ((long) i + 1L) * chunkSize);
+                if (i >= chunkCount || fileLen < endExclusive) {
+                    completed.clear(i);
+                }
+            }
+        } else {
+            if (directory.exists()) deleteRecursively(directory);
+            if (!directory.isDirectory() && !directory.mkdirs()) {
+                throw new IllegalStateException("download_segment_storage_unavailable");
+            }
+            completed = new BitSet(chunkCount);
+        }
+        writeChunkPlan(directory, expectedSize, chunkSize, completed);
+        return completed;
+    }
+
+    private static ChunkPlan readChunkPlan(File directory) {
+        File file = new File(directory, CHUNK_PLAN_FILE);
+        if (!file.isFile()) return null;
+        Properties values = new Properties();
+        try (FileInputStream input = new FileInputStream(file)) {
+            values.load(input);
+            if (Integer.parseInt(values.getProperty("schema", "0")) != CHUNK_PLAN_SCHEMA) return null;
+            long expectedSize = Long.parseLong(values.getProperty("expectedSize", "0"));
+            long chunkSize = Long.parseLong(values.getProperty("chunkSize", "0"));
+            if (expectedSize <= 0 || chunkSize <= 0) return null;
+            String encoded = values.getProperty("completed", "");
+            BitSet completed = encoded.isEmpty() ? new BitSet() : BitSet.valueOf(Base64.getDecoder().decode(encoded));
+            return new ChunkPlan(expectedSize, chunkSize, completed);
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private static void writeChunkPlan(File directory, long expectedSize, long chunkSize, BitSet completed) throws Exception {
+        Properties values = new Properties();
+        values.setProperty("schema", Integer.toString(CHUNK_PLAN_SCHEMA));
+        values.setProperty("expectedSize", Long.toString(expectedSize));
+        values.setProperty("chunkSize", Long.toString(chunkSize));
+        values.setProperty("completed", Base64.getEncoder().encodeToString(completed.toByteArray()));
+        File temporary = new File(directory, CHUNK_PLAN_TEMP_FILE);
+        File destination = new File(directory, CHUNK_PLAN_FILE);
+        try (FileOutputStream output = new FileOutputStream(temporary, false)) {
+            values.store(output, "Yachiyo Claw chunked resumable plan");
+        }
+        try {
+            Files.move(temporary.toPath(), destination.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } catch (AtomicMoveNotSupportedException ignored) {
+            Files.move(temporary.toPath(), destination.toPath(), StandardCopyOption.REPLACE_EXISTING);
+        }
+    }
+
+    private static boolean supportsRanges(ResponseFactory responses, long expectedSize, int maxRetries, StopSignal stop) throws Exception {
+        int attempt = 0;
+        while (true) {
+            if (stop != null && stop.stopped()) throw new InterruptedException("download_paused");
+            try (TransferResponse probe = responses.open(0, 0)) {
+                int status = probe.statusCode();
+                if (status == HttpURLConnection.HTTP_PARTIAL) {
+                    validatePartialResponse(probe, 0, 0, expectedSize);
+                    return true;
+                }
+                if (status == HttpURLConnection.HTTP_OK) return false;
+                throw new IllegalStateException("download_http_" + status);
+            } catch (Exception error) {
+                if (!isRetryable(error, attempt, maxRetries, stop)) throw error;
+                attempt++;
+                Thread.sleep(Math.min(4_000L, 250L << Math.min(attempt - 1, 4)));
+            }
+        }
+    }
+
+    private static void validatePartialResponse(TransferResponse response, long start, long end, long expectedSize) {
+        String value = response.header("Content-Range");
+        String expected = "bytes " + start + "-" + end + "/" + expectedSize;
+        if (value == null || !expected.equalsIgnoreCase(value.trim())) throw new IllegalStateException("download_range_mismatch");
+        long contentLength = response.contentLength();
+        if (contentLength >= 0 && contentLength != end - start + 1) throw new IllegalStateException("download_range_mismatch");
     }
 
     private static void downloadLocked(
@@ -257,7 +832,7 @@ public final class DownloadTransfer {
                 } else {
                     validatePartialResponse(connection, start, end, expectedSize);
                 }
-                try (BufferedInputStream input = new BufferedInputStream(connection.getInputStream(), BUFFER);
+                try (InputStream input = connection.getInputStream();
                      FileOutputStream output = new FileOutputStream(part, append)) {
                     byte[] buffer = new byte[BUFFER];
                     long written = append ? existing : 0;
@@ -279,7 +854,7 @@ public final class DownloadTransfer {
                             reportProgress(progress, current, expectedSize, Math.max(0, (current - previousBytes) * 1000 / Math.max(1, now - previousAt)));
                         }
                     }
-                    output.getFD().sync();
+                    if (written == expected) output.getFD().sync();
                 }
             } finally { connection.disconnect(); }
             if (part.length() != expected) throw new IllegalStateException("download_size_mismatch");
@@ -290,7 +865,7 @@ public final class DownloadTransfer {
     }
 
     private static boolean isRetryable(Exception error, int attempt, int maxRetries, StopSignal stop) {
-        if (attempt >= maxRetries || stop.stopped() || error instanceof InterruptedException || error instanceof SecurityException) {
+        if (attempt >= maxRetries || (stop != null && stop.stopped()) || error instanceof InterruptedException || error instanceof SecurityException) {
             return false;
         }
         String message = error.getMessage();
@@ -410,6 +985,22 @@ public final class DownloadTransfer {
     public static long resumableBytes(File target, long expectedSize) {
         if (target.isFile() && target.length() == expectedSize) return expectedSize;
         File directory = new File(target.getPath() + ".segments");
+        ChunkPlan chunkPlan = readChunkPlan(directory);
+        if (chunkPlan != null && chunkPlan.expectedSize == expectedSize) {
+            File dataPart = new File(directory, CHUNK_DATA_FILE);
+            if (dataPart.isFile()) {
+                long fileLen = dataPart.length();
+                int chunkCount = (int) ((expectedSize + chunkPlan.chunkSize - 1L) / chunkPlan.chunkSize);
+                long bytes = 0L;
+                for (int i = chunkPlan.completed.nextSetBit(0); i >= 0 && i < chunkCount; i = chunkPlan.completed.nextSetBit(i + 1)) {
+                    long endExclusive = Math.min(expectedSize, ((long) i + 1L) * chunkPlan.chunkSize);
+                    if (fileLen >= endExclusive) {
+                        bytes += chunkLength(i, chunkPlan.chunkSize, expectedSize);
+                    }
+                }
+                return clamp(bytes, 0, expectedSize);
+            }
+        }
         SegmentPlan plan = readSegmentPlan(directory);
         if (plan == null || plan.expectedSize != expectedSize || !validFragmentLayout(directory, plan.segments, expectedSize)) {
             return target.isFile() ? clamp(target.length(), 0, expectedSize) : 0;

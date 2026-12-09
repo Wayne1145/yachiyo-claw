@@ -257,6 +257,9 @@ export const yachiyoCodingEnglish: Record<string, string> = {
   '仅显示最近 {{limit}} 行（共 {{total}} 行），复制或发送给 AI 仍使用完整日志。':
     'Showing latest {{limit}} of {{total}} lines. Copy and AI fix still use the full log.',
   '磁盘文件已更新，是否重新加载？': 'This file changed on disk. Reload the latest version?',
+  '磁盘文件已被删除，可保存以重新创建或放弃当前编辑。':
+    'This file was deleted on disk. Save to recreate it, or close the file.',
+  关闭文件: 'Close file',
   重新加载: 'Reload',
   保留当前编辑: 'Keep edits',
   '可用空间不足（需要至少 {{minimum}} GB，当前约 {{available}} GB）。':
@@ -562,6 +565,9 @@ export const yachiyoCodingTraditionalChinese: Record<string, string> = {
   '仅显示最近 {{limit}} 行（共 {{total}} 行），复制或发送给 AI 仍使用完整日志。':
     '僅顯示最近 {{limit}} 行（共 {{total}} 行），複製或傳送給 AI 仍使用完整日誌。',
   '磁盘文件已更新，是否重新加载？': '磁碟檔案已更新，是否重新載入？',
+  '磁盘文件已被删除，可保存以重新创建或放弃当前编辑。':
+    '磁碟檔案已被刪除，可儲存以重新建立，或關閉檔案放棄編輯。',
+  关闭文件: '關閉檔案',
   重新加载: '重新載入',
   保留当前编辑: '保留目前編輯',
   '可用空间不足（需要至少 {{minimum}} GB，当前约 {{available}} GB）。':

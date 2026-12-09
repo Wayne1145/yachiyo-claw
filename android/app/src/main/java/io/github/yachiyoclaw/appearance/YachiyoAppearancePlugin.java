@@ -5,6 +5,7 @@ import android.content.Context;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.os.Build;
+import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.view.Window;
 import android.view.accessibility.AccessibilityManager;
@@ -144,6 +145,58 @@ public final class YachiyoAppearancePlugin extends Plugin {
             }
             call.resolve(interactionStateJson(currentInteractionState()));
         });
+    }
+
+    @PluginMethod
+    public void triggerHaptic(PluginCall call) {
+        final int feedbackConstant = resolveHapticConstant(call.getString("style", "selection"));
+        Activity activity = getActivity();
+        if (activity == null || destroyed) {
+            JSObject result = new JSObject();
+            result.put("performed", false);
+            call.resolve(result);
+            return;
+        }
+        activity.runOnUiThread(() -> {
+            boolean performed = false;
+            if (!destroyed && !activity.isDestroyed() && !activity.isFinishing()) {
+                View target = bridge != null && bridge.getWebView() != null
+                    ? bridge.getWebView()
+                    : observedDecorView;
+                if (target != null) {
+                    // Strictly honor the user's system haptic preference without override flags.
+                    performed = target.performHapticFeedback(feedbackConstant);
+                }
+            }
+            JSObject result = new JSObject();
+            result.put("performed", performed);
+            call.resolve(result);
+        });
+    }
+
+    static int resolveHapticConstant(String style) {
+        if (style == null) return HapticFeedbackConstants.CLOCK_TICK;
+        switch (style) {
+            case "impact-light":
+                return HapticFeedbackConstants.KEYBOARD_TAP;
+            case "impact-medium":
+                return HapticFeedbackConstants.CONTEXT_CLICK;
+            case "long-press":
+                return HapticFeedbackConstants.LONG_PRESS;
+            case "confirm":
+                return Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                    ? HapticFeedbackConstants.CONFIRM
+                    : HapticFeedbackConstants.VIRTUAL_KEY;
+            case "reject":
+                return Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                    ? HapticFeedbackConstants.REJECT
+                    : HapticFeedbackConstants.LONG_PRESS;
+            case "selection":
+            default:
+                return Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+                    ? HapticFeedbackConstants.SEGMENT_TICK
+                    : HapticFeedbackConstants.CLOCK_TICK;
+        }
     }
 
     @Override

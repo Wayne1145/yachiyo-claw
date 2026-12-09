@@ -66,9 +66,11 @@ public final class YachiyoSandboxPlugin extends Plugin {
     private final ExecutorService ubuntuExecutor = Executors.newSingleThreadExecutor();
     // Bounded background pool keeps synchronous file I/O off the Capacitor WebView bridge thread.
     private final ExecutorService fileExecutor = createBoundedFileExecutor();
-    // Striped canonical-path mutex table prevents concurrent fileExecutor edit()/write() races without memory growth.
+    // Striped canonical-path mutex table prevents concurrent fileExecutor edit()/write()/delete() races without memory growth.
     private static final int PATH_LOCK_STRIPES = 64;
     private static final Object[] PATH_LOCKS = createPathLocks();
+    // Serializes rootfs installation/init workspace checks against reset() across fileExecutor and executor pools.
+    private final Object rootfsLifecycleLock = new Object();
     private final AtomicBoolean installRunning = new AtomicBoolean(false);
     private final AtomicReference<Process> activeProcess = new AtomicReference<>();
     private final AtomicReference<String> activeJobId = new AtomicReference<>();
@@ -321,14 +323,17 @@ public final class YachiyoSandboxPlugin extends Plugin {
         ExecutorService targetPool = installer.isInstalled() ? fileExecutor : executor;
         targetPool.execute(() -> {
             try {
-                if (!installer.isInstalled()) {
-                    ensureRootfsInstalled();
+                File targetWorkspace;
+                synchronized (rootfsLifecycleLock) {
+                    if (!installer.isInstalled()) {
+                        ensureRootfsInstalled();
+                    }
+                    targetWorkspace = workspaceFor(requested);
+                    if (!targetWorkspace.isDirectory() && !targetWorkspace.mkdirs()) {
+                        throw new IOException("sandbox_workspace_unavailable");
+                    }
+                    workspace = targetWorkspace;
                 }
-                File targetWorkspace = workspaceFor(requested);
-                if (!targetWorkspace.isDirectory() && !targetWorkspace.mkdirs()) {
-                    throw new IOException("sandbox_workspace_unavailable");
-                }
-                workspace = targetWorkspace;
                 call.resolve(new JSObject().put("success", true).put("workingDirectory", targetWorkspace.getAbsolutePath()));
             } catch (Exception error) {
                 call.resolve(new JSObject().put("success", false).put("error", safeError(error, "sandbox_init_failed")));
@@ -544,10 +549,12 @@ public final class YachiyoSandboxPlugin extends Plugin {
         fileExecutor.execute(() -> {
             try {
                 File target = resolveWorkspace(call, filePath, false);
-                if (!target.isFile() || Files.isSymbolicLink(target.toPath())) {
-                    throw new IOException("sandbox_file_not_found");
+                synchronized (lockForPath(target)) {
+                    if (!target.isFile() || Files.isSymbolicLink(target.toPath())) {
+                        throw new IOException("sandbox_file_not_found");
+                    }
+                    Files.delete(target.toPath());
                 }
-                Files.delete(target.toPath());
                 call.resolve(new JSObject().put("success", true));
             } catch (Exception error) {
                 call.resolve(fileError(error, "sandbox_delete_failed"));
@@ -585,7 +592,9 @@ public final class YachiyoSandboxPlugin extends Plugin {
                 File target = resolvePluginWorkspace(requirePluginId(rawPluginId), filePath);
                 byte[] bytes = content.getBytes(StandardCharsets.UTF_8);
                 if (bytes.length > MAX_FILE_BYTES) throw new IOException("sandbox_file_too_large");
-                writeAtomically(target, bytes);
+                synchronized (lockForPath(target)) {
+                    writeAtomically(target, bytes);
+                }
                 call.resolve(new JSObject().put("success", true));
             } catch (Exception error) {
                 call.resolve(fileError(error, "plugin_sandbox_write_failed"));
@@ -761,9 +770,24 @@ public final class YachiyoSandboxPlugin extends Plugin {
         });
     }
 
+    /** Probes only the first 8 KiB (+1 sentinel byte for UTF-8 boundary detection) before full-file heap reads. */
+    static boolean isBinaryFileHead(File file) throws IOException {
+        byte[] head = new byte[BINARY_PROBE_BYTES + 1];
+        int totalRead = 0;
+        try (InputStream input = new FileInputStream(file)) {
+            while (totalRead < head.length) {
+                int read = input.read(head, totalRead, head.length - totalRead);
+                if (read < 0) break;
+                totalRead += read;
+            }
+        }
+        return totalRead > 0 && isLikelyBinary(head, totalRead);
+    }
+
     /** Skips binary or invalid-UTF-8 files cleanly instead of aborting workspace grep. */
     static void grepFileContent(File file, String relative, Pattern pattern, StringBuilder output) throws IOException {
         if (output.length() >= MAX_OUTPUT_BYTES || file.length() > MAX_FILE_BYTES) return;
+        if (isBinaryFileHead(file)) return;
         byte[] raw = Files.readAllBytes(file.toPath());
         if (isLikelyBinary(raw, raw.length)) return;
         String text;
@@ -811,10 +835,12 @@ public final class YachiyoSandboxPlugin extends Plugin {
         killProcess();
         executor.execute(() -> {
             try {
-                AlpineSandboxInstaller.deleteRecursively(installer.rootfsDirectory());
-                Files.deleteIfExists(toolchainMarker().toPath());
-                state = "not_installed";
-                lastError = null;
+                synchronized (rootfsLifecycleLock) {
+                    AlpineSandboxInstaller.deleteRecursively(installer.rootfsDirectory());
+                    Files.deleteIfExists(toolchainMarker().toPath());
+                    state = "not_installed";
+                    lastError = null;
+                }
                 call.resolve(new JSObject().put("success", true));
             } catch (Exception error) {
                 call.resolve(new JSObject().put("success", false).put("error", safeError(error, "sandbox_reset_failed")));
@@ -850,12 +876,14 @@ public final class YachiyoSandboxPlugin extends Plugin {
      * Agent request to the optional network-installed developer toolchain.
      */
     private void ensureRootfsInstalled() throws Exception {
-        lastError = null;
-        if (!installer.isInstalled()) state = "installing";
-        // install() is idempotent and always restores the small PRoot runtime
-        // dependencies under code_cache, which Android may clear on an update.
-        installer.install(this::emitProgress);
-        state = toolchainMarker().isFile() ? "ready" : "rootfs_ready";
+        synchronized (rootfsLifecycleLock) {
+            lastError = null;
+            if (!installer.isInstalled()) state = "installing";
+            // install() is idempotent and always restores the small PRoot runtime
+            // dependencies under code_cache, which Android may clear on an update.
+            installer.install(this::emitProgress);
+            state = toolchainMarker().isFile() ? "ready" : "rootfs_ready";
+        }
     }
 
     private CommandResult runGuestCommand(String command, int timeoutMs) throws Exception {

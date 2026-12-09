@@ -672,7 +672,12 @@ public final class YachiyoWorkspacePlugin extends Plugin {
         Set<String> presentNames = new HashSet<>();
         for (DocumentFile child : source.listFiles()) {
             String name = child.getName();
-            if (!isSafeName(name)) throw new IOException("workspace_entry_invalid");
+            int nameClass = classifySafEntryName(name);
+            if (nameClass < 0) throw new IOException("workspace_entry_invalid");
+            if (nameClass == 0) {
+                stats.skipped += 1;
+                continue;
+            }
             if (child.isDirectory() && SYNC_PRUNED_DIRS.contains(name)) continue;
             presentNames.add(name);
             String relPath = relPrefix.isEmpty() ? name : relPrefix + "/" + name;
@@ -783,52 +788,86 @@ public final class YachiyoWorkspacePlugin extends Plugin {
     ) throws IOException {
         File[] entries = source.listFiles();
         if (entries == null) return;
-        Map<String, DocumentFile> existing = new HashMap<>();
+        Map<String, List<DocumentFile>> existing = new HashMap<>();
         for (DocumentFile doc : destination.listFiles()) {
             String docName = doc.getName();
             if (docName != null && !docName.isEmpty()) {
-                existing.put(docName, doc);
+                existing.computeIfAbsent(docName, unused -> new ArrayList<>()).add(doc);
             }
         }
         Set<String> presentNames = new HashSet<>();
         for (File child : entries) {
             String name = child.getName();
-            if (Files.isSymbolicLink(child.toPath()) || !isSafeName(name) || name.endsWith(".yachiyo.tmp")) continue;
+            if (Files.isSymbolicLink(child.toPath()) || !isSafeName(name) || name.endsWith(".yachiyo.tmp")) {
+                stats.skipped += 1;
+                continue;
+            }
             if (child.isDirectory() && SYNC_PRUNED_DIRS.contains(name)) continue;
             String relPath = relPrefix.isEmpty() ? name : relPrefix + "/" + name;
             presentNames.add(name);
             stats.reserve(child.isFile() ? child.length() : 0);
+            List<DocumentFile> matches = existing.get(name);
             if (child.isDirectory()) {
-                DocumentFile next = existing.get(name);
+                DocumentFile next = matches != null && !matches.isEmpty() ? matches.get(0) : null;
                 if (next != null && !next.isDirectory()) throw new IOException("workspace_destination_conflict");
                 if (next == null) next = destination.createDirectory(name);
                 if (next == null) throw new IOException("workspace_directory_create_failed");
                 nextSynced.add(relPath);
                 copyToTreeRecursive(child, next, relPath, stats, previouslySynced, nextSynced);
             } else if (child.isFile()) {
-                DocumentFile target = existing.get(name);
+                DocumentFile target = matches != null && !matches.isEmpty() ? matches.get(0) : null;
                 if (target != null && !target.isFile()) throw new IOException("workspace_destination_conflict");
-                if (target == null) target = destination.createFile(mimeTypeForFileName(name), name);
+                boolean createdNew = false;
+                if (target == null) {
+                    target = destination.createFile(mimeTypeForFileName(name), name);
+                    createdNew = target != null;
+                }
                 if (target == null) throw new IOException("workspace_file_create_failed");
-                OutputStream rawOutput = getContext().getContentResolver().openOutputStream(target.getUri(), "wt");
-                if (rawOutput == null) throw new IOException("workspace_file_open_failed");
-                try (InputStream input = new BufferedInputStream(new FileInputStream(child));
-                     OutputStream output = new BufferedOutputStream(rawOutput)) {
-                    copy(input, output, stats);
+                try {
+                    OutputStream rawOutput = getContext().getContentResolver().openOutputStream(target.getUri(), "wt");
+                    if (rawOutput == null) throw new IOException("workspace_file_open_failed");
+                    try (InputStream input = new BufferedInputStream(new FileInputStream(child));
+                         OutputStream output = new BufferedOutputStream(rawOutput)) {
+                        copy(input, output, stats);
+                    }
+                } catch (IOException | RuntimeException writeError) {
+                    // Roll back newly created 0-byte SAF placeholder on write failure.
+                    if (createdNew) {
+                        try {
+                            target.delete();
+                        } catch (RuntimeException ignoredCleanup) {
+                            // Best-effort cleanup of failed SAF placeholder.
+                        }
+                    }
+                    throw writeError;
+                }
+                // Clean up stale duplicate same-name SAF file copies if present.
+                if (matches != null && matches.size() > 1) {
+                    for (int idx = 1; idx < matches.size(); idx += 1) {
+                        DocumentFile duplicate = matches.get(idx);
+                        if (duplicate.isFile()) {
+                            try {
+                                duplicate.delete();
+                            } catch (RuntimeException ignoredDup) {
+                                // Best-effort cleanup of duplicate SAF copy.
+                            }
+                        }
+                    }
                 }
                 nextSynced.add(relPath);
             }
         }
         // Only remove external entries tracked in previouslySynced; for removed directories,
         // recurse and delete tracked files first so untracked/hidden/pruned external files survive.
-        for (Map.Entry<String, DocumentFile> entry : existing.entrySet()) {
+        for (Map.Entry<String, List<DocumentFile>> entry : existing.entrySet()) {
             String existingName = entry.getKey();
-            DocumentFile doc = entry.getValue();
             if (presentNames.contains(existingName) || !isSafeName(existingName)) continue;
-            if (doc.isDirectory() && SYNC_PRUNED_DIRS.contains(existingName)) continue;
             String relPath = relPrefix.isEmpty() ? existingName : relPrefix + "/" + existingName;
             if (!previouslySynced.contains(relPath)) continue;
-            deleteTrackedSubtree(asSyncDeleteNode(doc), relPath, previouslySynced);
+            for (DocumentFile doc : entry.getValue()) {
+                if (doc.isDirectory() && SYNC_PRUNED_DIRS.contains(existingName)) continue;
+                deleteTrackedSubtree(asSyncDeleteNode(doc), relPath, previouslySynced);
+            }
         }
     }
 
@@ -899,8 +938,22 @@ public final class YachiyoWorkspacePlugin extends Plugin {
         while ((read = input.read(buffer)) >= 0) output.write(buffer, 0, read);
     }
 
+    /**
+     * Classifies an incoming SAF child name:
+     * -1 = path traversal / NUL injection (abort import),
+     *  0 = null/empty/dot corrupt metadata entry (skip and count),
+     *  1 = valid relative entry name.
+     */
+    static int classifySafEntryName(String name) {
+        if (name == null || name.isEmpty() || ".".equals(name)) return 0;
+        if ("..".equals(name) || name.indexOf('/') >= 0 || name.indexOf('\\') >= 0 || name.indexOf('\0') >= 0) {
+            return -1;
+        }
+        return 1;
+    }
+
     private static boolean isSafeName(String name) {
-        return name != null && !name.isEmpty() && !name.equals(".") && !name.equals("..") && name.indexOf('/') < 0 && name.indexOf('\\') < 0 && name.indexOf('\0') < 0;
+        return classifySafEntryName(name) > 0;
     }
 
     private static String sanitizeZipName(String value) {
@@ -924,6 +977,7 @@ public final class YachiyoWorkspacePlugin extends Plugin {
 
     private static final class CopyStats {
         int files;
+        int skipped;
         long expected;
         long transferred;
 
@@ -933,6 +987,8 @@ public final class YachiyoWorkspacePlugin extends Plugin {
             if (files > MAX_FILES || expected > MAX_TOTAL_BYTES) throw new IOException("workspace_size_limit_exceeded");
         }
 
-        JSObject toJs() { return new JSObject().put("files", files).put("bytes", transferred); }
+        JSObject toJs() {
+            return new JSObject().put("files", files).put("bytes", transferred).put("skipped", skipped);
+        }
     }
 }

@@ -1,16 +1,74 @@
 import type { ModalProps as MantineModalProps } from '@mantine/core'
 import { Button, type ButtonProps, Flex, Stack, Text } from '@mantine/core'
 import { motion, useReducedMotion } from 'framer-motion'
-import { Children, type HTMLAttributes, isValidElement, type ReactNode } from 'react'
+import { Children, type HTMLAttributes, isValidElement, type ReactNode, useEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Drawer } from 'vaul'
 import { useInAndroidAppShell } from '@/components/yachiyo/AndroidAppShellContext'
 import { useAndroidPagerGestureLock } from '@/components/yachiyo/android-pager-gesture-lock'
 import { resolveMobileTransition, SPRING_SNAPPY } from '@/components/yachiyo/mobile-motion'
 import { useAdaptiveControlDensity } from '@/components/yachiyo/useAdaptiveControlDensity'
+import { attachAppleRubberBand } from '@/components/yachiyo/useAppleRubberBand'
 import { useIsSmallScreen } from '@/hooks/useScreenChange'
+import { triggerHaptic } from '@/mobile/haptics'
 import { Modal } from '../layout/Overlay'
 import '../yachiyo/adaptive-action-cluster.css'
+
+let activeSheetDepthCount = 0
+
+function syncShellSheetDepth(active: boolean) {
+  if (typeof document === 'undefined') return
+  const shell = document.querySelector('.yachiyo-mobile-shell')
+  if (!shell) return
+  if (active) {
+    shell.classList.add('yachiyo-shell-sheet-depth')
+  } else {
+    shell.classList.remove('yachiyo-shell-sheet-depth')
+  }
+}
+
+function useMobileSheetDepth(active: boolean) {
+  useEffect(() => {
+    if (!active) return
+    activeSheetDepthCount += 1
+    if (activeSheetDepthCount === 1) {
+      syncShellSheetDepth(true)
+    }
+    return () => {
+      activeSheetDepthCount = Math.max(0, activeSheetDepthCount - 1)
+      if (activeSheetDepthCount === 0) {
+        syncShellSheetDepth(false)
+      }
+    }
+  }, [active])
+}
+
+function AdaptiveSheetScrollBody({ title, children }: { title?: ReactNode; children: ReactNode }) {
+  const scrollerRef = useRef<HTMLDivElement | null>(null)
+  const innerRef = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    const scroller = scrollerRef.current
+    const inner = innerRef.current
+    if (!scroller || !inner) return
+    // Leave top edge free for Vaul drag-to-dismiss while enabling Apple elastic bottom bounce.
+    return attachAppleRubberBand(scroller, inner, { allowTop: false, allowBottom: true })
+  }, [])
+
+  return (
+    <div ref={scrollerRef} className="yachiyo-adaptive-scroll overflow-y-auto">
+      <Stack ref={innerRef} gap="md" className="yachiyo-adaptive-scroll-inner">
+        {title && typeof title === 'string' && (
+          <Text size="md" fw={650} className="yachiyo-adaptive-title text-center">
+            {title}
+          </Text>
+        )}
+        {title && typeof title !== 'string' && <div className="yachiyo-adaptive-title">{title}</div>}
+        {children}
+      </Stack>
+    </div>
+  )
+}
 
 export interface AdaptiveModalProps extends Omit<MantineModalProps, 'opened' | 'onClose'> {
   opened: boolean
@@ -38,7 +96,16 @@ export function AdaptiveModal({
 }: AdaptiveModalProps) {
   const isSmallScreen = useIsSmallScreen()
   const inAndroidAppShell = useInAndroidAppShell()
+  const prevOpenedRef = useRef(opened)
   useAndroidPagerGestureLock(opened)
+  useMobileSheetDepth(opened && isSmallScreen)
+
+  useEffect(() => {
+    if (opened && !prevOpenedRef.current && isSmallScreen) {
+      triggerHaptic('impact-light')
+    }
+    prevOpenedRef.current = opened
+  }, [opened, isSmallScreen])
 
   if (isSmallScreen) {
     const allowOutsideDismiss = props.closeOnClickOutside !== false
@@ -74,15 +141,7 @@ export function AdaptiveModal({
             }}
           >
             <Drawer.Handle className="yachiyo-adaptive-handle" />
-            <Stack gap="md" className="yachiyo-adaptive-scroll overflow-y-auto">
-              {title && typeof title === 'string' && (
-                <Text size="md" fw={650} className="yachiyo-adaptive-title text-center">
-                  {title}
-                </Text>
-              )}
-              {title && typeof title !== 'string' && <div className="yachiyo-adaptive-title">{title}</div>}
-              {children}
-            </Stack>
+            <AdaptiveSheetScrollBody title={title}>{children}</AdaptiveSheetScrollBody>
           </Drawer.Content>
         </Drawer.Portal>
       </Drawer.Root>

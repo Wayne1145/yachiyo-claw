@@ -711,6 +711,120 @@ describe('Live2DStage lifecycle', () => {
     }
   })
 
+  it('runs a bounded 30fps preview animation window for expression, reset, and motion in preview mode, then auto-stops ticker', async () => {
+    const model = createModel()
+    mocks.modelFrom.mockResolvedValueOnce(model)
+    const ref = createRef<Live2DStageHandle>()
+    const { rerender, unmount } = render(<Live2DStage ref={ref} model={descriptor} activity="active" />)
+    await waitFor(() => expect(mocks.applications).toHaveLength(1))
+    const app = mocks.applications[0]
+
+    rerender(<Live2DStage ref={ref} model={descriptor} activity="preview" />)
+    app.ticker.start.mockClear()
+    app.ticker.stop.mockClear()
+
+    vi.useFakeTimers()
+    try {
+      await ref.current?.perform(
+        { token: 'xiaomimi', kind: 'expression', expressionName: 'xiaomimi' },
+        { allowPreview: true }
+      )
+      expect(model.expression).toHaveBeenCalledWith('xiaomimi')
+      expect(app.ticker.maxFPS).toBe(30)
+      expect(app.ticker.start).toHaveBeenCalledTimes(1)
+      expect(app.ticker.stop).not.toHaveBeenCalled()
+
+      await vi.advanceTimersByTimeAsync(1550)
+      expect(app.ticker.stop).toHaveBeenCalledTimes(1)
+      expect(app.ticker.maxFPS).toBe(60)
+
+      // Motions are also allowed in Settings preview and auto-stop after 2000ms.
+      app.ticker.start.mockClear()
+      app.ticker.stop.mockClear()
+      await ref.current?.perform(
+        { token: 'wave', kind: 'motion', motionGroup: 'Tap', motionIndex: 0 },
+        { allowPreview: true }
+      )
+      expect(model.motion).toHaveBeenCalledWith('Tap', 0, 3)
+      expect(app.ticker.start).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(2050)
+      expect(app.ticker.stop).toHaveBeenCalledTimes(1)
+
+      // Reset expression in Settings preview also runs the 30fps preview window.
+      app.ticker.start.mockClear()
+      app.ticker.stop.mockClear()
+      await ref.current?.resetExpression({ allowPreview: true })
+      expect(app.ticker.start).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(1550)
+      expect(app.ticker.stop).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+    unmount()
+  })
+
+  it('captures live displayTransform when grabbed mid-preset animation and springs back after rubber-band overscroll', async () => {
+    const model = createModel()
+    mocks.modelFrom.mockResolvedValueOnce(model)
+    Object.defineProperty(HTMLElement.prototype, 'setPointerCapture', { configurable: true, value: vi.fn() })
+    Object.defineProperty(HTMLElement.prototype, 'hasPointerCapture', { configurable: true, value: vi.fn(() => true) })
+    Object.defineProperty(HTMLElement.prototype, 'releasePointerCapture', { configurable: true, value: vi.fn() })
+
+    const ref = createRef<Live2DStageHandle>()
+    const onTransformChange = vi.fn()
+    const { container } = render(
+      <Live2DStage
+        ref={ref}
+        model={descriptor}
+        activity="active"
+        editMode
+        transform={{ offsetX: 0, offsetY: 0, scale: 1 }}
+        onTransformChange={onTransformChange}
+      />
+    )
+    await waitFor(() => expect(container.querySelector('.yachiyo-live2d-stage')?.getAttribute('data-ready')).toBe('true'))
+    const stage = container.querySelector('.yachiyo-live2d-stage') as HTMLElement
+    const host = container.querySelector('.yachiyo-live2d-canvas-host') as HTMLElement
+    Object.defineProperty(host, 'clientWidth', { configurable: true, value: 400 })
+    Object.defineProperty(host, 'clientHeight', { configurable: true, value: 800 })
+    mocks.resizeCallbacks[0]?.()
+    vi.spyOn(stage, 'getBoundingClientRect').mockReturnValue({
+      left: 0,
+      top: 0,
+      right: 400,
+      bottom: 800,
+      width: 400,
+      height: 800,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    })
+
+    // Start animated closeup preset, run a single 16.67ms tick so displayTransform is mid-flight (< 2.35).
+    ref.current?.setTransform({ offsetX: 0, offsetY: 0.56, scale: 2.35 }, { animate: true })
+    const tick = mocks.applications[0].ticker.add.mock.calls[0]?.[0] as (() => void) | undefined
+    tick?.()
+
+    const down = new Event('pointerdown', { bubbles: true, cancelable: true })
+    Object.assign(down, { pointerId: 9, button: 0, isPrimary: true, clientX: 200, clientY: 400 })
+    fireEvent(stage, down)
+    // Must grab from mid-flight visual scale rather than teleporting to target 2.35.
+    expect(ref.current?.getTransform().scale).toBeGreaterThan(1.05)
+    expect(ref.current?.getTransform().scale).toBeLessThan(2.0)
+
+    // Pull far beyond right edge -> overscroll rubber-band applies during drag, settles to legal clamp on pointerup.
+    const moveFar = new Event('pointermove', { bubbles: true, cancelable: true })
+    Object.assign(moveFar, { pointerId: 9, clientX: 2200, clientY: 400 })
+    fireEvent(stage, moveFar)
+    const pulledX = ref.current?.getTransform().offsetX ?? 0
+
+    const up = new Event('pointerup', { bubbles: true, cancelable: true })
+    Object.assign(up, { pointerId: 9, clientX: 2200, clientY: 400 })
+    fireEvent(stage, up)
+    expect(onTransformChange).toHaveBeenCalledTimes(1)
+    expect(onTransformChange.mock.calls[0][0].offsetX).toBeLessThan(pulledX)
+  })
+
   it('locks full-bleed position:absolute geometry, high-specificity touch-action:none, top-left PiP, and zero persistent expression HUD in interactive-layout.css', () => {
     const css = readFileSync(resolve(__dirname, 'interactive-layout.css'), 'utf8')
     const extractBlock = (selector: string): string => {

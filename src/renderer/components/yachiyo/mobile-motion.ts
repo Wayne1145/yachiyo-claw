@@ -3,36 +3,57 @@ import type { Transition } from 'framer-motion'
 /**
  * Shared mobile continuous-motion ("一镜到底") Framer Motion presets and layout IDs.
  *
- * Physics are tuned for touch-interruptible Liquid Glass chrome:
- * fast initial response, subtle settle without jelly overshoot, and instant
- * fallback under prefers-reduced-motion.
+ * Calibrated to Apple WWDC23 "Animate with springs" tiers:
+ * - `.smooth` (bounce: 0.0, ζ ≈ 1.0): full-page push/pop, sheets, background depth (zero wobble)
+ * - `.snappy` (bounce ≈ 0.15): dock lens slot switching, popovers, segmented controls (~3% settle)
+ * - `.bouncy` (bounce ≈ 0.25–0.30): target icon tap micro-bounce & update badge dots only
+ * Instant tween fallback under prefers-reduced-motion.
  */
 export const SPRING_SNAPPY = {
   type: 'spring',
-  stiffness: 460,
-  damping: 36,
+  stiffness: 430,
+  damping: 28,
   mass: 0.85,
 } as const satisfies Transition
 
+/** Apple `.smooth` (ζ ≈ 1.0, zero overshoot) for sheets and large modal surfaces. */
 export const SPRING_SHEET = {
   type: 'spring',
   stiffness: 360,
-  damping: 32,
-  mass: 0.95,
-} as const satisfies Transition
-
-export const SPRING_GENTLE = {
-  type: 'spring',
-  stiffness: 280,
-  damping: 30,
+  damping: 38,
   mass: 1,
 } as const satisfies Transition
 
+/** Apple `.smooth` (ζ ≈ 0.99, zero wobble) for gentle layout/background depth settles. */
+export const SPRING_GENTLE = {
+  type: 'spring',
+  stiffness: 280,
+  damping: 33,
+  mass: 1,
+} as const satisfies Transition
+
+/** Apple `.bouncy` (bounce ≈ 0.28) reserved exclusively for icon tap micro-bounce & badge dots. */
 export const SPRING_TAP = {
   type: 'spring',
   stiffness: 520,
-  damping: 34,
+  damping: 26,
   mass: 0.72,
+} as const satisfies Transition
+
+/** Apple `.snappy` (restrained ~2–3% settle) for Dock long-press Liquid Glass popover morph. */
+export const SPRING_DOCK_MENU = {
+  type: 'spring',
+  stiffness: 440,
+  damping: 30,
+  mass: 0.85,
+} as const satisfies Transition
+
+/** Apple `.smooth` (ζ ≈ 1.0, zero overshoot) for Settings stack push/pop & parallax underlay. */
+export const SPRING_SETTINGS_PUSH = {
+  type: 'spring',
+  stiffness: 380,
+  damping: 39,
+  mass: 1,
 } as const satisfies Transition
 
 export const REDUCED_TRANSITION = {

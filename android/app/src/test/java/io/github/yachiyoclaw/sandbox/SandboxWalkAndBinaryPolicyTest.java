@@ -104,4 +104,31 @@ public class SandboxWalkAndBinaryPolicyTest {
             Files.deleteIfExists(textFile.toPath());
         }
     }
+
+    @Test
+    public void binaryHeadProbeHandlesLargeCjkSourceWithoutFalsePositiveAndRejectsLargeBinary() throws Exception {
+        File largeCjk = Files.createTempFile("yachiyo-head-cjk", ".ts").toFile();
+        File largeBin = Files.createTempFile("yachiyo-head-bin", ".bin").toFile();
+        try {
+            StringBuilder cjk = new StringBuilder();
+            for (int i = 0; i < 600; i++) {
+                cjk.append("const item").append(i).append(" = '八千代开发工作区测试内容'\n");
+            }
+            Files.write(largeCjk.toPath(), cjk.toString().getBytes(StandardCharsets.UTF_8));
+            assertTrue(largeCjk.length() > 8_192);
+            assertFalse(YachiyoSandboxPlugin.isBinaryFileHead(largeCjk));
+
+            byte[] bin = new byte[16_384];
+            bin[0] = (byte) 0x89;
+            bin[1] = 'P';
+            bin[2] = 'N';
+            bin[3] = 'G';
+            bin[8] = 0;
+            Files.write(largeBin.toPath(), bin);
+            assertTrue(YachiyoSandboxPlugin.isBinaryFileHead(largeBin));
+        } finally {
+            Files.deleteIfExists(largeCjk.toPath());
+            Files.deleteIfExists(largeBin.toPath());
+        }
+    }
 }

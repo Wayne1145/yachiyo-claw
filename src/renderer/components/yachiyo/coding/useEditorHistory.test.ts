@@ -4,6 +4,7 @@ import {
   createEditorHistoryState,
   EDITOR_HISTORY_COALESCE_MS,
   EDITOR_HISTORY_MAX_STEPS,
+  insertWithCompositionSettle,
   pushEditorHistory,
   redoEditorHistory,
   undoEditorHistory,
@@ -151,5 +152,54 @@ describe('useEditorHistory deterministic undo/redo engine', () => {
     const undone = undoEditorHistory(state)
     if (!undone) throw new Error('expected undone')
     expect(undone.snapshot).toEqual({ value: 'const msg = ""', selectionStart: 13, selectionEnd: 13 })
+  })
+
+  it('settles active IME composition chronologically before symbol-bar insertion so undo order never inverts', () => {
+    const initial = createEditorHistoryState('const x = ', 10, 10)
+    const preComposition = { ...initial.present }
+    const composing = updateCompositionBuffer(initial, {
+      value: 'const x = fn',
+      selectionStart: 12,
+      selectionEnd: 12,
+    })
+
+    // User taps `()` on symbol bar while Gboard still holds active composition on `fn`.
+    const { state: afterInsert, caret } = insertWithCompositionSettle(
+      composing,
+      preComposition,
+      { value: 'const x = fn', selectionStart: 12, selectionEnd: 12 },
+      '()',
+      1,
+      5_000
+    )
+    expect(caret).toBe(13)
+    expect(afterInsert.present.value).toBe('const x = fn()')
+    expect(afterInsert.past.map((snap) => snap.value)).toEqual(['const x = ', 'const x = fn'])
+
+    const undo1 = undoEditorHistory(afterInsert)
+    if (!undo1) throw new Error('expected undo1')
+    expect(undo1.snapshot.value).toBe('const x = fn')
+
+    const undo2 = undoEditorHistory(undo1.state)
+    if (!undo2) throw new Error('expected undo2')
+    expect(undo2.snapshot.value).toBe('const x = ')
+  })
+
+  it('does not coalesce rapid edits within 350ms when the caret jumped to a non-adjacent position', () => {
+    let state = createEditorHistoryState('alpha beta', 5, 5)
+    state = pushEditorHistory(
+      state,
+      { value: 'alpha! beta', selectionStart: 6, selectionEnd: 6 },
+      { now: 1000, previousSelection: { start: 5, end: 5 } }
+    )
+    // User taps at end of line (offset 11) and types within 100ms -> must create a new undo boundary.
+    state = pushEditorHistory(
+      state,
+      { value: 'alpha! beta?', selectionStart: 12, selectionEnd: 12 },
+      { now: 1100, previousSelection: { start: 11, end: 11 } }
+    )
+    expect(state.past).toHaveLength(2)
+    expect(state.past[0].value).toBe('alpha beta')
+    expect(state.past[1].value).toBe('alpha! beta')
   })
 })

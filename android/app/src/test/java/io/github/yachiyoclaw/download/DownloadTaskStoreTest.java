@@ -166,4 +166,24 @@ public class DownloadTaskStoreTest {
         assertFalse(DownloadTaskStore.shouldRetrySystemStop("completed", true, 3));
         assertFalse(DownloadTaskStore.shouldRetrySystemStop("failed", true, 3));
     }
+
+    @Test
+    public void avoidsHotPathSyncCommitsForSteadyDownloadingTicks() {
+        // Steady downloading progress tick with no error -> async apply() only.
+        assertFalse(DownloadTaskStore.requiresSyncCommit("downloading", "downloading", null));
+        // Any state transition or error -> mandatory synchronous commit().
+        assertTrue(DownloadTaskStore.requiresSyncCommit(null, "downloading", null));
+        assertTrue(DownloadTaskStore.requiresSyncCommit("queued", "downloading", null));
+        assertTrue(DownloadTaskStore.requiresSyncCommit("downloading", "completed", null));
+        assertTrue(DownloadTaskStore.requiresSyncCommit("downloading", "paused", null));
+        assertTrue(DownloadTaskStore.requiresSyncCommit("downloading", "cancelled", null));
+        assertTrue(DownloadTaskStore.requiresSyncCommit("downloading", "failed", "network_error"));
+        assertTrue(DownloadTaskStore.requiresSyncCommit("downloading", "downloading", "transient_error"));
+
+        // Throttled async progress persistence policy.
+        assertTrue(DownloadTaskStore.shouldPersistProgressTick(0L, 1_000L, 100L, 1_000L));
+        assertFalse(DownloadTaskStore.shouldPersistProgressTick(1_000L, 2_000L, 200L, 1_000L));
+        assertTrue(DownloadTaskStore.shouldPersistProgressTick(1_000L, 2_500L, 200L, 1_000L));
+        assertTrue(DownloadTaskStore.shouldPersistProgressTick(1_000L, 1_200L, 1_000L, 1_000L));
+    }
 }

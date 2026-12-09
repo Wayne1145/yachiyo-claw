@@ -193,7 +193,7 @@ describe('scheduled task agenda', () => {
     expect(within(screen.getByRole('region', { name: 'Task details' })).getByText('Write a summary')).toBeTruthy()
   })
 
-  it('refreshes default runAt into the future and resets draft fields when reopened later', () => {
+  it('refreshes default runAt into the future without native datetime-local and supports quick time presets', () => {
     const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(new Date(2030, 5, 15, 10, 0).getTime())
     try {
       api.create.mockImplementation((fields: Partial<ScheduledAgentTask>) => {
@@ -201,25 +201,30 @@ describe('scheduled task agenda', () => {
         api.records = [...api.records, task]
         return task
       })
-      render(view())
+      const { container } = render(view())
 
       fireEvent.click(screen.getByRole('button', { name: 'New scheduled task' }))
       let sheet = screen.getByRole('dialog')
-      const firstRunAt = (within(sheet).getByLabelText('Run time') as HTMLInputElement).value
+      expect(container.querySelector('input[type="datetime-local"]')).toBeNull()
+      const firstRunAt = Number(within(sheet).getByRole('status', { name: 'Run time' }).getAttribute('data-timestamp'))
       fireEvent.change(within(sheet).getByLabelText('Name'), { target: { value: 'Draft 1' } })
       fireEvent.change(within(sheet).getByLabelText(/^Agent instruction/), { target: { value: 'Run draft 1' } })
       fireEvent.click(within(sheet).getByRole('button', { name: 'Save task' }))
       expect(screen.queryByRole('dialog')).toBeNull()
 
-      // Advance clock by 20 minutes and reopen modal
+      // Advance clock by 20 minutes and reopen modal -> refreshed default timestamp & quick preset support.
       nowSpy.mockReturnValue(new Date(2030, 5, 15, 10, 20).getTime())
       fireEvent.click(screen.getByRole('button', { name: 'New scheduled task' }))
       sheet = screen.getByRole('dialog')
       expect((within(sheet).getByLabelText('Name') as HTMLInputElement).value).toBe('')
       expect((within(sheet).getByLabelText(/^Agent instruction/) as HTMLTextAreaElement).value).toBe('')
-      const secondRunAt = (within(sheet).getByLabelText('Run time') as HTMLInputElement).value
+      const secondRunAt = Number(within(sheet).getByRole('status', { name: 'Run time' }).getAttribute('data-timestamp'))
       expect(secondRunAt).not.toBe(firstRunAt)
-      expect(new Date(secondRunAt).getTime()).toBeGreaterThan(Date.now())
+      expect(secondRunAt).toBeGreaterThan(Date.now())
+
+      fireEvent.click(within(sheet).getByRole('button', { name: String(i18n.t('15 分钟后')) }))
+      const presetRunAt = Number(within(sheet).getByRole('status', { name: 'Run time' }).getAttribute('data-timestamp'))
+      expect(presetRunAt).toBe(new Date(2030, 5, 15, 10, 35).getTime())
     } finally {
       nowSpy.mockRestore()
     }
@@ -328,5 +333,66 @@ describe('scheduled task agenda', () => {
     expect(within(details).getByText('native_scheduler_unavailable')).toBeTruthy()
     expect(within(details).getByRole('button', { name: 'Open run conversation' })).toBeTruthy()
     expect(within(details).getByRole('note')).toBeTruthy()
+  })
+
+  it('opens task details in a Bottom Sheet on portrait viewports and refreshes day headings on visibility resume', () => {
+    const prevWidth = window.innerWidth
+    const prevHeight = window.innerHeight
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(new Date(2030, 5, 14, 23, 55).getTime())
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 })
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 844 })
+    try {
+      api.records = [record('PortraitTask', { title: 'Morning sync', prompt: 'Portrait prompt', runAt: start })]
+      render(view())
+
+      // Portrait must NOT stack a bottom detail card inline; tapping the row opens a Bottom Sheet dialog.
+      expect(screen.queryByRole('region', { name: 'Task details' })).toBeNull()
+      expect(screen.getByRole('heading', { name: 'tomorrow' })).toBeTruthy()
+
+      fireEvent.click(screen.getByRole('button', { name: /Morning sync/ }))
+      const sheet = screen.getByRole('dialog', { name: 'Morning sync' })
+      expect(within(sheet).getByText('Portrait prompt')).toBeTruthy()
+
+      // Tapping Edit closes the detail sheet first so only 1 dialog is open (zero nested drawers).
+      fireEvent.click(within(sheet).getByRole('button', { name: 'Edit' }))
+      expect(screen.getAllByRole('dialog')).toHaveLength(1)
+      expect(screen.getByRole('dialog', { name: 'Edit scheduled task' })).toBeTruthy()
+
+      // Crossing midnight and resuming visibility refreshes "tomorrow" -> "today".
+      nowSpy.mockReturnValue(new Date(2030, 5, 15, 0, 5).getTime())
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+      fireEvent(document, new Event('visibilitychange'))
+      expect(screen.getByRole('heading', { name: 'today' })).toBeTruthy()
+    } finally {
+      nowSpy.mockRestore()
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: prevWidth })
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: prevHeight })
+    }
+  })
+
+  it('handles Dock quick create action via both lazy-mount sessionStorage pending handoff and live CustomEvent', () => {
+    const pendingKey = 'yachiyo:pending-quick-action:yachiyo:tasks-quick-action'
+    sessionStorage.clear()
+
+    // 1) Lazy-mount pending create opens the New scheduled task sheet immediately and clears storage.
+    sessionStorage.setItem(pendingKey, JSON.stringify({ action: 'create', ts: Date.now() }))
+    const first = render(view())
+    expect(screen.getByRole('dialog', { name: 'New scheduled task' })).toBeTruthy()
+    expect(sessionStorage.getItem(pendingKey)).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(screen.queryByRole('dialog')).toBeNull()
+
+    // 2) Live CustomEvent opens New scheduled task and clears any pending slot.
+    sessionStorage.setItem(pendingKey, JSON.stringify({ action: 'create', ts: Date.now() }))
+    fireEvent(window, new CustomEvent('yachiyo:tasks-quick-action', { detail: { action: 'create' } }))
+    expect(screen.getByRole('dialog', { name: 'New scheduled task' })).toBeTruthy()
+    expect(sessionStorage.getItem(pendingKey)).toBeNull()
+    first.unmount()
+
+    // 3) Expired pending entry (>5000ms) is discarded without opening the modal.
+    sessionStorage.setItem(pendingKey, JSON.stringify({ action: 'create', ts: Date.now() - 10_000 }))
+    render(view())
+    expect(sessionStorage.getItem(pendingKey)).toBeNull()
+    expect(screen.queryByRole('dialog')).toBeNull()
   })
 })

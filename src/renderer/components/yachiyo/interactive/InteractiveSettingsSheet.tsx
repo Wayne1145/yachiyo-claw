@@ -14,11 +14,13 @@ import {
   IconX,
 } from '@tabler/icons-react'
 import { LayoutGroup, motion, type Transition } from 'framer-motion'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AdaptiveModal } from '@/components/common/AdaptiveModal'
 import ProviderImageIcon from '@/components/icons/ProviderImageIcon'
 import ModelSelector from '@/components/ModelSelector'
 import { ReasoningStrengthControl } from '@/components/ReasoningStrengthControl'
+import { triggerHaptic } from '@/mobile/haptics'
 import type { Live2DAction } from '@/mobile/live2d-models'
 import { getRealtimeSettings, saveRealtimeSettings } from '@/mobile/realtime-settings'
 import { AgentWorkspaceSelector } from '../AgentConfigurationPanel'
@@ -95,6 +97,48 @@ export function InteractiveSettingsSheet({
 }: InteractiveSettingsSheetProps) {
   const { t } = useTranslation()
   const hasQuickActions = modelExpressions.length > 0 || modelMotions.length > 0
+  const [previewingLive2D, setPreviewingLive2D] = useState(false)
+  const previewTimerRef = useRef<number>()
+
+  useEffect(() => {
+    if (!opened) {
+      setPreviewingLive2D(false)
+      if (previewTimerRef.current !== undefined) {
+        window.clearTimeout(previewTimerRef.current)
+        previewTimerRef.current = undefined
+      }
+    }
+  }, [opened])
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return
+    if (opened && previewingLive2D) {
+      document.documentElement.setAttribute('data-yachiyo-live2d-previewing', 'true')
+    } else {
+      document.documentElement.removeAttribute('data-yachiyo-live2d-previewing')
+    }
+    return () => {
+      document.documentElement.removeAttribute('data-yachiyo-live2d-previewing')
+    }
+  }, [opened, previewingLive2D])
+
+  useEffect(
+    () => () => {
+      if (previewTimerRef.current !== undefined) window.clearTimeout(previewTimerRef.current)
+    },
+    []
+  )
+
+  const handlePreviewAction = (action: Live2DAction) => {
+    triggerHaptic('selection')
+    setPreviewingLive2D(true)
+    if (previewTimerRef.current !== undefined) window.clearTimeout(previewTimerRef.current)
+    previewTimerRef.current = window.setTimeout(() => {
+      previewTimerRef.current = undefined
+      setPreviewingLive2D(false)
+    }, action.kind === 'motion' ? 2200 : 1800)
+    onTriggerQuickAction(action)
+  }
 
   const realtimeSection = (
     <section
@@ -274,7 +318,7 @@ export function InteractiveSettingsSheet({
                       className="yachiyo-live2d-action-chip"
                       data-active={active ? 'true' : 'false'}
                       aria-pressed={active}
-                      onClick={() => onTriggerQuickAction(action)}
+                      onClick={() => handlePreviewAction(action)}
                     >
                       {active && (
                         <motion.span
@@ -302,7 +346,7 @@ export function InteractiveSettingsSheet({
                   type="button"
                   className="yachiyo-live2d-action-chip"
                   data-kind="motion"
-                  onClick={() => onTriggerQuickAction(action)}
+                  onClick={() => handlePreviewAction(action)}
                 >
                   <IconPlayerPlay size={12} aria-hidden="true" />
                   <span className="yachiyo-live2d-action-chip-label">{formatActionLabel(action)}</span>
@@ -344,6 +388,12 @@ export function InteractiveSettingsSheet({
         opened={opened}
         onClose={onClose}
         withCloseButton={false}
+        className={
+          previewingLive2D
+            ? 'yachiyo-interactive-settings-sheet yachiyo-interactive-settings-previewing'
+            : 'yachiyo-interactive-settings-sheet'
+        }
+        overlayProps={previewingLive2D ? { backgroundOpacity: 0.08, blur: 0 } : undefined}
         title={
           <div className="yachiyo-interactive-sheet-heading">
             <Text fw={650}>{t('交互设置')}</Text>

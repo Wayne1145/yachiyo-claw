@@ -1,11 +1,16 @@
-import { MODELS_DEV_SNAPSHOT } from './snapshot.generated'
 import type { ModelMetadata, ModelRegistryData, ProviderModelRegistry } from './types'
 
 /**
- * Default registry data source (build-time snapshot).
- * Can be overridden at runtime by the renderer layer with fresher data.
+ * Runtime registry data injected by the renderer layer (blob cache or fresh models.dev fetch).
  */
 let runtimeRegistry: ModelRegistryData | null = null
+
+/**
+ * Lazily loaded build-time snapshot (~189 KB), kept off the initial paint bundle.
+ */
+let snapshotRegistry: ModelRegistryData | null = null
+let snapshotLoadPromise: Promise<ModelRegistryData> | null = null
+let idlePreloadScheduled = false
 
 /**
  * Set the runtime registry data source.
@@ -17,15 +22,69 @@ export function setRuntimeRegistry(registry: ModelRegistryData): void {
 }
 
 /**
- * Get the best available registry data.
- * Priority: runtime registry (injected by renderer) → build-time snapshot.
- *
- * The renderer layer calls setRuntimeRegistry() on startup after loading
- * from platform-specific blob storage (file on desktop, IndexedDB on web/mobile).
+ * Dynamically load the build-time snapshot chunk on demand.
+ * Deduplicates concurrent callers and resets the promise on failure so retries succeed.
  */
-function getRegistry(): ModelRegistryData {
+export function loadSnapshotRegistry(): Promise<ModelRegistryData> {
+  if (snapshotRegistry) return Promise.resolve(snapshotRegistry)
+  if (!snapshotLoadPromise) {
+    snapshotLoadPromise = import('./snapshot.generated')
+      .then((module) => {
+        snapshotRegistry = module.MODELS_DEV_SNAPSHOT
+        return snapshotRegistry
+      })
+      .catch((error) => {
+        snapshotLoadPromise = null
+        throw error
+      })
+  }
+  return snapshotLoadPromise
+}
+
+/**
+ * Warm up the build-time snapshot during browser idle time if no runtime registry is loaded yet.
+ */
+export function scheduleSnapshotPreload(): void {
+  if (runtimeRegistry || snapshotRegistry || snapshotLoadPromise || idlePreloadScheduled) return
+  if (typeof window === 'undefined' || typeof window.requestIdleCallback !== 'function') return
+  idlePreloadScheduled = true
+  window.requestIdleCallback(
+    () => {
+      idlePreloadScheduled = false
+      if (!runtimeRegistry && !snapshotRegistry) {
+        void loadSnapshotRegistry().catch(() => undefined)
+      }
+    },
+    { timeout: 2500 }
+  )
+}
+
+/**
+ * Return whichever registry is already in memory (runtime registry → loaded snapshot → empty fallback).
+ */
+export function getLoadedRegistrySync(): ModelRegistryData | null {
+  return runtimeRegistry ?? snapshotRegistry
+}
+
+/**
+ * Get the best available registry data synchronously.
+ * Priority: runtime registry (injected by renderer) → lazily loaded build-time snapshot → null.
+ */
+function getRegistry(): ModelRegistryData | null {
   if (runtimeRegistry) return runtimeRegistry
-  return MODELS_DEV_SNAPSHOT
+  if (snapshotRegistry) return snapshotRegistry
+  scheduleSnapshotPreload()
+  return null
+}
+
+/**
+ * Reset in-memory registry caches (test helper).
+ */
+export function resetModelRegistryStateForTest(): void {
+  runtimeRegistry = null
+  snapshotRegistry = null
+  snapshotLoadPromise = null
+  idlePreloadScheduled = false
 }
 
 /**
@@ -76,6 +135,8 @@ export function enrichModelFromRegistry<T extends { modelId: string; [key: strin
   chatboxProviderId: string
 ): T {
   const registry = getRegistry()
+  if (!registry) return model
+
   const providerRegistry = registry[chatboxProviderId]
   if (!providerRegistry) return model
 

@@ -360,4 +360,113 @@ describe('processStreamChunk', () => {
     expect(resetResult.state.currentTextPart).toBeUndefined()
     expect(resetResult.state.currentReasoningPart).toBeUndefined()
   })
+
+  it('appends full agent_complete summary and evidence when trailing text is only a brief transition lead-in', async () => {
+    let state = createInitialState()
+    state = (
+      await processStreamChunk(
+        chunk('tool-call', { toolCallId: 'tc-1', toolName: 'sandbox_bash', args: { command: 'uname -a' } }),
+        state,
+        callbacks
+      )
+    ).state
+    state = (
+      await processStreamChunk(
+        chunk('tool-result', { toolCallId: 'tc-1', result: { stdout: 'Linux 6.8' } }),
+        state,
+        callbacks
+      )
+    ).state
+    state = (
+      await processStreamChunk(chunk('text-delta', { text: '命令跑完了，下面整理结论。' }), state, callbacks)
+    ).state
+    state = (
+      await processStreamChunk(
+        chunk('tool-call', {
+          toolCallId: 'tc-done',
+          toolName: 'agent_complete',
+          args: {
+            summary: '本地 Ubuntu 24.04 环境正常运行，内核为 Linux 6.8，Node v22 与 Python 3.12 均已就绪。',
+            evidence: ['uname -a: Linux 6.8'],
+          },
+        }),
+        state,
+        callbacks
+      )
+    ).state
+    const finished = await processStreamChunk(
+      chunk('tool-result', {
+        toolCallId: 'tc-done',
+        result: {
+          ok: true,
+          code: 'agent_completed',
+          summary: '本地 Ubuntu 24.04 环境正常运行，内核为 Linux 6.8，Node v22 与 Python 3.12 均已就绪。',
+          evidence: ['uname -a: Linux 6.8'],
+        },
+      }),
+      state,
+      callbacks
+    )
+
+    const textParts = finished.state.contentParts.filter((part) => part.type === 'text')
+    expect(textParts).toHaveLength(2)
+    expect(textParts[1].text).toContain('本地 Ubuntu 24.04 环境正常运行')
+    expect(textParts[1].text).toContain('- uname -a: Linux 6.8')
+    // Strictly idempotent on repeated materialization.
+    expect(materializeAgentTerminalReply(finished.state.contentParts)).toBe(finished.state.contentParts)
+  })
+
+  it('appends missing user_action and blocker summary when agent_blocked follows a short prose hint', async () => {
+    let state = createInitialState()
+    state = (
+      await processStreamChunk(
+        chunk('tool-call', { toolCallId: 'tc-1', toolName: 'sandbox_bash', args: { command: 'ls /sdcard' } }),
+        state,
+        callbacks
+      )
+    ).state
+    state = (
+      await processStreamChunk(chunk('tool-result', { toolCallId: 'tc-1', result: { error: 'EACCES' } }), state, callbacks)
+    ).state
+    state = (await processStreamChunk(chunk('text-delta', { text: '需要你授权。' }), state, callbacks)).state
+    state = (
+      await processStreamChunk(
+        chunk('tool-call', {
+          toolCallId: 'tc-blocked',
+          toolName: 'agent_blocked',
+          args: {
+            summary: '无法访问外部存储目录，缺少文件管理权限。',
+            blocker_code: 'permission_denied',
+            evidence: ['ls /sdcard: EACCES'],
+            user_action: '请在系统设置中为本应用开启全部文件访问权限，然后重试。',
+          },
+        }),
+        state,
+        callbacks
+      )
+    ).state
+    const finished = await processStreamChunk(
+      chunk('tool-result', {
+        toolCallId: 'tc-blocked',
+        result: {
+          ok: false,
+          code: 'permission_denied',
+          summary: '无法访问外部存储目录，缺少文件管理权限。',
+          evidence: ['ls /sdcard: EACCES'],
+          nextHint: '请在系统设置中为本应用开启全部文件访问权限，然后重试。',
+        },
+      }),
+      state,
+      callbacks
+    )
+
+    const textParts = finished.state.contentParts.filter((part) => part.type === 'text')
+    expect(textParts).toHaveLength(2)
+    expect(textParts[1].text).toContain('无法访问外部存储目录，缺少文件管理权限。')
+    expect(textParts[1].text).toContain('**需要你配合的操作**')
+    expect(textParts[1].text).toContain('请在系统设置中为本应用开启全部文件访问权限，然后重试。')
+    expect(textParts[1].text).toContain('- ls /sdcard: EACCES')
+    // Re-running materialization does not append again.
+    expect(materializeAgentTerminalReply(finished.state.contentParts)).toBe(finished.state.contentParts)
+  })
 })

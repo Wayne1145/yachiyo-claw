@@ -8,9 +8,12 @@ import { Route } from '@/routes/task/$taskId'
 
 const mocks = vi.hoisted(() => ({
   session: undefined as TaskSession | undefined,
+  inAndroidAppShell: true,
   messageProps: vi.fn(),
   inputProps: vi.fn(),
   landingProps: vi.fn(),
+  useTaskContextTokens: vi.fn((..._args: unknown[]) => ({ totalTokens: 0 })),
+  attachAppleRubberBand: vi.fn((_scroller: HTMLElement, _target?: HTMLElement | null, _options?: unknown) => vi.fn()),
   setInput: vi.fn(),
   navigate: vi.fn(),
   updateTask: vi.fn(),
@@ -34,23 +37,33 @@ vi.mock('@mantine/core', () => {
       {children}
     </div>
   )
+  const ForwardedContainer = forwardRef<
+    HTMLDivElement,
+    { children?: ReactNode; className?: string; style?: CSSProperties }
+  >(({ children, className, style }, ref) => (
+    <div ref={ref} className={className} style={style}>
+      {children}
+    </div>
+  ))
   return {
-    Box: forwardRef<HTMLDivElement, { children?: ReactNode; className?: string; style?: CSSProperties }>(
-      ({ children, className, style }, ref) => (
-        <div ref={ref} className={className} style={style}>
-          {children}
-        </div>
-      )
-    ),
+    Box: ForwardedContainer,
     Center: Container,
     Code: Container,
     Collapse: Container,
     Divider: () => null,
     Flex: Container,
-    Stack: Container,
+    Stack: ForwardedContainer,
     Text: Container,
     Loader: () => null,
     ActionIcon: Container,
+    Transition: ({
+      mounted,
+      children,
+    }: {
+      mounted: boolean
+      transition?: string
+      children: (styles: CSSProperties) => ReactNode
+    }) => (mounted ? children({}) : null),
     Button: ({
       children,
       className,
@@ -136,11 +149,18 @@ vi.mock('@/components/InputBox/TokenCountMenu', () => ({ default: () => null }))
 vi.mock('@/components/ReasoningStrengthControl', () => ({ ReasoningStrengthControl: () => null }))
 vi.mock('@/components/layout/WindowControls', () => ({ default: () => null }))
 vi.mock('@/components/Markdown', () => ({
-  default: () => null,
+  default: ({ children }: { children?: ReactNode }) => <div data-testid="task-markdown">{children}</div>,
   BlockCodeCollapsedStateProvider: ({ children }: { children: ReactNode }) => children,
 }))
 vi.mock('@/components/task/DirectoryMenu', () => ({ default: () => null }))
-vi.mock('@/components/yachiyo/AndroidAppShellContext', () => ({ useInAndroidAppShell: () => true }))
+vi.mock('@/components/yachiyo/AndroidAppShellContext', () => ({
+  useInAndroidAppShell: () => mocks.inAndroidAppShell,
+}))
+vi.mock('@/components/yachiyo/useAppleRubberBand', () => ({
+  attachAppleRubberBand: (scroller: HTMLElement, target?: HTMLElement | null, options?: unknown) =>
+    mocks.attachAppleRubberBand(scroller, target, options),
+}))
+vi.mock('@/mobile/haptics', () => ({ triggerHaptic: vi.fn() }))
 vi.mock('@/components/yachiyo/YachiyoChatLanding', () => ({
   YachiyoChatLanding: (props: {
     selectedModel?: { provider: string; modelId: string }
@@ -164,7 +184,9 @@ vi.mock('@/mobile/agent-session-config', () => ({ getAgentSessionConfig: () => (
 vi.mock('@/hooks/useNeedRoomForWinControls', () => ({ default: () => ({ needRoomForMacWindowControls: false }) }))
 vi.mock('@/hooks/useProviders', () => ({ useProviders: () => ({ providers: [] }) }))
 vi.mock('@/hooks/useScreenChange', () => ({ useIsSmallScreen: () => true }))
-vi.mock('@/hooks/useTaskContextTokens', () => ({ useTaskContextTokens: () => ({ totalTokens: 0 }) }))
+vi.mock('@/hooks/useTaskContextTokens', () => ({
+  useTaskContextTokens: (...args: unknown[]) => mocks.useTaskContextTokens(...args),
+}))
 vi.mock('@/packages/model-registry', () => ({
   useModelRegistryVersion: () => 0,
   getProviderModelContextWindowSync: () => 8192,
@@ -196,6 +218,7 @@ const TaskRoute = (Route as unknown as { component: () => ReactNode }).component
 describe('Android task conversation presentation', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mocks.inAndroidAppShell = true
     mocks.session = {
       id: 'task-1',
       name: 'Test task',
@@ -333,6 +356,107 @@ describe('Android task conversation presentation', () => {
     expect(backBtn.getAttribute('data-mih')).toBe('44')
     fireEvent.click(backBtn)
     expect(mocks.navigate).toHaveBeenCalledWith({ to: '/', replace: true })
+  })
+
+  it('Round-6: skips duplicate desktop useTaskContextTokens on Android and attaches rubber-band to ScrollArea inner Stack', () => {
+    render(<TaskRoute />)
+    expect(mocks.useTaskContextTokens).not.toHaveBeenCalled()
+    expect(mocks.attachAppleRubberBand).toHaveBeenCalledTimes(1)
+    const [viewport, target] = mocks.attachAppleRubberBand.mock.calls[0]
+    expect(viewport.className).toContain('mantine-ScrollArea-viewport')
+    expect(target).toBeTruthy()
+    expect(target).not.toBe(viewport)
+    expect(target ? viewport.contains(target) : false).toBe(true)
+  })
+
+  it('Round-6: confirms before retrying a historical middle failure that would truncate subsequent turns', async () => {
+    if (mocks.session) {
+      mocks.session.messages = [
+        { id: 'u-1', role: 'user', contentParts: [{ type: 'text', text: 'First prompt' }] },
+        { id: 'a-1', role: 'assistant', error: 'API Error: 502', contentParts: [] },
+        { id: 'u-2', role: 'user', contentParts: [{ type: 'text', text: 'Follow up' }] },
+        { id: 'a-2', role: 'assistant', contentParts: [{ type: 'text', text: 'Later reply' }] },
+      ]
+    }
+    render(<TaskRoute />)
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+
+    // Must open confirmation modal instead of immediately truncating subsequent messages
+    expect(mocks.updateTask).not.toHaveBeenCalled()
+    expect(screen.getByText('Retrying this message will remove {{count}} subsequent message(s). Continue?')).toBeTruthy()
+
+    const retryButtons = screen.getAllByRole('button', { name: 'Retry' })
+    fireEvent.click(retryButtons[retryButtons.length - 1])
+    await waitFor(() => expect(mocks.updateTask).toHaveBeenCalledWith('task-1', { messages: [] }))
+    await waitFor(() =>
+      expect(mocks.submitTask).toHaveBeenCalledWith(
+        'task-1',
+        expect.objectContaining({ contentParts: [{ type: 'text', text: 'First prompt' }] }),
+        expect.objectContaining({ needGenerating: true })
+      )
+    )
+  })
+
+  it('Round-6: desktop TaskMessageBubble hides agent_complete JSON cards and renders fallback via Markdown', () => {
+    mocks.inAndroidAppShell = false
+    if (mocks.session) {
+      mocks.session.messages = [
+        { id: 'u-1', role: 'user', contentParts: [{ type: 'text', text: 'Check files' }] },
+        {
+          id: 'a-visible',
+          role: 'assistant',
+          contentParts: [
+            { type: 'text', text: 'Final prose answer' },
+            {
+              type: 'tool-call',
+              toolCallId: 'tc-hidden',
+              toolName: 'agent_complete',
+              state: 'result',
+              args: { summary: 'Duplicate hidden summary' },
+              result: { summary: 'Duplicate hidden summary' },
+            },
+          ],
+        },
+        {
+          id: 'a-fallback',
+          role: 'assistant',
+          contentParts: [
+            {
+              type: 'tool-call',
+              toolCallId: 'tc-fallback',
+              toolName: 'agent_blocked',
+              state: 'result',
+              args: { summary: 'Blocked on auth', user_action: 'Sign in first' },
+              result: { summary: 'Blocked on auth' },
+            },
+          ],
+        },
+        {
+          id: 'a-streaming',
+          role: 'assistant',
+          generating: true,
+          contentParts: [
+            {
+              type: 'tool-call',
+              toolCallId: 'tc-streaming',
+              toolName: 'agent_complete',
+              state: 'call',
+              args: {},
+            },
+          ],
+        },
+      ]
+    }
+    render(<TaskRoute />)
+    expect(mocks.useTaskContextTokens).toHaveBeenCalled()
+    // Raw terminal tool names must never leak as visible tool cards on desktop
+    expect(screen.queryByText('agent_complete')).toBeNull()
+    expect(screen.queryByText('agent_blocked')).toBeNull()
+    const markdownBlocks = screen.getAllByTestId('task-markdown').map((el) => el.textContent)
+    expect(markdownBlocks).toContain('Final prose answer')
+    expect(markdownBlocks.some((text) => text?.includes('Blocked on auth') && text?.includes('Sign in first'))).toBe(true)
+    expect(markdownBlocks.some((text) => text?.includes('Duplicate hidden summary'))).toBe(false)
+    expect(screen.getByText('Organizing reply...')).toBeTruthy()
   })
 
   it('keeps submit, cancel and reasoning changes owned by the task', async () => {

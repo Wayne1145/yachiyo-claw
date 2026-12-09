@@ -45,6 +45,11 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
+import okhttp3.ConnectionPool;
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
+import okhttp3.Response;
+import okhttp3.ResponseBody;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -66,6 +71,7 @@ public final class YachiyoUpdatePlugin extends Plugin {
     static final String PREF_PENDING_SIDECAR = "pending-sidecar";
     static final String PREF_ACTIVE_SOURCE_KIND = "active-source-kind";
     static final String PREF_ACTIVE_SOURCE_HOST = "active-source-host";
+    static final String PREF_SOURCE_MODE = "source-mode";
 
     private static final String DOWNLOAD_PREF_GITHUB_MIRROR = "githubMirror";
     private static final String DOWNLOAD_PREF_REGION_INITIALIZED = "regionInitialized";
@@ -80,6 +86,17 @@ public final class YachiyoUpdatePlugin extends Plugin {
     private static final long MANIFEST_TOTAL_WAIT_MS = 9_000L;
     private static final long MANIFEST_NEWER_GRACE_MS = 700L;
 
+    /**
+     * Shared OkHttp 4.12 transport client providing HTTP/2 multiplexing, TLS 1.3 session resumption,
+     * and connection pool reuse across release checks, probes, and chunked APK transfers.
+     */
+    private static final OkHttpClient SHARED_HTTP_CLIENT = new OkHttpClient.Builder()
+        .connectionPool(new ConnectionPool(12, 2, TimeUnit.MINUTES))
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .retryOnConnectionFailure(true)
+        .build();
+
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private final ExecutorService metadataExecutor = Executors.newCachedThreadPool(runnable -> {
         Thread thread = new Thread(runnable, "yachiyo-update-release-check");
@@ -89,23 +106,79 @@ public final class YachiyoUpdatePlugin extends Plugin {
 
     static String workName(String version) { return "yachiyo-update-" + version; }
 
+    /**
+     * Derives a lightweight OkHttpClient sharing {@link #SHARED_HTTP_CLIENT}'s connection pool.
+     * When a custom or system proxy is active, delegates DNS resolution to the proxy; otherwise
+     * attaches a zero-TOCTOU custom {@code Dns} enforcing {@link UpdateDownloadPolicy}'s SSRF + Fake-IP policy.
+     */
+    static OkHttpClient httpClientFor(
+        Context context,
+        URL targetUrl,
+        int connectTimeoutMs,
+        int readTimeoutMs,
+        boolean vpnActive
+    ) {
+        Proxy activeProxy = YachiyoDownloadSettingsPlugin.resolveProxy(context, targetUrl);
+        boolean proxied = activeProxy != null && activeProxy.type() != Proxy.Type.DIRECT;
+        OkHttpClient.Builder builder = SHARED_HTTP_CLIENT.newBuilder()
+            .connectTimeout(connectTimeoutMs, TimeUnit.MILLISECONDS)
+            .readTimeout(readTimeoutMs, TimeUnit.MILLISECONDS);
+        if (proxied) {
+            builder.proxy(activeProxy);
+        } else {
+            builder.dns(hostname -> UpdateDownloadPolicy.resolveAllowedAddresses(hostname, vpnActive));
+        }
+        return builder.build();
+    }
+
+    static String configuredSourceMode(Context context) {
+        if (context == null) return "";
+        String saved = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(PREF_SOURCE_MODE, "");
+        if (saved == null) return "";
+        String trimmed = saved.trim().toLowerCase(Locale.ROOT);
+        if (UpdateDownloadPolicy.SOURCE_MODE_AUTO.equals(trimmed)
+            || UpdateDownloadPolicy.SOURCE_MODE_MIRROR.equals(trimmed)
+            || UpdateDownloadPolicy.SOURCE_MODE_DIRECT.equals(trimmed)) {
+            return trimmed;
+        }
+        return "";
+    }
+
+    static boolean isVpnOrProxyActive(Context context) {
+        if (context == null) return false;
+        if (YachiyoDownloadSettingsPlugin.isVpnTransportActive(context)) return true;
+        try {
+            return YachiyoDownloadSettingsPlugin.hasActiveProxy(context, new URL(UpdateDownloadPolicy.LATEST_RELEASE_API_URL));
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
     /** Resolves whether the updater should accelerate via Mainland China mirrors. */
     static boolean shouldPreferMirror(Context context) {
         SharedPreferences downloadPrefs = YachiyoDownloadSettingsPlugin.preferences(context);
         boolean githubMirror = downloadPrefs.getBoolean(DOWNLOAD_PREF_GITHUB_MIRROR, false);
         boolean regionInitialized = downloadPrefs.getBoolean(DOWNLOAD_PREF_REGION_INITIALIZED, false);
         String detectedCountry = downloadPrefs.getString(DOWNLOAD_PREF_DETECTED_COUNTRY, "");
+        String configured = configuredSourceMode(context);
+        String explicitForPolicy = UpdateDownloadPolicy.SOURCE_MODE_AUTO.equals(configured) || configured.isEmpty()
+            ? null
+            : configured;
+        boolean vpnOrProxyActive = isVpnOrProxyActive(context);
         return UpdateDownloadPolicy.resolvePreferMirror(
-            null,
+            explicitForPolicy,
             githubMirror,
             regionInitialized,
             detectedCountry,
             Locale.getDefault(),
-            TimeZone.getDefault()
+            TimeZone.getDefault(),
+            vpnOrProxyActive
         );
     }
 
     static String activeSourceMode(Context context) {
+        String configured = configuredSourceMode(context);
+        if (!configured.isEmpty()) return configured;
         return shouldPreferMirror(context)
             ? UpdateDownloadPolicy.SOURCE_MODE_MIRROR
             : UpdateDownloadPolicy.SOURCE_MODE_DIRECT;
@@ -121,30 +194,60 @@ public final class YachiyoUpdatePlugin extends Plugin {
     }
 
     private static void persistDownloadSourcePreference(Context context, String mode) {
+        if (UpdateDownloadPolicy.SOURCE_MODE_AUTO.equals(mode)) {
+            boolean preferMirror = shouldPreferMirrorForAuto(context);
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                .putString(PREF_SOURCE_MODE, UpdateDownloadPolicy.SOURCE_MODE_AUTO)
+                .putString(PREF_ACTIVE_SOURCE_KIND, preferMirror ? UpdateDownloadPolicy.SOURCE_MODE_MIRROR : UpdateDownloadPolicy.SOURCE_MODE_DIRECT)
+                .putString(PREF_ACTIVE_SOURCE_HOST, preferMirror ? "" : UpdateDownloadPolicy.GITHUB_HOST)
+                .apply();
+            return;
+        }
         boolean mirror = UpdateDownloadPolicy.SOURCE_MODE_MIRROR.equals(mode);
         YachiyoDownloadSettingsPlugin.preferences(context).edit()
             .putBoolean(DOWNLOAD_PREF_GITHUB_MIRROR, mirror)
             .putBoolean(DOWNLOAD_PREF_REGION_INITIALIZED, true)
             .commit();
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(PREF_SOURCE_MODE, mode)
             .putString(PREF_ACTIVE_SOURCE_KIND, mode)
             .putString(PREF_ACTIVE_SOURCE_HOST, mirror ? "" : UpdateDownloadPolicy.GITHUB_HOST)
             .apply();
     }
 
+    private static boolean shouldPreferMirrorForAuto(Context context) {
+        SharedPreferences downloadPrefs = YachiyoDownloadSettingsPlugin.preferences(context);
+        return UpdateDownloadPolicy.resolvePreferMirror(
+            null,
+            downloadPrefs.getBoolean(DOWNLOAD_PREF_GITHUB_MIRROR, false),
+            downloadPrefs.getBoolean(DOWNLOAD_PREF_REGION_INITIALIZED, false),
+            downloadPrefs.getString(DOWNLOAD_PREF_DETECTED_COUNTRY, ""),
+            Locale.getDefault(),
+            TimeZone.getDefault(),
+            isVpnOrProxyActive(context)
+        );
+    }
+
     @PluginMethod
     public void getDownloadSource(PluginCall call) {
         Context context = getContext();
-        String mode = activeSourceMode(context);
+        String configured = configuredSourceMode(context);
+        boolean preferMirror = shouldPreferMirror(context);
+        String effectiveKind = preferMirror
+            ? UpdateDownloadPolicy.SOURCE_MODE_MIRROR
+            : UpdateDownloadPolicy.SOURCE_MODE_DIRECT;
+        String mode = configured.isEmpty() ? effectiveKind : configured;
         SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        String activeKind = prefs.getString(PREF_ACTIVE_SOURCE_KIND, mode);
+        String activeKind = prefs.getString(PREF_ACTIVE_SOURCE_KIND, effectiveKind);
         String activeHost = prefs.getString(PREF_ACTIVE_SOURCE_HOST, "");
         JSArray mirrors = new JSArray();
         for (String host : UpdateDownloadPolicy.GITHUB_MIRROR_HOSTS) mirrors.put(host);
         JSObject result = new JSObject();
         result.put("mode", mode)
-            .put("githubMirror", UpdateDownloadPolicy.SOURCE_MODE_MIRROR.equals(mode))
-            .put("activeSourceKind", activeKind == null || activeKind.isEmpty() ? mode : activeKind)
+            .put("effectiveMode", effectiveKind)
+            .put("githubMirror", preferMirror)
+            .put("vpnActive", YachiyoDownloadSettingsPlugin.isVpnTransportActive(context))
+            .put("activeSourceKind", activeKind == null || activeKind.isEmpty() ? effectiveKind : activeKind)
             .put("activeSourceHost", activeHost == null ? "" : activeHost)
             .put("availableMirrors", mirrors);
         call.resolve(result);
@@ -156,6 +259,10 @@ public final class YachiyoUpdatePlugin extends Plugin {
             String mode = UpdateDownloadPolicy.normalizeSourceMode(call.getString("mode"));
             Context context = getContext();
             persistDownloadSourcePreference(context, mode);
+            boolean preferMirror = shouldPreferMirror(context);
+            String effectiveKind = preferMirror
+                ? UpdateDownloadPolicy.SOURCE_MODE_MIRROR
+                : UpdateDownloadPolicy.SOURCE_MODE_DIRECT;
             boolean switchedActiveDownload = false;
             String pendingVersion = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .getString(PREF_PENDING_VERSION, "");
@@ -168,10 +275,11 @@ public final class YachiyoUpdatePlugin extends Plugin {
             }
             JSObject result = new JSObject();
             result.put("mode", mode)
-                .put("githubMirror", UpdateDownloadPolicy.SOURCE_MODE_MIRROR.equals(mode))
+                .put("effectiveMode", effectiveKind)
+                .put("githubMirror", preferMirror)
                 .put("switchedActiveDownload", switchedActiveDownload)
-                .put("activeSourceKind", mode)
-                .put("activeSourceHost", UpdateDownloadPolicy.SOURCE_MODE_DIRECT.equals(mode) ? UpdateDownloadPolicy.GITHUB_HOST : "");
+                .put("activeSourceKind", effectiveKind)
+                .put("activeSourceHost", UpdateDownloadPolicy.SOURCE_MODE_DIRECT.equals(effectiveKind) ? UpdateDownloadPolicy.GITHUB_HOST : "");
             call.resolve(result);
         } catch (Exception error) {
             call.reject(fixedReason(error, "update_source_mode_invalid"));
@@ -179,9 +287,9 @@ public final class YachiyoUpdatePlugin extends Plugin {
     }
 
     /**
-     * Checks releases natively: in CN mirror mode, races mirror-hosted static {@code update-manifest.json}
-     * ({@code /releases/latest/download/update-manifest.json}, natively allowed by all gh-proxy nodes) before
-     * falling back to official {@code api.github.com}; in direct mode, queries ONLY official {@code api.github.com}.
+     * Checks releases natively: in direct mode queries ONLY official {@code api.github.com};
+     * in auto/mirror mode races static {@code update-manifest.json} (prioritizing official GitHub
+     * when VPN/proxy is active) with official {@code api.github.com} authoritative cross-check.
      */
     @PluginMethod
     public void checkLatestRelease(PluginCall call) {
@@ -197,16 +305,20 @@ public final class YachiyoUpdatePlugin extends Plugin {
                     String currentVersion = resolveInstalledVersion(appContext, requestedVersion);
                     long installedVersionCode = resolveInstalledVersionCode(appContext);
                     String primaryAbi = resolvePrimaryAbi();
+                    String configuredMode = configuredSourceMode(appContext);
+                    boolean directOnly = UpdateDownloadPolicy.SOURCE_MODE_DIRECT.equals(configuredMode);
+                    boolean vpnActive = YachiyoDownloadSettingsPlugin.isVpnTransportActive(appContext);
+                    boolean vpnOrProxyActive = isVpnOrProxyActive(appContext);
                     boolean preferMirror = shouldPreferMirror(appContext);
-                    Proxy proxy = YachiyoUpdateWorker.resolveProxy(YachiyoDownloadSettingsPlugin.proxy(appContext));
-                    String mode = preferMirror
+                    String effectiveMode = preferMirror
                         ? UpdateDownloadPolicy.SOURCE_MODE_MIRROR
                         : UpdateDownloadPolicy.SOURCE_MODE_DIRECT;
+                    String reportedMode = configuredMode.isEmpty() ? effectiveMode : configuredMode;
 
                     ReleaseFetchOutcome staleMirrorFallback = null;
-                    if (preferMirror) {
-                        List<URL> manifestUrls = UpdateDownloadPolicy.manifestCandidateUrls(true);
-                        ReleaseFetchOutcome manifestOutcome = tryFetchLatestManifestJson(manifestUrls, currentVersion, proxy);
+                    if (!directOnly && (preferMirror || vpnOrProxyActive)) {
+                        List<URL> manifestUrls = UpdateDownloadPolicy.manifestCandidateUrls(preferMirror, vpnOrProxyActive);
+                        ReleaseFetchOutcome manifestOutcome = tryFetchLatestManifestJson(appContext, manifestUrls, currentVersion, vpnActive);
                         if (manifestOutcome != null && !manifestOutcome.notFound) {
                             if (!manifestOutcome.needsOfficialCrossCheck) {
                                 JSObject response = buildManifestReleaseCheckResponse(
@@ -214,7 +326,7 @@ public final class YachiyoUpdatePlugin extends Plugin {
                                     currentVersion,
                                     installedVersionCode,
                                     primaryAbi,
-                                    mode,
+                                    reportedMode,
                                     manifestOutcome.host
                                 );
                                 call.resolve(response);
@@ -229,7 +341,7 @@ public final class YachiyoUpdatePlugin extends Plugin {
                     List<URL> endpoints = UpdateDownloadPolicy.releaseApiCandidateUrls(preferMirror);
                     ReleaseFetchOutcome outcome;
                     try {
-                        outcome = fetchLatestReleaseJson(endpoints, proxy);
+                        outcome = fetchLatestReleaseJson(appContext, endpoints, vpnActive);
                     } catch (Exception officialError) {
                         if (staleMirrorFallback != null) {
                             JSObject response = buildManifestReleaseCheckResponse(
@@ -237,7 +349,7 @@ public final class YachiyoUpdatePlugin extends Plugin {
                                 currentVersion,
                                 installedVersionCode,
                                 primaryAbi,
-                                mode,
+                                reportedMode,
                                 staleMirrorFallback.host
                             );
                             call.resolve(response);
@@ -251,7 +363,7 @@ public final class YachiyoUpdatePlugin extends Plugin {
                             .put("upToDate", true)
                             .put("currentVersion", currentVersion)
                             .put("primaryAbi", primaryAbi)
-                            .put("sourceMode", mode)
+                            .put("sourceMode", reportedMode)
                             .put("metadataHost", outcome.host);
                         call.resolve(upToDate);
                         return;
@@ -260,7 +372,7 @@ public final class YachiyoUpdatePlugin extends Plugin {
                         outcome.body,
                         currentVersion,
                         primaryAbi,
-                        mode,
+                        reportedMode,
                         outcome.host
                     );
                     call.resolve(response);
@@ -336,7 +448,7 @@ public final class YachiyoUpdatePlugin extends Plugin {
         }
     }
 
-    private ReleaseFetchOutcome fetchLatestReleaseJson(List<URL> endpoints, Proxy proxy) throws Exception {
+    private ReleaseFetchOutcome fetchLatestReleaseJson(Context context, List<URL> endpoints, boolean vpnActive) throws Exception {
         ExecutorService racePool = Executors.newFixedThreadPool(Math.min(endpoints.size(), 6), runnable -> {
             Thread thread = new Thread(runnable, "yachiyo-update-api-race");
             thread.setDaemon(true);
@@ -346,7 +458,7 @@ public final class YachiyoUpdatePlugin extends Plugin {
         List<Future<ReleaseFetchOutcome>> futures = new ArrayList<>();
         try {
             for (URL endpoint : endpoints) {
-                futures.add(completion.submit(() -> fetchSingleReleaseEndpoint(endpoint, proxy)));
+                futures.add(completion.submit(() -> fetchSingleReleaseEndpoint(context, endpoint, vpnActive)));
             }
             long deadline = System.currentTimeMillis() + RELEASE_CHECK_TOTAL_WAIT_MS;
             Exception lastError = null;
@@ -377,13 +489,18 @@ public final class YachiyoUpdatePlugin extends Plugin {
         }
     }
 
-    private ReleaseFetchOutcome tryFetchLatestManifestJson(List<URL> endpoints, String currentVersion, Proxy proxy) {
+    private ReleaseFetchOutcome tryFetchLatestManifestJson(
+        Context context,
+        List<URL> endpoints,
+        String currentVersion,
+        boolean vpnActive
+    ) {
         return raceManifestEndpoints(
             endpoints,
             currentVersion,
             MANIFEST_TOTAL_WAIT_MS,
             MANIFEST_NEWER_GRACE_MS,
-            endpoint -> fetchSingleManifestEndpoint(endpoint, proxy)
+            endpoint -> fetchSingleManifestEndpoint(context, endpoint, vpnActive)
         );
     }
 
@@ -467,30 +584,30 @@ public final class YachiyoUpdatePlugin extends Plugin {
         return currentBest;
     }
 
-    private static ReleaseFetchOutcome fetchSingleManifestEndpoint(URL initial, Proxy proxy) throws Exception {
+    private static ReleaseFetchOutcome fetchSingleManifestEndpoint(Context context, URL initial, boolean vpnActive) throws Exception {
         URL current = initial;
         for (int redirects = 0; redirects <= UpdateDownloadPolicy.MAX_REDIRECTS; redirects++) {
             UpdateDownloadPolicy.requireAllowedManifestRedirect(current);
-            if (proxy == Proxy.NO_PROXY) UpdateDownloadPolicy.requirePublicHost(current);
-            HttpURLConnection connection = (HttpURLConnection) current.openConnection(proxy);
-            connection.setInstanceFollowRedirects(false);
-            connection.setConnectTimeout(MANIFEST_CONNECT_TIMEOUT_MS);
-            connection.setReadTimeout(MANIFEST_READ_TIMEOUT_MS);
-            connection.setRequestProperty("Accept", "application/json");
-            connection.setRequestProperty("Accept-Encoding", "identity");
-            connection.setRequestProperty("User-Agent", "Yachiyo-Claw-Android-Updater");
-            try {
-                int status = connection.getResponseCode();
+            OkHttpClient client = httpClientFor(context, current, MANIFEST_CONNECT_TIMEOUT_MS, MANIFEST_READ_TIMEOUT_MS, vpnActive);
+            Request request = new Request.Builder()
+                .url(current)
+                .header("Accept", "application/json")
+                .header("Accept-Encoding", "identity")
+                .header("User-Agent", "Yachiyo-Claw-Android-Updater")
+                .build();
+            try (Response response = client.newCall(request).execute()) {
+                int status = response.code();
                 if (status >= 300 && status < 400) {
-                    String location = connection.getHeaderField("Location");
-                    if (location == null || location.isEmpty()) throw new IllegalStateException("update_redirect_invalid");
-                    current = new URL(current, location);
+                    String location = response.header("Location");
+                    current = UpdateDownloadPolicy.resolveRedirectUrl(current, location);
                     continue;
                 }
                 if (status != HttpURLConnection.HTTP_OK) {
                     throw new IOException("update_manifest_http_" + status);
                 }
-                try (InputStream input = new BufferedInputStream(connection.getInputStream());
+                ResponseBody responseBody = response.body();
+                if (responseBody == null) throw new IllegalStateException("update_manifest_invalid");
+                try (InputStream input = responseBody.byteStream();
                      ByteArrayOutputStream output = new ByteArrayOutputStream()) {
                     byte[] buffer = new byte[8192];
                     int read;
@@ -538,31 +655,27 @@ public final class YachiyoUpdatePlugin extends Plugin {
                         false
                     );
                 }
-            } finally {
-                connection.disconnect();
             }
         }
         throw new IllegalStateException("update_redirect_limit");
     }
 
-    private static ReleaseFetchOutcome fetchSingleReleaseEndpoint(URL initial, Proxy proxy) throws Exception {
+    private static ReleaseFetchOutcome fetchSingleReleaseEndpoint(Context context, URL initial, boolean vpnActive) throws Exception {
         URL current = initial;
         for (int redirects = 0; redirects <= UpdateDownloadPolicy.MAX_REDIRECTS; redirects++) {
             UpdateDownloadPolicy.requireAllowedReleaseApiUrl(current);
-            if (proxy == Proxy.NO_PROXY) UpdateDownloadPolicy.requirePublicHost(current);
-            HttpURLConnection connection = (HttpURLConnection) current.openConnection(proxy);
-            connection.setInstanceFollowRedirects(false);
-            connection.setConnectTimeout(RELEASE_CHECK_CONNECT_TIMEOUT_MS);
-            connection.setReadTimeout(RELEASE_CHECK_READ_TIMEOUT_MS);
-            connection.setRequestProperty("Accept", "application/vnd.github+json");
-            connection.setRequestProperty("Accept-Encoding", "identity");
-            connection.setRequestProperty("User-Agent", "Yachiyo-Claw-Android-Updater");
-            try {
-                int status = connection.getResponseCode();
+            OkHttpClient client = httpClientFor(context, current, RELEASE_CHECK_CONNECT_TIMEOUT_MS, RELEASE_CHECK_READ_TIMEOUT_MS, vpnActive);
+            Request request = new Request.Builder()
+                .url(current)
+                .header("Accept", "application/vnd.github+json")
+                .header("Accept-Encoding", "identity")
+                .header("User-Agent", "Yachiyo-Claw-Android-Updater")
+                .build();
+            try (Response response = client.newCall(request).execute()) {
+                int status = response.code();
                 if (status >= 300 && status < 400) {
-                    String location = connection.getHeaderField("Location");
-                    if (location == null || location.isEmpty()) throw new IllegalStateException("update_redirect_invalid");
-                    current = new URL(current, location);
+                    String location = response.header("Location");
+                    current = UpdateDownloadPolicy.resolveRedirectUrl(current, location);
                     continue;
                 }
                 if (status == HttpURLConnection.HTTP_NOT_FOUND) {
@@ -571,7 +684,9 @@ public final class YachiyoUpdatePlugin extends Plugin {
                 if (status != HttpURLConnection.HTTP_OK) {
                     throw new IOException("github_release_http_" + status);
                 }
-                try (InputStream input = new BufferedInputStream(connection.getInputStream());
+                ResponseBody responseBody = response.body();
+                if (responseBody == null) throw new IllegalStateException("update_release_json_invalid");
+                try (InputStream input = responseBody.byteStream();
                      ByteArrayOutputStream output = new ByteArrayOutputStream()) {
                     byte[] buffer = new byte[8192];
                     int read;
@@ -591,8 +706,6 @@ public final class YachiyoUpdatePlugin extends Plugin {
                     }
                     return new ReleaseFetchOutcome(false, body, UpdateDownloadPolicy.sourceHostForUrl(initial));
                 }
-            } finally {
-                connection.disconnect();
             }
         }
         throw new IllegalStateException("update_redirect_limit");
@@ -830,10 +943,13 @@ public final class YachiyoUpdatePlugin extends Plugin {
                 Context context = getContext();
                 SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
                 String mode = activeSourceMode(context);
-                String activeKind = prefs.getString(PREF_ACTIVE_SOURCE_KIND, mode);
+                String effectiveKind = shouldPreferMirror(context)
+                    ? UpdateDownloadPolicy.SOURCE_MODE_MIRROR
+                    : UpdateDownloadPolicy.SOURCE_MODE_DIRECT;
+                String activeKind = prefs.getString(PREF_ACTIVE_SOURCE_KIND, effectiveKind);
                 String activeHost = prefs.getString(PREF_ACTIVE_SOURCE_HOST, "");
                 result.put("sourceMode", mode)
-                    .put("activeSourceKind", activeKind == null || activeKind.isEmpty() ? mode : activeKind)
+                    .put("activeSourceKind", activeKind == null || activeKind.isEmpty() ? effectiveKind : activeKind)
                     .put("activeSourceHost", activeHost == null ? "" : activeHost);
                 try {
                     File apk = loadAndVerifyPersistedFile();
@@ -912,15 +1028,17 @@ public final class YachiyoUpdatePlugin extends Plugin {
     }
 
     private void persistPendingUpdate(String version, URL canonicalApkUrl, long size, String digest, URL canonicalSidecarUrl) {
-        String mode = activeSourceMode(getContext());
+        String effectiveKind = shouldPreferMirror(getContext())
+            ? UpdateDownloadPolicy.SOURCE_MODE_MIRROR
+            : UpdateDownloadPolicy.SOURCE_MODE_DIRECT;
         getContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putString(PREF_PENDING_VERSION, version)
             .putString(PREF_PENDING_URL, canonicalApkUrl.toString())
             .putLong(PREF_PENDING_SIZE, size)
             .putString(PREF_PENDING_DIGEST, digest)
             .putString(PREF_PENDING_SIDECAR, canonicalSidecarUrl == null ? "" : canonicalSidecarUrl.toString())
-            .putString(PREF_ACTIVE_SOURCE_KIND, mode)
-            .putString(PREF_ACTIVE_SOURCE_HOST, UpdateDownloadPolicy.SOURCE_MODE_DIRECT.equals(mode) ? UpdateDownloadPolicy.GITHUB_HOST : "")
+            .putString(PREF_ACTIVE_SOURCE_KIND, effectiveKind)
+            .putString(PREF_ACTIVE_SOURCE_HOST, UpdateDownloadPolicy.SOURCE_MODE_DIRECT.equals(effectiveKind) ? UpdateDownloadPolicy.GITHUB_HOST : "")
             .apply();
     }
 
@@ -961,6 +1079,7 @@ public final class YachiyoUpdatePlugin extends Plugin {
             throw new IllegalStateException(fixedReason(error, "invalid_update_metadata"));
         }
         boolean preferMirror = shouldPreferMirror(context);
+        String sourceMode = configuredSourceMode(context);
         Data input = new Data.Builder()
             .putString(YachiyoUpdateWorker.VERSION, version)
             .putString(YachiyoUpdateWorker.URL_KEY, canonicalUrl)
@@ -968,12 +1087,16 @@ public final class YachiyoUpdatePlugin extends Plugin {
             .putString(YachiyoUpdateWorker.DIGEST, digest)
             .putString(YachiyoUpdateWorker.SIDECAR, canonicalSidecar)
             .putBoolean(YachiyoUpdateWorker.PREFER_MIRROR, preferMirror)
+            .putString(YachiyoUpdateWorker.SOURCE_MODE, sourceMode)
             .build();
         OneTimeWorkRequest request = new OneTimeWorkRequest.Builder(YachiyoUpdateWorker.class)
             .setInputData(input)
             .setConstraints(YachiyoDownloadSettingsPlugin.constraints(context))
             .addTag("yachiyo-update")
             .build();
+        // Claim active worker UUID before ExistingWorkPolicy.REPLACE so Android 11 (API 30) superseded
+        // workers recognize replacement even when WorkManager stopReason is unavailable.
+        DownloadTaskStore.claimActiveWorker(context, "update-" + version, request.getId().toString());
         WorkManager.getInstance(context).enqueueUniqueWork(workName(version), ExistingWorkPolicy.REPLACE, request);
     }
 

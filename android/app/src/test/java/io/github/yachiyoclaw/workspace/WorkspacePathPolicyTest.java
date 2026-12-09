@@ -81,6 +81,17 @@ public class WorkspacePathPolicyTest {
         assertTrue(untracked.isFile());
     }
 
+    @Test public void classifySafEntryNameSkipsCorruptNamesAndRejectsPathTraversal() {
+        assertEquals(0, YachiyoWorkspacePlugin.classifySafEntryName(null));
+        assertEquals(0, YachiyoWorkspacePlugin.classifySafEntryName(""));
+        assertEquals(0, YachiyoWorkspacePlugin.classifySafEntryName("."));
+        assertEquals(-1, YachiyoWorkspacePlugin.classifySafEntryName(".."));
+        assertEquals(-1, YachiyoWorkspacePlugin.classifySafEntryName("a/b"));
+        assertEquals(-1, YachiyoWorkspacePlugin.classifySafEntryName("a\\b"));
+        assertEquals(-1, YachiyoWorkspacePlugin.classifySafEntryName("bad\0name"));
+        assertEquals(1, YachiyoWorkspacePlugin.classifySafEntryName("index.html"));
+    }
+
     private static YachiyoWorkspacePlugin.SyncDeleteNode fileNode(File file) {
         return new YachiyoWorkspacePlugin.SyncDeleteNode() {
             @Override public String name() { return file.getName(); }

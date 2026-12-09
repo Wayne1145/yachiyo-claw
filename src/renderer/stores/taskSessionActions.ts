@@ -737,19 +737,25 @@ async function generateTaskResponse(
         : abortController.signal.aborted
           ? undefined
           : targetMsg.error || (err instanceof Error ? err.message : describeAgentStreamError(err))
+    const settledContentParts = retryTransientStream
+      ? retryFromPartial
+        ? targetMsg.contentParts
+        : []
+      : materializeAgentTerminalReply(
+          finalizePendingToolCalls(
+            targetMsg.contentParts || [],
+            abortController.signal.aborted ? 'Generation stopped' : error || 'Tool call failed'
+          )
+        )
     targetMsg = {
       ...targetMsg,
       generating: retryTransientStream,
       cancel: undefined,
       status: [],
-      contentParts: retryTransientStream
-        ? retryFromPartial
-          ? targetMsg.contentParts
-          : []
-        : finalizePendingToolCalls(
-            targetMsg.contentParts || [],
-            abortController.signal.aborted ? 'Generation stopped' : error || 'Tool call failed'
-          ),
+      contentParts: settledContentParts,
+      wordCount: retryTransientStream
+        ? targetMsg.wordCount
+        : countMessageWords({ ...targetMsg, contentParts: settledContentParts }),
       error,
     }
     const settledMsg = targetMsg

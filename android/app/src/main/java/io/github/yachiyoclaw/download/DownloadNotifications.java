@@ -136,16 +136,30 @@ public final class DownloadNotifications {
         return new ForegroundInfo(notificationId, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
     }
 
+    static boolean isUpdateTaskId(String id) {
+        return id != null && id.startsWith("update-");
+    }
+
+    static String completeContentText(String id) {
+        return isUpdateTaskId(id) ? "下载完成，点击安装更新" : "下载完成";
+    }
+
+    static String completeShortChip(String id) {
+        return isUpdateTaskId(id) ? "安装" : "完成";
+    }
+
     public static void complete(Context context, String id, String title) {
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         ensureChannel(manager);
         int notificationId = notificationId(context, id);
-        PendingIntent pending = downloadsIntent(context, notificationId);
+        PendingIntent pending = completeIntent(context, notificationId, id);
         String safeTitle = title == null || title.isBlank() ? "下载任务" : title;
+        String contentText = completeContentText(id);
+        String shortChip = completeShortChip(id);
         Notification.Builder builder = new Notification.Builder(context, CHANNEL)
             .setSmallIcon(android.R.drawable.stat_sys_download_done)
             .setContentTitle(safeTitle)
-            .setContentText("下载完成")
+            .setContentText(contentText)
             .setContentIntent(pending)
             .setAutoCancel(true);
         attachLargeAppIcon(context, builder);
@@ -155,8 +169,8 @@ public final class DownloadNotifications {
             LiveIslandSpec.forDownload(
                 "download-" + (id == null ? "task" : id),
                 safeTitle,
-                "下载完成",
-                "完成",
+                contentText,
+                shortChip,
                 100,
                 false,
                 false,
@@ -227,6 +241,16 @@ public final class DownloadNotifications {
 
     private static PendingIntent downloadsIntent(Context context, int requestCode) {
         Intent launch = new Intent(context, MainActivity.class).setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP).putExtra("openDownloads", true);
+        return PendingIntent.getActivity(context, requestCode, launch, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+    }
+
+    private static PendingIntent completeIntent(Context context, int requestCode, String id) {
+        Intent launch = new Intent(context, MainActivity.class)
+            .setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            .putExtra("openDownloads", true);
+        if (isUpdateTaskId(id)) {
+            launch.putExtra("openUpdate", true);
+        }
         return PendingIntent.getActivity(context, requestCode, launch, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
     }
 

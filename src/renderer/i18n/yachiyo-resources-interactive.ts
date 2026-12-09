@@ -19,6 +19,7 @@ export const yachiyoInteractiveEnglish: Record<string, string> = {
   最新回复: 'Latest reply',
   '正在回复…': 'Replying…',
   '按住麦克风说话，或输入消息': 'Hold the microphone to speak, or type a message',
+  '按住说话，或输入消息': 'Hold to talk, or type a message',
   选择模型: 'Select model',
   '无法打开摄像头，请授予相机权限': 'Could not open the camera. Grant camera permission and try again.',
   '正在导入 Live2D 模型…': 'Importing Live2D model…',
@@ -216,6 +217,7 @@ export const yachiyoInteractiveTraditionalChinese: Record<string, string> = {
   实时通话中: '即時通話中',
   正在说话: '正在說話',
   正在思考: '正在思考',
+  '按住说话，或输入消息': '按住說話，或輸入訊息',
   '密钥仅保存在当前设备本地，不会上传至第三方服务器。':
     '金鑰僅儲存在目前裝置本機，不會上傳至第三方伺服器。',
 }

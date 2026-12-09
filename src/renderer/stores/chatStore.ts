@@ -33,12 +33,12 @@ import { uiStore } from './uiStore'
 
 const log = getLogger('chat-store')
 
-import { clearScrollPositionCache } from '@/components/chat/MessageList'
 import { clearCompactionUIState } from './atoms/compactionAtoms'
 import { cleanupSessionAtomCache } from './atoms/throttleWriteSessionAtom'
 import { inputBoxLinksFamily, inputBoxPreConstructedMessageFamily } from './atoms/uiAtoms'
 import { lastUsedModelStore } from './lastUsedModelStore'
 import queryClient from './queryClient'
+import { clearScrollPositionCache } from './session/scrollPositionCache'
 import { cancelPendingNameGeneration } from './session/state'
 import { getSessionMeta } from './sessionHelpers'
 import { settingsStore, useSettingsStore } from './settingsStore'

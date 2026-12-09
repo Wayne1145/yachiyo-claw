@@ -8,6 +8,7 @@ import Markdown from '@/components/Markdown'
 import { cancelTaskGeneration, submitTaskMessage } from '@/stores/taskSessionActions'
 import { useTaskSessionRecord } from '@/stores/taskSessionStore'
 import { MessageProjectCards } from '../ProjectPreviewCard'
+import { useAppleRubberBand } from '../useAppleRubberBand'
 import {
   EMPTY_MESSAGES,
   formatCodingError,
@@ -38,8 +39,10 @@ export function CodingConversationView({
   const [sending, setSending] = useState(false)
   const [sendError, setSendError] = useState('')
   const viewportRef = useRef<HTMLDivElement>(null)
+  const messagesRef = useRef<HTMLDivElement>(null)
   const shouldAutoScrollRef = useRef(true)
   const lastConsumedPromptIdRef = useRef('')
+  useAppleRubberBand(viewportRef, messagesRef, { alwaysBounce: true })
 
   const messages = (session?.messages ?? EMPTY_MESSAGES) as readonly Message[]
   const lastMessage = messages[messages.length - 1]
@@ -158,7 +161,7 @@ export function CodingConversationView({
           shouldAutoScrollRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80
         }}
       >
-        <div className="coding-chat-messages">
+        <div ref={messagesRef} className="coding-chat-messages">
           {!messages.length && (
             <div className="coding-chat-empty">
               <div className="coding-chat-empty-mark" aria-hidden="true">

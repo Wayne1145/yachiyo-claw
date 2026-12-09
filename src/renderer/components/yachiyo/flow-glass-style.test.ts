@@ -160,8 +160,8 @@ describe('Flow Glass & Shared Mobile Design System contracts', () => {
 
   it('exports unified continuous-motion spring presets and layout IDs in mobile-motion.ts', () => {
     expect(mobileMotionSource).toContain('export const SPRING_SNAPPY')
-    expect(mobileMotionSource).toContain('stiffness: 460')
-    expect(mobileMotionSource).toContain('damping: 36')
+    expect(mobileMotionSource).toContain('stiffness: 430')
+    expect(mobileMotionSource).toContain('damping: 28')
     expect(mobileMotionSource).toContain('mass: 0.85')
     expect(mobileMotionSource).toContain('export const SPRING_SHEET')
     expect(mobileMotionSource).toContain('export const SPRING_GENTLE')
@@ -309,7 +309,8 @@ describe('Flow Glass & Shared Mobile Design System contracts', () => {
     expect(adaptiveSelectSource).toContain('POPOVER_HOLD_TRANSITION')
     expect(adaptiveSelectSource).not.toContain("transition: 'fade'")
     expect(adaptiveSelectSource).toContain('data-position={resolvedPosition}')
-    expect(adaptiveSelectSource).toContain("isTopPlacement ? 'bottom center' : 'top center'")
+    expect(adaptiveSelectSource).toMatch(/isTopPlacement\s*\?\s*'bottom center'\s*:\s*'top center'/)
+    expect(adaptiveSelectSource).toContain('triggerHaptic(')
     expect(adaptiveSelectSource).toContain('exitDuration: reducedMotion ? 0 : 120')
     expect(adaptiveSelectSource).toContain('useAndroidPagerGestureLock(opened)')
     expect(adaptiveSelectSource).toContain('data-yachiyo-tab-swipe="block"')
@@ -347,6 +348,40 @@ describe('Flow Glass & Shared Mobile Design System contracts', () => {
     expect(adaptiveModalSource).toContain('onInteractOutside={handleOutsideEvent}')
     expect(adaptiveModalSource).toContain('onEscapeKeyDown=')
     expect(adaptiveModalSource).toContain('shouldPreserveSheetOnOutsideEvent(event)')
+    expect(adaptiveModalSource).toContain('yachiyo-shell-sheet-depth')
+    expect(adaptiveModalSource).toContain('attachAppleRubberBand(scroller, inner, { allowTop: false, allowBottom: true })')
+    expect(adaptiveModalSource).toContain("triggerHaptic('impact-light')")
+    expect(flowStyles).toContain('--yachiyo-ease-spring: cubic-bezier(0.22, 1.12, 0.36, 1);')
+    expect(flowStyles).toContain('--yachiyo-ease-apple: cubic-bezier(0.22, 1, 0.36, 1);')
+    expect(flowStyles).not.toContain('cubic-bezier(0.34, 1.56, 0.64, 1)')
+    expect(settingsStyles).not.toContain('cubic-bezier(0.34, 1.56, 0.64, 1)')
+    expect(flowStyles).toMatch(
+      /\.yachiyo-mobile-shell\.yachiyo-shell-sheet-depth,\s*\.yachiyo-mobile-shell\[data-sheet-depth="true"\]\s*\{[^}]*border-radius:\s*var\(--yachiyo-r-surface\);/s
+    )
+    expect(flowStyles).toMatch(
+      /\.yachiyo-mobile-shell\s*\{\s*transition:\s*transform 340ms var\(--yachiyo-ease-apple\),/
+    )
+    expect(flowStyles).toContain('transform: scale3d(1.26, 0.94, 1);')
+    expect(settingsStyles).toContain('transform: scale3d(1.26, 0.94, 1);')
+    expect(flowStyles).toContain('.yachiyo-dock-quick-menu')
+    // P0-1 (#606): Flow Glass settings detail pages & snapshots stay 100% opaque so L0 home never bleeds through.
+    expect(flowStyles).toMatch(
+      /html\[data-yachiyo-appearance="flow-glass"\] \.yachiyo-settings-stack-page\[data-detail="true"\],\s*html\[data-yachiyo-appearance="flow-glass"\] \.yachiyo-settings-stack-snapshot\s*\{\s*background-color:\s*var\(--flow-env-settings-color\);\s*background-image:\s*var\(--flow-env-settings-glow\);\s*\}/s
+    )
+    // P1-5 (#606): Dock quick menu avoids > * + * icon jump when layoutId highlight mounts, avoids double highlight bg, and suppresses duplicate AGSL ::after bevel.
+    expect(flowStyles).not.toContain('.yachiyo-dock-quick-menu-item > * + *')
+    expect(flowStyles).toContain('.yachiyo-dock-quick-menu-item > .yachiyo-dock-quick-menu-icon + .yachiyo-dock-quick-menu-label')
+    expect(flowStyles).toMatch(/\.yachiyo-dock-quick-menu-item\[data-highlighted="true"\]\s*\{[^}]*background:\s*transparent;/s)
+    expect(shellStyles).toContain(".yachiyo-dock-quick-menu-item:active:not([data-highlighted='true'])")
+    expect(moonPaperStyles).toContain(".yachiyo-dock-quick-menu")
+    expect(flowStyles).not.toMatch(/\.yachiyo-bottom-nav-item\s*\{[^}]*transition:\s*color/s)
+    expect(settingsStyles).not.toMatch(/(?:transition|transition-timing-function):[^;]*(?<![-\w])(?:ease(?:-in|-out|-in-out)?|linear)(?![-\w])/)
+    expect(settingsStyles).toContain('.settings-update-banner')
+    expect(settingsStyles).toContain('html[data-yachiyo-appearance="flow-glass"] .settings-update-banner')
+    expect(settingsStyles).toContain('html[data-yachiyo-appearance="moon-paper"] .settings-update-banner')
+    expect(settingsStyles).toContain('.yachiyo-artifact-preview-sheet')
+    expect(settingsStyles).toContain('.yachiyo-artifact-preview-content')
+    expect(settingsStyles).toContain('.yachiyo-artifact-preview-body')
     expect(flowStyles).toMatch(
       /\.yachiyo-adaptive-overlay\s*\{[^}]*top:\s*0;[^}]*right:\s*0;[^}]*bottom:\s*0;[^}]*left:\s*0;/s
     )
@@ -384,7 +419,8 @@ describe('Flow Glass & Shared Mobile Design System contracts', () => {
     }
     expect(flowStyles).not.toMatch(/\.yachiyo-bottom-nav-item:active[^{]*\{[^}]*transform:\s*scale/s)
     expect(flowStyles).toMatch(/\.yachiyo-bottom-nav-grid\s*\{[^}]*height:\s*64px;[^}]*padding:\s*5px;/s)
-    expect(flowStyles).toMatch(/\.yachiyo-bottom-nav-item > \.yachiyo-bottom-nav-lens\s*\{[^}]*position:\s*absolute;[^}]*top:\s*0;[^}]*right:\s*0;[^}]*bottom:\s*0;[^}]*left:\s*0;/s)
+    expect(flowStyles).toMatch(/\.yachiyo-bottom-nav-item > \.yachiyo-bottom-nav-lens\s*\{[^}]*position:\s*absolute;[^}]*top:\s*2px;[^}]*right:\s*2px;[^}]*bottom:\s*2px;[^}]*left:\s*2px;/s)
+    expect(moonPaperStyles).toMatch(/\.yachiyo-bottom-nav-item > \.yachiyo-bottom-nav-lens\s*\{[^}]*top:\s*2px;[^}]*right:\s*2px;[^}]*bottom:\s*2px;[^}]*left:\s*2px;/s)
     expect(flowStyles).not.toMatch(/\.yachiyo-bottom-nav-item span\s*\{/)
     const interactiveLayoutStyles = fs.readFileSync(path.join(__dirname, 'interactive-layout.css'), 'utf8')
     expect(interactiveLayoutStyles).toMatch(/\.yachiyo-interactive-mode-option::after\s*\{/)
@@ -520,6 +556,7 @@ describe('Flow Glass & Shared Mobile Design System contracts', () => {
       'html[data-yachiyo-appearance="flow-glass"][data-theme="dark"][data-yachiyo-liquid-glass-thermal="throttled"]'
     )
     expect(agslSection).toContain('--flow-rim-display: block;')
+    expect(agslSection).toContain('.yachiyo-dock-quick-menu::after')
     expect(agslSection).not.toContain('.mantine-Modal-content::after')
   })
 
@@ -566,7 +603,7 @@ describe('Flow Glass & Shared Mobile Design System contracts', () => {
     expect(flowStyles).toMatch(/backdrop-filter:\s*var\(--flow-full-frost\)\s+url\(["']#yachiyo-flow-control-refraction["']\)/)
     expect(flowStyles).toMatch(/backdrop-filter:\s*var\(--flow-full-frost\)\s+url\(["']#yachiyo-flow-composer-refraction["']\)/)
     expect(flowStyles).toMatch(
-      /\.yachiyo-bottom-nav\[data-transitioning="true"\]\s+\.yachiyo-bottom-nav-grid\s*\{[^}]*backdrop-filter:\s*var\(--flow-glass-backdrop\);/s
+      /\.yachiyo-bottom-nav\[data-transitioning="true"\]\s+\.yachiyo-bottom-nav-grid\s*\{[^}]*backdrop-filter:\s*var\(--flow-full-frost\);/s
     )
 
     const reducedStyles = sectionBetween(
@@ -610,7 +647,8 @@ describe('Flow Glass & Shared Mobile Design System contracts', () => {
     expect(flowStyles).toMatch(
       /\.yachiyo-mobile-shell \.yachiyo-task-composer \.yachiyo-mobile-input-box-root\s*\{[^}]*padding-bottom:\s*0 !important;/s
     )
-    expect(workspaceSource).toContain('className="yachiyo-about-release-action"')
+    expect(workspaceSource).toContain('className="yachiyo-workspace settings-surface"')
+    expect(workspaceSource).toContain('aria-label="GitHub Releases"')
     expect(flowStyles).toMatch(
       /\.yachiyo-about-release-action\s*\{[^}]*color:\s*var\(--flow-blue\);[^}]*background:\s*transparent;[^}]*box-shadow:\s*none;/s
     )

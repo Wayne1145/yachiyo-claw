@@ -12,7 +12,7 @@ import {
   IconPlus,
   IconTrash,
 } from '@tabler/icons-react'
-import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { type KeyboardEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import { validateWorkspaceRelativePath } from '@shared/agent/workspace'
@@ -35,6 +35,18 @@ import {
 } from './coding-utils'
 import { highlightCodeLines } from './highlightCodeLine'
 import { useEditorHistory } from './useEditorHistory'
+
+function lineStartOffset(text: string, zeroBasedLine: number): number {
+  if (zeroBasedLine <= 0 || !text) return 0
+  let line = 0
+  for (let i = 0; i < text.length; i += 1) {
+    if (text.charCodeAt(i) === 10) {
+      line += 1
+      if (line === zeroBasedLine) return i + 1
+    }
+  }
+  return text.length
+}
 
 export function CodingCodeView({
   project,
@@ -70,7 +82,9 @@ export function CodingCodeView({
   const [saving, setSaving] = useState(false)
   const [copied, setCopied] = useState(false)
   const [feedback, setFeedback] = useState<{ kind: 'error' | 'ok'; text: string } | null>(null)
-  const [externalDiskUpdate, setExternalDiskUpdate] = useState<{ path: string; diskContent: string } | null>(null)
+  const [externalDiskUpdate, setExternalDiskUpdate] = useState<
+    { path: string; kind: 'updated'; diskContent: string } | { path: string; kind: 'deleted' } | null
+  >(null)
   const [pendingAction, setPendingAction] = useState<
     { kind: 'open'; path: string } | { kind: 'new-file' } | { kind: 'discard-edit' } | null
   >(null)
@@ -82,6 +96,10 @@ export function CodingCodeView({
   const [deletingFile, setDeletingFile] = useState(false)
   const gutterRef = useRef<HTMLDivElement>(null)
   const editorTextareaRef = useRef<HTMLTextAreaElement>(null)
+  const readonlyScrollRef = useRef<HTMLDivElement>(null)
+  const pendingScrollLineRef = useRef<number | null>(null)
+  const openReqSeqRef = useRef(0)
+  const mountedRef = useRef(true)
   const expandedDirsRef = useRef<Record<string, boolean>>({})
   expandedDirsRef.current = expandedDirs
   const autoOpenedRef = useRef(false)
@@ -92,6 +110,14 @@ export function CodingCodeView({
   const savedContentRef = useRef('')
   savedContentRef.current = savedContent
   const lastRevisionRef = useRef(workspaceRevision)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      openReqSeqRef.current += 1
+    }
+  }, [])
 
   const isDirty = editing && content !== savedContent
   const isDirtyRef = useRef(false)
@@ -115,10 +141,26 @@ export function CodingCodeView({
     setExternalDiskUpdate(null)
   }, [discardSignal, editorHistory.reset])
 
+  const captureReadonlyTopLine = useCallback((): number => {
+    const container = readonlyScrollRef.current
+    if (!container || container.scrollTop <= 0) return 0
+    const firstRow = container.querySelector<HTMLElement>('.coding-code-line')
+    const rowHeight = firstRow && firstRow.offsetHeight > 0 ? firstRow.offsetHeight : 21.6
+    return Math.max(0, Math.floor(container.scrollTop / rowHeight))
+  }, [])
+
+  const captureEditorTopLine = useCallback((): number => {
+    const el = editorTextareaRef.current
+    if (!el || el.scrollTop <= 0) return 0
+    return Math.max(0, Math.floor(el.scrollTop / 22))
+  }, [])
+
   const openFileNow = useCallback(
     async (path: string, startEditing = false) => {
+      const reqSeq = ++openReqSeqRef.current
       setDrawerOpen(false)
       setExternalDiskUpdate(null)
+      pendingScrollLineRef.current = 0
       if (isBinaryFilePath(path)) {
         setSelected(path)
         setSelectedIsBinary(true)
@@ -130,7 +172,9 @@ export function CodingCodeView({
       }
       try {
         await platform.sandboxInit?.({ workingDirectory: project.workspaceKey })
+        if (reqSeq !== openReqSeqRef.current || !mountedRef.current) return
         const result = await platform.sandboxRead?.({ filePath: path, workingDirectory: project.workspaceKey })
+        if (reqSeq !== openReqSeqRef.current || !mountedRef.current) return
         if (result && !result.success) {
           if (result.error === 'sandbox_binary_file') {
             setSelected(path)
@@ -151,6 +195,7 @@ export function CodingCodeView({
         setEditing(startEditing)
         setFeedback(null)
       } catch (reason) {
+        if (reqSeq !== openReqSeqRef.current || !mountedRef.current) return
         setFeedback({
           kind: 'error',
           text: reason instanceof Error && reason.message ? reason.message : String(t('读取文件失败。')),
@@ -273,6 +318,9 @@ export function CodingCodeView({
           setSavedContent('')
           setEditing(false)
           setExternalDiskUpdate(null)
+        } else {
+          // Surface a non-destructive banner when an AI changeset deletes a file with unsaved local edits.
+          setExternalDiskUpdate({ path: currentPath, kind: 'deleted' })
         }
         return
       }
@@ -286,7 +334,7 @@ export function CodingCodeView({
         editorHistory.reset(diskText, 0, 0)
         setExternalDiskUpdate(null)
       } else {
-        setExternalDiskUpdate({ path: currentPath, diskContent: diskText })
+        setExternalDiskUpdate({ path: currentPath, kind: 'updated', diskContent: diskText })
       }
     })()
     return () => {
@@ -331,11 +379,17 @@ export function CodingCodeView({
     setNewFileOpen(true)
   }
 
+  const enterEditMode = () => {
+    pendingScrollLineRef.current = captureReadonlyTopLine()
+    setEditing(true)
+  }
+
   const requestExitEdit = () => {
     if (isDirty) {
       setPendingAction({ kind: 'discard-edit' })
       return
     }
+    pendingScrollLineRef.current = captureEditorTopLine()
     setEditing(false)
     setFeedback(null)
   }
@@ -348,6 +402,7 @@ export function CodingCodeView({
 
   const save = useCallback(async () => {
     if (!selected || selectedIsBinary || saving) return
+    const topLine = captureEditorTopLine()
     setSaving(true)
     setFeedback(null)
     try {
@@ -359,8 +414,10 @@ export function CodingCodeView({
       })
       if (!result?.success) throw new Error(result?.error || String(t('文件保存失败。')))
       await markSafDirtyIfNeeded()
+      const caretOffset = lineStartOffset(content, topLine)
+      pendingScrollLineRef.current = topLine
       setSavedContent(content)
-      editorHistory.reset(content, 0, 0)
+      editorHistory.reset(content, caretOffset, caretOffset)
       setExternalDiskUpdate(null)
       setEditing(false)
       setFeedback({ kind: 'ok', text: String(t('文件已保存。')) })
@@ -372,7 +429,17 @@ export function CodingCodeView({
     } finally {
       setSaving(false)
     }
-  }, [content, editorHistory.reset, markSafDirtyIfNeeded, project.workspaceKey, saving, selected, selectedIsBinary, t])
+  }, [
+    captureEditorTopLine,
+    content,
+    editorHistory.reset,
+    markSafDirtyIfNeeded,
+    project.workspaceKey,
+    saving,
+    selected,
+    selectedIsBinary,
+    t,
+  ])
 
   const handleCreateFile = async () => {
     const raw = newFilePath.trim()
@@ -417,6 +484,7 @@ export function CodingCodeView({
       await markSafDirtyIfNeeded()
       setDeleteFileTarget(null)
       if (selected === target) {
+        openReqSeqRef.current += 1
         setSelected('')
         setSelectedIsBinary(false)
         editorHistory.reset('', 0, 0)
@@ -493,11 +561,64 @@ export function CodingCodeView({
     }
   }
 
+  // Restore viewport scroll line across Read <-> Edit transitions and focus editor at top visible line.
+  useLayoutEffect(() => {
+    if (!selected) return
+    const targetLine = pendingScrollLineRef.current
+    if (targetLine === null) return
+    pendingScrollLineRef.current = null
+    if (editing) {
+      const el = editorTextareaRef.current
+      if (!el) return
+      const offset = lineStartOffset(el.value, targetLine)
+      const targetTop = targetLine * 22
+      try {
+        el.focus({ preventScroll: true })
+      } catch {
+        el.focus()
+      }
+      try {
+        el.setSelectionRange(offset, offset)
+      } catch {
+        // Ignore selection errors on detached controls.
+      }
+      editorHistory.syncSelection(el)
+      el.scrollTop = targetTop
+      if (gutterRef.current) gutterRef.current.scrollTop = targetTop
+      return
+    }
+    const container = readonlyScrollRef.current
+    if (!container) return
+    const firstRow = container.querySelector<HTMLElement>('.coding-code-line')
+    const rowHeight = firstRow && firstRow.offsetHeight > 0 ? firstRow.offsetHeight : 21.6
+    container.scrollTop = Math.round(targetLine * rowHeight)
+  }, [editing, editorHistory.syncSelection, selected])
+
+  // Keep line-number gutter scroll position aligned when toggling softWrap off -> on -> off.
+  useLayoutEffect(() => {
+    if (!selected || !editing || softWrap) return
+    if (gutterRef.current && editorTextareaRef.current) {
+      gutterRef.current.scrollTop = editorTextareaRef.current.scrollTop
+    }
+  }, [editing, selected, softWrap])
+
   const currentLang = useMemo(() => detectFileLanguage(selected), [selected])
-  const codeLines = useMemo(() => content.split('\n'), [content])
+  // Fast integer newline count avoids splitting & rebuilding all gutter DOM nodes on 95% of typing keystrokes.
+  const lineCount = useMemo(() => {
+    let count = 1
+    for (let i = 0; i < content.length; i += 1) {
+      if (content.charCodeAt(i) === 10) count += 1
+    }
+    return count
+  }, [content])
+  const gutterItems = useMemo(
+    () => Array.from({ length: lineCount }, (_, idx) => <span key={`ln-${idx + 1}`}>{idx + 1}</span>),
+    [lineCount]
+  )
+  const readonlyLines = useMemo(() => (editing ? [] : content.split('\n')), [content, editing])
   const visibleReadonlyLines = useMemo(
-    () => (codeLines.length > MAX_READONLY_RENDER_LINES ? codeLines.slice(0, MAX_READONLY_RENDER_LINES) : codeLines),
-    [codeLines]
+    () => (readonlyLines.length > MAX_READONLY_RENDER_LINES ? readonlyLines.slice(0, MAX_READONLY_RENDER_LINES) : readonlyLines),
+    [readonlyLines]
   )
   // Short-circuit readonly syntax tokenization while editing so keystrokes never trigger 1,500-line regex scans.
   const highlightedReadonlyLines = useMemo(() => {
@@ -588,7 +709,7 @@ export function CodingCodeView({
                 className="coding-file-primary-btn"
                 data-editing={editing ? 'true' : 'false'}
                 disabled={saving}
-                onClick={() => (editing ? void save() : setEditing(true))}
+                onClick={() => (editing ? void save() : enterEditMode())}
               >
                 {saving ? <Loader size={13} color="white" /> : null}
                 <span>{t(editing ? '保存' : '编辑')}</span>
@@ -652,27 +773,59 @@ export function CodingCodeView({
 
         {externalDiskUpdate && externalDiskUpdate.path === selected && (
           <div className="coding-disk-conflict-bar" role="status">
-            <span className="coding-disk-conflict-text">{t('磁盘文件已更新，是否重新加载？')}</span>
+            <span className="coding-disk-conflict-text">
+              {externalDiskUpdate.kind === 'deleted'
+                ? t('磁盘文件已被删除，可保存以重新创建或放弃当前编辑。')
+                : t('磁盘文件已更新，是否重新加载？')}
+            </span>
             <div className="coding-disk-conflict-actions">
-              <button
-                type="button"
-                className="coding-disk-conflict-btn coding-disk-conflict-reload"
-                onClick={() => {
-                  const nextText = externalDiskUpdate.diskContent
-                  setSavedContent(nextText)
-                  editorHistory.reset(nextText, 0, 0)
-                  setExternalDiskUpdate(null)
-                }}
-              >
-                {t('重新加载')}
-              </button>
-              <button
-                type="button"
-                className="coding-disk-conflict-btn coding-disk-conflict-keep"
-                onClick={() => setExternalDiskUpdate(null)}
-              >
-                {t('保留当前编辑')}
-              </button>
+              {externalDiskUpdate.kind === 'deleted' ? (
+                <>
+                  <button
+                    type="button"
+                    className="coding-disk-conflict-btn coding-disk-conflict-btn-primary coding-disk-conflict-keep"
+                    onClick={() => setExternalDiskUpdate(null)}
+                  >
+                    {t('保留当前编辑')}
+                  </button>
+                  <button
+                    type="button"
+                    className="coding-disk-conflict-btn"
+                    onClick={() => {
+                      setSelected('')
+                      setSelectedIsBinary(false)
+                      editorHistory.reset('', 0, 0)
+                      setSavedContent('')
+                      setEditing(false)
+                      setExternalDiskUpdate(null)
+                    }}
+                  >
+                    {t('关闭文件')}
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    className="coding-disk-conflict-btn coding-disk-conflict-btn-primary coding-disk-conflict-reload"
+                    onClick={() => {
+                      const nextText = externalDiskUpdate.diskContent
+                      setSavedContent(nextText)
+                      editorHistory.reset(nextText, 0, 0)
+                      setExternalDiskUpdate(null)
+                    }}
+                  >
+                    {t('重新加载')}
+                  </button>
+                  <button
+                    type="button"
+                    className="coding-disk-conflict-btn coding-disk-conflict-keep"
+                    onClick={() => setExternalDiskUpdate(null)}
+                  >
+                    {t('保留当前编辑')}
+                  </button>
+                </>
+              )}
             </div>
           </div>
         )}
@@ -697,12 +850,14 @@ export function CodingCodeView({
             </div>
           ) : editing ? (
             <div className="coding-editor-active-wrap">
-              <div className="coding-code-frame" data-wrap={softWrap ? 'true' : 'false'}>
+              <div
+                className="coding-code-frame"
+                data-wrap={softWrap ? 'true' : 'false'}
+                data-yachiyo-tab-swipe="block"
+              >
                 {!softWrap && (
                   <div className="coding-code-gutter coding-tabular" ref={gutterRef} aria-hidden="true">
-                    {codeLines.map((_, idx) => (
-                      <span key={`ln-${idx + 1}`}>{idx + 1}</span>
-                    ))}
+                    {gutterItems}
                   </div>
                 )}
                 <textarea
@@ -790,15 +945,20 @@ export function CodingCodeView({
             </div>
           ) : (
             <div className="coding-readonly-wrap">
-              {codeLines.length > MAX_READONLY_RENDER_LINES && (
+              {lineCount > MAX_READONLY_RENDER_LINES && (
                 <Alert color="yellow" className="coding-inline-alert">
                   {t('文件较大（{{lines}} 行），仅预览前 {{limit}} 行以保持流畅。', {
-                    lines: codeLines.length,
+                    lines: lineCount,
                     limit: MAX_READONLY_RENDER_LINES,
                   })}
                 </Alert>
               )}
-              <div className="coding-code-readonly" data-wrap={softWrap ? 'true' : 'false'}>
+              <div
+                ref={readonlyScrollRef}
+                className="coding-code-readonly"
+                data-wrap={softWrap ? 'true' : 'false'}
+                data-yachiyo-tab-swipe="block"
+              >
                 {highlightedReadonlyLines.map((entry) => (
                   <div className="coding-code-line" key={`ro-${entry.lineNo}`}>
                     <span className="coding-code-line-no coding-tabular" aria-hidden="true">
@@ -925,6 +1085,7 @@ export function CodingCodeView({
                 if (action.kind === 'open') {
                   void openFileNow(action.path)
                 } else if (action.kind === 'discard-edit') {
+                  pendingScrollLineRef.current = captureEditorTopLine()
                   editorHistory.reset(savedContent, 0, 0)
                   setEditing(false)
                   setFeedback(null)

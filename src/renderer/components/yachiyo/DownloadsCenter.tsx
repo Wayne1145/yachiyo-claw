@@ -19,6 +19,7 @@ import {
   IconPlayerPlay,
   IconRefresh,
   IconSettings,
+  IconShieldCheck,
   IconTrash,
   IconX,
 } from '@tabler/icons-react'
@@ -30,6 +31,7 @@ import { AdaptiveModal } from '@/components/common/AdaptiveModal'
 import { useSettingsConfirmation } from '@/components/settings/useSettingsConfirmation'
 import { router } from '@/router'
 import { add as addToast } from '@/stores/toastActions'
+import { reopenUpdateDialog, requestInstallUpdate } from '@/stores/updateStore'
 import {
   subscribeNativeModelProgress,
   yachiyoModelManagerNative,
@@ -226,6 +228,18 @@ export function DownloadsCenter() {
   useEffect(() => {
     void refresh(true)
   }, [refresh])
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const params = new URLSearchParams(window.location.search)
+    if (params.get('openUpdate') === 'true') {
+      reopenUpdateDialog()
+      params.delete('openUpdate')
+      const nextSearch = params.toString()
+      const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`
+      window.history.replaceState(null, '', nextUrl)
+    }
+  }, [])
 
   useEffect(() => {
     if (!hasActiveDownloads) return
@@ -721,6 +735,16 @@ export function DownloadsCenter() {
                 </Text>
               )}
               <div className="yachiyo-download-task-actions">
+                {task.kind === 'update' && task.status === 'completed' && (
+                  <Button
+                    radius="xl"
+                    mih={44}
+                    leftSection={<IconShieldCheck size={16} />}
+                    onClick={() => void requestInstallUpdate()}
+                  >
+                    {t('立即安装')}
+                  </Button>
+                )}
                 {task.status === 'downloading' || task.status === 'queued' ? (
                   <Button
                     radius="xl"

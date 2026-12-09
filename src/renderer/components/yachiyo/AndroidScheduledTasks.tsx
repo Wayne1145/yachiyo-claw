@@ -1,8 +1,10 @@
+import { App } from '@capacitor/app'
 import { ActionIcon, Alert, Button, Switch, Textarea, TextInput } from '@mantine/core'
 import {
   IconAlertTriangle,
   IconCalendarPlus,
   IconCheck,
+  IconChevronLeft,
   IconChevronRight,
   IconClock,
   IconCopy,
@@ -16,7 +18,9 @@ import {
 import { LayoutGroup, motion, useReducedMotion } from 'framer-motion'
 import { Component, type ErrorInfo, type ReactNode, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { AdaptiveSelect } from '@/components/AdaptiveSelect'
 import { AdaptiveModal } from '@/components/common/AdaptiveModal'
+import { triggerHaptic } from '@/mobile/haptics'
 import {
   createScheduledAgentTask,
   deleteScheduledAgentTask,
@@ -30,6 +34,7 @@ import {
 } from '@/mobile/scheduled-agent-tasks'
 import { router } from '@/router'
 import { useSettingsStore } from '@/stores/settingsStore'
+import { useAndroidShellLayout } from './android-landscape-layout'
 import { useAndroidRetainedState } from './android-retained-state'
 import { LAYOUT_GROUPS, LAYOUT_IDS, resolveMobileTransition, SPRING_SNAPPY } from './mobile-motion'
 import {
@@ -43,20 +48,81 @@ import {
   safeTimestampToIso,
   scheduleStatusLabel,
 } from './schedule-agenda'
+import { useAppleRubberBand } from './useAppleRubberBand'
 import './schedule-agenda.css'
 
 type ScheduleFilterMode = 'all' | 'active' | 'inactive'
 
 const REPEAT_OPTIONS: readonly ScheduledTaskRepeat[] = ['once', 'daily', 'weekly']
+const TASKS_QUICK_ACTION_EVENT = 'yachiyo:tasks-quick-action'
+const TASKS_PENDING_ACTION_KEY = `yachiyo:pending-quick-action:${TASKS_QUICK_ACTION_EVENT}`
+const QUICK_ACTION_TTL_MS = 5_000
 
-function toLocalDateTimeInput(timestamp: number): string {
-  const safeTs = isValidScheduleTimestamp(timestamp) ? timestamp : Date.now() + 5 * 60_000
-  const date = new Date(safeTs)
-  const localMs = safeTs - date.getTimezoneOffset() * 60_000
-  const iso = safeTimestampToIso(localMs)
-  if (iso) return iso.slice(0, 16)
-  const fallback = new Date(Date.now() + 5 * 60_000)
-  return new Date(fallback.getTime() - fallback.getTimezoneOffset() * 60_000).toISOString().slice(0, 16)
+function consumePendingTasksQuickAction(): string | undefined {
+  if (typeof sessionStorage === 'undefined') return undefined
+  try {
+    const raw = sessionStorage.getItem(TASKS_PENDING_ACTION_KEY)
+    if (!raw) return undefined
+    sessionStorage.removeItem(TASKS_PENDING_ACTION_KEY)
+    const parsed = JSON.parse(raw) as { action?: unknown; ts?: unknown }
+    if (typeof parsed.action !== 'string') return undefined
+    if (typeof parsed.ts !== 'number' || !Number.isFinite(parsed.ts)) return undefined
+    if (Date.now() - parsed.ts > QUICK_ACTION_TTL_MS) return undefined
+    return parsed.action
+  } catch {
+    try {
+      sessionStorage.removeItem(TASKS_PENDING_ACTION_KEY)
+    } catch {
+      // Ignore storage removal errors in restricted WebViews.
+    }
+    return undefined
+  }
+}
+
+function clearPendingTasksQuickAction(): void {
+  if (typeof sessionStorage === 'undefined') return
+  try {
+    sessionStorage.removeItem(TASKS_PENDING_ACTION_KEY)
+  } catch {
+    // Ignore storage removal errors in restricted WebViews.
+  }
+}
+const DAY_SHORTCUT_OFFSETS = [
+  { offset: 0, label: '今天' },
+  { offset: 1, label: '明天' },
+  { offset: 2, label: '后天' },
+  { offset: 7, label: '7天后' },
+] as const
+
+const HOUR_OPTIONS = Array.from({ length: 24 }, (_, hour) => {
+  const padded = String(hour).padStart(2, '0')
+  return { value: padded, label: `${padded} 时` }
+})
+
+const MINUTE_OPTIONS = Array.from({ length: 60 }, (_, minute) => {
+  const padded = String(minute).padStart(2, '0')
+  return { value: padded, label: `${padded} 分` }
+})
+
+function startOfLocalDayMs(timestamp: number): number {
+  const date = new Date(timestamp)
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime()
+}
+
+function getLocalDayOffset(targetTimestamp: number, referenceTimestamp: number): number {
+  const diffDays = Math.round((startOfLocalDayMs(targetTimestamp) - startOfLocalDayMs(referenceTimestamp)) / 86_400_000)
+  return Math.max(0, diffDays)
+}
+
+function buildLocalTimestamp(baseDayMs: number, hour: number, minute: number): number {
+  const base = new Date(baseDayMs)
+  return new Date(base.getFullYear(), base.getMonth(), base.getDate(), hour, minute, 0, 0).getTime()
+}
+
+function nextLocalMidnightDelayMs(nowMs: number): number {
+  const now = new Date(nowMs)
+  const nextMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 1).getTime()
+  return Math.max(1_000, nextMidnight - nowMs)
 }
 
 const repeatLabel: Record<ScheduledTaskRepeat, string> = { once: '仅一次', daily: '每天', weekly: '每周' }
@@ -118,20 +184,23 @@ function ScheduledTasksErrorFallback({ error, onRetry }: { error: Error; onRetry
 function ScheduleForm({
   opened,
   editingTask,
+  locale,
   onClose,
   onSaved,
 }: {
   opened: boolean
   editingTask?: ScheduledAgentTask | null
+  locale: string
   onClose: () => void
   onSaved: (id: string) => void
 }) {
   const { t } = useTranslation()
   const reducedMotion = useReducedMotion()
   const repeatLabelId = useId()
+  const timeLabelId = useId()
   const [title, setTitle] = useState('')
   const [prompt, setPrompt] = useState('')
-  const [runAt, setRunAt] = useState(() => toLocalDateTimeInput(Date.now() + 5 * 60_000))
+  const [runAtMs, setRunAtMs] = useState(() => Date.now() + 5 * 60_000)
   const [repeat, setRepeat] = useState<ScheduledTaskRepeat>('once')
   const [error, setError] = useState('')
 
@@ -144,26 +213,93 @@ function ScheduleForm({
         isValidScheduleTimestamp(editingTask.runAt) && editingTask.runAt > Date.now()
           ? editingTask.runAt
           : Date.now() + 5 * 60_000
-      setRunAt(toLocalDateTimeInput(nextTime))
+      setRunAtMs(nextTime)
       setRepeat(editingTask.repeat)
     } else {
       setTitle('')
       setPrompt('')
-      setRunAt(toLocalDateTimeInput(Date.now() + 5 * 60_000))
+      setRunAtMs(Date.now() + 5 * 60_000)
       setRepeat('once')
     }
     setError('')
   }, [editingTask, opened])
+
+  const summaryFormatter = useMemo(
+    () => createSafeDateTimeFormatter(locale, { dateStyle: 'medium', timeStyle: 'short' }),
+    [locale]
+  )
+  const dayLabelFormatter = useMemo(
+    () => createSafeDateTimeFormatter(locale, { month: 'short', day: 'numeric', weekday: 'short' }),
+    [locale]
+  )
+
+  const selectedDate = new Date(isValidScheduleTimestamp(runAtMs) ? runAtMs : Date.now() + 5 * 60_000)
+  const selectedHour = String(selectedDate.getHours()).padStart(2, '0')
+  const selectedMinute = String(selectedDate.getMinutes()).padStart(2, '0')
+  const todayStartMs = startOfLocalDayMs(Date.now())
+  const selectedDayStartMs = startOfLocalDayMs(selectedDate.getTime())
+  const dayOffset = getLocalDayOffset(selectedDate.getTime(), Date.now())
+
+  const applyQuickOffsetMinutes = (minutes: number) => {
+    triggerHaptic('selection')
+    const target = new Date(Date.now() + minutes * 60_000)
+    target.setSeconds(0, 0)
+    setRunAtMs(target.getTime())
+  }
+
+  const applyQuickClock = (hour: number, minute: number, minDayOffset: number) => {
+    triggerHaptic('selection')
+    const now = Date.now()
+    let candidate = buildLocalTimestamp(startOfLocalDayMs(now) + minDayOffset * 86_400_000, hour, minute)
+    if (candidate <= now + 60_000) {
+      candidate = buildLocalTimestamp(startOfLocalDayMs(now) + (minDayOffset + 1) * 86_400_000, hour, minute)
+    }
+    setRunAtMs(candidate)
+  }
+
+  const selectDayOffset = (offset: number) => {
+    triggerHaptic('selection')
+    const targetDayMs = todayStartMs + Math.max(0, offset) * 86_400_000
+    let candidate = buildLocalTimestamp(targetDayMs, selectedDate.getHours(), selectedDate.getMinutes())
+    if (offset === 0 && candidate <= Date.now() + 60_000) {
+      const bumped = new Date(Date.now() + 5 * 60_000)
+      bumped.setSeconds(0, 0)
+      candidate = bumped.getTime()
+    }
+    setRunAtMs(candidate)
+  }
+
+  const stepDay = (delta: number) => {
+    const nextOffset = Math.max(0, dayOffset + delta)
+    selectDayOffset(nextOffset)
+  }
+
+  const selectHour = (value: string | null) => {
+    if (!value) return
+    const nextHour = Number.parseInt(value, 10)
+    if (!Number.isFinite(nextHour)) return
+    triggerHaptic('selection')
+    setRunAtMs(buildLocalTimestamp(selectedDayStartMs, nextHour, selectedDate.getMinutes()))
+  }
+
+  const selectMinute = (value: string | null) => {
+    if (!value) return
+    const nextMinute = Number.parseInt(value, 10)
+    if (!Number.isFinite(nextMinute)) return
+    triggerHaptic('selection')
+    setRunAtMs(buildLocalTimestamp(selectedDayStartMs, selectedDate.getHours(), nextMinute))
+  }
 
   const handleSave = () => {
     setError('')
     try {
       const trimmedPrompt = prompt.trim()
       if (!trimmedPrompt) throw new Error('task_prompt_required')
-      const timestamp = new Date(runAt).getTime()
+      const timestamp = runAtMs
       if (!isValidScheduleTimestamp(timestamp) || timestamp <= Date.now()) {
         throw new Error('schedule_time_in_past')
       }
+      triggerHaptic('confirm')
       if (editingTask) {
         updateScheduledAgentTask(editingTask.id, {
           title: title.trim() || editingTask.title,
@@ -179,10 +315,11 @@ function ScheduleForm({
       const task = createScheduledAgentTask({ title, prompt, runAt: timestamp, repeat })
       setTitle('')
       setPrompt('')
-      setRunAt(toLocalDateTimeInput(Date.now() + 5 * 60_000))
+      setRunAtMs(Date.now() + 5 * 60_000)
       setRepeat('once')
       onSaved(task.id)
     } catch (reason) {
+      triggerHaptic('reject')
       const message = reason instanceof Error ? reason.message : String(reason)
       setError(
         message === 'task_prompt_required'
@@ -195,6 +332,7 @@ function ScheduleForm({
   }
 
   const springTransition = resolveMobileTransition(SPRING_SNAPPY, reducedMotion)
+  const formattedSummary = summaryFormatter.format(runAtMs)
 
   return (
     <AdaptiveModal opened={opened} onClose={onClose} title={t(editingTask ? '编辑定时任务' : '新建定时任务')} centered>
@@ -215,14 +353,109 @@ function ScheduleForm({
           value={prompt}
           onChange={(event) => setPrompt(event.currentTarget.value)}
         />
-        <TextInput
-          type="datetime-local"
-          label={t('执行时间')}
-          leftSection={<IconClock size={17} />}
-          min={toLocalDateTimeInput(Date.now() + 60_000)}
-          value={runAt}
-          onChange={(event) => setRunAt(event.currentTarget.value)}
-        />
+
+        <div className="schedule-time-field" role="group" aria-labelledby={timeLabelId}>
+          <div className="schedule-time-header">
+            <span id={timeLabelId} className="schedule-repeat-label">
+              <IconClock size={15} aria-hidden="true" />
+              <span>{t('执行时间')}</span>
+            </span>
+            <output
+              className="schedule-time-summary"
+              aria-label={String(t('执行时间'))}
+              data-timestamp={String(runAtMs)}
+            >
+              {formattedSummary}
+            </output>
+          </div>
+
+          <div className="schedule-quick-presets" data-yachiyo-tab-swipe="block" role="group" aria-label={String(t('快捷时间'))}>
+            <button type="button" className="schedule-quick-chip" onClick={() => applyQuickOffsetMinutes(15)}>
+              {t('15 分钟后')}
+            </button>
+            <button type="button" className="schedule-quick-chip" onClick={() => applyQuickOffsetMinutes(60)}>
+              {t('1 小时后')}
+            </button>
+            <button type="button" className="schedule-quick-chip" onClick={() => applyQuickClock(20, 0, 0)}>
+              {t('今晚 20:00')}
+            </button>
+            <button type="button" className="schedule-quick-chip" onClick={() => applyQuickClock(9, 0, 1)}>
+              {t('明早 09:00')}
+            </button>
+          </div>
+
+          <LayoutGroup id="yachiyo-schedule-day">
+            <div className="schedule-day-segment" role="radiogroup" aria-label={String(t('选择日期'))}>
+              {DAY_SHORTCUT_OFFSETS.map((item) => {
+                const active = dayOffset === item.offset
+                return (
+                  <button
+                    key={item.offset}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    className="schedule-repeat-option"
+                    data-active={active ? 'true' : 'false'}
+                    onClick={() => selectDayOffset(item.offset)}
+                  >
+                    {active && (
+                      <motion.span
+                        layoutId="tasks-day-pill"
+                        className="schedule-repeat-pill"
+                        transition={springTransition}
+                        aria-hidden="true"
+                      />
+                    )}
+                    <span className="schedule-repeat-option-label">{t(item.label)}</span>
+                  </button>
+                )
+              })}
+            </div>
+          </LayoutGroup>
+
+          <div className="schedule-date-stepper">
+            <ActionIcon
+              variant="subtle"
+              color="gray"
+              size={44}
+              radius="xl"
+              disabled={dayOffset <= 0}
+              aria-label={String(t('前一天'))}
+              onClick={() => stepDay(-1)}
+            >
+              <IconChevronLeft size={18} />
+            </ActionIcon>
+            <span className="schedule-date-stepper-value">{dayLabelFormatter.format(selectedDayStartMs)}</span>
+            <ActionIcon
+              variant="subtle"
+              color="gray"
+              size={44}
+              radius="xl"
+              aria-label={String(t('后一天'))}
+              onClick={() => stepDay(1)}
+            >
+              <IconChevronRight size={18} />
+            </ActionIcon>
+          </div>
+
+          <div className="schedule-clock-selectors">
+            <AdaptiveSelect
+              label={t('小时')}
+              value={selectedHour}
+              data={HOUR_OPTIONS}
+              allowDeselect={false}
+              onChange={selectHour}
+            />
+            <AdaptiveSelect
+              label={t('分钟')}
+              value={selectedMinute}
+              data={MINUTE_OPTIONS}
+              allowDeselect={false}
+              onChange={selectMinute}
+            />
+          </div>
+        </div>
+
         <div className="schedule-repeat-field">
           <span id={repeatLabelId} className="schedule-repeat-label">
             <IconRepeat size={15} aria-hidden="true" />
@@ -240,7 +473,10 @@ function ScheduleForm({
                     aria-checked={active}
                     className="schedule-repeat-option"
                     data-active={active ? 'true' : 'false'}
-                    onClick={() => setRepeat(option)}
+                    onClick={() => {
+                      triggerHaptic('selection')
+                      setRepeat(option)
+                    }}
                   >
                     {active && (
                       <motion.span
@@ -321,6 +557,7 @@ function ScheduleDetail({
     if (!task.lastError) return
     try {
       await navigator.clipboard?.writeText(task.lastError)
+      triggerHaptic('selection')
       setCopiedError(true)
       window.setTimeout(() => setCopiedError(false), 1600)
     } catch {
@@ -365,6 +602,7 @@ function ScheduleDetail({
               aria-label={`${task.title} ${t('启用状态')}`}
               disabled={running}
               onChange={(event) => {
+                triggerHaptic('impact-light')
                 const checked = event.currentTarget.checked
                 if (
                   checked &&
@@ -390,7 +628,10 @@ function ScheduleDetail({
             leftSection={<IconPlayerPlay size={17} />}
             loading={busy === task.id}
             disabled={Boolean(busy) || running}
-            onClick={onRun}
+            onClick={() => {
+              triggerHaptic('impact-light')
+              onRun()
+            }}
           >
             {t('立即运行')}
           </Button>
@@ -398,7 +639,10 @@ function ScheduleDetail({
             variant="light"
             leftSection={<IconPencil size={16} />}
             disabled={running}
-            onClick={onEdit}
+            onClick={() => {
+              triggerHaptic('selection')
+              onEdit()
+            }}
           >
             {t('编辑')}
           </Button>
@@ -411,7 +655,10 @@ function ScheduleDetail({
           disabled={running}
           aria-label={`${t('删除')} ${task.title}`}
           title={String(t('删除'))}
-          onClick={onDelete}
+          onClick={() => {
+            triggerHaptic('impact-light')
+            onDelete()
+          }}
         >
           <IconTrash size={18} />
         </ActionIcon>
@@ -458,7 +705,10 @@ function ScheduleDetail({
                   size="compact-sm"
                   leftSection={<IconRefresh size={14} />}
                   disabled={Boolean(busy) || running}
-                  onClick={onRun}
+                  onClick={() => {
+                    triggerHaptic('impact-light')
+                    onRun()
+                  }}
                 >
                   {t('重试')}
                 </Button>
@@ -471,6 +721,7 @@ function ScheduleDetail({
               variant="subtle"
               size="compact-sm"
               onClick={() => {
+                triggerHaptic('selection')
                 if (task.lastSessionId) {
                   void router.navigate({ to: '/task/$taskId', params: { taskId: task.lastSessionId } })
                 }
@@ -488,18 +739,77 @@ function ScheduleDetail({
 function AndroidScheduledTasksContent() {
   const { t, i18n } = useTranslation()
   const reducedMotion = useReducedMotion()
+  const shellLayout = useAndroidShellLayout()
+  const isWideLayout = shellLayout === 'wide'
   const locale = i18n.resolvedLanguage || i18n.language || 'en'
   const tasks = useScheduledAgentTasks()
   const [filterMode, setFilterMode] = useState<ScheduleFilterMode>('all')
   const [selectedId, setSelectedId] = useAndroidRetainedState<string | null>('scheduled-tasks:selected', null)
+  const [detailSheetOpen, setDetailSheetOpen] = useState(false)
   const [opened, setOpened] = useState(false)
   const [editingTask, setEditingTask] = useState<ScheduledAgentTask | null>(null)
   const [deleteId, setDeleteId] = useState<string | null>(null)
   const [runningId, setRunningId] = useState<string | null>(null)
   const [error, setError] = useState<{ id: string; text: string } | null>(null)
+  const [dayClockTick, setDayClockTick] = useState(() => Date.now())
   const detailRef = useRef<HTMLElement>(null)
   const detailBody = useRef<HTMLDivElement>(null)
+  const agendaRef = useRef<HTMLElement>(null)
   const detailId = useId()
+
+  useAppleRubberBand(agendaRef, { disabled: !isWideLayout, alwaysBounce: false })
+  useAppleRubberBand(detailBody, { disabled: !isWideLayout, alwaysBounce: false })
+
+  // Keep relative day headings ("今天 / 明天") fresh across midnight and app resume on retained tabs.
+  useEffect(() => {
+    const refreshDay = () => setDayClockTick(Date.now())
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') refreshDay()
+    }
+    const midnightTimer = window.setTimeout(refreshDay, nextLocalMidnightDelayMs(dayClockTick))
+    document.addEventListener('visibilitychange', onVisibility)
+    let disposed = false
+    let removeAppState: (() => Promise<void>) | undefined
+    void App.addListener('appStateChange', ({ isActive }) => {
+      if (isActive) refreshDay()
+    })
+      .then((handle) => {
+        if (disposed) void handle.remove()
+        else removeAppState = () => handle.remove()
+      })
+      .catch(() => undefined)
+    return () => {
+      disposed = true
+      window.clearTimeout(midnightTimer)
+      document.removeEventListener('visibilitychange', onVisibility)
+      if (removeAppState) void removeAppState()
+    }
+  }, [dayClockTick])
+
+  useEffect(() => {
+    if (isWideLayout && detailSheetOpen) setDetailSheetOpen(false)
+  }, [detailSheetOpen, isWideLayout])
+
+  useEffect(() => {
+    const applyQuickAction = (action: unknown) => {
+      if (action !== 'create') return
+      setDetailSheetOpen(false)
+      setDeleteId(null)
+      setEditingTask(null)
+      setOpened(true)
+    }
+
+    const pending = consumePendingTasksQuickAction()
+    if (pending) applyQuickAction(pending)
+
+    const onQuickAction = (event: Event) => {
+      clearPendingTasksQuickAction()
+      const detail = (event as CustomEvent<{ action?: unknown }>).detail
+      applyQuickAction(detail?.action)
+    }
+    window.addEventListener(TASKS_QUICK_ACTION_EVENT, onQuickAction)
+    return () => window.removeEventListener(TASKS_QUICK_ACTION_EVENT, onQuickAction)
+  }, [])
 
   const clock = useMemo(
     () => createSafeDateTimeFormatter(locale, { hour: '2-digit', minute: '2-digit' }),
@@ -523,19 +833,16 @@ function AndroidScheduledTasksContent() {
     groups[0]?.tasks[0] ??
     tasks.find((task) => task.id === selectedId)
   const deleteTarget = tasks.find((task) => task.id === deleteId)
-  const now = new Date()
+  const now = useMemo(() => new Date(dayClockTick), [dayClockTick])
 
-  const selectTask = (id: string) => {
+  const selectTask = (id: string, options: { openSheetInPortrait?: boolean } = {}) => {
     setSelectedId(id)
+    if (!isWideLayout) {
+      if (options.openSheetInPortrait !== false) setDetailSheetOpen(true)
+      return
+    }
     requestAnimationFrame(() => {
       if (detailBody.current) detailBody.current.scrollTop = 0
-      if (
-        getComputedStyle(detailRef.current || document.documentElement)
-          .getPropertyValue('--schedule-stacked')
-          .trim() === '1'
-      ) {
-        detailRef.current?.scrollIntoView?.({ block: 'nearest' })
-      }
     })
   }
 
@@ -544,12 +851,24 @@ function AndroidScheduledTasksContent() {
     setError(null)
     try {
       await executeScheduledAgentTask(id, { navigateToConversation: true, consumeSchedule: false })
+      setDetailSheetOpen(false)
     } catch (reason) {
       const message = reason instanceof Error ? reason.message : String(reason)
       setError({ id, text: message === 'agent_busy' ? String(t('已有 Agent 任务正在执行')) : message })
     } finally {
       setRunningId(null)
     }
+  }
+
+  const openEditTask = (task: ScheduledAgentTask) => {
+    setDetailSheetOpen(false)
+    setEditingTask(task)
+    setOpened(true)
+  }
+
+  const openDeleteTask = (id: string) => {
+    setDetailSheetOpen(false)
+    setDeleteId(id)
   }
 
   const filterTabs: Array<{ id: ScheduleFilterMode; label: string; count: number }> = [
@@ -577,6 +896,7 @@ function AndroidScheduledTasksContent() {
                 className="yachiyo-primary-button schedule-new-button"
                 leftSection={<IconCalendarPlus size={17} />}
                 onClick={() => {
+                  triggerHaptic('impact-light')
                   setEditingTask(null)
                   setOpened(true)
                 }}
@@ -589,11 +909,7 @@ function AndroidScheduledTasksContent() {
           {tasks.length > 0 && (
             <div className="schedule-filter-strip">
               <LayoutGroup id={LAYOUT_GROUPS.tasksFilters}>
-                <div
-                  className="schedule-filter-bar"
-                  role="tablist"
-                  aria-label={String(t('筛选任务'))}
-                >
+                <div className="schedule-filter-bar" role="tablist" aria-label={String(t('筛选任务'))}>
                   {filterTabs.map((tab) => {
                     const active = filterMode === tab.id
                     return (
@@ -604,7 +920,10 @@ function AndroidScheduledTasksContent() {
                         aria-selected={active}
                         className="schedule-filter-option"
                         data-active={active ? 'true' : 'false'}
-                        onClick={() => setFilterMode(tab.id)}
+                        onClick={() => {
+                          triggerHaptic('selection')
+                          setFilterMode(tab.id)
+                        }}
                       >
                         {active && (
                           <motion.span
@@ -626,7 +945,7 @@ function AndroidScheduledTasksContent() {
 
           {tasks.length > 0 ? (
             groups.length > 0 ? (
-              <section className="schedule-agenda" aria-label={String(t('定时任务列表'))}>
+              <section ref={agendaRef} className="schedule-agenda" aria-label={String(t('定时任务列表'))}>
                 {groups.map((group) => (
                   <section className="schedule-day" key={group.day ?? 'inactive'}>
                     <h2>{group.day === null ? t('已暂停或结束') : groupHeading(group.day, now, locale)}</h2>
@@ -639,8 +958,11 @@ function AndroidScheduledTasksContent() {
                               type="button"
                               className="schedule-row"
                               aria-current={selected?.id === task.id ? 'true' : undefined}
-                              aria-controls={detailId}
-                              onClick={() => selectTask(task.id)}
+                              aria-controls={isWideLayout ? detailId : undefined}
+                              onClick={() => {
+                                triggerHaptic('selection')
+                                selectTask(task.id, { openSheetInPortrait: true })
+                              }}
                             >
                               <time dateTime={runAtIso}>{clock.format(task.runAt)}</time>
                               <span aria-hidden="true" className="schedule-row-dot" />
@@ -684,6 +1006,7 @@ function AndroidScheduledTasksContent() {
                 mt="xs"
                 leftSection={<IconCalendarPlus size={17} />}
                 onClick={() => {
+                  triggerHaptic('impact-light')
                   setEditingTask(null)
                   setOpened(true)
                 }}
@@ -694,7 +1017,7 @@ function AndroidScheduledTasksContent() {
           )}
         </section>
 
-        {selected && (
+        {isWideLayout && selected && (
           <section
             id={detailId}
             ref={detailRef}
@@ -711,12 +1034,9 @@ function AndroidScheduledTasksContent() {
               <ScheduleDetail
                 task={selected}
                 locale={locale}
-                onEdit={() => {
-                  setEditingTask(selected)
-                  setOpened(true)
-                }}
+                onEdit={() => openEditTask(selected)}
                 onRun={() => void handleRun(selected.id)}
-                onDelete={() => setDeleteId(selected.id)}
+                onDelete={() => openDeleteTask(selected.id)}
                 busy={runningId}
               />
             </div>
@@ -724,10 +1044,39 @@ function AndroidScheduledTasksContent() {
         )}
       </div>
 
+      {!isWideLayout && (
+        <AdaptiveModal
+          opened={detailSheetOpen && Boolean(selected)}
+          onClose={() => setDetailSheetOpen(false)}
+          title={selected?.title || String(t('任务详情'))}
+          className="schedule-detail-sheet"
+          centered
+        >
+          {selected && (
+            <section id={detailId} className="schedule-detail-body schedule-detail-sheet-body" aria-label={String(t('任务详情'))}>
+              {error?.id === selected.id && (
+                <Alert role="alert" color="red" icon={<IconAlertTriangle size={18} />}>
+                  {error.text}
+                </Alert>
+              )}
+              <ScheduleDetail
+                task={selected}
+                locale={locale}
+                onEdit={() => openEditTask(selected)}
+                onRun={() => void handleRun(selected.id)}
+                onDelete={() => openDeleteTask(selected.id)}
+                busy={runningId}
+              />
+            </section>
+          )}
+        </AdaptiveModal>
+      )}
+
       {opened && (
         <ScheduleForm
           opened={opened}
           editingTask={editingTask}
+          locale={locale}
           onClose={() => {
             setOpened(false)
             setEditingTask(null)
@@ -736,7 +1085,7 @@ function AndroidScheduledTasksContent() {
             setOpened(false)
             setEditingTask(null)
             setFilterMode('all')
-            selectTask(id)
+            selectTask(id, { openSheetInPortrait: false })
           }}
         />
       )}
@@ -752,6 +1101,7 @@ function AndroidScheduledTasksContent() {
               <Button
                 color="red"
                 onClick={() => {
+                  triggerHaptic('confirm')
                   deleteScheduledAgentTask(deleteTarget.id)
                   setDeleteId(null)
                 }}

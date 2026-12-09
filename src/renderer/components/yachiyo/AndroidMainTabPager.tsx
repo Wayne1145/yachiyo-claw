@@ -24,7 +24,13 @@ import {
 } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { AndroidShellTab } from '@/mobile/android-app-shell'
-import { AndroidBottomNavigation, type BottomNavigationTransition } from './AndroidBottomNavigation'
+import { triggerHaptic } from '@/mobile/haptics'
+import {
+  AndroidBottomNavigation,
+  type BottomNavigationTransition,
+  type DockQuickMenuVisibilityState,
+} from './AndroidBottomNavigation'
+import type { DockQuickAction } from './AndroidDockQuickMenu'
 import {
   appendAndroidPagerSample,
   type AndroidPagerAxisDecision,
@@ -223,8 +229,9 @@ const BLOCKED_GESTURE_SELECTOR = [
   '[data-yachiyo-tab-swipe="block"]',
 ].join(',')
 
-const TAP_SPRING = { type: 'spring' as const, mass: 0.9, stiffness: 440, damping: 38 }
-const FLICK_SPRING = { type: 'spring' as const, mass: 0.9, stiffness: 440, damping: 34 }
+// Apple WWDC23 `.smooth` (ζ ≈ 1.0, zero full-page overshoot) + velocity inheritance on flick release.
+const TAP_SPRING = { type: 'spring' as const, mass: 0.95, stiffness: 420, damping: 40 }
+const FLICK_SPRING = { type: 'spring' as const, mass: 0.95, stiffness: 380, damping: 38 }
 
 function gestureStartsInBlockedElement(event: ReactPointerEvent<HTMLElement>): boolean {
   return event.nativeEvent.composedPath().some((target) => {
@@ -283,6 +290,8 @@ export function AndroidMainTabPager({
   sourceResetKey,
   interactionState,
   verticalNavigation = false,
+  getQuickActions,
+  onQuickMenuStateChange,
 }: {
   activeTab: AndroidShellTab
   items: readonly AndroidMainTabPagerItem[]
@@ -297,6 +306,8 @@ export function AndroidMainTabPager({
   sourceResetKey?: string
   interactionState?: AndroidPagerInteractionState
   verticalNavigation?: boolean
+  getQuickActions?: (tab: AndroidShellTab) => readonly DockQuickAction[]
+  onQuickMenuStateChange?: (state: DockQuickMenuVisibilityState) => void
 }) {
   const { t } = useTranslation()
   const reducedMotion = Boolean(useReducedMotion())
@@ -838,6 +849,7 @@ export function AndroidMainTabPager({
         !cancelled &&
         targetIndexRef.current !== undefined &&
         shouldCommitAndroidPagerTransition({ offset: offset.get(), velocity, width: widthRef.current })
+      if (commit) triggerHaptic('selection')
       void settle(commit, velocity, 'drag')
     },
     [offset, releaseVelocity, settle, transition?.source]
@@ -981,6 +993,8 @@ export function AndroidMainTabPager({
         presentationIndex={presentationIndex}
         transition={transitionPair}
         reducedMotion={reducedMotion}
+        getQuickActions={getQuickActions}
+        onQuickMenuStateChange={onQuickMenuStateChange}
       />
     </>
   )

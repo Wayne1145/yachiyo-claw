@@ -51,6 +51,7 @@ import { useSettingsStore } from '@/stores/settingsStore'
 import { useUIStore } from '@/stores/uiStore'
 import '../../static/Block.css'
 import { generateMore, modifyMessage, regenerateInNewFork, removeMessage } from '@/stores/sessionActions'
+import { hasVisibleTextAfterLastWorkTool, isAgentTerminalTool } from '@/stores/session/stream-chunk-processor'
 import * as toastActions from '@/stores/toastActions'
 import ActionMenu, { type ActionMenuItemProps } from '../ActionMenu'
 import { AssistantAvatar, SystemAvatar, UserAvatar } from '../common/Avatar'
@@ -94,7 +95,7 @@ const _Message: FC<Props> = (props) => {
     readOnly = false,
   } = props
 
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const isSmallScreen = useIsSmallScreen()
   const inAndroidAppShell = useInAndroidAppShell()
   const {
@@ -399,19 +400,38 @@ const _Message: FC<Props> = (props) => {
 
   const isUserBubble = usesBubblePresentation && msg.role === 'user'
   const hasActiveStatus = Boolean(msg.status && msg.status.length > 0)
-  const hasActiveToolCall = contentParts.some((part) => part.type === 'tool-call' && part.state === 'call')
+  const hasActiveToolCall = contentParts.some(
+    (part) => part.type === 'tool-call' && part.state === 'call' && !isAgentTerminalTool(part.toolName)
+  )
+  const hasActiveTerminalToolCall = contentParts.some(
+    (part) => part.type === 'tool-call' && part.state === 'call' && isAgentTerminalTool(part.toolName)
+  )
+  const hasVisibleReplyText = hasVisibleTextAfterLastWorkTool(contentParts)
   const hasActiveReasoning = Boolean(
     msg.generating &&
       (msg.reasoningContent || (contentParts.length > 0 && contentParts[contentParts.length - 1]?.type === 'reasoning'))
   )
   const hasNonEmptyText = contentParts.some((part) => part.type === 'text' && part.text.trim().length > 0)
   const hasImagePart = contentParts.some((part) => part.type === 'image')
+  // While `agent_complete`/`agent_blocked` streams its arguments without trailing prose yet,
+  // show a lightweight pulsing finalizing cue so the assistant bubble never looks frozen/blank.
+  const showTerminalFinalizingIndicator = Boolean(
+    msg.generating &&
+      hasActiveTerminalToolCall &&
+      !hasVisibleReplyText &&
+      !hasActiveStatus &&
+      !hasActiveToolCall
+  )
+  const finalizingReplyLabel = t('Finalizing reply...', {
+    defaultValue: i18n?.language?.toLowerCase().startsWith('zh') ? '整理回复中…' : 'Finalizing reply…',
+  })
   // Keep at most one loading indicator per assistant message: show typing dots only when generating
-  // and no status bubble, active tool-call spinner, reasoning indicator, text stream, or image is visible.
+  // and no status bubble, active tool-call spinner, finalizing cue, reasoning indicator, text stream, or image is visible.
   const showWaitingIndicator = Boolean(
     msg.generating &&
       !hasActiveStatus &&
       !hasActiveToolCall &&
+      !showTerminalFinalizingIndicator &&
       !hasActiveReasoning &&
       !hasNonEmptyText &&
       !hasImagePart
@@ -544,7 +564,13 @@ const _Message: FC<Props> = (props) => {
                     </div>
                   )
                 ) : item.type === 'tool-call' ? (
-                  <ToolCallPartUI key={item.toolCallId} part={item as MessageToolCallPart} />
+                  <ToolCallPartUI
+                    key={item.toolCallId}
+                    part={item as MessageToolCallPart}
+                    hasVisibleReplyText={hasVisibleReplyText}
+                    enableLaTeXRendering={enableLaTeXRendering}
+                    enableMermaidRendering={enableMermaidRendering}
+                  />
                 ) : null
               )}
             </div>
@@ -565,6 +591,19 @@ const _Message: FC<Props> = (props) => {
           isBubbleLayout={usesBubblePresentation}
         />
         {needCollapse && !isCollapsed && CollapseButton}
+        {showTerminalFinalizingIndicator && (
+          <div
+            className={cn(
+              'yachiyo-terminal-finalizing inline-flex items-center gap-2 py-2 text-xs text-chatbox-tint-tertiary',
+              usesBubblePresentation ? 'px-1' : 'px-4'
+            )}
+            role="status"
+            aria-live="polite"
+          >
+            <span className="yachiyo-thinking-dot" aria-hidden="true" />
+            <span>{finalizingReplyLabel}</span>
+          </div>
+        )}
         {showWaitingIndicator && (
           <div
             className={cn(

@@ -233,6 +233,14 @@ export function CreateProjectModal({
                 {t('配置开发环境')}
               </Button>
             )}
+            {storageLow && (
+              <Alert color="yellow" role="status" className="coding-inline-alert">
+                {t('可用空间不足（需要至少 {{minimum}} GB，当前约 {{available}} GB）。', {
+                  minimum: minimumFreeGb,
+                  available: availableFreeGb,
+                })}
+              </Alert>
+            )}
             <Text size="sm" c="dimmed">
               {t(
                 '将创建 {{target}} 项目“{{name}}”，写入应用私有工作区并启动首次构建。依赖下载和构建命令会单独请求确认。',
@@ -264,7 +272,7 @@ export function CreateProjectModal({
           )}
 
           {singleStepMode ? (
-            <Button loading={creating} disabled={isFormInvalid} onClick={() => void create()}>
+            <Button loading={creating} disabled={isFormInvalid || storageLow} onClick={() => void create()}>
               {t('确认创建')}
             </Button>
           ) : wizardStep === 0 ? (
@@ -272,7 +280,7 @@ export function CreateProjectModal({
               {t('下一步')}
             </Button>
           ) : (
-            <Button loading={creating} disabled={checkingPreflight} onClick={() => void create()}>
+            <Button loading={creating} disabled={checkingPreflight || storageLow} onClick={() => void create()}>
               {t('确认创建')}
             </Button>
           )}

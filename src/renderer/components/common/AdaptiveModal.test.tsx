@@ -232,4 +232,43 @@ describe('AdaptiveModal.Actions', () => {
     onEscapeKeyDown(escapeEvent)
     expect(escapeEvent.preventDefault).toHaveBeenCalledTimes(1)
   })
+
+  it('toggles iOS background depth recession on .yachiyo-mobile-shell with ref-counting and attaches bottom-only rubber-band bounce', () => {
+    adaptiveModalTestState.isSmallScreen = true
+    const shell = document.createElement('div')
+    shell.className = 'yachiyo-mobile-shell'
+    document.body.appendChild(shell)
+
+    try {
+      const first = render(
+        <MantineProvider>
+          <AdaptiveModal opened={true} onClose={vi.fn()} title="First Sheet">
+            <div>Body A</div>
+          </AdaptiveModal>
+        </MantineProvider>
+      )
+
+      expect(shell.classList.contains('yachiyo-shell-sheet-depth')).toBe(true)
+      const scroller = document.querySelector('.yachiyo-adaptive-scroll')
+      expect(scroller?.getAttribute('data-yachiyo-rubberband-container')).toBe('true')
+      expect(scroller?.querySelector('.yachiyo-adaptive-scroll-inner')).toBeTruthy()
+
+      const second = render(
+        <MantineProvider>
+          <AdaptiveModal opened={true} onClose={vi.fn()} title="Second Sheet">
+            <div>Body B</div>
+          </AdaptiveModal>
+        </MantineProvider>
+      )
+      expect(shell.classList.contains('yachiyo-shell-sheet-depth')).toBe(true)
+
+      second.unmount()
+      expect(shell.classList.contains('yachiyo-shell-sheet-depth')).toBe(true)
+
+      first.unmount()
+      expect(shell.classList.contains('yachiyo-shell-sheet-depth')).toBe(false)
+    } finally {
+      shell.remove()
+    }
+  })
 })

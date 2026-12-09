@@ -112,7 +112,7 @@ vi.mock('@/components/yachiyo/AndroidAppShellContext', () => ({
   useInAndroidAppShell: () => false,
 }))
 
-import Markdown, { BlockCodeCollapsedStateProvider } from './Markdown'
+import Markdown, { BlockCodeCollapsedStateProvider, hasMathDelimiters } from './Markdown'
 import { MessageMermaid } from './Mermaid'
 import { DownloadsCenter } from './yachiyo/DownloadsCenter'
 
@@ -281,6 +281,32 @@ describe('Markdown streaming performance & Shiki guards', () => {
     rerender(wrap(<Markdown generating={false}>{'$$\nE = mc^2\n$$'}</Markdown>))
     await waitFor(() => expect(container.querySelector('.katex-display')).not.toBeNull())
     expect(container.querySelector('.katex-display')?.getAttribute('data-yachiyo-tab-swipe')).toBe('block')
+  })
+
+  it('Round-6: rejects currency/env-var dollar strings in hasMathDelimiters and gates remarkMath on katexReady', () => {
+    // Non-math currency & shell strings must never trigger KaTeX download
+    expect(hasMathDelimiters('It costs $100 today.')).toBe(false)
+    expect(hasMathDelimiters('Budget is between $10 and $20.')).toBe(false)
+    expect(hasMathDelimiters('Range: $10-$20 per month')).toBe(false)
+    expect(hasMathDelimiters('Check $PATH and $HOME variables')).toBe(false)
+    expect(hasMathDelimiters('Use $PATH/$HOME for binaries')).toBe(false)
+    expect(hasMathDelimiters('Total $5.99 + $3.01')).toBe(false)
+    expect(hasMathDelimiters('Escaped \\$10 and \\$20')).toBe(false)
+    expect(hasMathDelimiters('Paid US$10 for US$20 value')).toBe(false)
+
+    // Genuine LaTeX expressions must still trigger KaTeX loading
+    expect(hasMathDelimiters('Compute $x^2 + y^2 = z^2$.')).toBe(true)
+    expect(hasMathDelimiters('设$x=1$且$y=2$')).toBe(true)
+    expect(hasMathDelimiters('Inline $\\alpha + \\beta$ here')).toBe(true)
+    expect(hasMathDelimiters('$$E = mc^2$$')).toBe(true)
+    expect(hasMathDelimiters('\\(a+b\\)')).toBe(true)
+    expect(hasMathDelimiters('\\[a+b\\]')).toBe(true)
+    expect(hasMathDelimiters('\\begin{align}x&=1\\end{align}')).toBe(true)
+    expect(hasMathDelimiters('Simple $n$ items')).toBe(true)
+
+    const markdownSource = fs.readFileSync(path.join(__dirname, 'Markdown.tsx'), 'utf8')
+    expect(markdownSource).toContain('const katexReady = containsMath && Boolean(katexPlugin)')
+    expect(markdownSource).toContain('remarkPlugins={katexReady ? REMARK_PLUGINS_WITH_LATEX : REMARK_PLUGINS_PLAIN}')
   })
 
   it('keeps Block.css and shiki-code.css 100% Android 11 Chromium 83 safe, sticky-safe, and touch-safe', () => {

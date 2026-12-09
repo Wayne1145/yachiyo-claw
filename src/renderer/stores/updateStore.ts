@@ -1,13 +1,16 @@
 import { Capacitor } from '@capacitor/core'
+import { DEFAULT_AUTO_DOWNLOAD_UPDATE } from '@shared/types/settings'
 import { t } from 'i18next'
 import { create } from 'zustand'
 import platform from '@/platform'
+import { yachiyoDownloadsNative } from '@/platform/native/yachiyo_downloads'
 import {
   type NativeUpdateApkVariant,
   type NativeUpdateDownloadStatus,
   type UpdateSourceMode,
   yachiyoUpdateNative,
 } from '@/platform/native/yachiyo_update'
+import { settingsStore } from '@/stores/settingsStore'
 
 export type UpdateStatus =
   | 'idle'
@@ -37,6 +40,70 @@ interface UpdateState {
   paused: boolean
   error: string | null
   dismissedVersion: string | null
+  dialogOpen: boolean
+}
+
+export interface UpdateIndicator {
+  hasBadge: boolean
+  tone: 'available' | 'downloading' | 'ready' | 'error' | 'idle'
+  progress: number
+  version: string | null
+  status: UpdateStatus
+}
+
+export function getUpdateIndicator(
+  state: Pick<UpdateState, 'status' | 'progress' | 'version'>
+): UpdateIndicator {
+  if (state.status === 'downloaded' || state.status === 'permission-required') {
+    return {
+      hasBadge: true,
+      tone: 'ready',
+      progress: 100,
+      version: state.version,
+      status: state.status,
+    }
+  }
+  if (state.status === 'downloading') {
+    return {
+      hasBadge: true,
+      tone: 'downloading',
+      progress: state.progress,
+      version: state.version,
+      status: state.status,
+    }
+  }
+  if (state.status === 'available') {
+    return {
+      hasBadge: true,
+      tone: 'available',
+      progress: state.progress,
+      version: state.version,
+      status: state.status,
+    }
+  }
+  if (state.status === 'error') {
+    return {
+      hasBadge: false,
+      tone: 'error',
+      progress: state.progress,
+      version: state.version,
+      status: state.status,
+    }
+  }
+  return {
+    hasBadge: false,
+    tone: 'idle',
+    progress: state.progress,
+    version: state.version,
+    status: state.status,
+  }
+}
+
+export function useUpdateIndicator(): UpdateIndicator {
+  const status = useUpdateStore((state) => state.status)
+  const progress = useUpdateStore((state) => state.progress)
+  const version = useUpdateStore((state) => state.version)
+  return getUpdateIndicator({ status, progress, version })
 }
 
 interface UpdateActions {
@@ -61,9 +128,15 @@ export const useUpdateStore = create<UpdateState & UpdateActions>((set, get) => 
   paused: false,
   error: null,
   dismissedVersion: null,
+  dialogOpen: false,
 
   dismiss() {
-    set({ dismissedVersion: get().version })
+    const { status, version } = get()
+    set({
+      dialogOpen: false,
+      dismissedVersion: version,
+      ...(status === 'up-to-date' ? { status: 'idle' } : {}),
+    })
   },
 }))
 
@@ -341,10 +414,20 @@ export async function requestInstallUpdate() {
     await platform.installUpdate()
   } catch (error) {
     if (error instanceof Error && error.message === 'install_permission_required') {
-      useUpdateStore.setState({ status: 'permission-required', error: null })
+      useUpdateStore.setState({
+        status: 'permission-required',
+        error: null,
+        dialogOpen: true,
+        dismissedVersion: null,
+      })
       return
     }
-    useUpdateStore.setState({ status: 'error', error: humanizeUpdateError(error) })
+    useUpdateStore.setState({
+      status: 'error',
+      error: humanizeUpdateError(error),
+      dialogOpen: true,
+      dismissedVersion: null,
+    })
   }
 }
 
@@ -355,11 +438,16 @@ export async function openUpdateInstallPermissionSettings() {
     // listener below retries installation as soon as the user returns.
     useUpdateStore.setState({ status: 'permission-required', error: null })
   } catch {
-    useUpdateStore.setState({ status: 'error', error: t('Update failed') })
+    useUpdateStore.setState({
+      status: 'error',
+      error: t('Update failed'),
+      dialogOpen: true,
+      dismissedVersion: null,
+    })
   }
 }
 
-export async function downloadUpdate() {
+export async function downloadUpdate(options?: { silent?: boolean; wifiOnly?: boolean }) {
   const state = useUpdateStore.getState()
   useUpdateStore.setState({
     status: 'downloading',
@@ -367,17 +455,20 @@ export async function downloadUpdate() {
     bytesPerSecond: 0,
     paused: false,
     error: null,
+    ...(options?.silent ? {} : { dismissedVersion: null }),
   })
   try {
     if (isNativeAndroidUpdaterAvailable() && state.version && state.apk) {
-      const response = await yachiyoUpdateNative.downloadUpdate({
+      const payload = {
         version: state.version,
         url: state.apk.url,
         size: state.apk.size,
         sha256: state.apk.sha256,
         sha256SidecarUrl: state.apk.sha256SidecarUrl,
         sourceMode: state.sourceMode,
-      })
+        ...(options?.wifiOnly ? { wifiOnly: true } : {}),
+      } as Parameters<typeof yachiyoUpdateNative.downloadUpdate>[0]
+      const response = await yachiyoUpdateNative.downloadUpdate(payload)
       if (response && response.available === false) {
         throw new Error(response.reason || 'feature_disabled')
       }
@@ -414,79 +505,165 @@ export async function pauseUpdateDownload() {
 }
 
 export async function retryUpdateAction() {
+  useUpdateStore.setState({ dismissedVersion: null, dialogOpen: true })
   const state = useUpdateStore.getState()
   if (state.version && (state.apk || state.bytesTotal > 0)) {
     await downloadUpdate()
     return
   }
-  await checkForUpdates()
+  await checkForUpdates({ manual: true })
 }
 
 function scheduleUpToDateAutoReset() {
   setTimeout(() => {
-    if (useUpdateStore.getState().status === 'up-to-date') {
+    const current = useUpdateStore.getState()
+    if (current.status === 'up-to-date' && !current.dialogOpen) {
       useUpdateStore.setState({ status: 'idle' })
     }
   }, 3_000)
 }
 
-export async function checkForUpdates() {
-  useUpdateStore.setState({ status: 'checking', error: null })
-  try {
-    if (isNativeAndroidUpdaterAvailable()) {
-      const currentVersion = await platform.getVersion().catch(() => '')
-      const nativeResult = await yachiyoUpdateNative.checkLatestRelease({ currentVersion })
-      if (nativeResult.reason === 'feature_disabled') {
-        useUpdateStore.setState({ status: 'idle' })
-        return
+let activeCheckPromise: Promise<void> | null = null
+let pendingRestorePromise: Promise<void> | null = null
+
+async function maybeAutoDownloadAvailableUpdate(): Promise<void> {
+  if (!isNativeAndroidUpdaterAvailable()) return
+  const mode = settingsStore.getState().autoDownloadUpdate ?? DEFAULT_AUTO_DOWNLOAD_UPDATE
+  if (mode === 'off') return
+  const initial = useUpdateStore.getState()
+  if (
+    initial.status !== 'available' ||
+    !initial.version ||
+    !initial.apk ||
+    initial.dismissedVersion === initial.version
+  ) {
+    return
+  }
+  const targetVersion = initial.version
+  if (mode === 'wifi') {
+    const net = await yachiyoDownloadsNative.networkStatus().catch(() => null)
+    if (!net || !net.connected || !net.wifi || net.metered) return
+  }
+  const latest = useUpdateStore.getState()
+  // Never start a background download after the user explicitly dismissed this version (docs/ANDROID_IN_APP_UPDATE.md:58).
+  if (
+    latest.status !== 'available' ||
+    latest.version !== targetVersion ||
+    !latest.apk ||
+    latest.dismissedVersion === targetVersion
+  ) {
+    return
+  }
+  await downloadUpdate({ silent: true, wifiOnly: mode === 'wifi' })
+}
+
+export async function checkForUpdates(options?: { manual?: boolean }) {
+  const manual = Boolean(options?.manual)
+  if (activeCheckPromise) {
+    if (manual) {
+      useUpdateStore.setState({ dismissedVersion: null, dialogOpen: true })
+    }
+    return activeCheckPromise
+  }
+
+  const run = (async () => {
+    if (pendingRestorePromise) {
+      await pendingRestorePromise.catch(() => undefined)
+    }
+
+    const current = useUpdateStore.getState()
+    const hasActiveTransferOrInstall =
+      current.status === 'downloading' || current.status === 'downloaded' || current.status === 'permission-required'
+    if (hasActiveTransferOrInstall) {
+      if (manual) {
+        useUpdateStore.setState({ dismissedVersion: null, dialogOpen: true })
       }
-      const nextSourceMode: UpdateSourceMode =
-        nativeResult.sourceMode === 'direct'
-          ? 'direct'
-          : nativeResult.sourceMode === 'mirror'
-            ? 'mirror'
-            : useUpdateStore.getState().sourceMode
-      if (nativeResult.available && nativeResult.version && nativeResult.apk) {
-        const { dismissedVersion } = useUpdateStore.getState()
-        useUpdateStore.setState({
-          status: 'available',
-          version: nativeResult.version,
-          notes: nativeResult.notes || '',
-          releaseUrl: nativeResult.releaseUrl || null,
-          apk: nativeResult.apk,
-          variants:
-            nativeResult.variants && nativeResult.variants.length > 0 ? nativeResult.variants : [nativeResult.apk],
-          bytesDownloaded: 0,
-          bytesTotal: nativeResult.apk.size || 0,
-          bytesPerSecond: 0,
-          progress: 0,
-          paused: false,
-          sourceMode: nextSourceMode,
-          activeSourceKind: nextSourceMode,
-          activeSourceHost: nextSourceMode === 'direct' ? 'github.com' : '',
-          error: null,
-          dismissedVersion: dismissedVersion === nativeResult.version ? dismissedVersion : null,
-        })
-        return
-      }
-      useUpdateStore.setState({
-        status: 'up-to-date',
-        sourceMode: nextSourceMode,
-        error: null,
-      })
-      scheduleUpToDateAutoReset()
       return
     }
 
-    const result = await platform.checkForUpdate?.()
-    if (result && !result.started && useUpdateStore.getState().status === 'checking') {
-      useUpdateStore.setState({ status: 'idle' })
+    useUpdateStore.setState({
+      status: 'checking',
+      error: null,
+      ...(manual ? { dismissedVersion: null, dialogOpen: true } : {}),
+    })
+    try {
+      if (isNativeAndroidUpdaterAvailable()) {
+        const currentVersion = await platform.getVersion().catch(() => '')
+        const nativeResult = await yachiyoUpdateNative.checkLatestRelease({ currentVersion })
+        if (nativeResult.reason === 'feature_disabled') {
+          useUpdateStore.setState({ status: 'idle', dialogOpen: false })
+          return
+        }
+        const nextSourceMode: UpdateSourceMode =
+          nativeResult.sourceMode === 'direct'
+            ? 'direct'
+            : nativeResult.sourceMode === 'mirror'
+              ? 'mirror'
+              : useUpdateStore.getState().sourceMode
+        if (nativeResult.available && nativeResult.version && nativeResult.apk) {
+          const { dismissedVersion, dialogOpen } = useUpdateStore.getState()
+          const nextDismissedVersion = manual
+            ? null
+            : dismissedVersion === nativeResult.version
+              ? dismissedVersion
+              : null
+          useUpdateStore.setState({
+            status: 'available',
+            version: nativeResult.version,
+            notes: nativeResult.notes || '',
+            releaseUrl: nativeResult.releaseUrl || null,
+            apk: nativeResult.apk,
+            variants:
+              nativeResult.variants && nativeResult.variants.length > 0 ? nativeResult.variants : [nativeResult.apk],
+            bytesDownloaded: 0,
+            bytesTotal: nativeResult.apk.size || 0,
+            bytesPerSecond: 0,
+            progress: 0,
+            paused: false,
+            sourceMode: nextSourceMode,
+            activeSourceKind: nextSourceMode,
+            activeSourceHost: nextSourceMode === 'direct' ? 'github.com' : '',
+            error: null,
+            dismissedVersion: nextDismissedVersion,
+            dialogOpen: manual ? true : dialogOpen,
+          })
+          if (!manual && nextDismissedVersion !== nativeResult.version) {
+            void maybeAutoDownloadAvailableUpdate()
+          }
+          return
+        }
+        useUpdateStore.setState({
+          status: 'up-to-date',
+          sourceMode: nextSourceMode,
+          error: null,
+        })
+        scheduleUpToDateAutoReset()
+        return
+      }
+
+      const result = await platform.checkForUpdate?.()
+      if (result && !result.started && useUpdateStore.getState().status === 'checking') {
+        useUpdateStore.setState({ status: 'idle' })
+      }
+    } catch (error) {
+      if (useUpdateStore.getState().status === 'checking') {
+        const code = error instanceof Error ? error.message : ''
+        const message = code && code in UPDATE_ERROR_KEYS ? humanizeUpdateError(code) : t('Failed to check for updates')
+        useUpdateStore.setState({
+          status: 'error',
+          error: message,
+          ...(manual ? { dismissedVersion: null, dialogOpen: true } : {}),
+        })
+      }
     }
-  } catch (error) {
-    if (useUpdateStore.getState().status === 'checking') {
-      const code = error instanceof Error ? error.message : ''
-      const message = code && code in UPDATE_ERROR_KEYS ? humanizeUpdateError(code) : t('Failed to check for updates')
-      useUpdateStore.setState({ status: 'error', error: message })
+  })()
+
+  activeCheckPromise = run
+  try {
+    await run
+  } finally {
+    if (activeCheckPromise === run) {
+      activeCheckPromise = null
     }
   }
 }
@@ -497,7 +674,7 @@ export function scheduleStartupUpdateCheck(enabled: boolean, delay = 3_000) {
   if (!enabled || platform.type !== 'mobile' || startupTimer) return
   startupTimer = setTimeout(() => {
     startupTimer = undefined
-    void checkForUpdates()
+    void checkForUpdates({ manual: false })
   }, delay)
 }
 
@@ -508,10 +685,24 @@ export function cancelStartupUpdateCheck() {
   }
 }
 
-/** Allows Settings > About to reopen an update dismissed during startup. */
-export function reopenUpdateDialog() {
+/** Explicitly opens the update dialog across every state (triggering a manual check when idle). */
+export function openUpdateDialog() {
   const state = useUpdateStore.getState()
-  if (state.version && state.status !== 'idle') useUpdateStore.setState({ dismissedVersion: null })
+  if (state.status === 'idle') {
+    void checkForUpdates({ manual: true })
+    return
+  }
+  useUpdateStore.setState({ dialogOpen: true, dismissedVersion: null })
+}
+
+/** Allows Settings, About, Dock quick menu, and notifications to reopen or initiate an update dialog. */
+export function reopenUpdateDialog() {
+  openUpdateDialog()
+}
+
+/** Shared entrypoint for manual check actions (Dock quick menu, Settings, About). */
+export function triggerManualUpdateCheck() {
+  return checkForUpdates({ manual: true })
 }
 
 /** Legacy desktop entrypoint retained for existing callers. */
@@ -613,7 +804,8 @@ export function applyNativeUpdateDownloadStatus(result: NativeUpdateDownloadStat
       bytesPerSecond: 0,
       paused: false,
       error: null,
-      dismissedVersion: version,
+      dismissedVersion: null,
+      dialogOpen: false,
     })
     return false
   }
@@ -641,6 +833,7 @@ export function applyNativeUpdateDownloadStatus(result: NativeUpdateDownloadStat
       paused: false,
       error: null,
       dismissedVersion: null,
+      dialogOpen: false,
     })
   }
   return false
@@ -775,10 +968,20 @@ export function initUpdateListeners() {
  */
 export async function restorePendingInstall() {
   if (platform.type !== 'mobile' || !platform.getUpdateDownloadStatus) return
+  const task = (async () => {
+    try {
+      const result = await platform.getUpdateDownloadStatus?.()
+      if (result && applyNativeUpdateDownloadStatus(result)) startUpdateDownloadMonitor()
+    } catch {
+      // A missing or unverifiable file simply leaves the updater idle.
+    }
+  })()
+  pendingRestorePromise = task
   try {
-    const result = await platform.getUpdateDownloadStatus()
-    if (applyNativeUpdateDownloadStatus(result)) startUpdateDownloadMonitor()
-  } catch {
-    // A missing or unverifiable file simply leaves the updater idle.
+    await task
+  } finally {
+    if (pendingRestorePromise === task) {
+      pendingRestorePromise = null
+    }
   }
 }

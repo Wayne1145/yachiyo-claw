@@ -187,12 +187,14 @@ describe('Coding IDE clean-room flagship layout, modular architecture & Liquid G
     expect(styles).toMatch(/\.coding-diff-line\s*\{[^}]*grid-template-columns:\s*42px\s+minmax\(0,\s*1fr\);/s)
     expect(styles).toMatch(/\.coding-diff-code\s*\{[^}]*white-space:\s*pre;/s)
 
-    // Round-4 P0-1 & P1 Run tab: AdaptiveSelect (no raw <select>), 3000-line log cap, startSeqRef + AbortController, no data-glass="chrome" on FAB
+    // Round-4/6 P0 & P1 Run tab: AdaptiveSelect (no raw <select>), 3000-line log cap, isolated previewSeqRef + buildSeqRef + AbortController, no data-glass="chrome" on FAB
     expect(runSource).not.toContain("t('手机 375px')")
     expect(runSource).not.toContain('<select')
     expect(runSource).toContain('<AdaptiveSelect')
-    expect(runSource).toContain('startSeqRef')
+    expect(runSource).toContain('previewSeqRef')
+    expect(runSource).toContain('buildSeqRef')
     expect(runSource).toContain('previewAbortRef')
+    expect(runSource).toContain('stoppingPreview')
     expect(runSource).toContain('MAX_LOG_RENDER_LINES')
     expect(runSource).toContain('sandbox="allow-scripts allow-same-origin allow-forms allow-modals"')
     expect(runSource).not.toMatch(/className="coding-ai-fix-fab"[^>]*data-glass="chrome"/)
@@ -234,24 +236,52 @@ describe('Coding IDE clean-room flagship layout, modular architecture & Liquid G
     expect(mobilePlatformSource).toContain('public async sandboxRead(params: { filePath: string; workingDirectory?: string })')
     expect(mobilePlatformSource).toContain('public async sandboxWrite(params: { filePath: string; content: string; workingDirectory?: string })')
 
-    // Round-5 P0/P1/P2 contracts: preview cancel busy-clear + error surfacing + EADDRINUSE retry,
-    // Keep-Alive workspaceRevision sync, IME/selection editor hardening, store polling throttle, and Java concurrency/SAF safety
+    // Round-5 & Round-6 P0/P1/P2 contracts: isolated previewSeqRef + cancel busy-clear + stoppingPreview + error surfacing + EADDRINUSE retry,
+    // Keep-Alive workspaceRevision sync + deleted-file banner + scroll line preservation + openReqSeqRef + gutter lineCount memo,
+    // IME symbol settle + adjacency coalesce, swipe blocks + FLIP origin + Apple rubber band, store polling throttle, and Java concurrency/SAF safety
     const runSource = codingModules['CodingRunView.tsx']
     const codeSource = codingModules['CodingCodeView.tsx']
     const workspaceSource = codingModules['CodingProjectWorkspace.tsx']
     const changesViewSource = codingModules['CodingChangesView.tsx']
+    const conversationSource = codingModules['CodingConversationView.tsx']
+    const homeSource = codingModules['CodingHome.tsx']
     const editorHistorySource = codingModules['useEditorHistory.ts']
     const modalSource = codingModules['CreateProjectModal.tsx']
 
     expect(runSource).toContain('useCodingBuildRuns(projectId, { active: isActive })')
-    expect(runSource).toMatch(/cancelPreviewStartup[\s\S]{0,360}setBusy\(\(prev\)\s*=>\s*\(prev === 'preview' \? '' : prev\)\)/)
+    expect(runSource).toMatch(/cancelPreviewStartup[\s\S]{0,360}setPreviewBusy\(false\)/)
+    expect(runSource).toContain('previewStartingRunRef.current?.id === run.id')
+    expect(runSource).toContain('disabled={stoppingPreview}')
     expect(runSource).toContain('isPortInUseError(rawOutput)')
-    expect(runSource).toMatch(/if\s*\(kind === 'preview'\)\s*\{\s*setPreviewError\(message\)/)
+    expect(runSource).toContain('setPreviewError(message)')
 
     expect(workspaceSource).toContain('workspaceRevision={workspaceRevision}')
     expect(workspaceSource).toContain('onWorkspaceFilesChanged={bumpWorkspaceRevision}')
+    expect(workspaceSource).toContain('consumeSharedOrigin')
+    expect(homeSource).toContain('captureSharedOrigin')
+    expect(homeSource).toContain("DEVELOP_QUICK_ACTION_EVENT = 'yachiyo:develop-quick-action'")
+    expect(homeSource).toContain('consumePendingDevelopQuickAction')
+    expect(homeSource).toContain('clearPendingDevelopQuickAction')
+    expect(homeSource).toContain('useAppleRubberBand')
+    expect(conversationSource).toContain('useAppleRubberBand')
+    expect(changesViewSource).toContain('useAppleRubberBand')
+    expect(runSource).toContain('useAppleRubberBand')
+    expect(codeSource).not.toContain('useAppleRubberBand')
+
+    // Horizontal swipe-blocking on all wide scrollable surfaces inside Coding IDE
+    expect(homeSource).toMatch(/coding-filter-pills[\s\S]{0,120}data-yachiyo-tab-swipe="block"/)
+    expect(changesViewSource).toContain('className="coding-diff-scroll" data-yachiyo-tab-swipe="block"')
+    expect(codeSource).toMatch(/coding-code-frame[\s\S]{0,120}data-yachiyo-tab-swipe="block"/)
+    expect(codeSource).toMatch(/coding-code-readonly[\s\S]{0,120}data-yachiyo-tab-swipe="block"/)
+
     expect(changesViewSource).toContain('mutatesWorkspace: true')
     expect(codeSource).toContain('coding-disk-conflict-bar')
+    expect(codeSource).toContain('coding-disk-conflict-btn-primary')
+    expect(codeSource).toContain("kind: 'deleted'")
+    expect(codeSource).toContain('openReqSeqRef')
+    expect(codeSource).toContain('pendingScrollLineRef')
+    expect(codeSource).toContain('gutterItems')
+    expect(codeSource).toContain('useLayoutEffect')
     expect(codeSource).toContain('if (editing) return []')
     expect(codeSource).toContain('invalidateCodingProject(project.id)')
     expect(codeSource).toContain('wideExplorerHost.offsetParent !== null')
@@ -262,8 +292,11 @@ describe('Coding IDE clean-room flagship layout, modular architecture & Liquid G
     expect(editorHistorySource).toContain('syncSelection')
     expect(editorHistorySource).toContain('beginComposition')
     expect(editorHistorySource).toContain('endComposition')
+    expect(editorHistorySource).toContain('insertWithCompositionSettle')
+    expect(editorHistorySource).toContain('isAdjacentToLastEdit')
     expect(modalSource).toContain('nameTouchedRef')
     expect(modalSource).toContain('storageLow')
+    expect(modalSource).toContain('disabled={isFormInvalid || storageLow}')
 
     expect(projectStoreSource).toContain("run.kind !== 'preview'")
     expect(projectStoreSource).toContain('pollPreview ? 15_000 : false')
@@ -278,16 +311,20 @@ describe('Coding IDE clean-room flagship layout, modular architecture & Liquid G
     })
     expect(projectsSource).toMatch(/syncAttempted = true\s+const synced = await syncCodingExternalWorkspace/)
 
-    // Android Java plugins: bounded executors, striped path locks, non-blocking fast-path init/jobs, binary-safe grep,
-    // UUID atomic temp files, UTF-8 boundary readSlice, preview pruning, bidirectional SAF mirror pruning & tracked dir delete
+    // Android Java plugins: bounded executors, striped path locks (write/edit/delete/writePluginFile), rootfsLifecycleLock,
+    // 8KB binary head pre-probe in grep, UUID atomic temp files, UTF-8 boundary readSlice, preview pruning,
+    // bidirectional SAF mirror pruning, corrupt-name skip stats, duplicate SAF cleanup & write rollback
     expect(sandboxJava).toContain('resolveCallWorkspace(PluginCall call, boolean createIfMissing)')
     expect(sandboxJava).toContain('requested.startsWith("content://")')
     expect(sandboxJava).toContain('walkFiles(File workspaceRoot, File directory, boolean apkScan')
     expect(sandboxJava).toContain('createBoundedFileExecutor()')
     expect(sandboxJava).toContain('fileExecutor.execute(')
     expect(sandboxJava).toContain('PATH_LOCKS')
+    expect(sandboxJava).toContain('rootfsLifecycleLock')
     expect(sandboxJava).toContain('synchronized (lockForPath(target))')
+    expect((sandboxJava.match(/synchronized \(lockForPath\(target\)\)/g) || []).length).toBeGreaterThanOrEqual(4)
     expect(sandboxJava).toContain('installer.isInstalled()')
+    expect(sandboxJava).toContain('isBinaryFileHead(')
     expect(sandboxJava).toContain('grepFileContent(')
     expect(sandboxJava).toContain('writeAtomically(File target, byte[] bytes)')
     expect(sandboxJava).toContain('UUID.randomUUID() + ".yachiyo.tmp"')
@@ -300,6 +337,10 @@ describe('Coding IDE clean-room flagship layout, modular architecture & Liquid G
     expect(workspaceJava).toContain('previouslySynced.contains(relPath)')
     expect(workspaceJava).toContain('pruneMirrorEntries(')
     expect(workspaceJava).toContain('deleteTrackedSubtree(')
+    expect(workspaceJava).toContain('classifySafEntryName(')
+    expect(workspaceJava).toContain('stats.skipped += 1')
+    expect(workspaceJava).toContain('Map<String, List<DocumentFile>> existing')
+    expect(workspaceJava).toContain('if (createdNew)')
     expect(workspaceJava).toContain('.saf-manifest')
     expect(workspaceJava).not.toContain('createFile("application/octet-stream"')
   })
@@ -387,6 +428,12 @@ describe('Coding IDE clean-room flagship layout, modular architecture & Liquid G
     expect(styles).toMatch(
       /\.yachiyo-mobile-shell\[data-shell-layout='wide'\]\s+\.coding-file-breadcrumb\s*\{[^}]*pointer-events:\s*none;/s
     )
+
+    // Round-6 P1: Apple spring motion tokens replace stiff ease-out transitions across Coding IDE
+    expect(styles).toContain('--coding-ease-spring:')
+    expect(styles).toContain('--coding-ease-apple:')
+    expect(styles).toContain('--coding-press-scale:')
+    expect(styles).not.toContain('ease-out')
 
     // Round-5 P0-1b: Zero flex+gap declarations in coding-workspace.css for Android 11 Chromium 83 compatibility
     const strippedCodingCss = styles.replace(/\/\*[\s\S]*?\*\//g, '')

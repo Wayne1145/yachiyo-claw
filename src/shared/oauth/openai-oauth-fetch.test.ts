@@ -2,8 +2,10 @@ import type { ModelDependencies } from '@shared/types/adapters'
 import { describe, expect, it, vi } from 'vitest'
 import {
   createOpenAIOAuthFetch,
+  normalizeResponsesCallId,
   normalizeResponsesPayload,
   sanitizeResponsesInput,
+  sanitizeToolsForResponses,
   UNSUPPORTED_RESPONSES_FIELDS,
 } from './openai-oauth-fetch'
 
@@ -285,5 +287,115 @@ describe('createOpenAIOAuthFetch', () => {
       { store: false }
     )
     expect(emptyFallback).toEqual([{ role: 'user', content: [{ type: 'input_text', text: 'Continue.' }] }])
+  })
+
+  it('strips stateless reasoning without encrypted_content, maps >64-char call_id deterministically, flattens root anyOf tool schemas, and guarantees a non-developer input item', () => {
+    const oversizedCallId =
+      'mcp_github_enterprise_repository_pull_request_review_comment_call_0123456789abcdef_extra_long_suffix'
+    expect(oversizedCallId.length).toBeGreaterThan(64)
+
+    const mappedCallId = normalizeResponsesCallId(oversizedCallId)
+    expect(mappedCallId.length).toBeLessThanOrEqual(64)
+    expect(normalizeResponsesCallId(oversizedCallId)).toBe(mappedCallId)
+
+    const normalized = normalizeResponsesPayload(
+      {
+        model: 'gpt-5.4',
+        store: false,
+        input: [
+          { role: 'system', content: 'Developer rules' },
+          // Missing encrypted_content under store=false -> MUST be stripped!
+          { type: 'reasoning', id: 'rs_no_enc', summary: [{ type: 'summary_text', text: 'local thought' }] },
+          // Blank encrypted_content under store=false -> MUST be stripped!
+          { type: 'reasoning', id: 'rs_blank_enc', encrypted_content: '   ' },
+          // Valid encrypted reasoning + oversized >64 char paired call_id
+          { type: 'reasoning', id: 'rs_keep_enc', encrypted_content: 'enc_payload_ok' },
+          { type: 'function_call', call_id: oversizedCallId, name: 'mcp_review', arguments: { pr: 7 } },
+          { type: 'function_call_output', call_id: oversizedCallId, output: 'approved' },
+        ],
+        tools: [
+          {
+            type: 'function',
+            name: 'device_action',
+            strict: true,
+            parameters: {
+              oneOf: [
+                {
+                  type: 'object',
+                  properties: {
+                    action: { const: 'tap' },
+                    x: { type: 'number' },
+                  },
+                  required: ['action', 'x'],
+                },
+                {
+                  type: 'object',
+                  properties: {
+                    action: { const: 'back' },
+                  },
+                  required: ['action'],
+                },
+              ],
+            },
+          },
+        ],
+      },
+      'codex'
+    )
+
+    expect(normalized.input).toEqual([
+      { role: 'developer', content: 'Developer rules' },
+      { type: 'reasoning', id: 'rs_keep_enc', encrypted_content: 'enc_payload_ok' },
+      { type: 'function_call', call_id: mappedCallId, name: 'mcp_review', arguments: '{"pr":7}' },
+      { type: 'function_call_output', call_id: mappedCallId, output: 'approved' },
+    ])
+
+    const [deviceTool] = normalized.tools as Array<{
+      type: string
+      name: string
+      strict?: boolean
+      parameters: Record<string, unknown>
+    }>
+    expect(deviceTool.strict).toBeUndefined()
+    expect(deviceTool.parameters.type).toBe('object')
+    expect(deviceTool.parameters).not.toHaveProperty('anyOf')
+    expect(deviceTool.parameters).not.toHaveProperty('oneOf')
+    expect(deviceTool.parameters.required).toEqual(['action'])
+    expect(deviceTool.parameters.properties).toEqual({
+      action: { enum: ['tap', 'back'] },
+      x: { type: 'number' },
+    })
+
+    // Also verify sanitizeToolsForResponses flattens direct root anyOf directly.
+    const [directUnionTool] = sanitizeToolsForResponses([
+      {
+        type: 'function',
+        name: 'union_root',
+        parameters: {
+          anyOf: [
+            { type: 'object', properties: { mode: { const: 'a' }, a: { type: 'string' } }, required: ['mode', 'a'] },
+            { type: 'object', properties: { mode: { const: 'b' }, b: { type: 'number' } }, required: ['mode', 'b'] },
+          ],
+        },
+      },
+    ]) as Array<{ parameters: Record<string, unknown> }>
+    expect(directUnionTool.parameters.type).toBe('object')
+    expect(directUnionTool.parameters).not.toHaveProperty('anyOf')
+    expect(directUnionTool.parameters.required).toEqual(['mode'])
+
+    // If only a system/developer item survives after stripping empty user messages,
+    // append a fallback user turn so Responses API never receives developer-only input.
+    const devOnly = sanitizeResponsesInput(
+      [
+        { role: 'system', content: 'System instructions' },
+        { role: 'user', content: [{ type: 'input_text', text: '' }] },
+      ],
+      'chatgpt',
+      { store: false }
+    )
+    expect(devOnly).toEqual([
+      { role: 'developer', content: 'System instructions' },
+      { role: 'user', content: [{ type: 'input_text', text: 'Continue.' }] },
+    ])
   })
 })

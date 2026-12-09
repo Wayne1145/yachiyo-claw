@@ -10,10 +10,7 @@ import androidx.work.Worker;
 import androidx.work.WorkerParameters;
 import java.io.File;
 import java.net.HttpURLConnection;
-import java.net.Inet4Address;
-import java.net.Inet6Address;
 import java.net.InetAddress;
-import java.net.InetSocketAddress;
 import java.net.Proxy;
 import java.net.URI;
 import java.net.URL;
@@ -108,13 +105,13 @@ public final class GenericDownloadWorker extends Worker {
             }
             if (stopSignal.stopped()) throw new InterruptedException("download_paused");
             try {
-                transfer(id, kind, title, target, total, digest, requirePublicHttps(request.getString("url")));
+                transfer(id, kind, title, target, total, digest, requireAllowedUrl(getApplicationContext(), request.getString("url")));
             } catch (Exception primaryError) {
                 String fallback = request.optString("fallbackUrl", "");
                 if (fallback.isBlank() || isStopped() || DownloadTaskStore.shouldStop(getApplicationContext(), id)) throw primaryError;
                 // The digest binds the mirrors to identical bytes. Keep verified-layout segments across network failures.
                 if (digest.isBlank()) DownloadTransfer.discard(target);
-                transfer(id, kind, title, target, total, digest, requirePublicHttps(fallback));
+                transfer(id, kind, title, target, total, digest, requireAllowedUrl(getApplicationContext(), fallback));
             }
             DownloadTaskStore.updateGeneric(getApplicationContext(), id, kind, title, "completed", total, total, 0, null);
             DownloadTaskStore.releaseActiveWorker(getApplicationContext(), id, workerId);
@@ -175,7 +172,7 @@ public final class GenericDownloadWorker extends Worker {
      */
     static ProbeResult probe(Context context, String value, long maximumBytes) throws Exception {
         if (maximumBytes <= 0 || maximumBytes > MAX_BYTES) throw new IllegalArgumentException("download_probe_limit_invalid");
-        URL initial = requirePublicHttps(value);
+        URL initial = requireAllowedUrl(context, value);
         HttpURLConnection head = null;
         try {
             head = open(context, initial, "HEAD", -1, -1);
@@ -227,8 +224,14 @@ public final class GenericDownloadWorker extends Worker {
     private static HttpURLConnection open(Context context, URL initial, String method, long start, long end) throws Exception {
         URL current = initial;
         for (int redirects = 0; redirects <= 5; redirects++) {
-            requirePublicHttps(current.toString());
-            HttpURLConnection connection = (HttpURLConnection) current.openConnection(proxy(context));
+            Proxy activeProxy = YachiyoDownloadSettingsPlugin.resolveProxy(context, current);
+            boolean proxied = activeProxy != null && activeProxy.type() != Proxy.Type.DIRECT;
+            if (proxied) {
+                requireHttpsSyntax(current.toString());
+            } else {
+                requirePublicHttps(current.toString(), YachiyoDownloadSettingsPlugin.isVpnTransportActive(context));
+            }
+            HttpURLConnection connection = YachiyoDownloadSettingsPlugin.openConnection(current, activeProxy);
             connection.setInstanceFollowRedirects(false);
             connection.setConnectTimeout(20_000);
             connection.setReadTimeout(30_000);
@@ -240,8 +243,8 @@ public final class GenericDownloadWorker extends Worker {
             if (status >= 300 && status < 400) {
                 String location = connection.getHeaderField("Location");
                 connection.disconnect();
-                if (location == null) throw new IllegalStateException("download_redirect_invalid");
-                current = requirePublicHttps(new URL(current, location).toString());
+                if (location == null || location.isBlank()) throw new IllegalStateException("download_redirect_invalid");
+                current = requireAllowedUrl(context, new URL(current, location.trim()).toString());
                 continue;
             }
             return connection;
@@ -249,12 +252,31 @@ public final class GenericDownloadWorker extends Worker {
         throw new IllegalStateException("download_redirect_limit");
     }
 
+    static URL requireAllowedUrl(Context context, String value) throws Exception {
+        URL url = requireHttpsSyntax(value);
+        Proxy activeProxy = YachiyoDownloadSettingsPlugin.resolveProxy(context, url);
+        if (activeProxy != null && activeProxy.type() != Proxy.Type.DIRECT) {
+            return url;
+        }
+        return requirePublicHttps(value, YachiyoDownloadSettingsPlugin.isVpnTransportActive(context));
+    }
+
     static URL requirePublicHttps(String value) throws Exception {
+        return requirePublicHttps(value, false);
+    }
+
+    static URL requirePublicHttps(String value, boolean vpnActive) throws Exception {
         URL url = requireHttpsSyntax(value);
         URI uri = url.toURI();
-        InetAddress[] addresses = InetAddress.getAllByName(uri.getHost());
+        String host = uri.getHost();
+        boolean allowFakeIp = !YachiyoDownloadSettingsPlugin.isIpLiteralHost(host);
+        InetAddress[] addresses = InetAddress.getAllByName(host);
         if (addresses.length == 0) throw new IllegalArgumentException("download_host_unresolved");
-        for (InetAddress address : addresses) if (!isPublic(address)) throw new IllegalArgumentException("download_host_private");
+        for (InetAddress address : addresses) {
+            if (!isPublic(address, allowFakeIp, vpnActive)) {
+                throw new IllegalArgumentException("download_host_private");
+            }
+        }
         return url;
     }
 
@@ -268,37 +290,8 @@ public final class GenericDownloadWorker extends Worker {
         return uri.toURL();
     }
 
-    private static boolean isPublic(InetAddress address) {
-        if (address.isAnyLocalAddress() || address.isLoopbackAddress() || address.isLinkLocalAddress()
-            || address.isSiteLocalAddress() || address.isMulticastAddress()) return false;
-        byte[] bytes = address.getAddress();
-        if (address instanceof Inet4Address) {
-            int a = bytes[0] & 255, b = bytes[1] & 255, c = bytes[2] & 255;
-            return a != 0 && a != 10 && a != 127 && a < 224
-                && !(a == 100 && b >= 64 && b <= 127)
-                && !(a == 169 && b == 254)
-                && !(a == 172 && b >= 16 && b <= 31)
-                && !(a == 192 && b == 168)
-                && !(a == 192 && b == 0 && (c == 0 || c == 2))
-                && !(a == 198 && (b == 18 || b == 19 || (b == 51 && c == 100)))
-                && !(a == 203 && b == 0 && c == 113);
-        }
-        if (address instanceof Inet6Address) {
-            int first = bytes[0] & 255;
-            if ((first & 0xfe) == 0xfc) return false;
-            return !(bytes[0] == 0x20 && bytes[1] == 0x01 && bytes[2] == 0x0d && (bytes[3] & 255) == 0xb8);
-        }
-        return false;
-    }
-
-    private static Proxy proxy(Context context) {
-        try {
-            String value = YachiyoDownloadSettingsPlugin.proxy(context);
-            if (value == null || value.isBlank()) return Proxy.NO_PROXY;
-            URL url = new URL(value);
-            int port = url.getPort() > 0 ? url.getPort() : ("https".equalsIgnoreCase(url.getProtocol()) ? 443 : 80);
-            return new Proxy(Proxy.Type.HTTP, new InetSocketAddress(url.getHost(), port));
-        } catch (Exception ignored) { return Proxy.NO_PROXY; }
+    static boolean isPublic(InetAddress address, boolean allowFakeIp, boolean vpnActive) {
+        return !YachiyoDownloadSettingsPlugin.isBlockedResolvedAddress(address, allowFakeIp, vpnActive);
     }
 
     private static String safe(Exception error) {

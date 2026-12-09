@@ -11,8 +11,10 @@ import { AndroidNativeLiquidGlassRegionSync } from './AndroidAppShell'
 import { AndroidPagerGestureLockProvider } from './android-pager-gesture-lock'
 import {
   createNativeLiquidGlassRegionTracker,
+  hasBlockingLiquidGlassOverlay,
   measureNativeLiquidGlassChrome,
   shouldTrackNativeLiquidGlassRegions,
+  YACHIYO_RUBBERBAND_STATE_EVENT,
 } from './liquid-glass-regions'
 
 const bridgeState = vi.hoisted(() => ({
@@ -1217,6 +1219,199 @@ describe('Android Native Liquid Glass Region Tracker', () => {
     expect(setRegions).toHaveBeenCalledTimes(2)
     expect(setRegions.mock.calls[1]?.[0]).toHaveLength(4)
 
+    tracker.stop()
+  })
+
+  it('drops only scroll-coupled regions during rubber-band bounce (including short alwaysBounceVertical pages) without flickering stationary Dock', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const { shell } = buildShellFixture()
+
+    // Short page inside a rubber-band container (scrollHeight === clientHeight, overflow: visible):
+    // descendants MUST still be classified as scroll-coupled so GPU translate3d overscroll never detaches rims.
+    const shortRubberBandPage = document.createElement('div')
+    shortRubberBandPage.setAttribute('data-yachiyo-rubberband-container', 'true')
+    mockRect(shortRubberBandPage, { left: 0, top: 150, width: 390, height: 470 })
+    Object.defineProperty(shortRubberBandPage, 'scrollHeight', { configurable: true, value: 470 })
+    Object.defineProperty(shortRubberBandPage, 'clientHeight', { configurable: true, value: 470 })
+
+    const segmented = document.createElement('div')
+    segmented.className = 'coding-workspace-segmented'
+    segmented.style.borderRadius = '999px'
+    mockRect(segmented, { left: 16, top: 180, width: 358, height: 44 })
+
+    const searchPill = document.createElement('div')
+    searchPill.className = 'settings-search'
+    searchPill.style.borderRadius = '22px'
+    mockRect(searchPill, { left: 16, top: 244, width: 358, height: 44 })
+
+    shortRubberBandPage.append(segmented, searchPill)
+    shell.appendChild(shortRubberBandPage)
+
+    // Verify measureNativeLiquidGlassChrome flags descendants of [data-yachiyo-rubberband-container] as scroll-coupled.
+    const resting = measureNativeLiquidGlassChrome({ root: shell, windowRef: window })
+    expect(resting.hasScrollCoupledRegions).toBe(true)
+    expect(resting.regions.map((r) => r.id)).toEqual([
+      'nav',
+      'header-tools',
+      'header-agent',
+      'composer',
+      'coding-workspace-segmented',
+      'settings-search',
+    ])
+
+    const setRegions = vi.fn().mockResolvedValue({ applied: true, regionCount: 6, activeTier: 'HARDWARE_AGSL' })
+    const clearRegions = vi.fn().mockResolvedValue({ cleared: true })
+    const tracker = createNativeLiquidGlassRegionTracker({
+      root: shell,
+      setRegions,
+      clearRegions,
+    })
+
+    flushNextRaf()
+    await flushMicrotasks()
+    expect(setRegions).toHaveBeenCalledTimes(1)
+    expect(document.documentElement.dataset.yachiyoNativeGlassRegions).toBe('active')
+
+    // 1. Window rubber-band event (`bouncing: true`) immediately omits ONLY scroll-coupled regions;
+    // stationary Dock/header/composer remain active and clearRegions() is NEVER called (zero Dock flicker).
+    window.dispatchEvent(
+      new CustomEvent(YACHIYO_RUBBERBAND_STATE_EVENT, { detail: { bouncing: true } })
+    )
+    expect(clearRegions).not.toHaveBeenCalled()
+    expect(setRegions).toHaveBeenCalledTimes(2)
+    expect(setRegions.mock.calls[1]?.[0]?.map((r: { id: string }) => r.id)).toEqual([
+      'nav',
+      'header-tools',
+      'header-agent',
+      'composer',
+    ])
+    expect(document.documentElement.dataset.yachiyoNativeGlassRegions).toBe('active')
+
+    // Content-scroll settle timeout expiring while still bouncing must NOT prematurely restore rims.
+    shortRubberBandPage.scrollTop = 24
+    shortRubberBandPage.dispatchEvent(new Event('scroll'))
+    vi.advanceTimersByTime(200)
+    flushNextRaf()
+    await flushMicrotasks()
+    expect(setRegions).toHaveBeenCalledTimes(2)
+
+    // 2. Spring returns to rest (`bouncing: false`) -> schedules rAF and restores scroll-coupled regions cleanly.
+    window.dispatchEvent(
+      new CustomEvent(YACHIYO_RUBBERBAND_STATE_EVENT, { detail: { bouncing: false } })
+    )
+    flushNextRaf()
+    await flushMicrotasks()
+    expect(setRegions).toHaveBeenCalledTimes(3)
+    expect(setRegions.mock.calls[2]?.[0]?.map((r: { id: string }) => r.id)).toEqual([
+      'nav',
+      'header-tools',
+      'header-agent',
+      'composer',
+      'coding-workspace-segmented',
+      'settings-search',
+    ])
+    expect(clearRegions).not.toHaveBeenCalled()
+
+    // 3. Direct imperative API `setScrollBouncing(true/false)` works identically without calling clearRegions.
+    tracker.setScrollBouncing(true)
+    expect(setRegions).toHaveBeenCalledTimes(4)
+    expect(setRegions.mock.calls[3]?.[0]?.map((r: { id: string }) => r.id)).toEqual([
+      'nav',
+      'header-tools',
+      'header-agent',
+      'composer',
+    ])
+    expect(clearRegions).not.toHaveBeenCalled()
+
+    tracker.setScrollBouncing(false)
+    flushNextRaf()
+    await flushMicrotasks()
+    expect(setRegions).toHaveBeenCalledTimes(5)
+    expect(setRegions.mock.calls[4]?.[0]).toHaveLength(6)
+
+    // 4. After stop(), rubber-band events are completely ignored (listener removed).
+    tracker.stop()
+    await flushMicrotasks()
+    expect(clearRegions).toHaveBeenCalledTimes(1)
+    window.dispatchEvent(
+      new CustomEvent(YACHIYO_RUBBERBAND_STATE_EVENT, { detail: { bouncing: true } })
+    )
+    expect(setRegions).toHaveBeenCalledTimes(5)
+  })
+
+  it('tracks portaled Dock long-press popover menu as native AGSL POPOVER without being killed by hasBlockingLiquidGlassOverlay', async () => {
+    const { shell } = buildShellFixture()
+
+    // Mount Dock long-press quick-action menu portaled directly under document.body (outside .yachiyo-mobile-shell).
+    const dockMenu = document.createElement('div')
+    dockMenu.className = 'yachiyo-dock-quick-menu'
+    dockMenu.setAttribute('role', 'menu')
+    dockMenu.setAttribute('data-yachiyo-glass-surface', 'popover')
+    dockMenu.setAttribute('data-yachiyo-glass-priority', '1')
+    dockMenu.setAttribute('data-yachiyo-glass-id', 'dock-quick-menu')
+    dockMenu.style.borderRadius = '22px'
+    mockRect(dockMenu, { left: 20, top: 520, width: 220, height: 210 })
+    document.body.appendChild(dockMenu)
+
+    // Priority-1 native-glass popover menu must NOT be misclassified as a blocking overlay.
+    expect(hasBlockingLiquidGlassOverlay(document, window)).toBe(false)
+
+    const setRegions = vi.fn().mockResolvedValue({ applied: true, regionCount: 5, activeTier: 'HARDWARE_AGSL' })
+    const clearRegions = vi.fn().mockResolvedValue({ cleared: true })
+    const tracker = createNativeLiquidGlassRegionTracker({
+      root: shell,
+      transitioning: true,
+      setRegions,
+      clearRegions,
+    })
+
+    // While spring animation is running (`transitioning: true`), omit scaling popover to prevent lag ghosting.
+    flushNextRaf()
+    await flushMicrotasks()
+    expect(clearRegions).not.toHaveBeenCalled()
+    expect(setRegions).toHaveBeenCalledTimes(1)
+    expect(setRegions.mock.calls[0]?.[0]?.map((r: { id: string }) => r.id)).toEqual(['nav'])
+
+    // On animation completion (`setTransitioning(false); flushNow()`), portaled Dock popover snaps cleanly
+    // into native AGSL with role='popover' and exact settled geometry.
+    tracker.setTransitioning(false)
+    tracker.flushNow()
+    await flushMicrotasks()
+    expect(clearRegions).not.toHaveBeenCalled()
+    expect(setRegions).toHaveBeenCalledTimes(2)
+    expect(setRegions.mock.calls[1]?.[0]).toContainEqual({
+      id: 'dock-quick-menu',
+      x: 20,
+      y: 520,
+      width: 220,
+      height: 210,
+      cornerRadius: 22,
+      shape: 'rounded-rect',
+      role: 'popover',
+    })
+    expect(document.documentElement.dataset.yachiyoNativeGlassRegions).toBe('active')
+
+    // A regular non-AGSL role="menu" (without data-yachiyo-glass-surface="popover" priority="1") STILL blocks!
+    const regularMenu = document.createElement('div')
+    regularMenu.setAttribute('role', 'menu')
+    mockRect(regularMenu, { left: 40, top: 200, width: 180, height: 140 })
+    document.body.appendChild(regularMenu)
+    expect(hasBlockingLiquidGlassOverlay(document, window)).toBe(true)
+
+    tracker.flushNow()
+    await flushMicrotasks()
+    expect(clearRegions).toHaveBeenCalledTimes(1)
+    expect(document.documentElement.dataset.yachiyoNativeGlassRegions).toBeUndefined()
+
+    // Removing the regular menu restores Dock + AGSL popover cleanly.
+    regularMenu.remove()
+    expect(hasBlockingLiquidGlassOverlay(document, window)).toBe(false)
+    tracker.flushNow()
+    await flushMicrotasks()
+    expect(setRegions).toHaveBeenCalledTimes(3)
+    expect(setRegions.mock.calls[2]?.[0]?.some((r: { id: string; role?: string }) => r.id === 'dock-quick-menu' && r.role === 'popover')).toBe(true)
+
+    dockMenu.remove()
     tracker.stop()
   })
 

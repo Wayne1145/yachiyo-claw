@@ -1,26 +1,4 @@
-import type { ComponentType, ReactElement } from 'react'
-
-// Import only Mono and Color components to avoid @lobehub/ui dependency
-import BaichuanColor from '@lobehub/icons/es/Baichuan/components/Color'
-import ChatGLMColor from '@lobehub/icons/es/ChatGLM/components/Color'
-import ClaudeColor from '@lobehub/icons/es/Claude/components/Color'
-import CohereColor from '@lobehub/icons/es/Cohere/components/Color'
-import DeepSeekColor from '@lobehub/icons/es/DeepSeek/components/Color'
-import DoubaoColor from '@lobehub/icons/es/Doubao/components/Color'
-import GeminiColor from '@lobehub/icons/es/Gemini/components/Color'
-import GrokMono from '@lobehub/icons/es/Grok/components/Mono'
-import HunyuanColor from '@lobehub/icons/es/Hunyuan/components/Color'
-import KimiColor from '@lobehub/icons/es/Kimi/components/Color'
-import MetaColor from '@lobehub/icons/es/Meta/components/Color'
-import MinimaxColor from '@lobehub/icons/es/Minimax/components/Color'
-import MistralColor from '@lobehub/icons/es/Mistral/components/Color'
-import MoonshotMono from '@lobehub/icons/es/Moonshot/components/Mono'
-import OpenAIMono from '@lobehub/icons/es/OpenAI/components/Mono'
-import PerplexityColor from '@lobehub/icons/es/Perplexity/components/Color'
-import QwenColor from '@lobehub/icons/es/Qwen/components/Color'
-import StepfunColor from '@lobehub/icons/es/Stepfun/components/Color'
-import YiColor from '@lobehub/icons/es/Yi/components/Color'
-import ZhipuColor from '@lobehub/icons/es/Zhipu/components/Color'
+import { type ComponentType, lazy, type ReactElement, Suspense } from 'react'
 
 interface IconProps {
   size?: number | string
@@ -29,6 +7,28 @@ interface IconProps {
 }
 
 type IconComponent = ComponentType<IconProps>
+
+// Lazy-load all @lobehub/icons brand SVGs (~106 KB rendered) so none land in the initial paint chunk.
+const BaichuanColor = lazy(() => import('@lobehub/icons/es/Baichuan/components/Color'))
+const ChatGLMColor = lazy(() => import('@lobehub/icons/es/ChatGLM/components/Color'))
+const ClaudeColor = lazy(() => import('@lobehub/icons/es/Claude/components/Color'))
+const CohereColor = lazy(() => import('@lobehub/icons/es/Cohere/components/Color'))
+const DeepSeekColor = lazy(() => import('@lobehub/icons/es/DeepSeek/components/Color'))
+const DoubaoColor = lazy(() => import('@lobehub/icons/es/Doubao/components/Color'))
+const GeminiColor = lazy(() => import('@lobehub/icons/es/Gemini/components/Color'))
+const GrokMono = lazy(() => import('@lobehub/icons/es/Grok/components/Mono'))
+const HunyuanColor = lazy(() => import('@lobehub/icons/es/Hunyuan/components/Color'))
+const KimiColor = lazy(() => import('@lobehub/icons/es/Kimi/components/Color'))
+const MetaColor = lazy(() => import('@lobehub/icons/es/Meta/components/Color'))
+const MinimaxColor = lazy(() => import('@lobehub/icons/es/Minimax/components/Color'))
+const MistralColor = lazy(() => import('@lobehub/icons/es/Mistral/components/Color'))
+const MoonshotMono = lazy(() => import('@lobehub/icons/es/Moonshot/components/Mono'))
+const OpenAIMono = lazy(() => import('@lobehub/icons/es/OpenAI/components/Mono'))
+const PerplexityColor = lazy(() => import('@lobehub/icons/es/Perplexity/components/Color'))
+const QwenColor = lazy(() => import('@lobehub/icons/es/Qwen/components/Color'))
+const StepfunColor = lazy(() => import('@lobehub/icons/es/Stepfun/components/Color'))
+const YiColor = lazy(() => import('@lobehub/icons/es/Yi/components/Color'))
+const ZhipuColor = lazy(() => import('@lobehub/icons/es/Zhipu/components/Color'))
 
 interface ModelLogoConfig {
   pattern: RegExp
@@ -161,11 +161,13 @@ export function renderModelIcon(
   if (!config) return undefined
 
   const { icon: Icon, darkModeColor } = config
+  const fallback = (
+    <span style={{ display: 'inline-block', width: size, height: size, flexShrink: 0 }} aria-hidden="true" />
+  )
 
-  // For mono icons, apply dark mode color if needed
-  if (darkModeColor && isDarkMode) {
-    return <Icon size={size} style={{ color: darkModeColor }} />
-  }
-
-  return <Icon size={size} />
+  return (
+    <Suspense fallback={fallback}>
+      {darkModeColor && isDarkMode ? <Icon size={size} style={{ color: darkModeColor }} /> : <Icon size={size} />}
+    </Suspense>
+  )
 }

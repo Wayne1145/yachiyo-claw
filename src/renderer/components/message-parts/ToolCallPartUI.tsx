@@ -23,6 +23,7 @@ import clsx from 'clsx'
 import { type FC, useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import Markdown from '@/components/Markdown'
 import { ScalableIcon } from '@/components/common/ScalableIcon'
 import { formatElapsedTime, useThinkingTimer } from '@/hooks/useThinkingTimer'
 import { getToolName } from '@/packages/tools'
@@ -487,10 +488,12 @@ const GeneralToolCallUI: FC<{ part: MessageToolCallPart }> = ({ part }) => {
 
 // ─── Entry Point ────────────────────────────────────────────────────
 
-export const ToolCallPartUI: FC<{ part: MessageToolCallPart; hasVisibleReplyText?: boolean }> = ({
-  part,
-  hasVisibleReplyText = true,
-}) => {
+export const ToolCallPartUI: FC<{
+  part: MessageToolCallPart
+  hasVisibleReplyText?: boolean
+  enableLaTeXRendering?: boolean
+  enableMermaidRendering?: boolean
+}> = ({ part, hasVisibleReplyText = true, enableLaTeXRendering = true, enableMermaidRendering = true }) => {
   if (isAgentTerminalTool(part.toolName)) {
     if (part.state === 'error') {
       return <GeneralToolCallUI part={part} />
@@ -499,9 +502,15 @@ export const ToolCallPartUI: FC<{ part: MessageToolCallPart; hasVisibleReplyText
       const fallback = formatAgentTerminalMarkdown(part)
       if (fallback) {
         return (
-          <Text size="sm" style={{ whiteSpace: 'pre-line', lineHeight: 1.5 }}>
-            {fallback}
-          </Text>
+          <div className="my-1">
+            <Markdown
+              uniqueId={`terminal-fallback-${part.toolCallId}`}
+              enableLaTeXRendering={enableLaTeXRendering}
+              enableMermaidRendering={enableMermaidRendering}
+            >
+              {fallback}
+            </Markdown>
+          </div>
         )
       }
     }

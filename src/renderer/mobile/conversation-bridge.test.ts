@@ -126,11 +126,21 @@ describe('mobile conversation bridge (Chat <-> Agent round-trip integrity)', () 
 
     mocks.getSession.mockResolvedValue(chat)
     mocks.listAllTaskSessions.mockResolvedValue([staleExistingTask])
+    mocks.updateSessionWithMessages.mockResolvedValue(chat)
     mocks.updateTaskSession.mockImplementation((_id, patch) => Promise.resolve({ ...staleExistingTask, ...patch }))
 
     const result = await ensureAgentTaskForChat('chat-1')
 
     expect(cancelSpy).toHaveBeenCalledTimes(1)
+    // Transient `generating` state on the Chat session is explicitly persisted as stopped to prevent abort race writes.
+    expect(mocks.updateSessionWithMessages).toHaveBeenCalledWith(
+      'chat-1',
+      expect.objectContaining({
+        messages: expect.arrayContaining([
+          expect.objectContaining({ id: 'm4', generating: false, cancel: undefined }),
+        ]),
+      })
+    )
     expect(mocks.updateTaskSession).toHaveBeenCalledWith(
       'task-1',
       expect.objectContaining({
@@ -144,6 +154,32 @@ describe('mobile conversation bridge (Chat <-> Agent round-trip integrity)', () 
     expect(result.messages[0].contentParts).toEqual([{ type: 'text', text: 'Edited first prompt' }])
     expect(result.messages[2].generating).toBe(false)
     expect(result.messages[2].cancel).toBeUndefined()
+  })
+
+  it('preserves existing task settings when chat.settings is undefined during Chat -> Agent bridge', async () => {
+    const chatWithoutSettings: Session = {
+      id: 'chat-no-settings',
+      name: 'Chat',
+      messages: [{ id: 'u1', role: 'user', contentParts: [{ type: 'text', text: 'Hello' }] }],
+    } as Session
+    const existingTask: TaskSession = {
+      id: 'task-with-settings',
+      linkedSessionId: 'chat-no-settings',
+      name: 'Task',
+      workingDirectory: '/workspace',
+      createdAt: 1_000,
+      settings: { provider: 'openai', modelId: 'gpt-5.4', reasoningStrength: 'high' },
+      messages: [],
+    }
+
+    mocks.getSession.mockResolvedValue(chatWithoutSettings)
+    mocks.listAllTaskSessions.mockResolvedValue([existingTask])
+    mocks.updateTaskSession.mockImplementation((_id, patch) => Promise.resolve({ ...existingTask, ...patch }))
+
+    const updated = await ensureAgentTaskForChat('chat-no-settings')
+    const patchArg = mocks.updateTaskSession.mock.calls[0][1] as Record<string, unknown>
+    expect(patchArg).not.toHaveProperty('settings')
+    expect(updated.settings).toEqual({ provider: 'openai', modelId: 'gpt-5.4', reasoningStrength: 'high' })
   })
 
   it('cancels active Agent generation and clears currentTaskId before switching Agent -> Chat', async () => {

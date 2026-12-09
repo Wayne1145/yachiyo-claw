@@ -1,6 +1,6 @@
 import { Alert, Badge, Button, Group, Loader } from '@mantine/core'
 import { IconArrowBackUp, IconCheck, IconChevronDown, IconChevronRight, IconGitBranch, IconRefresh, IconX } from '@tabler/icons-react'
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { CodingChangeOperation, CodingChangeSet, CodingProjectRecord } from '@shared/types'
 import {
@@ -12,6 +12,7 @@ import {
   type UnifiedDiffResult,
 } from '@/mobile/coding-changes'
 import { useCodingChangeSets, useCodingProject } from '@/stores/codingProjectStore'
+import { useAppleRubberBand } from '../useAppleRubberBand'
 import {
   changeStateBadgeColor,
   EMPTY_CHANGES,
@@ -114,7 +115,7 @@ function OperationDiffBlock({
           {diff.hunkCount === 0 ? (
             <div className="coding-diff-empty">{t('无内容变化。')}</div>
           ) : (
-            <div className="coding-diff-scroll">
+            <div className="coding-diff-scroll" data-yachiyo-tab-swipe="block">
               {renderedLines.map((line, index) => (
                 <div
                   key={`${operation.path}:${line.kind}:${line.oldLine ?? ''}:${line.newLine ?? ''}:${index}`}
@@ -160,6 +161,9 @@ export function CodingChangesView({
   const { data: changes = EMPTY_CHANGES, refetch } = useCodingChangeSets(projectId)
   const [busy, setBusy] = useState('')
   const [feedback, setFeedback] = useState<{ kind: 'error' | 'ok'; text: string } | null>(null)
+  const changesScrollRef = useRef<HTMLDivElement>(null)
+  const changesPaneRef = useRef<HTMLDivElement>(null)
+  useAppleRubberBand(changesScrollRef, changesPaneRef, { alwaysBounce: true })
 
   const run = async (
     key: string,
@@ -209,8 +213,8 @@ export function CodingChangesView({
   }, [sortedChanges])
 
   return (
-    <div className="coding-pane-scroll">
-      <div className="coding-changes-pane">
+    <div ref={changesScrollRef} className="coding-pane-scroll">
+      <div ref={changesPaneRef} className="coding-changes-pane">
         <div className="coding-section-head">
           <Group gap="xs">
             <span className="coding-section-title">{t('变更集')}</span>

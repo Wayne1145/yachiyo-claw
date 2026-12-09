@@ -1,6 +1,19 @@
-import { ActionIcon, Box, Button, Center, Code, Collapse, Flex, Loader, ScrollArea, Stack, Text } from '@mantine/core'
+import {
+  ActionIcon,
+  Box,
+  Button,
+  Center,
+  Code,
+  Collapse,
+  Flex,
+  Loader,
+  ScrollArea,
+  Stack,
+  Text,
+  Transition,
+} from '@mantine/core'
 import { TASK_DEFAULT_DIRECTORY } from '@shared/constants/task'
-import type { Message } from '@shared/types'
+import type { Message, MessageToolCallPart, TaskSession } from '@shared/types'
 import { formatNumber } from '@shared/utils'
 import {
   IconArrowUp,
@@ -35,8 +48,10 @@ import { BlockCodeCollapsedStateProvider } from '@/components/Markdown'
 import Markdown from '@/components/Markdown'
 import DirectoryMenu from '@/components/task/DirectoryMenu'
 import { useInAndroidAppShell } from '@/components/yachiyo/AndroidAppShellContext'
+import { attachAppleRubberBand } from '@/components/yachiyo/useAppleRubberBand'
 import { YachiyoChatLanding } from '@/components/yachiyo/YachiyoChatLanding'
 import { getAgentSessionConfig } from '@/mobile/agent-session-config'
+import { triggerHaptic } from '@/mobile/haptics'
 import useNeedRoomForWinControls from '@/hooks/useNeedRoomForWinControls'
 import { useProviders } from '@/hooks/useProviders'
 import { useIsSmallScreen } from '@/hooks/useScreenChange'
@@ -51,6 +66,11 @@ import { useSession } from '@/stores/chatStore'
 import { lastUsedModelStore } from '@/stores/lastUsedModelStore'
 import * as settingActions from '@/stores/settingActions'
 import { useSettingsStore } from '@/stores/settingsStore'
+import {
+  formatAgentTerminalMarkdown,
+  hasVisibleTextAfterLastWorkTool,
+  isAgentTerminalTool,
+} from '@/stores/session/stream-chunk-processor'
 import { cancelTaskGeneration, isTaskGenerating, submitTaskMessage } from '@/stores/taskSessionActions'
 import { scheduleGenerateTaskName } from '@/stores/taskSessionNaming'
 import {
@@ -300,12 +320,30 @@ function TaskMessageBubble({
 }) {
   const { t } = useTranslation()
   const isUser = message.role === 'user'
-  const hasContent = message.contentParts.some(
-    (part) =>
-      part.type === 'tool-call' ||
-      part.type === 'image' ||
-      (part.type === 'text' && Boolean((part as { type: 'text'; text?: string }).text))
+  const hasVisibleReply = useMemo(
+    () => (isUser ? true : hasVisibleTextAfterLastWorkTool(message.contentParts)),
+    [isUser, message.contentParts]
   )
+  const hasContent = message.contentParts.some((part) => {
+    if (part.type === 'tool-call') {
+      if (isAgentTerminalTool(part.toolName)) {
+        if (part.state === 'error') return true
+        if (part.state === 'result' && !hasVisibleReply) {
+          return Boolean(formatAgentTerminalMarkdown(part as MessageToolCallPart))
+        }
+        return false
+      }
+      return true
+    }
+    return part.type === 'image' || (part.type === 'text' && Boolean((part as { type: 'text'; text?: string }).text))
+  })
+  const hasStreamingTerminalTool =
+    !isUser &&
+    Boolean(message.generating) &&
+    !hasVisibleReply &&
+    message.contentParts.some(
+      (part) => part.type === 'tool-call' && isAgentTerminalTool(part.toolName) && part.state === 'call'
+    )
   const onCodeCopy = useCallback(() => {
     trackJkClickEvent(JK_EVENTS.COPY_CODE_CLICK, {
       pageName: JK_PAGE_NAMES.TASK_PAGE,
@@ -369,6 +407,28 @@ function TaskMessageBubble({
           <Stack gap={6}>
             {message.contentParts.map((part, i) => {
               if (part.type === 'tool-call') {
+                const toolPart = part as MessageToolCallPart
+                if (isAgentTerminalTool(toolPart.toolName)) {
+                  if (toolPart.state === 'error') {
+                    return <ToolCallItem key={toolPart.toolCallId} tc={part as ToolCallInfo} />
+                  }
+                  if (toolPart.state === 'result' && !hasVisibleReply) {
+                    const fallbackMarkdown = formatAgentTerminalMarkdown(toolPart)
+                    if (!fallbackMarkdown) return null
+                    return (
+                      <Markdown
+                        key={`${toolPart.toolCallId}-terminal`}
+                        uniqueId={`${message.id}-terminal-${toolPart.toolCallId}`}
+                        generating={false}
+                        onCodeCopy={onCodeCopy}
+                        onPreviewWebpage={onPreviewWebpage}
+                      >
+                        {fallbackMarkdown}
+                      </Markdown>
+                    )
+                  }
+                  return null
+                }
                 return <ToolCallItem key={(part as ToolCallInfo).toolCallId} tc={part as ToolCallInfo} />
               }
               if (part.type === 'text') {
@@ -399,13 +459,23 @@ function TaskMessageBubble({
           {(message.files?.length || message.links?.length) && (
             <MessageAttachmentGrid files={message.files} links={message.links} align="start" />
           )}
-          {message.generating && !hasContent && (
-            <Flex align="center" gap="xs">
+          {hasStreamingTerminalTool ? (
+            <Flex align="center" gap="xs" mt={4}>
               <Loader size="xs" />
               <Text size="sm" c="dimmed">
-                {t('Generating...')}
+                {t('Organizing reply...')}
               </Text>
             </Flex>
+          ) : (
+            message.generating &&
+            !hasContent && (
+              <Flex align="center" gap="xs">
+                <Loader size="xs" />
+                <Text size="sm" c="dimmed">
+                  {t('Generating...')}
+                </Text>
+              </Flex>
+            )
           )}
           {message.error && (
             <Stack gap="xs" mt={4}>
@@ -434,8 +504,99 @@ function TaskMessageBubble({
   )
 }
 
-function TaskChat({ session }: { session: NonNullable<ReturnType<typeof useTaskSessionRecord>['data']> }) {
+function DesktopTaskComposerFooter({
+  session,
+  model,
+  onSelectDirectory,
+  onReasoningStrength,
+}: {
+  session: TaskSession
+  model?: { provider: string; modelId: string }
+  onSelectDirectory: (path: string) => Promise<void>
+  onReasoningStrength: (
+    reasoningStrength: NonNullable<NonNullable<TaskSession['settings']>['reasoningStrength']>
+  ) => Promise<void>
+}) {
+  const { t } = useTranslation()
   const modelRegistryVersion = useModelRegistryVersion()
+  const { contextTokens, currentInputTokens, totalTokens, isCalculating, pendingTasks, messageCount } =
+    useTaskContextTokens({
+      taskId: session.id,
+      messages: session.messages,
+      model,
+      compactionPoints: session.compactionPoints,
+    })
+
+  const { providers } = useProviders()
+  const providerModelInfo = useMemo(() => {
+    if (!model) return undefined
+    const providerInfo = providers.find((p) => p.id === model.provider)
+    return (providerInfo?.models || providerInfo?.defaultSettings?.models)?.find((m) => m.modelId === model.modelId)
+  }, [providers, model])
+
+  const contextWindow = useMemo(() => {
+    void modelRegistryVersion
+    if (providerModelInfo?.contextWindow) {
+      return providerModelInfo.contextWindow
+    }
+    if (model?.provider && model?.modelId) {
+      const providerWindow = getProviderModelContextWindowSync(model.provider, model.modelId)
+      if (providerWindow !== null) return providerWindow
+    }
+    if (model?.modelId) return getModelContextWindowSync(model.modelId)
+    return null
+  }, [model?.modelId, model?.provider, providerModelInfo?.contextWindow, modelRegistryVersion])
+
+  const tokenPercentage = useMemo(() => {
+    if (!contextWindow || contextWindow <= 0) return null
+    return Math.round((totalTokens / contextWindow) * 100)
+  }, [totalTokens, contextWindow])
+
+  return (
+    <Flex align="center" justify="space-between" wrap="wrap" gap="xs">
+      <DirectoryMenu currentDirectory={session.workingDirectory} onSelect={onSelectDirectory} />
+      <Flex align="center" gap={4} wrap="wrap">
+        <ReasoningStrengthControl settings={session.settings} onChange={onReasoningStrength} compact />
+        <TokenCountMenu
+          currentInputTokens={currentInputTokens}
+          contextTokens={contextTokens}
+          totalTokens={totalTokens}
+          isCalculating={isCalculating}
+          pendingTasks={pendingTasks}
+          totalContextMessages={messageCount}
+          contextWindow={contextWindow ?? undefined}
+        >
+          <Flex
+            align="center"
+            gap="2"
+            className={[
+              'text-xs cursor-pointer hover:text-chatbox-tint-secondary',
+              'transition-colors px-2 py-1 rounded-lg',
+              'hover:bg-[var(--chatbox-background-tertiary)]',
+              tokenPercentage && tokenPercentage > 80 ? 'text-red-500' : 'text-chatbox-tint-tertiary',
+            ].join(' ')}
+          >
+            <ScalableIcon icon={IconArrowUp} size={14} />
+            {isCalculating && <Loader size={10} />}
+            <Text span size="xs" className="whitespace-nowrap" c="inherit">
+              {isCalculating ? '~' : ''}
+              {formatNumber(totalTokens)}
+              {contextWindow ? ` / ${formatNumber(contextWindow)}` : ''}
+              {tokenPercentage !== null ? ` (${tokenPercentage}%)` : ''}
+            </Text>
+          </Flex>
+        </TokenCountMenu>
+        {providerModelInfo && !providerModelInfo.capabilities?.includes('tool_use') && (
+          <Text size="xs" c="dimmed">
+            {`${t('Chat only')}: ${t('This model does not support Agent tools')}`}
+          </Text>
+        )}
+      </Flex>
+    </Flex>
+  )
+}
+
+function TaskChat({ session }: { session: NonNullable<ReturnType<typeof useTaskSessionRecord>['data']> }) {
   const inAndroidAppShell = useInAndroidAppShell()
   const mobileAgentConfig = getAgentSessionConfig(session.id)
   const { session: linkedChat } = useSession(session.linkedSessionId || null)
@@ -445,6 +606,7 @@ function TaskChat({ session }: { session: NonNullable<ReturnType<typeof useTaskS
   const inputBoxRef = useRef<InputBoxRef>(null)
   const messageListContainerRef = useRef<HTMLDivElement>(null)
   const scrollAreaRef = useRef<HTMLDivElement>(null)
+  const scrollContentStackRef = useRef<HTMLDivElement>(null)
   const shouldAutoScrollRef = useRef(true)
   const isUserTouchingRef = useRef(false)
   const scrollRafRef = useRef<number | undefined>(undefined)
@@ -452,6 +614,7 @@ function TaskChat({ session }: { session: NonNullable<ReturnType<typeof useTaskS
   const prevFooterClearanceRef = useRef(0)
   const [atBottom, setAtBottom] = useState(true)
   const [pendingDirectory, setPendingDirectory] = useState<string | null>(null)
+  const [pendingRetry, setPendingRetry] = useState<{ failedMessageId: string; discardedCount: number } | null>(null)
   const showSidebar = useUIStore((s) => s.showSidebar)
   const setShowSidebar = useUIStore((s) => s.setShowSidebar)
   const isSmallScreen = useIsSmallScreen()
@@ -486,41 +649,6 @@ function TaskChat({ session }: { session: NonNullable<ReturnType<typeof useTaskS
     }
     return undefined
   }, [defaultChatModel, session.settings?.provider, session.settings?.modelId])
-
-  const { contextTokens, currentInputTokens, totalTokens, isCalculating, pendingTasks, messageCount } =
-    useTaskContextTokens({
-      taskId: session.id,
-      messages: session.messages,
-      model,
-      compactionPoints: session.compactionPoints,
-    })
-
-  const { providers } = useProviders()
-  const providerModelInfo = useMemo(() => {
-    if (!model) return undefined
-    const providerInfo = providers.find((p) => p.id === model.provider)
-    return (providerInfo?.models || providerInfo?.defaultSettings?.models)?.find((m) => m.modelId === model.modelId)
-  }, [providers, model])
-
-  const contextWindow = useMemo(() => {
-    if (providerModelInfo?.contextWindow) {
-      return providerModelInfo.contextWindow
-    }
-
-    if (model?.provider && model?.modelId) {
-      const providerWindow = getProviderModelContextWindowSync(model.provider, model.modelId)
-      if (providerWindow !== null) return providerWindow
-    }
-
-    // Fallback: provider-agnostic lookup (same as compaction detector)
-    if (model?.modelId) return getModelContextWindowSync(model.modelId)
-    return null
-  }, [model?.modelId, model?.provider, providerModelInfo?.contextWindow, modelRegistryVersion])
-
-  const tokenPercentage = useMemo(() => {
-    if (!contextWindow || contextWindow <= 0) return null
-    return Math.round((totalTokens / contextWindow) * 100)
-  }, [totalTokens, contextWindow])
 
   const reasoningSettings = useMemo(
     () => ({ ...(session.settings || {}), provider: model?.provider, modelId: model?.modelId }),
@@ -597,7 +725,7 @@ function TaskChat({ session }: { session: NonNullable<ReturnType<typeof useTaskS
     inputBoxRef.current?.setInput(prompt)
   }, [])
 
-  const handleRetryMessage = useCallback(
+  const executeRetryMessage = useCallback(
     async (failedMessageId: string) => {
       if (generatingRef.current) return
       const current = sessionRef.current
@@ -629,7 +757,26 @@ function TaskChat({ session }: { session: NonNullable<ReturnType<typeof useTaskS
     [queryClient]
   )
 
+  const handleRetryMessage = useCallback(
+    async (failedMessageId: string) => {
+      if (generatingRef.current) return
+      const current = sessionRef.current
+      const failedIndex = current.messages.findIndex((m) => m.id === failedMessageId)
+      if (failedIndex < 0) return
+      const discardedCount = current.messages
+        .slice(failedIndex + 1)
+        .filter((candidate) => candidate.role !== 'system').length
+      if (discardedCount > 0) {
+        setPendingRetry({ failedMessageId, discardedCount })
+        return
+      }
+      await executeRetryMessage(failedMessageId)
+    },
+    [executeRetryMessage]
+  )
+
   const handleScrollToBottom = useCallback(() => {
+    if (inAndroidAppShell || isSmallScreen) triggerHaptic('impact-light')
     shouldAutoScrollRef.current = true
     setAtBottom(true)
     const viewport = scrollAreaRef.current?.querySelector<HTMLElement>(
@@ -641,7 +788,17 @@ function TaskChat({ session }: { session: NonNullable<ReturnType<typeof useTaskS
     } else {
       viewport.scrollTop = viewport.scrollHeight
     }
-  }, [])
+  }, [inAndroidAppShell, isSmallScreen])
+
+  useEffect(() => {
+    if (!(inAndroidAppShell || isSmallScreen)) return
+    const viewport = scrollAreaRef.current?.querySelector<HTMLElement>(
+      '[data-radix-scroll-area-viewport], .mantine-ScrollArea-viewport'
+    )
+    const target = scrollContentStackRef.current
+    if (!viewport || !target) return
+    return attachAppleRubberBand(viewport, target, { allowTop: true, allowBottom: true })
+  }, [inAndroidAppShell, isSmallScreen])
 
   useEffect(() => {
     if (!isTaskGenerating() && session.messages.some((m) => m.generating)) {
@@ -837,6 +994,7 @@ function TaskChat({ session }: { session: NonNullable<ReturnType<typeof useTaskS
             className={inAndroidAppShell ? 'yachiyo-android-message-list min-h-0' : undefined}
           >
             <Stack
+              ref={scrollContentStackRef}
               gap={inAndroidAppShell ? 0 : 'sm'}
               maw={inAndroidAppShell ? 896 : 800}
               mx="auto"
@@ -941,8 +1099,12 @@ function TaskChat({ session }: { session: NonNullable<ReturnType<typeof useTaskS
               {inAndroidAppShell && <div className="yachiyo-message-list-footer-clearance" aria-hidden="true" />}
             </Stack>
           </ScrollArea>
-          {inAndroidAppShell && !atBottom && visibleMessages.length > 0 && (
-            <ScrollToBottomButton inAndroidAppShell onClick={handleScrollToBottom} />
+          {inAndroidAppShell && (
+            <Transition mounted={!atBottom && visibleMessages.length > 0} transition="slide-up">
+              {(transitionStyle) => (
+                <ScrollToBottomButton inAndroidAppShell onClick={handleScrollToBottom} style={transitionStyle} />
+              )}
+            </Transition>
           )}
         </Box>
       </BlockCodeCollapsedStateProvider>
@@ -969,50 +1131,49 @@ function TaskChat({ session }: { session: NonNullable<ReturnType<typeof useTaskS
               onStopGenerating={handleStop}
             />
             {!inAndroidAppShell && (
-              <Flex align="center" justify="space-between" wrap="wrap" gap="xs">
-                <DirectoryMenu currentDirectory={session.workingDirectory} onSelect={handleSelectDirectory} />
-                <Flex align="center" gap={4} wrap="wrap">
-                  <ReasoningStrengthControl settings={session.settings} onChange={handleReasoningStrength} compact />
-                  <TokenCountMenu
-                    currentInputTokens={currentInputTokens}
-                    contextTokens={contextTokens}
-                    totalTokens={totalTokens}
-                    isCalculating={isCalculating}
-                    pendingTasks={pendingTasks}
-                    totalContextMessages={messageCount}
-                    contextWindow={contextWindow ?? undefined}
-                  >
-                    <Flex
-                      align="center"
-                      gap="2"
-                      className={[
-                        'text-xs cursor-pointer hover:text-chatbox-tint-secondary',
-                        'transition-colors px-2 py-1 rounded-lg',
-                        'hover:bg-[var(--chatbox-background-tertiary)]',
-                        tokenPercentage && tokenPercentage > 80 ? 'text-red-500' : 'text-chatbox-tint-tertiary',
-                      ].join(' ')}
-                    >
-                      <ScalableIcon icon={IconArrowUp} size={14} />
-                      {isCalculating && <Loader size={10} />}
-                      <Text span size="xs" className="whitespace-nowrap" c="inherit">
-                        {isCalculating ? '~' : ''}
-                        {formatNumber(totalTokens)}
-                        {contextWindow ? ` / ${formatNumber(contextWindow)}` : ''}
-                        {tokenPercentage !== null ? ` (${tokenPercentage}%)` : ''}
-                      </Text>
-                    </Flex>
-                  </TokenCountMenu>
-                  {providerModelInfo && !providerModelInfo.capabilities?.includes('tool_use') && (
-                    <Text size="xs" c="dimmed">
-                      {`${t('Chat only')}: ${t('This model does not support Agent tools')}`}
-                    </Text>
-                  )}
-                </Flex>
-              </Flex>
+              <DesktopTaskComposerFooter
+                session={session}
+                model={model}
+                onSelectDirectory={handleSelectDirectory}
+                onReasoningStrength={handleReasoningStrength}
+              />
             )}
           </Stack>
         </Box>
       </Box>
+      {pendingRetry !== null && (
+        <AdaptiveModal
+          opened
+          onClose={() => setPendingRetry(null)}
+          title={t('Retry this turn?')}
+          centered
+          size="sm"
+        >
+          <Stack gap="sm">
+            <Text size="sm">
+              {t('Retrying this message will remove {{count}} subsequent message(s). Continue?', {
+                count: pendingRetry.discardedCount,
+              })}
+            </Text>
+            <AdaptiveModal.Actions>
+              <Button variant="default" mih={44} onClick={() => setPendingRetry(null)}>
+                {t('Cancel')}
+              </Button>
+              <Button
+                color="red"
+                mih={44}
+                onClick={() => {
+                  const targetId = pendingRetry.failedMessageId
+                  setPendingRetry(null)
+                  void executeRetryMessage(targetId)
+                }}
+              >
+                {t('Retry')}
+              </Button>
+            </AdaptiveModal.Actions>
+          </Stack>
+        </AdaptiveModal>
+      )}
       {pendingDirectory !== null && (
         <AdaptiveModal
           opened

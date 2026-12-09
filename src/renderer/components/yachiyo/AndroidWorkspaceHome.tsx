@@ -1,17 +1,24 @@
-import { Alert, Button, Progress, Switch, Text, Title, UnstyledButton } from '@mantine/core'
+import { Alert, Button, Loader, Progress, Switch, Text, Title, UnstyledButton } from '@mantine/core'
 import { YACHIYO_LATEST_RELEASE_URL, YACHIYO_RELEASES_URL } from '@shared/releases/yachiyo'
+import { type AutoDownloadUpdateMode, DEFAULT_AUTO_DOWNLOAD_UPDATE } from '@shared/types/settings'
 import {
   IconAlertTriangle,
+  IconBrandGithub,
+  IconCheck,
+  IconChevronRight,
   IconDeviceMobile,
+  IconDownload,
   IconExternalLink,
   IconFolderOpen,
   IconPlayerPlay,
   IconRefresh,
+  IconShieldCheck,
   IconShieldLock,
 } from '@tabler/icons-react'
-import { Component, type ErrorInfo, type ReactNode, useCallback, useEffect, useId, useState } from 'react'
+import { Component, type ErrorInfo, type ReactNode, useCallback, useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import useVersion from '@/hooks/useVersion'
+import { AdaptiveSelect } from '@/components/AdaptiveSelect'
+import '@/components/settings/settings.css'
 import {
   type AgentBackend,
   getAgentBackend,
@@ -23,21 +30,26 @@ import {
   setAgentWorkingDirectory,
 } from '@/mobile/agent-broker'
 import { openChatSessionAsAgent } from '@/mobile/conversation-bridge'
+import { triggerHaptic } from '@/mobile/haptics'
 import platform from '@/platform'
 import { yachiyoDeviceAccessNative } from '@/platform/native/yachiyo_device_access'
+import type { UpdateSourceMode } from '@/platform/native/yachiyo_update'
 import { createEmpty } from '@/stores/sessionActions'
+import { useSettingsStore } from '@/stores/settingsStore'
 import {
   checkForUpdates,
   openUpdateInstallPermissionSettings,
   reopenUpdateDialog,
   requestInstallUpdate,
   retryUpdateAction,
+  switchUpdateDownloadSource,
   useUpdateStore,
 } from '@/stores/updateStore'
 import { AgentConfigurationPanel } from './AgentConfigurationPanel'
 import { AndroidScheduledTasks } from './AndroidScheduledTasks'
 import { AndroidWorkspaceDeliveryPanel } from './AndroidWorkspaceDeliveryPanel'
 import { useAdaptiveControlDensity } from './useAdaptiveControlDensity'
+import { useAppleRubberBand } from './useAppleRubberBand'
 import { YachiyoMark } from './YachiyoMark'
 
 class WorkspaceErrorBoundary extends Component<
@@ -386,38 +398,62 @@ export function AndroidTasksWorkspace() {
 export function AndroidAboutWorkspace() {
   const { t } = useTranslation()
   const titleId = useId()
-  const { version, needCheckUpdate } = useVersion()
+  const scrollerRef = useRef<HTMLElement | null>(null)
+  const contentRef = useRef<HTMLDivElement | null>(null)
+  useAppleRubberBand(scrollerRef, contentRef, { alwaysBounce: true })
+
+  const [appVersion, setAppVersion] = useState('')
+  const autoUpdate = useSettingsStore((state) => state.autoUpdate)
+  const autoDownloadUpdate = useSettingsStore((state) => state.autoDownloadUpdate ?? DEFAULT_AUTO_DOWNLOAD_UPDATE)
+  const setSettings = useSettingsStore((state) => state.setSettings)
+
   const updateStatus = useUpdateStore((state) => state.status)
   const updateProgress = useUpdateStore((state) => state.progress)
   const updateVersion = useUpdateStore((state) => state.version)
   const updateError = useUpdateStore((state) => state.error)
   const updatePaused = useUpdateStore((state) => state.paused)
+  const sourceMode = useUpdateStore((state) => state.sourceMode)
+  const switchingSource = useUpdateStore((state) => state.switchingSource)
+
+  useEffect(() => {
+    let active = true
+    void platform
+      .getVersion?.()
+      .then((value) => {
+        if (active && value) setAppVersion(value)
+      })
+      .catch(() => undefined)
+    return () => {
+      active = false
+    }
+  }, [])
 
   const handleUpdateAction = () => {
+    triggerHaptic('selection')
     if (updateStatus === 'available' || updateStatus === 'downloading') {
       reopenUpdateDialog()
       return
     }
     if (updateStatus === 'downloaded') {
-      reopenUpdateDialog()
       void requestInstallUpdate()
       return
     }
     if (updateStatus === 'permission-required') {
-      reopenUpdateDialog()
       void openUpdateInstallPermissionSettings()
       return
     }
     if (updateStatus === 'error') {
-      useUpdateStore.setState({ dismissedVersion: null })
       void retryUpdateAction()
       return
     }
-    useUpdateStore.setState({ dismissedVersion: null })
-    void checkForUpdates()
+    if (updateStatus === 'checking') {
+      reopenUpdateDialog()
+      return
+    }
+    void checkForUpdates({ manual: true })
   }
 
-  const updateValue = (() => {
+  const updateSubtitle = (() => {
     switch (updateStatus) {
       case 'checking':
         return String(t('正在检查更新…'))
@@ -441,111 +477,242 @@ export function AndroidAboutWorkspace() {
       case 'up-to-date':
         return String(t('已是最新版本'))
       default:
-        return needCheckUpdate ? String(t('发现新版本')) : String(t('已是最新版本'))
+        return String(t('点击检查更新'))
     }
   })()
 
-  const updateTone: 'neutral' | 'ready' =
-    updateStatus === 'available' ||
-    updateStatus === 'downloading' ||
-    updateStatus === 'downloaded' ||
-    updateStatus === 'permission-required' ||
-    updateStatus === 'up-to-date' ||
-    (updateStatus === 'idle' && needCheckUpdate)
-      ? 'ready'
-      : 'neutral'
-
-  const updateActionLabel = (() => {
+  const updateSummaryBadge = (() => {
     switch (updateStatus) {
-      case 'checking':
-        return String(t('检查中…'))
       case 'available':
-        return updatePaused ? String(t('继续下载')) : String(t('查看更新'))
+        return { text: updatePaused ? String(t('继续下载')) : String(t('查看更新')), tone: 'positive' as const }
       case 'downloading':
-        return String(t('查看进度'))
+        return { text: `${Math.max(0, Math.min(100, Math.round(updateProgress)))}%`, tone: 'accent' as const }
       case 'downloaded':
-        return String(t('安装更新'))
+        return { text: String(t('安装更新')), tone: 'positive' as const }
       case 'permission-required':
-        return String(t('前往授权'))
+        return { text: String(t('前往授权')), tone: 'positive' as const }
       case 'error':
-        return String(t('重试'))
+        return { text: String(t('重试')), tone: 'default' as const }
+      case 'up-to-date':
+        return { text: String(t('已是最新')), tone: 'default' as const }
       default:
-        return String(t('检查更新'))
+        return { text: String(t('检查更新')), tone: 'default' as const }
     }
   })()
+
+  const UpdateIcon =
+    updateStatus === 'downloaded' || updateStatus === 'permission-required'
+      ? IconShieldCheck
+      : updateStatus === 'downloading'
+        ? IconDownload
+        : updateStatus === 'up-to-date'
+          ? IconCheck
+          : IconRefresh
 
   const showUpdateProgress =
     updateStatus === 'downloading' || (updateStatus === 'available' && updatePaused && updateProgress > 0)
-  const isPrimaryUpdateAction = updateStatus === 'available' || updateStatus === 'downloaded'
+
+  const infoRows = [
+    { label: String(t('当前版本')), value: appVersion ? `v${appVersion}` : String(t('读取中')) },
+    { label: String(t('运行平台')), value: 'Android 11+' },
+    { label: String(t('开源协议')), value: 'GPL-3.0' },
+  ]
 
   return (
-    <main className="yachiyo-workspace" aria-labelledby={titleId}>
-      <WorkspaceErrorBoundary label="AndroidAboutWorkspace">
-        <section className="yachiyo-about-brand">
-          <YachiyoMark size={72} />
-          <div>
-            <Text className="yachiyo-eyebrow">OPEN SOURCE · ANDROID</Text>
-            <Title id={titleId} order={1}>
-              Yachiyo Claw
-            </Title>
-            <Text c="dimmed">{t('AI 对话与设备 Agent')}</Text>
-          </div>
-        </section>
-
-        <section className="yachiyo-status-panel" data-glass="card" aria-label={String(t('应用信息'))}>
-          <StatusRow label={t('版本')} value={version ? `v${version}` : t('读取中')} />
-          <StatusRow label={t('平台')} value="Android 11+" />
-          <StatusRow label={t('许可证')} value="GPL-3.0" />
-          <StatusRow
-            label={t('更新')}
-            value={updateValue}
-            tone={updateTone}
-            action={
-              <Button
-                size="xs"
-                mih={44}
-                radius="xl"
-                variant={isPrimaryUpdateAction ? 'filled' : 'light'}
-                className={isPrimaryUpdateAction ? 'yachiyo-primary-button' : undefined}
-                loading={updateStatus === 'checking'}
-                onClick={handleUpdateAction}
+    <main
+      ref={scrollerRef}
+      className="yachiyo-workspace settings-surface"
+      aria-labelledby={titleId}
+      data-yachiyo-rubberband-self="true"
+    >
+      <div ref={contentRef} style={{ maxWidth: 860, margin: '0 auto' }}>
+        <WorkspaceErrorBoundary label="AndroidAboutWorkspace">
+          <section
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              padding: '8px 6px 20px',
+            }}
+          >
+            <YachiyoMark size={64} />
+            <div style={{ minWidth: 0, marginLeft: 16 }}>
+              <Title
+                id={titleId}
+                order={1}
+                style={{
+                  margin: 0,
+                  fontSize: '1.45rem',
+                  fontWeight: 700,
+                  lineHeight: 1.24,
+                  letterSpacing: '-0.02em',
+                }}
               >
-                {updateActionLabel}
-              </Button>
-            }
-          />
-          {showUpdateProgress && (
-            <div className="yachiyo-about-update-progress" aria-label={String(t('更新下载进度'))}>
-              <Progress
-                value={updateProgress}
-                size="xs"
-                radius="xl"
-                color="chatbox-brand"
-                animated={updateStatus === 'downloading'}
-              />
+                Yachiyo Claw
+              </Title>
+              <Text size="sm" c="chatbox-secondary" mt={3} style={{ fontVariantNumeric: 'tabular-nums' }}>
+                {appVersion ? `v${appVersion} · ${t('AI 对话与设备 Agent')}` : t('AI 对话与设备 Agent')}
+              </Text>
             </div>
-          )}
-          <StatusRow
-            label={t('发布页')}
-            value="GitHub Releases"
-            action={
-              <UnstyledButton
-                className="yachiyo-about-release-action"
-                type="button"
-                aria-label={String(t('查看 Releases'))}
-                onClick={() =>
-                  void platform.openLink(
-                    needCheckUpdate || updateVersion ? YACHIYO_LATEST_RELEASE_URL : YACHIYO_RELEASES_URL
-                  )
-                }
-              >
-                {t('查看 Releases')}
-                <IconExternalLink size={14} stroke={1.8} aria-hidden="true" />
-              </UnstyledButton>
-            }
-          />
-        </section>
-      </WorkspaceErrorBoundary>
+          </section>
+
+          <div className="settings-navigation-groups">
+            <section className="settings-nav-group" aria-label={String(t('软件更新'))} data-group="model">
+              <h2>{t('软件更新')}</h2>
+              <div className="settings-nav-list">
+                <UnstyledButton
+                  type="button"
+                  className="settings-nav-row"
+                  style={{ width: '100%', textAlign: 'left' }}
+                  aria-label={String(t('软件更新'))}
+                  onClick={handleUpdateAction}
+                >
+                  <span className="settings-nav-icon" aria-hidden="true">
+                    <UpdateIcon size={20} stroke={1.75} />
+                  </span>
+                  <span className="settings-nav-copy">
+                    <strong>{t('软件更新')}</strong>
+                    <small>{updateSubtitle}</small>
+                  </span>
+                  {updateStatus === 'checking' ? (
+                    <Loader size={16} color="chatbox-brand" style={{ marginLeft: 8, flexShrink: 0 }} />
+                  ) : (
+                    <>
+                      <span className="settings-nav-summary" data-tone={updateSummaryBadge.tone}>
+                        {updateSummaryBadge.tone === 'positive' && (
+                          <span className="settings-nav-summary-dot" aria-hidden="true" />
+                        )}
+                        <span className="settings-nav-summary-text">{updateSummaryBadge.text}</span>
+                      </span>
+                      <IconChevronRight size={17} className="settings-nav-chevron" aria-hidden="true" />
+                    </>
+                  )}
+                </UnstyledButton>
+                {showUpdateProgress && (
+                  <div
+                    style={{ padding: '0 15px 12px' }}
+                    aria-label={String(t('更新下载进度'))}
+                  >
+                    <Progress
+                      value={updateProgress}
+                      size="xs"
+                      radius="xl"
+                      color="chatbox-brand"
+                      animated={updateStatus === 'downloading'}
+                    />
+                  </div>
+                )}
+
+                <div
+                  className="settings-row-group"
+                  style={{
+                    borderTop: '1px solid var(--settings-line)',
+                    padding: '12px 15px 15px',
+                  }}
+                >
+                  <div className="settings-row-item">
+                    <Switch
+                      label={t('启动时自动检查更新')}
+                      description={t('应用启动后在后台静默检查官方新版本。')}
+                      checked={autoUpdate}
+                      onChange={(event) => {
+                        triggerHaptic('selection')
+                        setSettings({ autoUpdate: event.currentTarget.checked })
+                      }}
+                    />
+                  </div>
+                  <div className="settings-row-item">
+                    <AdaptiveSelect
+                      label={t('自动下载更新包')}
+                      value={autoDownloadUpdate}
+                      data={[
+                        { value: 'off', label: String(t('关闭（仅提醒）')) },
+                        { value: 'wifi', label: String(t('仅 Wi-Fi 自动下载（推荐）')) },
+                        { value: 'always', label: String(t('始终自动下载')) },
+                      ]}
+                      onChange={(value) => {
+                        if (value === 'wifi' || value === 'off' || value === 'always') {
+                          triggerHaptic('selection')
+                          setSettings({ autoDownloadUpdate: value as AutoDownloadUpdateMode })
+                        }
+                      }}
+                    />
+                  </div>
+                  <div className="settings-row-item">
+                    <AdaptiveSelect
+                      label={t('更新下载通道')}
+                      value={sourceMode}
+                      disabled={switchingSource}
+                      data={[
+                        { value: 'mirror', label: String(t('国内加速镜像（推荐）')) },
+                        { value: 'direct', label: String(t('GitHub 官方直连')) },
+                      ]}
+                      onChange={(value) => {
+                        if (value === 'mirror' || value === 'direct') {
+                          triggerHaptic('selection')
+                          void switchUpdateDownloadSource(value as UpdateSourceMode)
+                        }
+                      }}
+                    />
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <section className="settings-nav-group" aria-label={String(t('应用与开源信息'))} data-group="app">
+              <h2>{t('应用与开源信息')}</h2>
+              <div className="settings-nav-list">
+                {infoRows.map((row, index) => (
+                  <div
+                    key={row.label}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      minHeight: 52,
+                      padding: '10px 15px',
+                      borderTop: index > 0 ? '1px solid var(--settings-line)' : undefined,
+                    }}
+                  >
+                    <Text size="sm" fw={520} c="chatbox-primary">
+                      {row.label}
+                    </Text>
+                    <Text
+                      size="sm"
+                      c="chatbox-secondary"
+                      style={{ fontVariantNumeric: 'tabular-nums', marginLeft: 12 }}
+                    >
+                      {row.value}
+                    </Text>
+                  </div>
+                ))}
+                <UnstyledButton
+                  type="button"
+                  className="settings-nav-row"
+                  style={{
+                    width: '100%',
+                    textAlign: 'left',
+                    borderTop: '1px solid var(--settings-line)',
+                  }}
+                  aria-label="GitHub Releases"
+                  onClick={() => {
+                    triggerHaptic('selection')
+                    void platform.openLink(updateVersion ? YACHIYO_LATEST_RELEASE_URL : YACHIYO_RELEASES_URL)
+                  }}
+                >
+                  <span className="settings-nav-icon" aria-hidden="true">
+                    <IconBrandGithub size={20} stroke={1.75} />
+                  </span>
+                  <span className="settings-nav-copy">
+                    <strong>GitHub Releases</strong>
+                    <small>{t('手动备用下载')}</small>
+                  </span>
+                  <IconExternalLink size={16} className="settings-nav-chevron" aria-hidden="true" />
+                </UnstyledButton>
+              </div>
+            </section>
+          </div>
+        </WorkspaceErrorBoundary>
+      </div>
     </main>
   )
 }

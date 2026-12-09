@@ -125,12 +125,12 @@ export const CORE_SETTINGS: SettingsEntry[] = [
   },
   {
     route: '/about',
-    label: '关于 Yachiyo Claw',
-    detail: '版本与开源信息',
+    label: '软件更新与关于',
+    detail: '版本检查、自动更新与开源信息',
     icon: IconInfoCircle,
     group: 'app',
     order: 700,
-    keywords: 'update version 更新 版本',
+    keywords: 'update version auto about 更新 自动更新 升级 版本 关于',
   },
 ]
 
@@ -219,6 +219,10 @@ export interface SettingsLiveSummaryInput {
   liquidGlassHardwareTier?: string
   hasSharedUserMemory?: boolean
   installedPluginsCount?: number
+  updateStatus?: string
+  updateVersion?: string | null
+  updateProgress?: number
+  appVersion?: string
   systemProviders?: ReadonlyArray<{
     id: string
     name: string
@@ -335,6 +339,31 @@ export function resolveSettingsEntrySummary(
       if (!input.webSearchProvider) return null
       const label = WEB_SEARCH_PROVIDER_NAMES[input.webSearchProvider] || input.webSearchProvider
       return { text: label, tone: 'default' }
+    }
+
+    case '/about': {
+      if (input.updateStatus === 'downloading') {
+        const pct = Math.max(0, Math.min(100, Math.round(input.updateProgress ?? 0)))
+        return { text: `${translate('下载中')} ${pct}%`, tone: 'accent' }
+      }
+      if (input.updateStatus === 'downloaded' || input.updateStatus === 'permission-required') {
+        return { text: translate('待安装'), tone: 'positive' }
+      }
+      if (input.updateStatus === 'available') {
+        return {
+          text: input.updateVersion
+            ? `${translate('发现新版本')} v${input.updateVersion}`
+            : translate('发现新版本'),
+          tone: 'positive',
+        }
+      }
+      if (input.updateStatus === 'error') {
+        return { text: translate('更新失败'), tone: 'default' }
+      }
+      if (input.appVersion) {
+        return { text: `v${input.appVersion}`, tone: 'default' }
+      }
+      return null
     }
 
     default:

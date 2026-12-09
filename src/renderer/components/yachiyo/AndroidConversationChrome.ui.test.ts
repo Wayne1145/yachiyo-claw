@@ -13,6 +13,17 @@ const settingsStackSource = fs.readFileSync(path.join(__dirname, 'AndroidSetting
 const workspaceHomeSource = fs.readFileSync(path.join(__dirname, 'AndroidWorkspaceHome.tsx'), 'utf8')
 const aboutRouteSource = fs.readFileSync(path.join(__dirname, '../../routes/about.tsx'), 'utf8')
 const updateDialogSource = fs.readFileSync(path.join(__dirname, 'MobileUpdateDialog.tsx'), 'utf8')
+const mainActivitySource = fs.readFileSync(
+  path.join(__dirname, '../../../../android/app/src/main/java/io/github/yachiyoclaw/MainActivity.java'),
+  'utf8'
+)
+const appearancePluginSource = fs.readFileSync(
+  path.join(
+    __dirname,
+    '../../../../android/app/src/main/java/io/github/yachiyoclaw/appearance/YachiyoAppearancePlugin.java'
+  ),
+  'utf8'
+)
 const shellStyles = fs.readFileSync(path.join(__dirname, 'android-app-shell.css'), 'utf8')
 const flowStyles = fs.readFileSync(path.join(__dirname, 'flow-glass.css'), 'utf8')
 const landscapeStyles = fs.readFileSync(path.join(__dirname, 'landscape-workspace.css'), 'utf8')
@@ -127,6 +138,22 @@ describe('Android conversation chrome UI contract', () => {
     expect(shellStyles).toMatch(
       /\.yachiyo-main-tab-page \.yachiyo-live2d-stage\[data-editing='true'\][\s\S]*?touch-action:\s*none;/
     )
+    expect(shellStyles).toContain('.yachiyo-camera-preview')
+    expect(shellStyles).not.toContain('.yachiyo-interactive-camera-pip')
+    expect(shellStyles).toContain('overscroll-behavior-y: auto;')
+    expect(mainActivitySource).toContain('setOverScrollMode(View.OVER_SCROLL_NEVER)')
+    expect(mainActivitySource).toContain('downloads?openUpdate=true')
+    expect(appearancePluginSource).toContain('public void triggerHaptic(PluginCall call)')
+    expect(appearancePluginSource).not.toContain('FLAG_IGNORE_GLOBAL_SETTING')
+    expect(shellSource).toContain("lazy(() => import('@/plugins/PluginPageHost')")
+    expect(shellSource).toContain("lazy(() => import('./AndroidInteractive')")
+    expect(shellSource).toContain('getDockQuickActions')
+    expect(shellSource).toContain('dockMenuOpen={dockMenuState.open}')
+    expect(shellSource).toContain('DOCK_MENU_TRANSITION_FALLBACK_MS')
+    expect(shellSource).toContain('yachiyo:pending-quick-action:')
+    expect(shellSource).toContain('navigateBackToConversation().then(() => {')
+    expect(shellSource).toContain("route === 'downloads?openUpdate=true'")
+    expect(shellSource).toContain("to: '/settings/downloads', search: { openUpdate: true }")
 
     expect(workspaceHomeSource).toContain('useUpdateStore')
     expect(workspaceHomeSource).toContain('reopenUpdateDialog')

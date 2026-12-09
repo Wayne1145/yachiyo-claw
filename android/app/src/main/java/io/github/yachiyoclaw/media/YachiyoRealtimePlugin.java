@@ -66,8 +66,9 @@ public final class YachiyoRealtimePlugin extends Plugin {
     private volatile boolean muted;
     private volatile boolean microphoneMuted;
     private volatile boolean focusInterrupted;
+    private volatile boolean ducked;
     private volatile int generation;
-    private volatile int playbackGeneration;
+    private final AtomicInteger playbackGeneration = new AtomicInteger();
     private volatile String connectionId = "";
     private PluginCall pendingConnect;
     private int inputRate = 24000;
@@ -75,6 +76,7 @@ public final class YachiyoRealtimePlugin extends Plugin {
     private long framesWritten;
     private boolean playbackSpeaking;
     private boolean rmsPolling;
+    private Runnable activeRmsPoller;
     private volatile String audioItem = "";
     private volatile long itemStartFrames;
     private volatile AcousticEchoCanceler echo;
@@ -141,10 +143,16 @@ public final class YachiyoRealtimePlugin extends Plugin {
                     if ("input_audio_buffer.speech_started".equals(type)) {
                         AudioTrack output = track;
                         if (output != null && !audioItem.isEmpty()) {
-                            long heard = Integer.toUnsignedLong(output.getPlaybackHeadPosition());
-                            long totalWritten;
-                            synchronized (rmsQueue) { totalWritten = framesWritten; }
-                            if (heard < totalWritten) ws.send(new JSONObject().put("type", "conversation.item.truncate").put("item_id", audioItem).put("content_index", 0).put("audio_end_ms", Math.max(0, heard - itemStartFrames) * 1000 / outputRate).toString());
+                            try {
+                                long heard = Integer.toUnsignedLong(output.getPlaybackHeadPosition());
+                                long totalWritten;
+                                synchronized (rmsQueue) { totalWritten = framesWritten; }
+                                if (heard < totalWritten) {
+                                    ws.send(new JSONObject().put("type", "conversation.item.truncate").put("item_id", audioItem).put("content_index", 0).put("audio_end_ms", Math.max(0, heard - itemStartFrames) * 1000 / outputRate).toString());
+                                }
+                            } catch (RuntimeException ignored) {
+                                // Ignore concurrent AudioTrack release races during interruption truncation.
+                            }
                         }
                         interruptPlayback();
                     }
@@ -228,6 +236,7 @@ public final class YachiyoRealtimePlugin extends Plugin {
             if (createdRecorder.getState() != AudioRecord.STATE_INITIALIZED) throw new IllegalStateException();
             recorder = createdRecorder;
             focusInterrupted = false;
+            ducked = false;
             audioManager = (AudioManager) getContext().getSystemService(android.content.Context.AUDIO_SERVICE);
             if (audioManager != null) {
                 previousAudioMode = audioManager.getMode();
@@ -241,13 +250,21 @@ public final class YachiyoRealtimePlugin extends Plugin {
                     if (focusGeneration != generation) return;
                     if (focusChange == AudioManager.AUDIOFOCUS_LOSS) {
                         focusInterrupted = true;
+                        ducked = false;
                         emitState("disconnected", "realtime_audio_focus_lost");
                         disconnectInternal(false);
-                    } else if (focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT || focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK) {
+                    } else if (focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
                         focusInterrupted = true;
+                        ducked = false;
                         interruptPlayback();
+                    } else if (focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK) {
+                        // Notification ding: gently duck output volume without killing AI speech or muting microphone.
+                        ducked = true;
+                        applyTrackVolume(track, 0.25f);
                     } else if (focusChange == AudioManager.AUDIOFOCUS_GAIN) {
                         focusInterrupted = false;
+                        ducked = false;
+                        applyTrackVolume(track, 1.0f);
                         applyCommunicationRoute(audioManager);
                     }
                 };
@@ -370,23 +387,34 @@ public final class YachiyoRealtimePlugin extends Plugin {
     @PluginMethod public void interrupt(PluginCall call) { if (matches(call)) interruptPlayback(); call.resolve(); }
     private boolean matches(PluginCall call) { return connectionId.equals(call.getString("connectionId", "")); }
 
+    private static void applyTrackVolume(AudioTrack target, float gain) {
+        if (target == null) return;
+        try {
+            target.setVolume(gain);
+        } catch (RuntimeException ignored) {
+            // AudioTrack may be released concurrently on the playback thread.
+        }
+    }
+
     private void playAudio(String encoded, String item, int active) {
         if (muted || focusInterrupted || encoded.isEmpty()) return;
         byte[] pcm = Base64.decode(encoded, Base64.DEFAULT);
         if (pcm.length % 2 != 0) { emitState("error", "realtime_audio_format_invalid"); return; }
         if (queuedAudio.addAndGet(pcm.length) > 1024 * 1024) { queuedAudio.addAndGet(-pcm.length); emitState("error", "realtime_audio_buffer_full"); disconnectInternal(); return; }
-        int epoch = playbackGeneration;
+        int epoch = playbackGeneration.get();
         playback.execute(() -> {
             try {
-                if (muted || focusInterrupted || active != generation || epoch != playbackGeneration) return;
+                if (muted || focusInterrupted || active != generation || epoch != playbackGeneration.get()) return;
                 if (track == null) {
                     int size = Math.max(AudioTrack.getMinBufferSize(outputRate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT), outputRate / 2);
-                    track = new AudioTrack.Builder().setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()).setAudioFormat(new AudioFormat.Builder().setSampleRate(outputRate).setEncoding(AudioFormat.ENCODING_PCM_16BIT).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build()).setBufferSizeInBytes(size).setTransferMode(AudioTrack.MODE_STREAM).build();
+                    AudioTrack createdTrack = new AudioTrack.Builder().setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()).setAudioFormat(new AudioFormat.Builder().setSampleRate(outputRate).setEncoding(AudioFormat.ENCODING_PCM_16BIT).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build()).setBufferSizeInBytes(size).setTransferMode(AudioTrack.MODE_STREAM).build();
+                    applyTrackVolume(createdTrack, ducked ? 0.25f : 1.0f);
+                    track = createdTrack;
                     synchronized (rmsQueue) {
                         framesWritten = 0;
                         rmsQueue.clear();
                     }
-                    track.play();
+                    createdTrack.play();
                 }
                 // Record item start offset on the playback thread so conversation.item.truncate audio_end_ms stays exact.
                 if (item != null && !item.isEmpty() && !item.equals(audioItem)) {
@@ -395,7 +423,7 @@ public final class YachiyoRealtimePlugin extends Plugin {
                 }
                 int chunkLimit = Math.max(960, (outputRate * 2) / 25); // ~40 ms mono PCM16 per RMS frame.
                 int offset = 0;
-                while (offset < pcm.length && active == generation && epoch == playbackGeneration) {
+                while (offset < pcm.length && active == generation && epoch == playbackGeneration.get()) {
                     int remaining = pcm.length - offset;
                     int toWrite = Math.min(remaining, chunkLimit);
                     if ((toWrite & 1) != 0 && toWrite > 1) toWrite -= 1;
@@ -403,8 +431,9 @@ public final class YachiyoRealtimePlugin extends Plugin {
                     if (written <= 0) throw new IllegalStateException();
                     double chunkLevel = computePcm16Level(pcm, offset, written);
                     boolean becameSpeaking = false;
-                    boolean shouldSchedulePoller = false;
+                    Runnable pollerToPost = null;
                     synchronized (rmsQueue) {
+                        if (active != generation || epoch != playbackGeneration.get()) break;
                         long chunkStart = framesWritten;
                         long chunkEnd = chunkStart + (written / 2);
                         framesWritten = chunkEnd;
@@ -416,12 +445,13 @@ public final class YachiyoRealtimePlugin extends Plugin {
                         }
                         if (!rmsPolling) {
                             rmsPolling = true;
-                            shouldSchedulePoller = true;
+                            pollerToPost = () -> pollPlaybackHead(active, epoch);
+                            activeRmsPoller = pollerToPost;
                         }
                     }
                     offset += written;
                     if (becameSpeaking) emitState("speaking", "");
-                    if (shouldSchedulePoller) main.post(() -> pollPlaybackHead(active, epoch));
+                    if (pollerToPost != null) main.post(pollerToPost);
                 }
             } catch (RuntimeException error) { if (active == generation) emitState("error", "realtime_audio_output_failed"); }
             finally { queuedAudio.addAndGet(-pcm.length); }
@@ -430,8 +460,13 @@ public final class YachiyoRealtimePlugin extends Plugin {
 
     private void pollPlaybackHead(int active, int epoch) {
         AudioTrack current = track;
-        if (active != generation || epoch != playbackGeneration || current == null) {
-            synchronized (rmsQueue) { rmsPolling = false; }
+        if (active != generation || epoch != playbackGeneration.get() || current == null) {
+            synchronized (rmsQueue) {
+                if (active == generation && epoch == playbackGeneration.get()) {
+                    rmsPolling = false;
+                    activeRmsPoller = null;
+                }
+            }
             return;
         }
         try {
@@ -439,9 +474,10 @@ public final class YachiyoRealtimePlugin extends Plugin {
             boolean playStopped = current.getPlayState() != AudioTrack.PLAYSTATE_PLAYING;
             double level = 0;
             boolean finished = false;
+            Runnable nextPoller = null;
             synchronized (rmsQueue) {
-                if (active != generation || epoch != playbackGeneration) {
-                    rmsPolling = false;
+                if (active != generation || epoch != playbackGeneration.get()) {
+                    // Never let an expired epoch clobber a newer epoch's rmsPolling flag.
                     return;
                 }
                 while (!rmsQueue.isEmpty() && rmsQueue.peekFirst().endFrame <= head) {
@@ -455,9 +491,13 @@ public final class YachiyoRealtimePlugin extends Plugin {
                 }
                 if (playStopped || (queuedAudio.get() <= 0 && head >= framesWritten)) {
                     rmsPolling = false;
+                    activeRmsPoller = null;
                     playbackSpeaking = false;
                     rmsQueue.clear();
                     finished = true;
+                } else {
+                    nextPoller = () -> pollPlaybackHead(active, epoch);
+                    activeRmsPoller = nextPoller;
                 }
             }
             if (finished) {
@@ -466,18 +506,29 @@ public final class YachiyoRealtimePlugin extends Plugin {
                 return;
             }
             emitOutputLevel(connectionId, level);
-            main.postDelayed(() -> pollPlaybackHead(active, epoch), RMS_POLL_INTERVAL_MS);
+            if (nextPoller != null) main.postDelayed(nextPoller, RMS_POLL_INTERVAL_MS);
         } catch (RuntimeException ignored) {
-            synchronized (rmsQueue) { rmsPolling = false; }
+            synchronized (rmsQueue) {
+                if (active == generation && epoch == playbackGeneration.get()) {
+                    rmsPolling = false;
+                    activeRmsPoller = null;
+                }
+            }
         }
     }
 
     private void interruptPlayback() {
-        playbackGeneration++;
+        playbackGeneration.incrementAndGet();
+        Runnable stalePoller;
         synchronized (rmsQueue) {
+            stalePoller = activeRmsPoller;
+            activeRmsPoller = null;
             rmsPolling = false;
             playbackSpeaking = false;
             rmsQueue.clear();
+        }
+        if (stalePoller != null) {
+            main.removeCallbacks(stalePoller);
         }
         String interruptedConnection = connectionId;
         playback.execute(() -> {
@@ -559,6 +610,7 @@ public final class YachiyoRealtimePlugin extends Plugin {
             audioManager = null;
         }
         focusInterrupted = false;
+        ducked = false;
         interruptPlayback();
     }
 

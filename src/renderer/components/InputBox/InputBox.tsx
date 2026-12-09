@@ -43,6 +43,7 @@ import {
   IconWorldWww,
 } from '@tabler/icons-react'
 import { useQuery } from '@tanstack/react-query'
+import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
 import { useAtom, useAtomValue } from 'jotai'
 import _, { pick } from 'lodash'
 import { useShallow } from 'zustand/react/shallow'
@@ -60,6 +61,7 @@ import { useProviders } from '@/hooks/useProviders'
 import { useSaveBlob } from '@/hooks/useSaveBlob'
 import { useIsSmallScreen } from '@/hooks/useScreenChange'
 import { cn } from '@/lib/utils'
+import { triggerHaptic } from '@/mobile/haptics'
 import {
   getSpeechRecognitionErrorMessage,
   recognizeAndroidSpeech,
@@ -110,6 +112,12 @@ import MCPMenu from '../mcp/MCPMenu'
 import { CharacterSelector } from '../yachiyo/CharacterSelector'
 import { useInAndroidAppShell } from '../yachiyo/AndroidAppShellContext'
 import { useAndroidRetainedState } from '../yachiyo/android-retained-state'
+import {
+  resolveMobileTransition,
+  SPRING_TAP,
+  TAP_PRESS_ICON_SCALE,
+  TAP_PRESS_SCALE,
+} from '../yachiyo/mobile-motion'
 import { resolveMobileComposerPrimaryMode } from './mobile-primary-action'
 import { FileMiniCard, ImageMiniCard, LinkMiniCard } from './Attachments'
 import { ImageUploadInput } from './ImageUploadInput'
@@ -254,6 +262,8 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
     const modelRegistryVersion = useModelRegistryVersion()
 
     const { t } = useTranslation()
+    const reduceMotion = useReducedMotion()
+    const tapTransition = useMemo(() => resolveMobileTransition(SPRING_TAP, reduceMotion), [reduceMotion])
     const smallViewport = useIsSmallScreen()
     const inAndroidAppShell = useInAndroidAppShell()
     const isSmallScreen = smallViewport || inAndroidAppShell
@@ -873,10 +883,13 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
 
     const handleMobilePrimaryAction = () => {
       if (mobilePrimaryMode === 'stop') {
+        triggerHaptic('impact-medium')
         onStopGenerating?.()
       } else if (mobilePrimaryMode === 'recording' || mobilePrimaryMode === 'speech') {
+        triggerHaptic('impact-light')
         toggleVoiceInput()
       } else if (mobilePrimaryMode === 'send') {
+        triggerHaptic('impact-light')
         void handleSubmit()
       }
     }
@@ -1357,18 +1370,26 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
 
             {isSmallScreen ? (
               <Flex className="yachiyo-mobile-composer-row" align="flex-end" gap={2}>
-                <ActionIcon
-                  className="yachiyo-composer-add"
-                  variant="subtle"
-                  aria-label={t('更多工具')}
-                  aria-expanded={mobileToolsOpened}
-                  onClick={() => {
-                    if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
-                    setMobileToolsOpened(true)
-                  }}
+                <motion.div
+                  style={{ gridArea: 'add' }}
+                  className="inline-flex"
+                  whileTap={reduceMotion ? undefined : { scale: TAP_PRESS_ICON_SCALE }}
+                  transition={tapTransition}
                 >
-                  <IconPlus size={24} stroke={1.8} />
-                </ActionIcon>
+                  <ActionIcon
+                    className="yachiyo-composer-add"
+                    variant="subtle"
+                    aria-label={t('更多工具')}
+                    aria-expanded={mobileToolsOpened}
+                    onClick={() => {
+                      triggerHaptic('impact-light')
+                      if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
+                      setMobileToolsOpened(true)
+                    }}
+                  >
+                    <IconPlus size={24} stroke={1.8} />
+                  </ActionIcon>
+                </motion.div>
 
                 <MessageInputField
                   ref={messageInputFieldRef}
@@ -1390,33 +1411,69 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
                   selectedModelId={model?.modelId}
                   position="top-end"
                 >
-                  <button
+                  <motion.button
                     type="button"
                     className="yachiyo-composer-model"
                     aria-label={`${t('Select Model')}：${modelSelectorDisplayText}`}
                     title={modelSelectorDisplayText}
+                    whileTap={reduceMotion ? undefined : { scale: TAP_PRESS_SCALE }}
+                    transition={tapTransition}
+                    onClick={() => triggerHaptic('selection')}
                   >
                     {model ? <ProviderImageIcon size={18} provider={model.provider} /> : <IconAlertCircle size={18} />}
                     <span>{modelSelectorDisplayText}</span>
                     <IconChevronRight aria-hidden size={13} stroke={2} />
-                  </button>
+                  </motion.button>
                 </ModelSelector>
 
-                <ReasoningStrengthControl
-                  settings={reasoningSettings ?? currentSessionMergedSettings}
-                  onChange={(value) => void handleReasoningStrengthChange(value)}
-                  compact
-                  display="label"
-                />
+                <motion.div
+                  style={{ gridArea: 'reasoning' }}
+                  className="inline-flex"
+                  whileTap={reduceMotion ? undefined : { scale: TAP_PRESS_SCALE }}
+                  transition={tapTransition}
+                  onClick={(event) => {
+                    if ((event.target as Element | null)?.closest?.('.yachiyo-composer-reasoning')) {
+                      triggerHaptic('selection')
+                    }
+                  }}
+                >
+                  <ReasoningStrengthControl
+                    settings={reasoningSettings ?? currentSessionMergedSettings}
+                    onChange={(value) => {
+                      triggerHaptic('selection')
+                      void handleReasoningStrengthChange(value)
+                    }}
+                    compact
+                    display="label"
+                  />
+                </motion.div>
 
-                <ActionIcon
-                  className="yachiyo-composer-primary"
-                  data-mode={mobilePrimaryMode}
-                  disabled={mobilePrimaryDisabled}
-                  variant="filled"
-                  radius="xl"
-                  title={
-                    t(
+                <motion.div
+                  style={{ gridArea: 'primary' }}
+                  className="inline-flex"
+                  whileTap={reduceMotion || mobilePrimaryDisabled ? undefined : { scale: TAP_PRESS_ICON_SCALE }}
+                  transition={tapTransition}
+                >
+                  <ActionIcon
+                    className="yachiyo-composer-primary"
+                    data-mode={mobilePrimaryMode}
+                    disabled={mobilePrimaryDisabled}
+                    variant="filled"
+                    radius="xl"
+                    title={
+                      t(
+                        mobilePrimaryMode === 'stop'
+                          ? '停止生成'
+                          : mobilePrimaryMode === 'recording'
+                            ? '停止录音'
+                            : mobilePrimaryMode === 'processing'
+                              ? '正在识别'
+                              : mobilePrimaryMode === 'send'
+                                ? '发送消息'
+                                : '开始语音输入'
+                      ) || undefined
+                    }
+                    aria-label={t(
                       mobilePrimaryMode === 'stop'
                         ? '停止生成'
                         : mobilePrimaryMode === 'recording'
@@ -1426,31 +1483,31 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
                             : mobilePrimaryMode === 'send'
                               ? '发送消息'
                               : '开始语音输入'
-                    ) || undefined
-                  }
-                  aria-label={t(
-                    mobilePrimaryMode === 'stop'
-                      ? '停止生成'
-                      : mobilePrimaryMode === 'recording'
-                        ? '停止录音'
-                        : mobilePrimaryMode === 'processing'
-                          ? '正在识别'
-                          : mobilePrimaryMode === 'send'
-                            ? '发送消息'
-                            : '开始语音输入'
-                  )}
-                  onClick={handleMobilePrimaryAction}
-                >
-                  {mobilePrimaryMode === 'stop' || mobilePrimaryMode === 'recording' ? (
-                    <ScalableIcon icon={IconPlayerStopFilled} size={17} />
-                  ) : mobilePrimaryMode === 'processing' ? (
-                    <Loader size={17} color="currentColor" />
-                  ) : mobilePrimaryMode === 'send' ? (
-                    <ScalableIcon icon={IconArrowUp} size={18} />
-                  ) : (
-                    <IconMicrophone size={19} stroke={2} />
-                  )}
-                </ActionIcon>
+                    )}
+                    onClick={handleMobilePrimaryAction}
+                  >
+                    <AnimatePresence mode="wait" initial={false}>
+                      <motion.span
+                        key={mobilePrimaryMode}
+                        className="inline-flex items-center justify-center"
+                        initial={reduceMotion ? false : { opacity: 0, scale: 0.72 }}
+                        animate={{ opacity: 1, scale: 1 }}
+                        exit={reduceMotion ? undefined : { opacity: 0, scale: 0.72 }}
+                        transition={tapTransition}
+                      >
+                        {mobilePrimaryMode === 'stop' || mobilePrimaryMode === 'recording' ? (
+                          <ScalableIcon icon={IconPlayerStopFilled} size={17} />
+                        ) : mobilePrimaryMode === 'processing' ? (
+                          <Loader size={17} color="currentColor" />
+                        ) : mobilePrimaryMode === 'send' ? (
+                          <ScalableIcon icon={IconArrowUp} size={18} />
+                        ) : (
+                          <IconMicrophone size={19} stroke={2} />
+                        )}
+                      </motion.span>
+                    </AnimatePresence>
+                  </ActionIcon>
+                </motion.div>
               </Flex>
             ) : (
               <Flex align="flex-end" gap={4}>

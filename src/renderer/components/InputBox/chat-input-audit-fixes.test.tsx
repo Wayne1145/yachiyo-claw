@@ -669,4 +669,50 @@ describe('Chat & input audit fixes (#383)', () => {
     expect(modelCss).not.toMatch(/:(?:is|where)\(/)
     expect(modelCss).not.toMatch(/(?:^|[;\s])inset\s*:/m)
   })
+
+  it('Round-6 Lane 7: enforces composer wrapper continuity, shared scroll cache, compact jump pill, rubber-band, and Apple spring/haptics', () => {
+    const indexRouteSource = readFileSync(resolve(process.cwd(), 'src/renderer/routes/index.tsx'), 'utf8')
+    const messageListSource = readFileSync(
+      resolve(process.cwd(), 'src/renderer/components/chat/MessageList.tsx'),
+      'utf8'
+    )
+    const inputBoxSource = readFileSync(resolve(process.cwd(), 'src/renderer/components/InputBox/InputBox.tsx'), 'utf8')
+    const mobileModelSelectorSource = readFileSync(
+      resolve(process.cwd(), 'src/renderer/components/ModelSelector/MobileModelSelector.tsx'),
+      'utf8'
+    )
+    const modelCss = readFileSync(
+      resolve(process.cwd(), 'src/renderer/components/ModelSelector/mobile-model-selector.css'),
+      'utf8'
+    )
+
+    // 1. Home route matches session shell + composer wrapper + footer clearance so 1st message never jumps
+    expect(indexRouteSource).toContain('yachiyo-chat-session-shell')
+    expect(indexRouteSource).toContain('yachiyo-chat-composer-wrapper')
+    expect(indexRouteSource).toContain('yachiyo-message-list-footer-clearance')
+
+    // 2. MessageList reuses zero-dep scrollPositionCache, compact jump pill, and rubber-band on components.List (not scroller)
+    expect(messageListSource).toContain("from '@/stores/session/scrollPositionCache'")
+    expect(messageListSource).not.toContain('const sessionScrollPositionCache = new Map')
+    expect(messageListSource).not.toContain('yachiyo-scroll-jump-pill left-3 right-3')
+    expect(messageListSource).not.toContain("cn('w-1/2'")
+    expect(messageListSource).toContain('attachAppleRubberBand(virtuosoScrollerEl, virtuosoListEl')
+    expect(messageListSource).toContain('VirtuosoRubberBandList')
+
+    // 3. InputBox wires Apple spring tap physics, haptics, and AnimatePresence primary mode morph
+    expect(inputBoxSource).toContain("from '@/mobile/haptics'")
+    expect(inputBoxSource).toContain('SPRING_TAP')
+    expect(inputBoxSource).toContain('TAP_PRESS_ICON_SCALE')
+    expect(inputBoxSource).toContain('triggerHaptic(')
+    expect(inputBoxSource).toContain('<AnimatePresence mode="wait" initial={false}>')
+
+    // 4. MobileModelSelector attaches bottom-only rubber-band, haptics, and Apple spring CSS curves (zero stiff ease)
+    expect(mobileModelSelectorSource).toContain('attachAppleRubberBand(listScrollerEl, listContentEl')
+    expect(mobileModelSelectorSource).toContain('allowTop: false')
+    expect(mobileModelSelectorSource).toContain('allowBottom: true')
+    expect(mobileModelSelectorSource).toContain('triggerHaptic(')
+    expect(modelCss).toContain('--yachiyo-ease-spring')
+    expect(modelCss).toContain('--yachiyo-ease-apple')
+    expect(modelCss).not.toMatch(/\d+ms\s+ease\b/)
+  })
 })

@@ -25,6 +25,7 @@ vi.mock('react-i18next', () => ({
 
 vi.mock('@/packages/navigator', () => ({
   copyToClipboard: mocks.copyToClipboard,
+  getOS: () => 'unknown',
 }))
 
 vi.mock('@/packages/tools', () => ({
@@ -221,17 +222,40 @@ describe('ChatMessageParts — Thinking Timeline & Tool-Call Step Cards', () => 
     expect(container.querySelector('.yachiyo-tool-card')).toBeNull()
     expect(getByTestId('terminal-slot').textContent).toBe('')
 
-    // Legacy message fallback when no sibling reply text exists renders clean prose without a raw JSON tool card.
+    // Legacy message fallback when no sibling reply text exists renders formatted Markdown (not raw ** / - plain text or JSON card).
+    const blockedPart: MessageToolCallPart = {
+      type: 'tool-call',
+      state: 'result',
+      toolCallId: 'tc-blocked',
+      toolName: 'agent_blocked',
+      args: {
+        summary: 'Ubuntu 24.04 is missing.',
+        evidence: ['ubuntu-runtime_status: not_installed'],
+        user_action: 'Install the Ubuntu plugin first.',
+      },
+      result: {
+        ok: false,
+        code: 'ubuntu_missing',
+        summary: 'Ubuntu 24.04 is missing.',
+        evidence: ['ubuntu-runtime_status: not_installed'],
+        nextHint: 'Install the Ubuntu plugin first.',
+      },
+    }
     rerender(
       wrap(
         <div data-testid="terminal-slot">
-          <ToolCallPartUI part={completePart} hasVisibleReplyText={false} />
+          <ToolCallPartUI part={blockedPart} hasVisibleReplyText={false} />
         </div>
       )
     )
     expect(container.querySelector('.yachiyo-tool-card')).toBeNull()
-    expect(getByTestId('terminal-slot').textContent).toContain('Ubuntu 24.04 is healthy.')
-    expect(getByTestId('terminal-slot').textContent).not.toContain('agent_completed')
+    const slot = getByTestId('terminal-slot')
+    expect(slot.textContent).toContain('Ubuntu 24.04 is missing.')
+    expect(slot.textContent).toContain('Install the Ubuntu plugin first.')
+    expect(slot.textContent).not.toContain('**Action needed**')
+    expect(slot.querySelector('strong')?.textContent).toBe('Action needed')
+    expect(slot.querySelector('li')?.textContent).toContain('ubuntu-runtime_status: not_installed')
+    expect(slot.textContent).not.toContain('ubuntu_missing')
 
     // Pending control tool call also never flashes a raw developer card.
     rerender(

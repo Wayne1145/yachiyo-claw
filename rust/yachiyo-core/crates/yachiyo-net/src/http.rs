@@ -42,6 +42,7 @@ pub const MIN_TIMEOUT_MS: u64 = 100;
 pub const MAX_TIMEOUT_MS: u64 = 3_600_000;
 pub const DEFAULT_MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_REDIRECT_HOPS: usize = 5;
+const MAX_PROXY_CLIENT_CACHE_ENTRIES: usize = 4;
 const DEFAULT_USER_AGENT: &str = "Yachiyo-Claw-Core/0.1";
 
 /// Install `rustls` ring crypto provider idempotently across the process.
@@ -329,6 +330,62 @@ impl Resolve for SsrfPinnedResolver {
     }
 }
 
+/// Bounded LRU cache of proxied `reqwest::Client` instances keyed by normalized proxy URL.
+///
+/// Entries are ordered from least-recently-used (front, index `0`) to most-recently-used
+/// (back, index `len - 1`), capped at `MAX_PROXY_CLIENT_CACHE_ENTRIES` (4) slots so concurrent
+/// requests using distinct proxies (e.g. main chat vs MCP) preserve independent connection pools
+/// without thrashing or evicting each other.
+#[derive(Default)]
+struct ProxyClientLru {
+    entries: Vec<(String, Client)>,
+}
+
+impl ProxyClientLru {
+    /// Fast read-only hit check when `proxy_url` is already the most-recently-used entry.
+    fn get_if_mru(&self, proxy_url: &str) -> Option<Client> {
+        self.entries
+            .last()
+            .filter(|(url, _)| url == proxy_url)
+            .map(|(_, client)| client.clone())
+    }
+
+    /// Look up `proxy_url` and promote it to the most-recently-used slot on hit.
+    fn get_and_touch(&mut self, proxy_url: &str) -> Option<Client> {
+        let idx = self.entries.iter().position(|(url, _)| url == proxy_url)?;
+        let last_idx = self.entries.len() - 1;
+        if idx != last_idx {
+            let entry = self.entries.remove(idx);
+            self.entries.push(entry);
+        }
+        self.entries.last().map(|(_, client)| client.clone())
+    }
+
+    /// Insert or refresh `proxy_url` as most-recently-used, evicting the LRU entry when full.
+    fn insert(&mut self, proxy_url: String, client: Client) {
+        if let Some(idx) = self.entries.iter().position(|(url, _)| url == &proxy_url) {
+            self.entries.remove(idx);
+        } else if self.entries.len() >= MAX_PROXY_CLIENT_CACHE_ENTRIES {
+            self.entries.remove(0);
+        }
+        self.entries.push((proxy_url, client));
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    #[cfg(test)]
+    fn keys_lru_to_mru(&self) -> Vec<String> {
+        self.entries.iter().map(|(url, _)| url.clone()).collect()
+    }
+}
+
 /// Core async HTTP client pool supporting proxy switching, atomic SSRF-pinned DNS resolution,
 /// and persistent HTTP/2 + Keep-Alive + TLS session reuse across direct requests.
 pub struct HttpClientEngine {
@@ -338,7 +395,8 @@ pub struct HttpClientEngine {
     /// Lazily populated pool (max 3 entries) for non-default `(allow_localhost, allow_private_lan)`
     /// policies so relaxed local/LAN pools remain strictly isolated from the public pool.
     relaxed_direct_clients: RwLock<HashMap<(bool, bool), Client>>,
-    proxy_cache: RwLock<Option<(String, Client)>>,
+    /// Bounded 4-slot LRU cache of proxied clients keyed by normalized proxy URL.
+    proxy_cache: RwLock<ProxyClientLru>,
     #[cfg(test)]
     client_builds: AtomicUsize,
 }
@@ -353,7 +411,7 @@ impl HttpClientEngine {
             default_proxy: RwLock::new(normalized_proxy),
             direct_client,
             relaxed_direct_clients: RwLock::new(HashMap::new()),
-            proxy_cache: RwLock::new(None),
+            proxy_cache: RwLock::new(ProxyClientLru::default()),
             #[cfg(test)]
             client_builds: AtomicUsize::new(1),
         })
@@ -362,7 +420,7 @@ impl HttpClientEngine {
     pub fn set_default_proxy(&self, proxy_url: Option<String>) {
         let normalized = normalize_optional_proxy(proxy_url);
         *self.default_proxy.write() = normalized;
-        *self.proxy_cache.write() = None;
+        self.proxy_cache.write().clear();
     }
 
     pub fn default_proxy(&self) -> Option<String> {
@@ -624,10 +682,12 @@ impl HttpClientEngine {
         policy: &SsrfPolicy,
     ) -> YachiyoResult<Client> {
         if let Some(proxy) = proxy_url {
-            if let Some((ref cached_url, ref cached_client)) = *self.proxy_cache.read() {
-                if cached_url == proxy {
-                    return Ok(cached_client.clone());
-                }
+            if let Some(cached) = self.proxy_cache.read().get_if_mru(proxy) {
+                return Ok(cached);
+            }
+            let mut cache = self.proxy_cache.write();
+            if let Some(cached) = cache.get_and_touch(proxy) {
+                return Ok(cached);
             }
             let req_proxy = Proxy::all(proxy)
                 .map_err(|e| YachiyoError::InvalidArgument(format!("invalid_proxy_url: {e}")))?;
@@ -637,7 +697,7 @@ impl HttpClientEngine {
                 .map_err(|e| YachiyoError::Internal(format!("proxy_client_build_failed: {e}")))?;
             #[cfg(test)]
             self.client_builds.fetch_add(1, Ordering::AcqRel);
-            *self.proxy_cache.write() = Some((proxy.to_string(), client.clone()));
+            cache.insert(proxy.to_string(), client.clone());
             return Ok(client);
         }
 
@@ -1111,5 +1171,229 @@ mod tests {
         assert_eq!(accept_count.load(Ordering::SeqCst), 1);
         // Only 1 strict direct_client + 1 cached relaxed (true, false) client built across all calls!
         assert_eq!(engine.client_build_count(), 2);
+    }
+
+    async fn spawn_keep_alive_mock_proxy(
+        tag: &'static str,
+        expected_requests: usize,
+    ) -> (String, Arc<AtomicUsize>, tokio::task::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let accept_count = Arc::new(AtomicUsize::new(0));
+        let accepts = accept_count.clone();
+
+        let handle = tokio::spawn(async move {
+            let served = Arc::new(AtomicUsize::new(0));
+            while served.load(Ordering::SeqCst) < expected_requests {
+                let (mut sock, _) = match listener.accept().await {
+                    Ok(pair) => pair,
+                    Err(_) => break,
+                };
+                accepts.fetch_add(1, Ordering::SeqCst);
+                let served_conn = served.clone();
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 4096];
+                    loop {
+                        let n = match sock.read(&mut buf).await {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => n,
+                        };
+                        let _ = &buf[..n];
+                        let idx = served_conn.fetch_add(1, Ordering::SeqCst) + 1;
+                        let body = format!(r#"{{"proxy":"{tag}","seq":{idx}}}"#);
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n{body}",
+                            body.len()
+                        );
+                        if sock.write_all(resp.as_bytes()).await.is_err() {
+                            break;
+                        }
+                        if sock.flush().await.is_err() {
+                            break;
+                        }
+                    }
+                    let _ = sock.shutdown().await;
+                });
+            }
+        });
+
+        (format!("http://127.0.0.1:{port}"), accept_count, handle)
+    }
+
+    #[tokio::test]
+    async fn proxy_cache_lru_handles_concurrent_dual_proxies_without_eviction_and_caps_at_four() {
+        let engine = Arc::new(HttpClientEngine::new(None).unwrap());
+        let policy = SsrfPolicy::default();
+        assert_eq!(engine.client_build_count(), 1);
+
+        // 1. Concurrent dual-proxy HTTP traffic (e.g. main chat proxy A + MCP proxy B)
+        // must never evict each other or rebuild clients across interleaved & parallel bursts!
+        let (proxy_a, accepts_a, server_a) = spawn_keep_alive_mock_proxy("proxy-a", 12).await;
+        let (proxy_b, accepts_b, server_b) = spawn_keep_alive_mock_proxy("proxy-b", 12).await;
+
+        let http_policy = SsrfPolicy {
+            allow_localhost: false,
+            allow_private_lan: false,
+            allow_http: true,
+            allowed_hosts: vec![],
+        };
+
+        // First warm up and alternate sequentially (A, B, A, B, A, B, A, B): proves BOTH
+        // proxy clients stay cached AND each reuses its single Keep-Alive TCP socket!
+        for round in 0..4 {
+            let res_a = engine
+                .execute(
+                    HttpRequestSpec {
+                        method: "GET".into(),
+                        url: format!("http://chat.example/seq-{round}"),
+                        headers: BTreeMap::new(),
+                        body: None,
+                        body_base64: None,
+                        timeout_ms: Some(5_000),
+                        proxy_url: Some(proxy_a.clone()),
+                        ssrf_policy: Some(http_policy.clone()),
+                        max_response_bytes: Some(4096),
+                        follow_redirects: Some(false),
+                        request_id: None,
+                    },
+                    None,
+                )
+                .await
+                .expect("proxy A request succeeds");
+            assert_eq!(res_a.status, 200);
+            assert!(res_a.body.contains("\"proxy\":\"proxy-a\""));
+
+            let res_b = engine
+                .execute(
+                    HttpRequestSpec {
+                        method: "GET".into(),
+                        url: format!("http://mcp.example/seq-{round}"),
+                        headers: BTreeMap::new(),
+                        body: None,
+                        body_base64: None,
+                        timeout_ms: Some(5_000),
+                        proxy_url: Some(proxy_b.clone()),
+                        ssrf_policy: Some(http_policy.clone()),
+                        max_response_bytes: Some(4096),
+                        follow_redirects: Some(false),
+                        request_id: None,
+                    },
+                    None,
+                )
+                .await
+                .expect("proxy B request succeeds");
+            assert_eq!(res_b.status, 200);
+            assert!(res_b.body.contains("\"proxy\":\"proxy-b\""));
+        }
+
+        // Single-slot proxy_cache would have rebuilt 8 times and opened 8 sockets;
+        // 4-slot LRU builds each proxy client exactly once and reuses 1 Keep-Alive socket each!
+        assert_eq!(engine.client_build_count(), 3);
+        assert_eq!(accepts_a.load(Ordering::SeqCst), 1);
+        assert_eq!(accepts_b.load(Ordering::SeqCst), 1);
+
+        // Concurrent wave across both proxies simultaneously (8 requests each).
+        let mut join_handles = Vec::new();
+        for idx in 0..8 {
+            for (proxy_url, expected_tag, host) in [
+                (proxy_a.clone(), "proxy-a", "chat.example"),
+                (proxy_b.clone(), "proxy-b", "mcp.example"),
+            ] {
+                let eng = engine.clone();
+                let pol = http_policy.clone();
+                join_handles.push(tokio::spawn(async move {
+                    let res = eng
+                        .execute(
+                            HttpRequestSpec {
+                                method: "GET".into(),
+                                url: format!("http://{host}/parallel-{idx}"),
+                                headers: BTreeMap::new(),
+                                body: None,
+                                body_base64: None,
+                                timeout_ms: Some(5_000),
+                                proxy_url: Some(proxy_url),
+                                ssrf_policy: Some(pol),
+                                max_response_bytes: Some(4096),
+                                follow_redirects: Some(false),
+                                request_id: None,
+                            },
+                            None,
+                        )
+                        .await
+                        .expect("concurrent proxied request succeeds");
+                    assert_eq!(res.status, 200);
+                    assert!(res.body.contains(&format!("\"proxy\":\"{expected_tag}\"")));
+                }));
+            }
+        }
+        for handle in join_handles {
+            handle.await.unwrap();
+        }
+        // Still zero rebuilds after 24 total requests across two concurrent proxies!
+        assert_eq!(engine.client_build_count(), 3);
+        assert_eq!(engine.proxy_cache.read().len(), 2);
+
+        server_a.abort();
+        server_b.abort();
+
+        // 2. Bounded 4-slot LRU semantics: retain 4 distinct proxies, promote on hit, evict LRU on 5th.
+        let p1 = "http://127.0.0.1:18081";
+        let p2 = "http://127.0.0.1:18082";
+        let p3 = "http://127.0.0.1:18083";
+        let p4 = "http://127.0.0.1:18084";
+        let p5 = "http://127.0.0.1:18085";
+
+        let lru_engine = HttpClientEngine::new(None).unwrap();
+        assert_eq!(lru_engine.client_build_count(), 1);
+
+        for p in [p1, p2, p3, p4] {
+            lru_engine.select_client(Some(p), &policy).unwrap();
+        }
+        assert_eq!(lru_engine.client_build_count(), 5);
+        assert_eq!(lru_engine.proxy_cache.read().len(), MAX_PROXY_CLIENT_CACHE_ENTRIES);
+        assert_eq!(
+            lru_engine.proxy_cache.read().keys_lru_to_mru(),
+            vec![p1, p2, p3, p4]
+        );
+
+        // Touch `p1` (the oldest entry) -> promotes `p1` to MRU without rebuilding; `p2` becomes LRU.
+        lru_engine.select_client(Some(p1), &policy).unwrap();
+        assert_eq!(lru_engine.client_build_count(), 5);
+        assert_eq!(
+            lru_engine.proxy_cache.read().keys_lru_to_mru(),
+            vec![p2, p3, p4, p1]
+        );
+
+        // Touching MRU (`p1`) again takes the fast read-only path with zero rebuilds.
+        lru_engine.select_client(Some(p1), &policy).unwrap();
+        assert_eq!(lru_engine.client_build_count(), 5);
+
+        // Inserting `p5` evicts ONLY the true LRU (`p2`) and caps the cache at 4 entries.
+        lru_engine.select_client(Some(p5), &policy).unwrap();
+        assert_eq!(lru_engine.client_build_count(), 6);
+        assert_eq!(lru_engine.proxy_cache.read().len(), MAX_PROXY_CLIENT_CACHE_ENTRIES);
+        assert_eq!(
+            lru_engine.proxy_cache.read().keys_lru_to_mru(),
+            vec![p3, p4, p1, p5]
+        );
+
+        // `p3`, `p4`, `p1`, `p5` are all cache hits (0 rebuilds).
+        for p in [p3, p4, p1, p5] {
+            lru_engine.select_client(Some(p), &policy).unwrap();
+        }
+        assert_eq!(lru_engine.client_build_count(), 6);
+
+        // Re-requesting evicted `p2` triggers exactly 1 rebuild and evicts current LRU (`p3`).
+        lru_engine.select_client(Some(p2), &policy).unwrap();
+        assert_eq!(lru_engine.client_build_count(), 7);
+        assert_eq!(lru_engine.proxy_cache.read().len(), MAX_PROXY_CLIENT_CACHE_ENTRIES);
+        assert_eq!(
+            lru_engine.proxy_cache.read().keys_lru_to_mru(),
+            vec![p4, p1, p5, p2]
+        );
+
+        // Updating default proxy clears the proxy cache cleanly.
+        lru_engine.set_default_proxy(None);
+        assert_eq!(lru_engine.proxy_cache.read().len(), 0);
     }
 }

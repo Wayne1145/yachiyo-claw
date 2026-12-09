@@ -89,8 +89,54 @@ type RehypeKatexPlugin = typeof import('rehype-katex')['default']
 let cachedRehypeKatex: RehypeKatexPlugin | null = null
 let katexLoadPromise: Promise<RehypeKatexPlugin> | null = null
 
-function hasMathDelimiters(text: string): boolean {
-  return text.includes('$') || text.includes('\\(') || text.includes('\\[') || text.includes('\\begin{')
+const ASCII_ALNUM_RE = /[0-9A-Za-z]/
+
+/**
+ * Returns true only when `text` contains genuine LaTeX math delimiters
+ * (`$$`, `\(`, `\[`, `\begin{`, or paired inline `$...$` obeying Pandoc/remark-math
+ * boundaries so currency amounts like `$100`, `$10-$20`, and shell vars like `$PATH`
+ * never falsely download KaTeX).
+ */
+export function hasMathDelimiters(text: string): boolean {
+  if (text.includes('$$') || text.includes('\\(') || text.includes('\\[') || text.includes('\\begin{')) {
+    return true
+  }
+  const firstDollar = text.indexOf('$')
+  if (firstDollar < 0) return false
+
+  const len = text.length
+  for (let i = firstDollar; i < len; i += 1) {
+    if (text[i] !== '$') continue
+    // Ignore escaped \$ or identifier/currency prefixes like US$10 or foo$bar
+    if (i > 0 && (text[i - 1] === '\\' || ASCII_ALNUM_RE.test(text[i - 1]))) continue
+    const next = i + 1 < len ? text[i + 1] : ''
+    if (!next || /\s/.test(next) || next === '$') continue
+
+    // Scan on the same line for a matching closing $
+    for (let j = i + 1; j < len; j += 1) {
+      const ch = text[j]
+      if (ch === '\n') break
+      if (ch === '\\') {
+        j += 1
+        continue
+      }
+      if (ch === '$') {
+        const inner = text.slice(i + 1, j)
+        const prevInner = text[j - 1]
+        const afterClose = j + 1 < len ? text[j + 1] : ''
+        // Closing $ cannot be preceded by whitespace or immediately followed by ASCII alnum (e.g. $10-$20, $PATH/$HOME)
+        if (inner.length > 0 && !/\s/.test(prevInner) && (!afterClose || !ASCII_ALNUM_RE.test(afterClose))) {
+          // Reject plain multi-word currency phrases like `$10 per item$`
+          if (!/^\d[\d.,]*\s+[A-Za-z]/.test(inner)) {
+            return true
+          }
+        }
+        i = j
+        break
+      }
+    }
+  }
+  return false
 }
 
 function loadKatexPlugin(): Promise<RehypeKatexPlugin> {
@@ -334,7 +380,10 @@ const MarkdownChunk = memo(function MarkdownChunk(props: {
   const generatingCodeIndex = useMemo(() => (codeFences % 2 === 0 ? -1 : Math.floor(codeFences / 2)), [codeFences])
   const containsMath = useMemo(() => enableLaTeXRendering && hasMathDelimiters(source), [enableLaTeXRendering, source])
   const [katexPlugin, setKatexPlugin] = useState<RehypeKatexPlugin | null>(() => cachedRehypeKatex)
-  const processedChildren = useMemo(() => (containsMath ? latex.processLaTeX(source) : source), [source, containsMath])
+  // Keep remarkMath & LaTeX normalization gated on `katexPlugin` readiness so the first
+  // math message never flashes unstyled raw-AST LaTeX FOUC before katex.min.css loads.
+  const katexReady = containsMath && Boolean(katexPlugin)
+  const processedChildren = useMemo(() => (katexReady ? latex.processLaTeX(source) : source), [source, katexReady])
 
   useEffect(() => {
     if (!containsMath || katexPlugin) return
@@ -362,7 +411,7 @@ const MarkdownChunk = memo(function MarkdownChunk(props: {
     [revealsAppendedText, stableSourceOffset]
   )
   const rehypePlugins = useMemo(() => {
-    const activeKatex = containsMath ? katexPlugin : null
+    const activeKatex = katexReady ? katexPlugin : null
     if (activeKatex && streamingRevealPlugin) {
       return [activeKatex, rehypeBlockSwipeOnKatexDisplay, streamingRevealPlugin]
     }
@@ -373,7 +422,7 @@ const MarkdownChunk = memo(function MarkdownChunk(props: {
       return [streamingRevealPlugin]
     }
     return REHYPE_PLUGINS_EMPTY
-  }, [containsMath, katexPlugin, streamingRevealPlugin])
+  }, [katexReady, katexPlugin, streamingRevealPlugin])
 
   useEffect(() => {
     previousSourceRef.current = processedChildren
@@ -435,7 +484,7 @@ const MarkdownChunk = memo(function MarkdownChunk(props: {
 
   return (
     <ReactMarkdown
-      remarkPlugins={containsMath ? REMARK_PLUGINS_WITH_LATEX : REMARK_PLUGINS_PLAIN}
+      remarkPlugins={katexReady ? REMARK_PLUGINS_WITH_LATEX : REMARK_PLUGINS_PLAIN}
       rehypePlugins={rehypePlugins}
       className={`break-words [overflow-wrap:anywhere] ${className || ''}`}
       // react-markdown's default defaultUrlTransform will incorrectly encode query parameters in URLs (e.g. & becomes &amp;)

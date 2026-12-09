@@ -32,6 +32,7 @@ import { useProviders } from '@/hooks/useProviders'
 import { getAgentSessionConfig, saveAgentSessionConfig } from '@/mobile/agent-session-config'
 import { type CameraCapture, registerCameraCaptureProvider } from '@/mobile/camera-tool'
 import { ensureAgentTaskForChat, ensureChatSessionForTask } from '@/mobile/conversation-bridge'
+import { triggerHaptic } from '@/mobile/haptics'
 import { applyLive2DPromptToSession } from '@/mobile/interactive-conversation'
 import { resolveInteractiveModelSelection, updateInteractiveModelSelection } from '@/mobile/interactive-model-selection'
 import { type Live2DUserError, normalizeLive2DError } from '@/mobile/live2d-errors'
@@ -86,7 +87,7 @@ import { Live2DModelPickerSheet } from './interactive/Live2DModelPickerSheet'
 import { useInteractiveSpeech } from './interactive/useInteractiveSpeech'
 import { useInteractiveStageMetrics } from './interactive/useInteractiveStageMetrics'
 import type { Live2DCompanionMood, Live2DStageHandle, Live2DTapReaction } from './Live2DStage'
-import { LAYOUT_GROUPS, LAYOUT_IDS, resolveMobileTransition, SPRING_SNAPPY } from './mobile-motion'
+import { LAYOUT_GROUPS, LAYOUT_IDS, resolveMobileTransition, SPRING_SHEET, SPRING_SNAPPY } from './mobile-motion'
 import { RealtimeVoiceControls } from './RealtimeVoiceControls'
 import { useInteractiveRealtime } from './useInteractiveRealtime'
 import './interactive-layout.css'
@@ -101,6 +102,40 @@ const CONVERSATION_MODES = [
   { label: 'Agent', value: 'agent' },
   { label: '实时', value: 'realtime' },
 ] as const
+
+const INTERACTIVE_QUICK_ACTION_EVENT = 'yachiyo:interactive-quick-action'
+const INTERACTIVE_PENDING_ACTION_KEY = `yachiyo:pending-quick-action:${INTERACTIVE_QUICK_ACTION_EVENT}`
+const QUICK_ACTION_TTL_MS = 5_000
+
+function consumePendingQuickAction(storageKey: string): string | undefined {
+  if (typeof sessionStorage === 'undefined') return undefined
+  try {
+    const raw = sessionStorage.getItem(storageKey)
+    if (!raw) return undefined
+    sessionStorage.removeItem(storageKey)
+    const parsed = JSON.parse(raw) as { action?: unknown; ts?: unknown }
+    if (typeof parsed.action !== 'string') return undefined
+    if (typeof parsed.ts !== 'number' || !Number.isFinite(parsed.ts)) return undefined
+    if (Date.now() - parsed.ts > QUICK_ACTION_TTL_MS) return undefined
+    return parsed.action
+  } catch {
+    try {
+      sessionStorage.removeItem(storageKey)
+    } catch {
+      // Ignore storage removal errors in restricted WebViews.
+    }
+    return undefined
+  }
+}
+
+function clearPendingQuickAction(storageKey: string): void {
+  if (typeof sessionStorage === 'undefined') return
+  try {
+    sessionStorage.removeItem(storageKey)
+  } catch {
+    // Ignore storage removal errors in restricted WebViews.
+  }
+}
 
 interface InteractiveErrorBoundaryState {
   error: Error | null
@@ -392,6 +427,31 @@ function AndroidInteractiveContent({
   useEffect(() => {
     if (historyDock) setHistoryOpen(false)
   }, [historyDock])
+
+  useEffect(() => {
+    if (activity !== 'active') return
+
+    const applyQuickAction = (action: unknown) => {
+      if (action === 'appearance') {
+        setSettingsOpen(false)
+        setModelPickerOpen(true)
+      } else if (action === 'settings') {
+        setModelPickerOpen(false)
+        setSettingsOpen(true)
+      }
+    }
+
+    const pending = consumePendingQuickAction(INTERACTIVE_PENDING_ACTION_KEY)
+    if (pending) applyQuickAction(pending)
+
+    const onQuickAction = (event: Event) => {
+      clearPendingQuickAction(INTERACTIVE_PENDING_ACTION_KEY)
+      const detail = (event as CustomEvent<{ action?: unknown }>).detail
+      applyQuickAction(detail?.action)
+    }
+    window.addEventListener(INTERACTIVE_QUICK_ACTION_EVENT, onQuickAction)
+    return () => window.removeEventListener(INTERACTIVE_QUICK_ACTION_EVENT, onQuickAction)
+  }, [activity])
 
   useEffect(() => {
     if (!agentMode || !sessionId || taskId || activity !== 'active') return
@@ -905,7 +965,6 @@ function AndroidInteractiveContent({
   const resetLive2DMoveMode = () => {
     resetTransformRequested.current = true
     stageRef.current?.setTransform(defaultFrame, { animate: true })
-    setLive2dTransform(defaultFrame)
     setLive2dDraftTransform(defaultFrame)
   }
 
@@ -976,6 +1035,7 @@ function AndroidInteractiveContent({
   }
 
   const springTransition = resolveMobileTransition(SPRING_SNAPPY, reducedMotion)
+  const sheetTransition = resolveMobileTransition(SPRING_SHEET, reducedMotion)
 
   return (
     <main ref={pageRef} className="yachiyo-interactive-page" data-activity={activity}>
@@ -1058,7 +1118,9 @@ function AndroidInteractiveContent({
           voiceTranscript={voiceTranscript}
           notice={notice}
           onDismissNotice={() => setNotice(undefined)}
+          reducedMotion={reducedMotion}
           springTransition={springTransition}
+          sheetTransition={sheetTransition}
         />
       </section>
 
@@ -1080,9 +1142,10 @@ function AndroidInteractiveContent({
                     className="yachiyo-interactive-mode-option"
                     data-active={active ? 'true' : 'false'}
                     aria-pressed={active}
-                    onClick={() =>
+                    onClick={() => {
+                      triggerHaptic('selection')
                       void changeConversationMode(item.value).catch(() => setNotice(String(t('切换模式失败'))))
-                    }
+                    }}
                   >
                     {active && (
                       <motion.span
@@ -1150,61 +1213,66 @@ function AndroidInteractiveContent({
             onMute={() => setMuted(!muted)}
           />
         ) : (
-          <>
-            <div className="yachiyo-interactive-composer-row">
-              <button
-                type="button"
-                className="yachiyo-interactive-round-button yachiyo-interactive-mic"
-                aria-label={String(t(recording ? '松开发送' : '按住说话'))}
-                data-yachiyo-tab-swipe="block"
-                data-recording={recording ? 'true' : 'false'}
-                onPointerDown={handleMicPointerDown}
-                onPointerUp={handleMicPointerUp}
-                onPointerCancel={handleMicPointerCancel}
-                onContextMenu={(event) => event.preventDefault()}
-              >
-                {recording ? <IconPlayerStop size={22} /> : <IconMicrophone size={22} />}
-              </button>
-              <Textarea
-                ref={inputRef}
-                className="yachiyo-interactive-keyboard-input"
-                data-yachiyo-tab-swipe="block"
-                value={input}
-                onChange={(event) => setInput(event.currentTarget.value)}
-                onFocus={() => setInputFocused(true)}
-                onBlur={() => setInputFocused(false)}
-                placeholder={String(t('输入消息'))}
-                autosize
-                minRows={1}
-                maxRows={4}
-                onKeyDown={(event) => {
-                  if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
-                    event.preventDefault()
-                    void submit()
-                  }
-                }}
-              />
-              <button
-                type="button"
-                className="yachiyo-interactive-round-button yachiyo-interactive-send"
-                aria-label={String(t(generating ? '停止生成' : '发送消息'))}
-                disabled={!generating && (!input.trim() || submitting)}
-                onClick={() => {
-                  if (generating) {
-                    if (agentMode) void cancelTaskGeneration(taskId)
-                    else latestAssistant?.cancel?.()
-                  } else {
-                    void submit()
-                  }
-                }}
-              >
-                {generating ? <IconPlayerStop size={19} /> : <IconArrowUp size={22} />}
-              </button>
-            </div>
-            <div className="yachiyo-interactive-composer-hint" role="status">
-              {recording ? t('松开发送') : generating ? t('正在回复…') : t('按住麦克风说话，或输入消息')}
-            </div>
-          </>
+          <div className="yachiyo-interactive-composer-row">
+            <button
+              type="button"
+              className="yachiyo-interactive-round-button yachiyo-interactive-mic"
+              aria-label={String(t(recording ? '松开发送' : '按住说话'))}
+              data-yachiyo-bounce="block"
+              data-yachiyo-tab-swipe="block"
+              data-recording={recording ? 'true' : 'false'}
+              onPointerDown={(event) => {
+                triggerHaptic('impact-light')
+                handleMicPointerDown(event)
+              }}
+              onPointerUp={(event) => {
+                triggerHaptic('selection')
+                handleMicPointerUp(event)
+              }}
+              onPointerCancel={handleMicPointerCancel}
+              onContextMenu={(event) => event.preventDefault()}
+            >
+              {recording ? <IconPlayerStop size={22} /> : <IconMicrophone size={22} />}
+            </button>
+            <Textarea
+              ref={inputRef}
+              className="yachiyo-interactive-keyboard-input"
+              data-yachiyo-tab-swipe="block"
+              value={input}
+              onChange={(event) => setInput(event.currentTarget.value)}
+              onFocus={() => setInputFocused(true)}
+              onBlur={() => setInputFocused(false)}
+              placeholder={String(
+                recording ? t('松开发送') : generating ? t('正在回复…') : t('按住说话，或输入消息')
+              )}
+              autosize
+              minRows={1}
+              maxRows={4}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+                  event.preventDefault()
+                  void submit()
+                }
+              }}
+            />
+            <button
+              type="button"
+              className="yachiyo-interactive-round-button yachiyo-interactive-send"
+              aria-label={String(t(generating ? '停止生成' : '发送消息'))}
+              disabled={!generating && (!input.trim() || submitting)}
+              onClick={() => {
+                triggerHaptic('impact-light')
+                if (generating) {
+                  if (agentMode) void cancelTaskGeneration(taskId)
+                  else latestAssistant?.cancel?.()
+                } else {
+                  void submit()
+                }
+              }}
+            >
+              {generating ? <IconPlayerStop size={19} /> : <IconArrowUp size={22} />}
+            </button>
+          </div>
         )}
       </footer>
 

@@ -264,13 +264,27 @@ export default defineConfig(({ mode }) => {
             if (isNodeModulePackage('@modelcontextprotocol/sdk') || isNodeModulePackage('@ai-sdk/mcp')) {
               return 'vendor-mcp'
             }
+            if (isNodeModulePackage('@lobehub/icons')) {
+              return 'vendor-icons-brand'
+            }
             if (isNodeModulePackage('localforage')) {
               return 'vendor-localforage'
             }
-            // Keep cloud provider SDKs strictly in a lazy chunk so none are modulepreloaded on cold start.
-            // Core `ai` runtime helpers (`tool`, `asSchema`, `jsonSchema`) stay in `vendor-ai-core` so
-            // static toolset definitions never pull heavy cloud provider SDKs into first paint.
+            // Keep cloud provider SDKs, `ai-retry`, and any private nested deps inside those
+            // lazy packages (e.g. `@ai-sdk/openai/node_modules/@ai-sdk/provider-utils` and
+            // `@ai-sdk/amazon-bedrock/node_modules/@ai-sdk/provider-utils`, ~138 KB rendered)
+            // strictly in lazy `vendor-ai-sdk` so none leak into first-paint `vendor-ai-core`.
+            // Note: `@ai-sdk/gateway` MUST stay in `vendor-ai-core` alongside `ai` because
+            // `ai/dist/index.mjs` statically imports `@ai-sdk/gateway` while `vendor-ai-sdk`
+            // imports `vendor-ai-core`; moving `@ai-sdk/gateway` into `vendor-ai-sdk` would
+            // create a `vendor-ai-core <-> vendor-ai-sdk` cycle and preload all cloud SDKs.
+            const isNestedUnderLazyAiSdk =
+              /\/node_modules\/(?:@ai-sdk\/(?!provider\/|provider-utils\/|gateway\/|mcp\/)[^/]+|@openrouter\/ai-sdk-provider|ai-retry)\/node_modules\//.test(
+                normalizedId
+              )
             if (
+              isNestedUnderLazyAiSdk ||
+              isNodeModulePackage('ai-retry') ||
               isNodeModulePackage('@openrouter/ai-sdk-provider') ||
               (isNodeModulePackage('@ai-sdk') &&
                 !isNodeModulePackage('@ai-sdk/provider') &&

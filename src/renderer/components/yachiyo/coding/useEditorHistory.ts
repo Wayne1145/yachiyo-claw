@@ -55,11 +55,17 @@ export function pushEditorHistory(
 
   const now = options?.now ?? Date.now()
   const immediate = Boolean(options?.immediate)
+  const prevSel = options?.previousSelection
+  // Only coalesce rapid typing when the edit continues from the exact prior caret/selection (jumping elsewhere starts a new step).
+  const isAdjacentToLastEdit =
+    !prevSel ||
+    (prevSel.start === state.present.selectionStart && prevSel.end === state.present.selectionEnd)
   const canCoalesce =
     !immediate &&
     state.lastEditKind === 'typing' &&
     state.past.length > 0 &&
-    now - state.lastEditAt <= EDITOR_HISTORY_COALESCE_MS
+    now - state.lastEditAt <= EDITOR_HISTORY_COALESCE_MS &&
+    isAdjacentToLastEdit
 
   if (canCoalesce) {
     return {
@@ -136,6 +142,38 @@ export function commitCompositionHistory(
     lastEditAt: now,
     lastEditKind: 'immediate',
   }
+}
+
+/**
+ * Pure helper for inserting text (e.g. from the mobile symbol bar) while an Android IME composition may still be open.
+ * Settles any active composition first so the undo stack preserves strict chronological order:
+ * `[..., preComposition, composedBeforeInsert]` -> present `afterInsert`.
+ */
+export function insertWithCompositionSettle(
+  state: EditorHistoryState,
+  preComposition: EditorHistorySnapshot | null,
+  liveSnapshot: EditorHistorySnapshot,
+  inserted: string,
+  caretOffsetFromStart = inserted.length,
+  now = Date.now()
+): { state: EditorHistoryState; caret: number } {
+  let baseState = state
+  if (preComposition) {
+    baseState = commitCompositionHistory(baseState, preComposition, liveSnapshot, now)
+  } else if (liveSnapshot.value !== baseState.present.value) {
+    baseState = pushEditorHistory(baseState, liveSnapshot, { immediate: true, now })
+  }
+  const current = baseState.present
+  const start = Math.max(0, Math.min(liveSnapshot.selectionStart, current.value.length))
+  const end = Math.max(start, Math.min(liveSnapshot.selectionEnd, current.value.length))
+  const nextValue = current.value.slice(0, start) + inserted + current.value.slice(end)
+  const caret = start + caretOffsetFromStart
+  const updated = pushEditorHistory(
+    baseState,
+    { value: nextValue, selectionStart: caret, selectionEnd: caret },
+    { immediate: true, now, previousSelection: { start, end } }
+  )
+  return { state: updated, caret }
 }
 
 export function undoEditorHistory(
@@ -225,6 +263,10 @@ export function useEditorHistory(initialValue = '') {
 
   const endComposition = useCallback(
     (el: HTMLTextAreaElement | null) => {
+      // Ignore synthetic late `compositionend` fired after `insertAtSelection`/`undo`/`redo`/`reset` already settled IME.
+      if (!composingRef.current && !preCompositionRef.current) {
+        return
+      }
       composingRef.current = false
       const pre = preCompositionRef.current
       preCompositionRef.current = null
@@ -273,19 +315,26 @@ export function useEditorHistory(initialValue = '') {
 
   const insertAtSelection = useCallback(
     (el: HTMLTextAreaElement | null, inserted: string, caretOffsetFromStart = inserted.length) => {
-      const current = historyRef.current.present
+      const wasComposing = composingRef.current
+      const preComp = wasComposing ? preCompositionRef.current : null
+      if (wasComposing) {
+        composingRef.current = false
+        preCompositionRef.current = null
+      }
+      const currentValue = wasComposing && el ? el.value : historyRef.current.present.value
       // Read selection BEFORE focusing so mobile WebView blur/refocus never resets caret to 0 or EOF.
       const hasLiveSelection = Boolean(el && document.activeElement === el && typeof el.selectionStart === 'number')
       const rawStart = hasLiveSelection ? (el?.selectionStart ?? selectionRef.current.start) : selectionRef.current.start
       const rawEnd = hasLiveSelection ? (el?.selectionEnd ?? rawStart) : selectionRef.current.end
-      const start = Math.max(0, Math.min(rawStart, current.value.length))
-      const end = Math.max(start, Math.min(rawEnd, current.value.length))
-      const nextValue = current.value.slice(0, start) + inserted + current.value.slice(end)
-      const caret = start + caretOffsetFromStart
-      const updated = pushEditorHistory(
+      const start = Math.max(0, Math.min(rawStart, currentValue.length))
+      const end = Math.max(start, Math.min(rawEnd, currentValue.length))
+
+      const { state: updated, caret } = insertWithCompositionSettle(
         historyRef.current,
-        { value: nextValue, selectionStart: caret, selectionEnd: caret },
-        { immediate: true, previousSelection: { start, end } }
+        preComp,
+        { value: currentValue, selectionStart: start, selectionEnd: end },
+        inserted,
+        caretOffsetFromStart
       )
       commit(updated)
       if (el && document.activeElement !== el) {

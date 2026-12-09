@@ -44,10 +44,10 @@ describe('Android adaptive action group contracts', () => {
   })
 
   it('uses AdaptiveModal directly for updates without bare Mantine Modal or nested shell Provider', () => {
-    expect(updateSource).toContain('<AdaptiveModal opened={opened}')
+    expect(updateSource).toMatch(/<AdaptiveModal\s+opened=\{opened\}/)
     expect(updateSource).toContain('<AdaptiveModal.Actions>')
     expect(updateSource).not.toContain('<AndroidAppShellContext.Provider')
-    expect(updateSource).not.toContain('<Modal opened={opened}')
+    expect(updateSource).not.toMatch(/<Modal\s+opened=\{opened\}/)
   })
 
   it('measures action-bearing status rows and retains safe permission geometry', () => {

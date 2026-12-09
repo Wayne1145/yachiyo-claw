@@ -451,6 +451,7 @@ describe('AndroidInteractive transient resources', () => {
       return element as HTMLElement
     })
     expect(preview.getAttribute('data-yachiyo-tab-swipe')).toBe('block')
+    expect(preview.getAttribute('data-yachiyo-bounce')).toBe('block')
     dispatchPointerEvent(preview, 'pointerdown', {
       pointerId: 11,
       button: 0,
@@ -459,10 +460,10 @@ describe('AndroidInteractive transient resources', () => {
       clientY: 30,
     })
     dispatchPointerEvent(preview, 'pointermove', { pointerId: 11, clientX: 44, clientY: 38 })
-    expect(preview.style.transform).toBe('translate(24px, 8px)')
+    await waitFor(() => expect(preview.style.transform).toBe('translate3d(24px, 8px, 0)'))
     dispatchPointerEvent(preview, 'pointercancel', { pointerId: 11 })
     dispatchPointerEvent(preview, 'pointermove', { pointerId: 11, clientX: 80, clientY: 80 })
-    expect(preview.style.transform).toBe('translate(24px, 8px)')
+    expect(preview.style.transform).toBe('translate3d(24px, 8px, 0)')
 
     const video = container.querySelector('video') as HTMLVideoElement
     await waitFor(() => expect(video.srcObject).toBe(stream))
@@ -588,11 +589,14 @@ describe('AndroidInteractive transient resources', () => {
     await screen.findByText('形象表情预览')
     fireEvent.click(screen.getByRole('button', { name: 'xiaomimi' }))
     expect(mocks.perform).toHaveBeenCalledWith(smileAction)
+    expect(document.documentElement.getAttribute('data-yachiyo-live2d-previewing')).toBe('true')
     // Clicking the active expression chip a second time resets expression cleanly.
     fireEvent.click(screen.getByRole('button', { name: 'xiaomimi' }))
     expect(mocks.resetExpression).toHaveBeenCalledTimes(1)
     fireEvent.click(screen.getByRole('button', { name: 'wave' }))
     expect(mocks.perform).toHaveBeenCalledWith(waveAction)
+    fireEvent.click(screen.getByRole('button', { name: '关闭交互设置' }))
+    expect(document.documentElement.getAttribute('data-yachiyo-live2d-previewing')).toBeNull()
   })
 
   it('keeps Live2D active in lowPower mode while typing so keyboard resize never blanks the character', async () => {
@@ -712,22 +716,26 @@ describe('AndroidInteractive transient resources', () => {
     await waitFor(() => expect(mocks.speakText).toHaveBeenCalledTimes(1))
   })
 
-  it('hides the subtitle response card while in Live2D move mode and clamps camera PiP inside scene bounds', async () => {
+  it('hides the subtitle response card while in Live2D move mode, omits redundant static composer hint, and clamps camera PiP inside stage safe insets with edge snap', async () => {
     const track = { stop: vi.fn() }
     const stream = { getTracks: () => [track] } as unknown as MediaStream
     mocks.getUserMedia.mockResolvedValue(stream)
     mocks.sessionMessages = [{ id: 'msg-move', role: 'assistant', text: '字幕卡片应让位给移动面板。', generating: false }]
     const { container } = render(<AndroidInteractive sessionId="session-move" onSessionChange={vi.fn()} activity="active" />)
     await screen.findByText('字幕卡片应让位给移动面板。')
+    expect(container.querySelector('.yachiyo-interactive-composer-hint')).toBeNull()
 
     fireEvent.click(screen.getByRole('button', { name: '交互设置' }))
     fireEvent.click(await screen.findByRole('button', { name: '调整角色位置' }))
     expect(screen.getByRole('dialog', { name: 'Live2D 移动模式' })).toBeTruthy()
-    expect(screen.queryByText('字幕卡片应让位给移动面板。')).toBeNull()
+    await waitFor(() => expect(screen.queryByText('字幕卡片应让位给移动面板。')).toBeNull())
     fireEvent.click(screen.getByRole('button', { name: '取消' }))
     await screen.findByText('字幕卡片应让位给移动面板。')
 
-    // Enable camera PiP and drag far past scene edges -> clamped inside scene bounds.
+    // Enable camera PiP and drag far past top/bottom header & dock safe insets -> clamped strictly inside safe zone and snaps to edge on release.
+    const page = container.querySelector('.yachiyo-interactive-page') as HTMLElement
+    page.style.setProperty('--interactive-stage-top', '92px')
+    page.style.setProperty('--interactive-stage-bottom', '180px')
     fireEvent.click(screen.getByRole('button', { name: '交互设置' }))
     fireEvent.click(await screen.findByRole('button', { name: '摄像头' }))
     const scene = container.querySelector('.yachiyo-interactive-scene') as HTMLElement
@@ -741,12 +749,15 @@ describe('AndroidInteractive transient resources', () => {
     Object.defineProperty(preview, 'offsetWidth', { configurable: true, value: 112 })
     Object.defineProperty(preview, 'offsetHeight', { configurable: true, value: 148 })
     Object.defineProperty(preview, 'offsetLeft', { configurable: true, value: 14 })
-    Object.defineProperty(preview, 'offsetTop', { configurable: true, value: 80 })
+    Object.defineProperty(preview, 'offsetTop', { configurable: true, value: 102 })
 
-    dispatchPointerEvent(preview, 'pointerdown', { pointerId: 33, button: 0, isPrimary: true, clientX: 50, clientY: 100 })
-    dispatchPointerEvent(preview, 'pointermove', { pointerId: 33, clientX: 2000, clientY: -2000 })
-    // maxX = 390 - 8 - 112 - 14 = 256, minY = 8 - 80 = -72
-    expect(preview.style.transform).toBe('translate(256px, -72px)')
+    dispatchPointerEvent(preview, 'pointerdown', { pointerId: 33, button: 0, isPrimary: true, clientX: 50, clientY: 120 })
+    dispatchPointerEvent(preview, 'pointermove', { pointerId: 33, clientX: 240, clientY: -2000 })
+    // minY = max(8, 92) - 102 = -10 (cannot enter top header safe zone)
+    await waitFor(() => expect(preview.style.transform).toBe('translate3d(190px, -10px, 0)'))
+    // Release past midpoint snaps horizontally to right safe edge (maxX = 390 - 8 - 112 - 14 = 256)
+    dispatchPointerEvent(preview, 'pointerup', { pointerId: 33, clientX: 240, clientY: -2000 })
+    await waitFor(() => expect(preview.style.transform).toBe('translate3d(256px, -10px, 0)'))
   })
 
   it('parses Realtime visibleText markers with turnId dedup, forwards realtime outputLevel imperatively, and clears chip highlight on onExpressionReset', async () => {
@@ -864,5 +875,29 @@ describe('AndroidInteractive transient resources', () => {
     const workspacePanel = screen.getByTestId('agent-workspace-selector')
     expect(conversationGroup).not.toBeNull()
     expect(conversationGroup?.contains(workspacePanel)).toBe(false)
+  })
+
+  it('handles Dock quick actions via both live CustomEvent and lazy-mount sessionStorage pending handoff', async () => {
+    const pendingKey = 'yachiyo:pending-quick-action:yachiyo:interactive-quick-action'
+    sessionStorage.clear()
+
+    // 1) Lazy-mount pending appearance action within TTL opens model picker and clears storage.
+    sessionStorage.setItem(pendingKey, JSON.stringify({ action: 'appearance', ts: Date.now() }))
+    const first = render(<AndroidInteractive sessionId="session-qa-1" onSessionChange={vi.fn()} activity="active" />)
+    expect(await screen.findByText('形象与背景')).toBeTruthy()
+    expect(sessionStorage.getItem(pendingKey)).toBeNull()
+
+    // 2) Live settings CustomEvent switches cleanly to Interactive Settings and clears any pending slot.
+    sessionStorage.setItem(pendingKey, JSON.stringify({ action: 'settings', ts: Date.now() }))
+    fireEvent(window, new CustomEvent('yachiyo:interactive-quick-action', { detail: { action: 'settings' } }))
+    expect(await screen.findByRole('dialog', { name: '交互设置' })).toBeTruthy()
+    expect(sessionStorage.getItem(pendingKey)).toBeNull()
+    first.unmount()
+
+    // 3) Expired pending entry (>5000ms) is cleaned up without opening any dialog.
+    sessionStorage.setItem(pendingKey, JSON.stringify({ action: 'settings', ts: Date.now() - 10_000 }))
+    render(<AndroidInteractive sessionId="session-qa-2" onSessionChange={vi.fn()} activity="active" />)
+    await waitFor(() => expect(sessionStorage.getItem(pendingKey)).toBeNull())
+    expect(screen.queryByRole('dialog')).toBeNull()
   })
 })

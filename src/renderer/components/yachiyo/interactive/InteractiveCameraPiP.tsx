@@ -3,10 +3,19 @@ import { type MutableRefObject, type RefObject, useCallback, useEffect, useRef, 
 import { useTranslation } from 'react-i18next'
 import { waitForCameraFrame } from '@/mobile/camera-frame'
 import { type CameraCapture, registerCameraCaptureProvider, unregisterCameraCaptureProvider } from '@/mobile/camera-tool'
+import { triggerHaptic } from '@/mobile/haptics'
 import type { AndroidTabPageActivity } from '../android-tab-page-activity'
 import { safeReleasePointerCapture, safeSetPointerCapture } from './useInteractiveSpeech'
 
 const PIP_EDGE_MARGIN_PX = 8
+
+function readStageInsetPx(scene: HTMLElement, variableName: string): number {
+  const host = scene.closest<HTMLElement>('.yachiyo-interactive-page') || scene.parentElement || scene
+  const inlineRaw = host.style.getPropertyValue(variableName)
+  const raw = inlineRaw || (typeof getComputedStyle === 'function' ? getComputedStyle(host).getPropertyValue(variableName) : '')
+  const parsed = Number.parseFloat(raw)
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0
+}
 
 export interface InteractiveCameraPiPProps {
   active: boolean
@@ -21,7 +30,8 @@ export interface InteractiveCameraPiPProps {
 
 /**
  * Manages the floating camera PiP MediaStream, frame capture registration, front/rear flip,
- * and scene-bounds-clamped drag gestures so the preview can never be lost off-screen.
+ * and 120Hz zero-React-rerender drag gestures clamped strictly inside the visible stage safe zone
+ * (respecting --interactive-stage-top / --interactive-stage-bottom) with edge-snap on release.
  */
 export function InteractiveCameraPiP({
   active,
@@ -36,10 +46,14 @@ export function InteractiveCameraPiP({
   const { t } = useTranslation()
   const [facing, setFacing] = useState<'user' | 'environment'>('user')
   const [position, setPosition] = useState({ x: 0, y: 0 })
+  const [dragging, setDragging] = useState(false)
 
   const pipRef = useRef<HTMLDivElement>(null)
   const videoRef = useRef<HTMLVideoElement>(null)
   const streamRef = useRef<MediaStream>()
+  const positionRef = useRef({ x: 0, y: 0 })
+  const rafRef = useRef<number | undefined>(undefined)
+  const pendingPositionRef = useRef<{ x: number; y: number } | undefined>(undefined)
   const dragRef = useRef<{
     pointerId: number
     startX: number
@@ -50,39 +64,111 @@ export function InteractiveCameraPiP({
   }>()
   const suppressClickRef = useRef(false)
 
+  const getSafeBounds = useCallback(() => {
+    const scene = sceneRef.current
+    const pip = pipRef.current
+    if (!scene || !pip) return undefined
+    const sceneW = scene.clientWidth
+    const sceneH = scene.clientHeight
+    const pipW = pip.offsetWidth
+    const pipH = pip.offsetHeight
+    if (!(sceneW > 0) || !(sceneH > 0) || !(pipW > 0) || !(pipH > 0)) return undefined
+
+    const baseLeft = pip.offsetLeft
+    const baseTop = pip.offsetTop
+    const stageTop = readStageInsetPx(scene, '--interactive-stage-top')
+    const stageBottom = readStageInsetPx(scene, '--interactive-stage-bottom')
+
+    const minX = PIP_EDGE_MARGIN_PX - baseLeft
+    const maxX = Math.max(minX, sceneW - PIP_EDGE_MARGIN_PX - pipW - baseLeft)
+    const safeTopEdge = Math.max(PIP_EDGE_MARGIN_PX, stageTop)
+    const safeBottomEdge = Math.max(PIP_EDGE_MARGIN_PX, stageBottom)
+    const minY = safeTopEdge - baseTop
+    const maxY = Math.max(minY, sceneH - safeBottomEdge - pipH - baseTop)
+    return { minX, maxX, minY, maxY }
+  }, [sceneRef])
+
   const clampOffsetToScene = useCallback(
     (nextX: number, nextY: number): { x: number; y: number } => {
-      const scene = sceneRef.current
-      const pip = pipRef.current
-      if (!scene || !pip) return { x: nextX, y: nextY }
-      const sceneW = scene.clientWidth
-      const sceneH = scene.clientHeight
-      const pipW = pip.offsetWidth
-      const pipH = pip.offsetHeight
-      if (!(sceneW > 0) || !(sceneH > 0) || !(pipW > 0) || !(pipH > 0)) {
-        return { x: nextX, y: nextY }
-      }
-      const baseLeft = pip.offsetLeft
-      const baseTop = pip.offsetTop
-      const minX = PIP_EDGE_MARGIN_PX - baseLeft
-      const maxX = Math.max(minX, sceneW - PIP_EDGE_MARGIN_PX - pipW - baseLeft)
-      const minY = PIP_EDGE_MARGIN_PX - baseTop
-      const maxY = Math.max(minY, sceneH - PIP_EDGE_MARGIN_PX - pipH - baseTop)
+      const bounds = getSafeBounds()
+      if (!bounds) return { x: nextX, y: nextY }
       return {
-        x: Math.min(maxX, Math.max(minX, nextX)),
-        y: Math.min(maxY, Math.max(minY, nextY)),
+        x: Math.min(bounds.maxX, Math.max(bounds.minX, nextX)),
+        y: Math.min(bounds.maxY, Math.max(bounds.minY, nextY)),
       }
     },
-    [sceneRef]
+    [getSafeBounds]
+  )
+
+  const snapOffsetToNearestEdge = useCallback(
+    (nextX: number, nextY: number): { x: number; y: number } => {
+      const bounds = getSafeBounds()
+      if (!bounds) return { x: nextX, y: nextY }
+      const clampedY = Math.min(bounds.maxY, Math.max(bounds.minY, nextY))
+      const midpointX = (bounds.minX + bounds.maxX) / 2
+      const snappedX = nextX >= midpointX ? bounds.maxX : bounds.minX
+      return { x: snappedX, y: clampedY }
+    },
+    [getSafeBounds]
+  )
+
+  const applyTransformDom = useCallback((coords: { x: number; y: number }) => {
+    const pip = pipRef.current
+    if (pip) {
+      pip.style.transform = `translate3d(${Math.round(coords.x)}px, ${Math.round(coords.y)}px, 0)`
+    }
+  }, [])
+
+  const flushPendingDragFrame = useCallback(() => {
+    if (rafRef.current !== undefined) {
+      if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafRef.current)
+      rafRef.current = undefined
+    }
+    const pending = pendingPositionRef.current
+    pendingPositionRef.current = undefined
+    if (pending) {
+      positionRef.current = pending
+      applyTransformDom(pending)
+    }
+  }, [applyTransformDom])
+
+  const scheduleDragFrame = useCallback(
+    (coords: { x: number; y: number }) => {
+      positionRef.current = coords
+      pendingPositionRef.current = coords
+      if (rafRef.current !== undefined) return
+      if (typeof requestAnimationFrame === 'function') {
+        rafRef.current = requestAnimationFrame(() => {
+          rafRef.current = undefined
+          const pending = pendingPositionRef.current
+          pendingPositionRef.current = undefined
+          if (pending) applyTransformDom(pending)
+        })
+      } else {
+        flushPendingDragFrame()
+      }
+    },
+    [applyTransformDom, flushPendingDragFrame]
+  )
+
+  useEffect(
+    () => () => {
+      if (rafRef.current !== undefined && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(rafRef.current)
+      }
+    },
+    []
   )
 
   useEffect(() => {
     if (!active) return
     const reclamp = () => {
-      setPosition((prev) => {
-        const clamped = clampOffsetToScene(prev.x, prev.y)
-        return clamped.x === prev.x && clamped.y === prev.y ? prev : clamped
-      })
+      const clamped = clampOffsetToScene(positionRef.current.x, positionRef.current.y)
+      if (clamped.x !== positionRef.current.x || clamped.y !== positionRef.current.y) {
+        positionRef.current = clamped
+        applyTransformDom(clamped)
+        setPosition(clamped)
+      }
     }
     const scene = sceneRef.current
     let observer: ResizeObserver | undefined
@@ -95,7 +181,7 @@ export function InteractiveCameraPiP({
       observer?.disconnect()
       window.removeEventListener('resize', reclamp)
     }
-  }, [active, clampOffsetToScene, sceneRef])
+  }, [active, applyTransformDom, clampOffsetToScene, sceneRef])
 
   useEffect(() => {
     const video = videoRef.current
@@ -172,23 +258,41 @@ export function InteractiveCameraPiP({
     return () => ids.forEach((id) => unregisterCameraCaptureProvider(id, captureCurrentCamera))
   }, [active, captureCurrentCamera, sessionId, taskId])
 
+  const settleDrag = useCallback(
+    (snapToEdge: boolean) => {
+      flushPendingDragFrame()
+      const settled = snapToEdge
+        ? snapOffsetToNearestEdge(positionRef.current.x, positionRef.current.y)
+        : clampOffsetToScene(positionRef.current.x, positionRef.current.y)
+      positionRef.current = settled
+      setDragging(false)
+      applyTransformDom(settled)
+      setPosition(settled)
+      if (snapToEdge) triggerHaptic('selection')
+    },
+    [applyTransformDom, clampOffsetToScene, flushPendingDragFrame, snapOffsetToNearestEdge]
+  )
+
   if (!active) return null
 
   return (
     <div
       ref={pipRef}
       className="yachiyo-camera-preview"
+      data-yachiyo-bounce="block"
       data-yachiyo-tab-swipe="block"
-      style={{ transform: `translate(${position.x}px, ${position.y}px)` }}
+      data-dragging={dragging ? 'true' : 'false'}
+      style={{ transform: `translate3d(${Math.round(position.x)}px, ${Math.round(position.y)}px, 0)` }}
       onPointerDown={(event) => {
         if (activityRef.current !== 'active' || event.isPrimary === false || event.button !== 0) return
         suppressClickRef.current = false
+        setDragging(true)
         dragRef.current = {
           pointerId: event.pointerId,
           startX: event.clientX,
           startY: event.clientY,
-          originX: position.x,
-          originY: position.y,
+          originX: positionRef.current.x,
+          originY: positionRef.current.y,
           moved: false,
         }
         safeSetPointerCapture(event.currentTarget, event.pointerId)
@@ -199,7 +303,7 @@ export function InteractiveCameraPiP({
         const dx = event.clientX - drag.startX
         const dy = event.clientY - drag.startY
         if (!drag.moved && Math.hypot(dx, dy) >= 4) drag.moved = true
-        setPosition(clampOffsetToScene(drag.originX + dx, drag.originY + dy))
+        scheduleDragFrame(clampOffsetToScene(drag.originX + dx, drag.originY + dy))
       }}
       onPointerUp={(event) => {
         const drag = dragRef.current
@@ -207,24 +311,28 @@ export function InteractiveCameraPiP({
         suppressClickRef.current = drag.moved
         dragRef.current = undefined
         safeReleasePointerCapture(event.currentTarget, event.pointerId)
+        settleDrag(drag.moved)
       }}
       onPointerCancel={(event) => {
         const drag = dragRef.current
         if (!drag || drag.pointerId !== event.pointerId) return
         suppressClickRef.current = drag.moved
         dragRef.current = undefined
+        settleDrag(false)
       }}
       onLostPointerCapture={(event) => {
         const drag = dragRef.current
         if (!drag || drag.pointerId !== event.pointerId) return
         suppressClickRef.current = drag.moved
         dragRef.current = undefined
+        settleDrag(false)
       }}
       onClick={() => {
         if (suppressClickRef.current) {
           suppressClickRef.current = false
           return
         }
+        triggerHaptic('selection')
         setFacing((current) => (current === 'user' ? 'environment' : 'user'))
       }}
     >
@@ -236,6 +344,7 @@ export function InteractiveCameraPiP({
         onPointerDown={(event) => event.stopPropagation()}
         onClick={(event) => {
           event.stopPropagation()
+          triggerHaptic('impact-light')
           onClose()
         }}
       >

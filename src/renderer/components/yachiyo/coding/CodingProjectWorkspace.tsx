@@ -11,13 +11,14 @@ import {
 } from '@tabler/icons-react'
 import { useNavigate, useParams } from '@tanstack/react-router'
 import { LayoutGroup, motion, useReducedMotion } from 'framer-motion'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { v4 as uuidv4 } from 'uuid'
 import { getBuildTargetProfile, type ToolchainCapabilitySnapshot } from '@shared/types'
 import { AdaptiveModal } from '@/components/common/AdaptiveModal'
 import { buildErrorFixPrompt } from '@/mobile/coding-builds'
 import { deleteCodingProject, inspectCodingToolchain, syncCodingExternalWorkspace } from '@/mobile/coding-projects'
+import { triggerHaptic } from '@/mobile/haptics'
 import platform from '@/platform'
 import { codingProjectStorage } from '@/storage/CodingProjectStorage'
 import { useCodingBuildRuns, useCodingChangeSets, useCodingProject } from '@/stores/codingProjectStore'
@@ -25,6 +26,7 @@ import { type AndroidCodingHeaderStatusTone, useAndroidCodingHeaderSlot } from '
 import { useAndroidDirtyGuard } from '../android-dirty-guard'
 import { CodingProjectSummary } from '../CodingProjectSummary'
 import { LAYOUT_GROUPS, LAYOUT_IDS, resolveMobileTransition, SPRING_SNAPPY } from '../mobile-motion'
+import { consumeSharedOrigin } from '../sharedTransitionOrigin'
 import { CodingChangesView } from './CodingChangesView'
 import { CodingCodeView } from './CodingCodeView'
 import { CodingConversationView } from './CodingConversationView'
@@ -66,6 +68,7 @@ function CodingProjectWorkspaceInner() {
   const [syncMessage, setSyncMessage] = useState<{ kind: 'error' | 'ok'; text: string } | null>(null)
   const [queuedPrompt, setQueuedPrompt] = useState<QueuedAiPrompt | null>(null)
   const [quickActionTrigger, setQuickActionTrigger] = useState<{ id: string; kind: 'build' | 'preview' } | null>(null)
+  const workspaceRef = useRef<HTMLElement>(null)
 
   const hasUnsavedRef = useRef(false)
   hasUnsavedRef.current = hasUnsavedFile
@@ -90,6 +93,49 @@ function CodingProjectWorkspaceInner() {
     setTab('project')
     setMountedTabs(new Set<WorkspaceTabId>(['project']))
   }, [projectId])
+
+  // Continuous FLIP entrance from the originating CodingHome project card into the workspace.
+  const loadedProjectId = project?.id
+  useLayoutEffect(() => {
+    if (reducedMotion || !loadedProjectId) return
+    const origin = consumeSharedOrigin(`coding-project:${loadedProjectId}`)
+    const el = workspaceRef.current
+    if (!origin || !el) return
+    const targetRect = el.getBoundingClientRect()
+    if (targetRect.width <= 0 || targetRect.height <= 0) return
+
+    const dx = origin.left + origin.width / 2 - (targetRect.left + targetRect.width / 2)
+    const dy = origin.top + origin.height / 2 - (targetRect.top + targetRect.height / 2)
+    const clampedDx = Math.max(-64, Math.min(64, dx))
+    const clampedDy = Math.max(-180, Math.min(180, dy))
+    const scaleX = Math.max(0.88, Math.min(1, origin.width / targetRect.width))
+    const scaleY = Math.max(0.72, Math.min(1, origin.height / targetRect.height))
+
+    el.style.transformOrigin = '50% 50%'
+    el.style.borderRadius = origin.borderRadius || '22px'
+    el.style.opacity = '0.92'
+    el.style.transform = `translate3d(${clampedDx.toFixed(1)}px, ${clampedDy.toFixed(1)}px, 0) scale(${scaleX.toFixed(3)}, ${scaleY.toFixed(3)})`
+    void el.offsetWidth
+
+    const appleCurve = 'var(--yachiyo-ease-apple, cubic-bezier(0.22, 1, 0.36, 1))'
+    el.style.transition = `transform 340ms ${appleCurve}, opacity 220ms ${appleCurve}, border-radius 340ms ${appleCurve}`
+    el.style.transform = 'translate3d(0, 0, 0) scale(1, 1)'
+    el.style.opacity = '1'
+    el.style.borderRadius = '0px'
+
+    const clearStyles = () => {
+      el.style.removeProperty('transform')
+      el.style.removeProperty('transform-origin')
+      el.style.removeProperty('transition')
+      el.style.removeProperty('opacity')
+      el.style.removeProperty('border-radius')
+    }
+    const timer = window.setTimeout(clearStyles, 370)
+    return () => {
+      window.clearTimeout(timer)
+      clearStyles()
+    }
+  }, [loadedProjectId, reducedMotion])
 
   useEffect(() => {
     return () => {
@@ -415,6 +461,7 @@ function CodingProjectWorkspaceInner() {
 
   return (
     <main
+      ref={workspaceRef}
       className="coding-workspace"
       data-shell-header={inShellHeader ? 'true' : 'false'}
       data-editing={isEditingFile && tab === 'project' ? 'true' : 'false'}
@@ -470,6 +517,7 @@ function CodingProjectWorkspaceInner() {
                   data-active={active ? 'true' : 'false'}
                   onClick={() => {
                     if (item.id === tab) return
+                    triggerHaptic('selection')
                     selectTab(item.id)
                   }}
                 >

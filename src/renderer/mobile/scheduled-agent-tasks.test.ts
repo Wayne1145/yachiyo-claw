@@ -6,6 +6,7 @@ import {
   buildHeadlessRuntimeSnapshot,
   calculateNextScheduledRunAt,
   getHeadlessBackgroundAvailability,
+  getHeadlessRuntimeFingerprint,
   projectNativeSchedule,
   recoverInterruptedScheduledTasks,
 } from './scheduled-agent-tasks'
@@ -145,13 +146,14 @@ describe('scheduled agent tasks', () => {
     expect(projected.lastError).toBeUndefined()
   })
 
-  it('retains newer persisted manual run metadata until superseded by a newer native run', () => {
+  it('retains newer persisted manual run metadata including lastResult until superseded by a newer native run', () => {
     localStorage.setItem(
       'yachiyo-scheduled-manual-runs-v1',
       JSON.stringify({
         'manual-task': {
           lastRunAt: 1_900_050_000_000,
           lastSessionId: 'manual-session-9',
+          lastResult: JSON.stringify({ sessionId: 'manual-session-9', text: 'Today manual result' }),
           status: 'succeeded',
         },
       })
@@ -172,10 +174,16 @@ describe('scheduled agent tasks', () => {
       currentExecutionId: '',
       createdAt: 1_899_000_000_000,
       updatedAt: 1_900_000_010_000,
-      lastResult: JSON.stringify({ sessionId: 'native-old-session', completedAt: 1_900_000_005_000 }),
+      lastResult: JSON.stringify({
+        sessionId: 'native-old-session',
+        completedAt: 1_900_000_005_000,
+        text: 'Yesterday stale output',
+      }),
     })
     expect(afterManual.lastSessionId).toBe('manual-session-9')
     expect(afterManual.lastRunAt).toBe(1_900_050_000_000)
+    expect(afterManual.lastResult).toContain('Today manual result')
+    expect(afterManual.lastResult).not.toContain('Yesterday stale output')
 
     const afterNewerNative = projectNativeSchedule({
       id: 'manual-task',
@@ -193,10 +201,49 @@ describe('scheduled agent tasks', () => {
       currentExecutionId: '',
       createdAt: 1_899_000_000_000,
       updatedAt: 1_900_086_410_000,
-      lastResult: JSON.stringify({ sessionId: 'native-new-session', completedAt: 1_900_086_405_000 }),
+      lastResult: JSON.stringify({
+        sessionId: 'native-new-session',
+        completedAt: 1_900_086_405_000,
+        text: 'Fresh native run',
+      }),
     })
     expect(afterNewerNative.lastSessionId).toBe('native-new-session')
     expect(afterNewerNative.lastRunAt).toBe(1_900_086_405_000)
+    expect(afterNewerNative.lastResult).toContain('Fresh native run')
     localStorage.clear()
+  })
+
+  it('includes customProviders and defaultPrompt in the headless runtime sync fingerprint', () => {
+    settingsStore.setState({
+      defaultChatModel: { provider: 'custom-oa', model: 'my-model' },
+      providers: { 'custom-oa': { apiKey: 'sk-custom' } },
+      customProviders: [
+        {
+          id: 'custom-oa',
+          name: 'Custom OA',
+          type: 'openai',
+          defaultSettings: { apiHost: 'https://a.example.com', apiPath: '/v1/chat/completions' },
+        } as never,
+      ],
+      defaultPrompt: 'Prompt A',
+    })
+    const fpA = getHeadlessRuntimeFingerprint()
+
+    settingsStore.setState({ defaultPrompt: 'Prompt B' })
+    const fpB = getHeadlessRuntimeFingerprint()
+    expect(fpB).not.toBe(fpA)
+
+    settingsStore.setState({
+      customProviders: [
+        {
+          id: 'custom-oa',
+          name: 'Custom OA',
+          type: 'openai',
+          defaultSettings: { apiHost: 'https://b.example.com', apiPath: '/v1/chat/completions' },
+        } as never,
+      ],
+    })
+    const fpC = getHeadlessRuntimeFingerprint()
+    expect(fpC).not.toBe(fpB)
   })
 })

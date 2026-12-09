@@ -11,6 +11,7 @@ import type { ToolSet } from 'ai'
 
 const AGENT_TERMINAL_TOOL_NAMES = new Set(['agent_complete', 'agent_blocked'])
 const CJK_CHAR_RE = /[\u3400-\u9fff\uf900-\ufaff]/
+const SHORT_TRANSITION_MAX_CHARS = 24
 
 export function isAgentTerminalTool(toolName: string | undefined): boolean {
   return typeof toolName === 'string' && AGENT_TERMINAL_TOOL_NAMES.has(toolName)
@@ -46,21 +47,54 @@ function readStringList(...candidates: unknown[]): string[] {
   return []
 }
 
+function extractAgentTerminalFields(part: MessageToolCallPart): {
+  summary: string
+  userAction: string
+  evidence: string[]
+} {
+  const resultRecord = asPlainRecord(part.result)
+  const argsRecord = asPlainRecord(part.args)
+  const summary = readTrimmedString(resultRecord?.summary, argsRecord?.summary)
+  const userAction =
+    part.toolName === 'agent_blocked'
+      ? readTrimmedString(argsRecord?.user_action, resultRecord?.nextHint)
+      : ''
+  const evidence = readStringList(resultRecord?.evidence, argsRecord?.evidence)
+  return { summary, userAction, evidence }
+}
+
+function normalizeComparisonText(value: string): string {
+  return value.toLowerCase().replace(/[\s*_`>#~\-•·:：，,。.!！?？;；()（）[\]【】"'“”‘’]/g, '')
+}
+
+function textCoversPhrase(haystack: string, needle: string): boolean {
+  const normNeedle = normalizeComparisonText(needle)
+  if (!normNeedle) return true
+  const normHaystack = normalizeComparisonText(haystack)
+  if (!normHaystack) return false
+  if (normHaystack.includes(normNeedle)) return true
+  if (normNeedle.length >= 24) {
+    const anchor = normNeedle.slice(0, 20)
+    if (normHaystack.includes(anchor)) return true
+    const needleLines = needle
+      .split(/\r?\n/)
+      .map((line) => normalizeComparisonText(line))
+      .filter((line) => line.length >= 8)
+    if (needleLines.length > 0) {
+      const matched = needleLines.filter((line) => normHaystack.includes(line)).length
+      if (matched / needleLines.length >= 0.6) return true
+    }
+  }
+  return false
+}
+
 /**
  * Formats a completed `agent_complete` / `agent_blocked` tool call into clean,
  * user-facing Markdown prose so a reply is never trapped inside a collapsed tool card.
  */
 export function formatAgentTerminalMarkdown(part: MessageToolCallPart): string {
   if (!isAgentTerminalTool(part.toolName)) return ''
-  const resultRecord = asPlainRecord(part.result)
-  const argsRecord = asPlainRecord(part.args)
-
-  const summary = readTrimmedString(resultRecord?.summary, argsRecord?.summary)
-  const userAction =
-    part.toolName === 'agent_blocked'
-      ? readTrimmedString(argsRecord?.user_action, resultRecord?.nextHint)
-      : ''
-  const rawEvidence = readStringList(resultRecord?.evidence, argsRecord?.evidence)
+  const { summary, userAction, evidence: rawEvidence } = extractAgentTerminalFields(part)
 
   const normalizedSummary = summary.replace(/\s+/g, ' ')
   const filteredEvidence = rawEvidence.filter((entry) => {
@@ -88,7 +122,7 @@ export function formatAgentTerminalMarkdown(part: MessageToolCallPart): string {
   return sections.join('\n\n').trim()
 }
 
-export function hasVisibleTextAfterLastWorkTool(contentParts: MessageContentParts): boolean {
+export function getTrailingVisibleTextAfterLastWorkTool(contentParts: MessageContentParts): string {
   let lastWorkToolIndex = -1
   for (let i = 0; i < contentParts.length; i++) {
     const part = contentParts[i]
@@ -96,28 +130,97 @@ export function hasVisibleTextAfterLastWorkTool(contentParts: MessageContentPart
       lastWorkToolIndex = i
     }
   }
+  const trailing: string[] = []
   for (let i = lastWorkToolIndex + 1; i < contentParts.length; i++) {
     const part = contentParts[i]
     if (part.type === 'text' && part.text.trim().length > 0) {
-      return true
+      trailing.push(part.text.trim())
     }
   }
-  return false
+  return trailing.join('\n\n')
+}
+
+export function hasVisibleTextAfterLastWorkTool(contentParts: MessageContentParts): boolean {
+  return getTrailingVisibleTextAfterLastWorkTool(contentParts).length > 0
+}
+
+/**
+ * Computes any missing user-facing Markdown prose from a completed terminal tool
+ * call (`agent_complete` / `agent_blocked`) that was omitted or swallowed by a
+ * brief transition lead-in sentence. Returns `''` when trailing prose already
+ * covers the terminal reply (guaranteeing strict idempotency).
+ */
+export function buildMissingAgentTerminalMarkdown(part: MessageToolCallPart, trailingText: string): string {
+  if (!isAgentTerminalTool(part.toolName) || part.state !== 'result') return ''
+  const trimmedTrailing = trailingText.trim()
+  if (!trimmedTrailing) {
+    return formatAgentTerminalMarkdown(part)
+  }
+
+  const { summary, userAction, evidence: rawEvidence } = extractAgentTerminalFields(part)
+  const preferZh = CJK_CHAR_RE.test(`${trimmedTrailing}\n${summary}\n${userAction}\n${rawEvidence.join('\n')}`)
+
+  if (part.toolName === 'agent_blocked') {
+    const hasSummary = !summary || textCoversPhrase(trimmedTrailing, summary)
+    const hasUserAction = !userAction || textCoversPhrase(trimmedTrailing, userAction)
+    if (hasSummary && hasUserAction) {
+      return ''
+    }
+    const sections: string[] = []
+    if (!hasSummary && summary) {
+      sections.push(summary)
+    }
+    if (!hasUserAction && userAction) {
+      const coveredBySummary = !hasSummary && summary && textCoversPhrase(summary, userAction)
+      if (!coveredBySummary) {
+        const label = preferZh ? '**需要你配合的操作**' : '**Action needed**'
+        sections.push(`${label}\n${userAction}`)
+      }
+    }
+    const combinedCovered = `${trimmedTrailing}\n${sections.join('\n')}`
+    const missingEvidence = rawEvidence.filter((entry) => !textCoversPhrase(combinedCovered, entry))
+    if (missingEvidence.length > 0) {
+      sections.push(missingEvidence.map((item) => `- ${item}`).join('\n'))
+    }
+    return sections.join('\n\n').trim()
+  }
+
+  // `agent_complete`: if the model only emitted a brief transition phrase (e.g.
+  // "命令跑完了，下面整理结论。") and placed the real answer inside `summary`,
+  // append the complete summary and non-duplicate evidence.
+  const trailingLen = trimmedTrailing.length
+  const summaryLen = summary.length
+  const isShortTransitionLeadIn =
+    summaryLen > 0 &&
+    trailingLen < SHORT_TRANSITION_MAX_CHARS &&
+    summaryLen > trailingLen &&
+    (summaryLen >= trailingLen * 1.5 || summaryLen - trailingLen >= 12) &&
+    !textCoversPhrase(trimmedTrailing, summary)
+
+  if (!isShortTransitionLeadIn) {
+    return ''
+  }
+
+  const sections: string[] = [summary]
+  const combinedCovered = `${trimmedTrailing}\n${summary}`
+  const missingEvidence = rawEvidence.filter((entry) => !textCoversPhrase(combinedCovered, entry))
+  if (missingEvidence.length > 0) {
+    sections.push(missingEvidence.map((item) => `- ${item}`).join('\n'))
+  }
+  return sections.join('\n\n').trim()
 }
 
 /**
  * Ensures an assistant message that finished via `agent_complete` / `agent_blocked`
- * always contains visible Markdown reply text. Idempotent: if visible prose already
- * exists after the last non-terminal tool call, returns `contentParts` unchanged.
+ * always contains complete visible Markdown reply text. Idempotent: once trailing
+ * prose covers the terminal reply, returns `contentParts` unchanged.
  */
 export function materializeAgentTerminalReply(contentParts: MessageContentParts): MessageContentParts {
-  if (hasVisibleTextAfterLastWorkTool(contentParts)) {
-    return contentParts
-  }
+  const trailingText = getTrailingVisibleTextAfterLastWorkTool(contentParts)
   for (let i = contentParts.length - 1; i >= 0; i--) {
     const part = contentParts[i]
     if (part.type === 'tool-call' && isAgentTerminalTool(part.toolName) && part.state === 'result') {
-      const markdown = formatAgentTerminalMarkdown(part)
+      const markdown = buildMissingAgentTerminalMarkdown(part, trailingText)
       if (!markdown) return contentParts
       return [...contentParts, { type: 'text', text: markdown }]
     }
@@ -214,8 +317,11 @@ export async function processStreamChunk(
       if (existing) {
         existing.state = 'result'
         existing.result = 'result' in chunk ? chunk.result : chunk.output
-        if (isAgentTerminalTool(existing.toolName) && !hasVisibleTextAfterLastWorkTool(contentParts)) {
-          const fallbackMarkdown = formatAgentTerminalMarkdown(existing)
+        if (isAgentTerminalTool(existing.toolName)) {
+          const fallbackMarkdown = buildMissingAgentTerminalMarkdown(
+            existing,
+            getTrailingVisibleTextAfterLastWorkTool(contentParts)
+          )
           if (fallbackMarkdown) {
             contentParts.push({ type: 'text', text: fallbackMarkdown })
             currentTextPart = undefined

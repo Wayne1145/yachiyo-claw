@@ -33,6 +33,7 @@ vi.mock('@capacitor/app-launcher', () => ({ AppLauncher: { openUrl: bridge.launc
 vi.mock('@capacitor/core', () => ({
   Capacitor: { getPlatform: () => 'android', isNativePlatform: () => true },
   CapacitorHttp: { request: bridge.request },
+  registerPlugin: () => ({}),
 }))
 vi.mock('@/platform/native/yachiyo_rust_core', () => ({
   isRustCoreAvailable: vi.fn().mockResolvedValue(false),

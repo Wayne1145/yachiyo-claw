@@ -2,6 +2,7 @@
 import { MantineProvider } from '@mantine/core'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { settingsStore } from '@/stores/settingsStore'
 import { useUpdateStore } from '@/stores/updateStore'
 import { AndroidAboutWorkspace } from './AndroidWorkspaceHome'
 
@@ -10,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   requestInstallUpdate: vi.fn(),
   openUpdateInstallPermissionSettings: vi.fn(),
   retryUpdateAction: vi.fn(),
+  switchUpdateDownloadSource: vi.fn(),
 }))
 
 vi.mock('react-i18next', async (importOriginal) => {
@@ -24,10 +26,6 @@ vi.mock('react-i18next', async (importOriginal) => {
     }),
   }
 })
-
-vi.mock('@/hooks/useVersion', () => ({
-  default: () => ({ version: '0.0.31', needCheckUpdate: false }),
-}))
 
 vi.mock('./AndroidScheduledTasks', () => ({ AndroidScheduledTasks: () => null }))
 vi.mock('./AgentConfigurationPanel', () => ({ AgentConfigurationPanel: () => null }))
@@ -52,6 +50,7 @@ vi.mock('@/stores/updateStore', async (importOriginal) => {
     requestInstallUpdate: mocks.requestInstallUpdate,
     openUpdateInstallPermissionSettings: mocks.openUpdateInstallPermissionSettings,
     retryUpdateAction: mocks.retryUpdateAction,
+    switchUpdateDownloadSource: mocks.switchUpdateDownloadSource,
   }
 })
 
@@ -78,13 +77,20 @@ beforeAll(() => {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  settingsStore.setState({
+    autoUpdate: true,
+    autoDownloadUpdate: 'off',
+  })
   useUpdateStore.setState({
     status: 'idle',
     progress: 0,
     version: null,
     error: null,
     paused: false,
+    sourceMode: 'mirror',
+    switchingSource: false,
     dismissedVersion: null,
+    dialogOpen: false,
   })
 })
 
@@ -99,15 +105,17 @@ function renderAbout() {
 }
 
 describe('AndroidAboutWorkspace updater integration', () => {
-  it('triggers in-app checkForUpdates and clears dismissedVersion from idle state', () => {
+  it('shows tap-to-check copy in idle state (never lies up-to-date) and triggers manual check', () => {
     useUpdateStore.setState({ dismissedVersion: '0.0.32' })
     renderAbout()
 
-    const checkBtn = screen.getByRole('button', { name: '检查更新' })
-    fireEvent.click(checkBtn)
+    expect(screen.getByText('点击检查更新')).toBeTruthy()
+    expect(screen.queryByText('已是最新版本')).toBeNull()
 
-    expect(useUpdateStore.getState().dismissedVersion).toBeNull()
-    expect(mocks.checkForUpdates).toHaveBeenCalledTimes(1)
+    const updateRow = screen.getByRole('button', { name: '软件更新' })
+    fireEvent.click(updateRow)
+
+    expect(mocks.checkForUpdates).toHaveBeenCalledWith({ manual: true })
   })
 
   it('reopens a previously dismissed update dialog when an update is available', () => {
@@ -115,13 +123,15 @@ describe('AndroidAboutWorkspace updater integration', () => {
       status: 'available',
       version: '0.0.32',
       dismissedVersion: '0.0.32',
+      dialogOpen: false,
     })
     renderAbout()
 
     expect(screen.getByText('发现新版本 v0.0.32')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: '查看更新' }))
+    fireEvent.click(screen.getByRole('button', { name: '软件更新' }))
 
     expect(useUpdateStore.getState().dismissedVersion).toBeNull()
+    expect(useUpdateStore.getState().dialogOpen).toBe(true)
   })
 
   it('shows live download progress bar and reopens dialog during background download', () => {
@@ -130,28 +140,43 @@ describe('AndroidAboutWorkspace updater integration', () => {
       version: '0.0.32',
       progress: 42,
       dismissedVersion: '0.0.32',
+      dialogOpen: false,
     })
     renderAbout()
 
     expect(screen.getByText('正在下载 42%')).toBeTruthy()
     expect(screen.getByLabelText('更新下载进度')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: '查看进度' }))
+    fireEvent.click(screen.getByRole('button', { name: '软件更新' }))
     expect(useUpdateStore.getState().dismissedVersion).toBeNull()
+    expect(useUpdateStore.getState().dialogOpen).toBe(true)
   })
 
-  it('triggers install when update package is downloaded and ready', () => {
+  it('triggers install directly without stacking the update modal when APK is ready', () => {
     useUpdateStore.setState({
       status: 'downloaded',
       version: '0.0.32',
       progress: 100,
       dismissedVersion: '0.0.32',
+      dialogOpen: false,
     })
     renderAbout()
 
     expect(screen.getByText('已就绪 v0.0.32')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: '安装更新' }))
+    fireEvent.click(screen.getByRole('button', { name: '软件更新' }))
 
-    expect(useUpdateStore.getState().dismissedVersion).toBeNull()
     expect(mocks.requestInstallUpdate).toHaveBeenCalledTimes(1)
+    expect(useUpdateStore.getState().dialogOpen).toBe(false)
+  })
+
+  it('persists autoUpdate toggle and autoDownloadUpdate preferences and marks self-owned rubber-band scroll container', () => {
+    const { container } = renderAbout()
+
+    const mainEl = container.querySelector('main.yachiyo-workspace')
+    expect(mainEl?.getAttribute('data-yachiyo-rubberband-self')).toBe('true')
+
+    const autoCheckSwitch = screen.getByRole('switch', { name: /启动时自动检查更新/ }) as HTMLInputElement
+    expect(autoCheckSwitch.checked).toBe(true)
+    fireEvent.click(autoCheckSwitch)
+    expect(settingsStore.getState().autoUpdate).toBe(false)
   })
 })

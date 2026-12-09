@@ -1,12 +1,56 @@
+import { Capacitor } from '@capacitor/core'
+import { DEFAULT_AUTO_DOWNLOAD_UPDATE } from '@shared/types/settings'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import platform from '@/platform'
+import { settingsStore } from '@/stores/settingsStore'
+
+const nativeMocks = vi.hoisted(() => ({
+  checkLatestRelease: vi.fn(),
+  downloadUpdate: vi.fn(),
+  networkStatus: vi.fn(),
+}))
+
+vi.mock('@/platform/native/yachiyo_update', () => ({
+  yachiyoUpdateNative: {
+    checkLatestRelease: nativeMocks.checkLatestRelease,
+    downloadUpdate: nativeMocks.downloadUpdate,
+    getDownloadSource: vi.fn().mockResolvedValue({
+      mode: 'mirror',
+      githubMirror: true,
+      activeSourceKind: 'mirror',
+      activeSourceHost: '',
+      availableMirrors: [],
+    }),
+    setDownloadSource: vi.fn().mockResolvedValue({
+      mode: 'direct',
+      githubMirror: false,
+      switchedActiveDownload: false,
+      activeSourceKind: 'direct',
+      activeSourceHost: 'github.com',
+    }),
+    pauseDownload: vi.fn().mockResolvedValue({ accepted: true }),
+    resumeDownload: vi.fn().mockResolvedValue({ accepted: true }),
+    cancelDownload: vi.fn().mockResolvedValue({ accepted: true }),
+  },
+}))
+
+vi.mock('@/platform/native/yachiyo_downloads', () => ({
+  yachiyoDownloadsNative: {
+    networkStatus: nativeMocks.networkStatus,
+  },
+}))
 import {
+  applyNativeUpdateDownloadStatus,
+  checkForUpdates,
   formatUpdateBytes,
   formatUpdateEta,
   formatUpdatePackageSummary,
   formatUpdateRouteSummary,
   formatUpdateSpeed,
+  getUpdateIndicator,
+  openUpdateDialog,
   parseUntrustedHttpsHref,
+  reopenUpdateDialog,
   requestInstallUpdate,
   sanitizeUpdateExternalHref,
   selectUpdateApkVariant,
@@ -33,6 +77,7 @@ function resetStore() {
     paused: false,
     error: null,
     dismissedVersion: null,
+    dialogOpen: false,
   })
 }
 
@@ -157,6 +202,34 @@ describe('updateStore', () => {
 
       expect(useUpdateStore.getState().status).toBe('error')
       expect(useUpdateStore.getState().version).toBe('0.0.5')
+    })
+
+    it('re-surfaces dialogOpen and clears dismissedVersion when install hits permission-required or error after dismiss (P1-6)', async () => {
+      useUpdateStore.setState({ status: 'downloaded', version: '0.0.33', dialogOpen: true })
+      useUpdateStore.getState().dismiss()
+      expect(useUpdateStore.getState().dialogOpen).toBe(false)
+      expect(useUpdateStore.getState().dismissedVersion).toBe('0.0.33')
+
+      vi.spyOn(platform, 'installUpdate').mockRejectedValueOnce(new Error('install_permission_required'))
+      await requestInstallUpdate()
+      expect(useUpdateStore.getState()).toMatchObject({
+        status: 'permission-required',
+        error: null,
+        dialogOpen: true,
+        dismissedVersion: null,
+      })
+
+      useUpdateStore.getState().dismiss()
+      expect(useUpdateStore.getState().dialogOpen).toBe(false)
+      expect(useUpdateStore.getState().dismissedVersion).toBe('0.0.33')
+
+      vi.spyOn(platform, 'installUpdate').mockRejectedValueOnce(new Error('update_install_failed'))
+      await requestInstallUpdate()
+      expect(useUpdateStore.getState()).toMatchObject({
+        status: 'error',
+        dialogOpen: true,
+        dismissedVersion: null,
+      })
     })
   })
 
@@ -313,6 +386,156 @@ describe('updateStore', () => {
       expect(parseUntrustedHttpsHref('intent://scan/#Intent;scheme=zxing;end')).toBeNull()
       expect(parseUntrustedHttpsHref('javascript:alert(1)')).toBeNull()
       expect(parseUntrustedHttpsHref('http://docs.example.com/changelog')).toBeNull()
+    })
+  })
+
+  describe('Round-6 reentry dialogOpen, active-download guard & indicators', () => {
+    it('reopens dismissed or versionless error states via dialogOpen and clears dismissedVersion', () => {
+      useUpdateStore.setState({
+        status: 'error',
+        version: null,
+        error: 'Network unreachable',
+        dialogOpen: false,
+      })
+      openUpdateDialog()
+      expect(useUpdateStore.getState().dialogOpen).toBe(true)
+      expect(useUpdateStore.getState().dismissedVersion).toBeNull()
+
+      useUpdateStore.getState().dismiss()
+      expect(useUpdateStore.getState().dialogOpen).toBe(false)
+
+      useUpdateStore.setState({
+        status: 'available',
+        version: '0.0.33',
+        dismissedVersion: '0.0.33',
+        dialogOpen: false,
+      })
+      reopenUpdateDialog()
+      expect(useUpdateStore.getState().dialogOpen).toBe(true)
+      expect(useUpdateStore.getState().dismissedVersion).toBeNull()
+    })
+
+    it('never overwrites an active downloading or ready-to-install state during background checkForUpdates', async () => {
+      useUpdateStore.setState({
+        status: 'downloaded',
+        version: '0.0.33',
+        progress: 100,
+        dialogOpen: false,
+      })
+      await checkForUpdates({ manual: false })
+      expect(useUpdateStore.getState().status).toBe('downloaded')
+      expect(useUpdateStore.getState().dialogOpen).toBe(false)
+
+      // Manual check while downloaded opens the dialog without clobbering status.
+      await checkForUpdates({ manual: true })
+      expect(useUpdateStore.getState().status).toBe('downloaded')
+      expect(useUpdateStore.getState().dialogOpen).toBe(true)
+    })
+
+    it('clears dismissedVersion and dialogOpen when a native download is cancelled so retrying works', () => {
+      useUpdateStore.setState({
+        status: 'downloading',
+        version: '0.0.33',
+        dismissedVersion: '0.0.33',
+        dialogOpen: true,
+      })
+      applyNativeUpdateDownloadStatus({
+        ready: false,
+        version: '0.0.33',
+        status: 'cancelled',
+        progress: 0,
+      })
+      expect(useUpdateStore.getState().status).toBe('idle')
+      expect(useUpdateStore.getState().dismissedVersion).toBeNull()
+      expect(useUpdateStore.getState().dialogOpen).toBe(false)
+    })
+
+    it('computes consistent badge tones via getUpdateIndicator', () => {
+      expect(getUpdateIndicator({ status: 'idle', progress: 0, version: null }).hasBadge).toBe(false)
+      expect(getUpdateIndicator({ status: 'available', progress: 0, version: '0.0.33' })).toMatchObject({
+        hasBadge: true,
+        tone: 'available',
+      })
+      expect(getUpdateIndicator({ status: 'downloading', progress: 40, version: '0.0.33' })).toMatchObject({
+        hasBadge: true,
+        tone: 'downloading',
+        progress: 40,
+      })
+      expect(getUpdateIndicator({ status: 'downloaded', progress: 100, version: '0.0.33' })).toMatchObject({
+        hasBadge: true,
+        tone: 'ready',
+      })
+    })
+
+    it('defaults autoDownloadUpdate to off and never auto-downloads a dismissed version (docs/ANDROID_IN_APP_UPDATE.md:58)', async () => {
+      expect(DEFAULT_AUTO_DOWNLOAD_UPDATE).toBe('off')
+
+      const originalPlatformType = platform.type
+      const apk = {
+        name: 'yachiyo-claw-v0.0.33-arm64-slim-release.apk',
+        url: 'https://github.com/Wayne1145/yachiyo-claw/releases/download/v0.0.33/yachiyo-claw-v0.0.33-arm64-slim-release.apk',
+        size: 42_000_000,
+        abi: 'arm64-v8a',
+        isSlim: true,
+      }
+      ;(platform as { type: string }).type = 'mobile'
+      vi.spyOn(Capacitor, 'isNativePlatform').mockReturnValue(true)
+      vi.spyOn(platform, 'getVersion').mockResolvedValue('0.0.32')
+      nativeMocks.checkLatestRelease.mockReset().mockResolvedValue({
+        available: true,
+        version: '0.0.33',
+        notes: 'Release notes',
+        sourceMode: 'mirror',
+        apk,
+        variants: [apk],
+      })
+      nativeMocks.downloadUpdate.mockReset().mockResolvedValue({
+        accepted: true,
+        version: '0.0.33',
+      })
+      nativeMocks.networkStatus.mockReset()
+
+      try {
+        // 1. Default ('off'): background discovery stays available and does NOT start a download.
+        settingsStore.setState({ autoDownloadUpdate: undefined })
+        await checkForUpdates({ manual: false })
+        await Promise.resolve()
+        expect(useUpdateStore.getState().status).toBe('available')
+        expect(nativeMocks.downloadUpdate).not.toHaveBeenCalled()
+
+        // 2. Opt-in 'wifi' when user explicitly dismisses during async networkStatus check: still blocked.
+        resetStore()
+        settingsStore.setState({ autoDownloadUpdate: 'wifi' })
+        let resolveNet!: (val: { connected: boolean; wifi: boolean; metered: boolean }) => void
+        nativeMocks.networkStatus.mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              resolveNet = resolve
+            })
+        )
+        await checkForUpdates({ manual: false })
+        // User taps "稍后" (dismiss) before network check finishes.
+        useUpdateStore.getState().dismiss()
+        resolveNet({ connected: true, wifi: true, metered: false })
+        await new Promise((r) => setTimeout(r, 0))
+        expect(nativeMocks.downloadUpdate).not.toHaveBeenCalled()
+        expect(useUpdateStore.getState().status).toBe('available')
+        expect(useUpdateStore.getState().dismissedVersion).toBe('0.0.33')
+
+        // 3. Opt-in 'wifi' when NOT dismissed and on unmetered Wi-Fi: starts silent download.
+        resetStore()
+        settingsStore.setState({ autoDownloadUpdate: 'wifi' })
+        nativeMocks.networkStatus.mockResolvedValueOnce({ connected: true, wifi: true, metered: false })
+        await checkForUpdates({ manual: false })
+        await new Promise((r) => setTimeout(r, 0))
+        expect(nativeMocks.checkLatestRelease).toHaveBeenCalledTimes(3)
+        expect(nativeMocks.downloadUpdate).toHaveBeenCalledTimes(1)
+        expect(useUpdateStore.getState().status).toBe('downloading')
+        expect(useUpdateStore.getState().dialogOpen).toBe(false)
+      } finally {
+        ;(platform as { type: string }).type = originalPlatformType
+        settingsStore.setState({ autoDownloadUpdate: 'off' })
+      }
     })
   })
 })

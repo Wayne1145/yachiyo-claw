@@ -6,6 +6,7 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Artifact } from '@/components/Artifact'
 import { AdaptiveModal } from '@/components/common/AdaptiveModal'
+import '@/components/settings/settings.css'
 import { useIsSmallScreen } from '@/hooks/useScreenChange'
 
 export interface ArtifactPreviewProps {
@@ -29,7 +30,8 @@ const ArtifactPreview = NiceModal.create(({ htmlCode }: ArtifactPreviewProps) =>
     <AdaptiveModal
       opened={modal.visible}
       onClose={onClose}
-      className={clsx('settings-surface', isSmallScreen && 'h-[92vh] h-[92dvh] !max-h-none')}
+      withCloseButton={!isSmallScreen}
+      className={clsx('settings-surface', isSmallScreen && 'yachiyo-artifact-preview-sheet')}
       title={
         <Flex align="center" justify="space-between" gap="xs" py={2} w="100%">
           <Text fw={600} size="md">
@@ -63,7 +65,7 @@ const ArtifactPreview = NiceModal.create(({ htmlCode }: ArtifactPreviewProps) =>
       }
       size="100%"
       classNames={{
-        content: clsx('flex flex-col', isSmallScreen ? 'h-[100vh] h-[100dvh] !max-h-none' : 'max-w-5xl h-4/5'),
+        content: clsx('flex flex-col', isSmallScreen ? 'yachiyo-artifact-preview-content' : 'max-w-5xl h-4/5'),
         header: 'flex-0 pt-[var(--mobile-safe-area-inset-top,0px)] !pb-0',
         body: clsx('flex-1 min-h-0', isSmallScreen ? 'pt-0 px-0 pb-[var(--mobile-safe-area-inset-bottom,0px)]' : ''),
       }}
@@ -72,7 +74,7 @@ const ArtifactPreview = NiceModal.create(({ htmlCode }: ArtifactPreviewProps) =>
       radius={0}
       transitionProps={{ transition: 'slide-up', duration: 200 }}
     >
-      <Stack className={clsx('min-h-0 flex-1', isSmallScreen ? 'h-[78vh] h-[78dvh]' : 'h-full')} gap="md">
+      <Stack className={clsx('min-h-0 flex-1', isSmallScreen ? 'yachiyo-artifact-preview-body' : 'h-full')} gap="md">
         <Artifact htmlCode={htmlCode} reloadSign={reloadSign} className="flex-1 min-h-0" />
         {!isSmallScreen && (
           <AdaptiveModal.Actions>

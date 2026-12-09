@@ -22,6 +22,7 @@ import {
 import clsx from 'clsx'
 import { type ElementType, type FC, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import Markdown from '@/components/Markdown'
 import { getRegisteredToolDisplay } from '@/features/toolset-registry'
 import { useCopied } from '@/hooks/useCopied'
 import { useThinkingTimer } from '@/hooks/useThinkingTimer'
@@ -686,33 +687,42 @@ const GeneralToolCallUI: FC<{ part: MessageToolCallPart }> = memo(({ part }) => 
 
 // ─── Tool Call Entry Point ──────────────────────────────────────────
 
-export const ToolCallPartUI: FC<{ part: MessageToolCallPart; hasVisibleReplyText?: boolean }> = memo(
-  ({ part, hasVisibleReplyText = true }) => {
-    if (isAgentTerminalTool(part.toolName)) {
-      if (part.state === 'error') {
-        return <GeneralToolCallUI part={part} />
-      }
-      if (part.state === 'result' && !hasVisibleReplyText) {
-        const fallback = formatAgentTerminalMarkdown(part)
-        if (fallback) {
-          return (
-            <div className="break-words [overflow-wrap:anywhere] whitespace-pre-line my-1">
+export const ToolCallPartUI: FC<{
+  part: MessageToolCallPart
+  hasVisibleReplyText?: boolean
+  enableLaTeXRendering?: boolean
+  enableMermaidRendering?: boolean
+}> = memo(({ part, hasVisibleReplyText = true, enableLaTeXRendering = true, enableMermaidRendering = true }) => {
+  if (isAgentTerminalTool(part.toolName)) {
+    if (part.state === 'error') {
+      return <GeneralToolCallUI part={part} />
+    }
+    if (part.state === 'result' && !hasVisibleReplyText) {
+      const fallback = formatAgentTerminalMarkdown(part)
+      if (fallback) {
+        return (
+          <div className="my-1">
+            <Markdown
+              uniqueId={`terminal-fallback-${part.toolCallId}`}
+              enableLaTeXRendering={enableLaTeXRendering}
+              enableMermaidRendering={enableMermaidRendering}
+            >
               {fallback}
-            </div>
-          )
-        }
+            </Markdown>
+          </div>
+        )
       }
-      return null
     }
-    if (part.toolName === 'web_search') {
-      return <WebSearchGroupUI parts={[part]} />
-    }
-    if (part.toolName === 'parse_link') {
-      return <ParseLinkUI part={part} />
-    }
-    return <GeneralToolCallUI part={part} />
+    return null
   }
-)
+  if (part.toolName === 'web_search') {
+    return <WebSearchGroupUI parts={[part]} />
+  }
+  if (part.toolName === 'parse_link') {
+    return <ParseLinkUI part={part} />
+  }
+  return <GeneralToolCallUI part={part} />
+})
 
 // ─── Thinking / Reasoning Timeline Card ─────────────────────────────
 

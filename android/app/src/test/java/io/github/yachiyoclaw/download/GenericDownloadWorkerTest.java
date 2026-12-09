@@ -5,6 +5,7 @@ import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
+import java.net.InetAddress;
 import org.junit.Test;
 
 public final class GenericDownloadWorkerTest {
@@ -33,5 +34,33 @@ public final class GenericDownloadWorkerTest {
         assertThrows(IllegalStateException.class, () -> GenericDownloadWorker.parseContentRangeTotal("bytes */4096"));
         assertThrows(IllegalStateException.class, () -> GenericDownloadWorker.parseContentRangeTotal("bytes 0-0/*"));
         assertThrows(IllegalStateException.class, () -> GenericDownloadWorker.parseContentRangeTotal("garbage"));
+    }
+
+    @Test public void allowsClashFakeIpForDomainsWhileRejectingRealPrivateIpsAndBareIpLiterals() throws Exception {
+        // Domain-resolved standard Fake-IP allowed even without TRANSPORT_VPN (OpenClash / TProxy).
+        assertTrue(GenericDownloadWorker.isPublic(InetAddress.getByName("198.18.0.1"), true, false));
+        assertTrue(GenericDownloadWorker.isPublic(InetAddress.getByName("fc00::1"), true, false));
+        assertTrue(GenericDownloadWorker.isPublic(InetAddress.getByName("2001:2::1"), true, false));
+
+        // VPN-only pools (fd00::/8, 100.64.0.0/10) allowed only when vpnActive == true.
+        assertFalse(GenericDownloadWorker.isPublic(InetAddress.getByName("fd00::1"), true, false));
+        assertFalse(GenericDownloadWorker.isPublic(InetAddress.getByName("100.64.0.1"), true, false));
+        assertTrue(GenericDownloadWorker.isPublic(InetAddress.getByName("fd00::1"), true, true));
+        assertTrue(GenericDownloadWorker.isPublic(InetAddress.getByName("100.64.0.1"), true, true));
+
+        // Real private LAN / loopback / metadata / NAT64 / 6to4 ALWAYS rejected even under VPN.
+        assertFalse(GenericDownloadWorker.isPublic(InetAddress.getByName("127.0.0.1"), true, true));
+        assertFalse(GenericDownloadWorker.isPublic(InetAddress.getByName("10.0.0.1"), true, true));
+        assertFalse(GenericDownloadWorker.isPublic(InetAddress.getByName("172.16.0.1"), true, true));
+        assertFalse(GenericDownloadWorker.isPublic(InetAddress.getByName("192.168.1.1"), true, true));
+        assertFalse(GenericDownloadWorker.isPublic(InetAddress.getByName("169.254.169.254"), true, true));
+        assertFalse(GenericDownloadWorker.isPublic(InetAddress.getByName("::1"), true, true));
+        assertFalse(GenericDownloadWorker.isPublic(InetAddress.getByName("fe80::1"), true, true));
+        assertFalse(GenericDownloadWorker.isPublic(InetAddress.getByName("64:ff9b::127.0.0.1"), true, true));
+        assertFalse(GenericDownloadWorker.isPublic(InetAddress.getByName("2002:0a00:0001::1"), true, true));
+
+        // Bare Fake-IP literals in URLs are ALWAYS rejected (allowFakeIp == false).
+        assertThrows(IllegalArgumentException.class, () -> GenericDownloadWorker.requirePublicHttps("https://198.18.0.1/file", true));
+        assertThrows(IllegalArgumentException.class, () -> GenericDownloadWorker.requirePublicHttps("https://[fc00::1]/file", true));
     }
 }

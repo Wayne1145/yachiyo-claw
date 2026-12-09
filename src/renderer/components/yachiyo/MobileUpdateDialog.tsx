@@ -1,7 +1,8 @@
-import { Button, Group, Progress, Stack, Text } from '@mantine/core'
+import { Button, Group, Loader, Progress, Stack, Text } from '@mantine/core'
 import {
   IconArrowsExchange,
   IconBolt,
+  IconCheck,
   IconDownload,
   IconPlayerPause,
   IconShieldCheck,
@@ -14,6 +15,7 @@ import remarkGfm from 'remark-gfm'
 import { AdaptiveModal } from '@/components/common/AdaptiveModal'
 import platform from '@/platform'
 import { router } from '@/router'
+import { add as addToast } from '@/stores/toastActions'
 import {
   downloadUpdate,
   formatUpdateBytes,
@@ -77,9 +79,12 @@ export function MobileUpdateDialog() {
   const switchingSource = useUpdateStore((state) => state.switchingSource)
   const paused = useUpdateStore((state) => state.paused)
   const dismissedVersion = useUpdateStore((state) => state.dismissedVersion)
+  const dialogOpen = useUpdateStore((state) => state.dialogOpen)
   const dismiss = useUpdateStore((state) => state.dismiss)
   const visibleStatus = ['available', 'downloading', 'downloaded', 'permission-required', 'error'].includes(status)
-  const opened = platform.type === 'mobile' && Boolean(version) && dismissedVersion !== version && visibleStatus
+  const opened =
+    platform.type === 'mobile' &&
+    (dialogOpen || (Boolean(version) && dismissedVersion !== version && visibleStatus))
   const [pendingExternalLink, setPendingExternalLink] = useState<{ url: string; host: string } | null>(null)
 
   useEffect(() => {
@@ -97,22 +102,52 @@ export function MobileUpdateDialog() {
   const remainingBytes = Math.max(0, bytesTotal - bytesDownloaded)
   const etaText = status === 'downloading' ? formatUpdateEta(remainingBytes, bytesPerSecond, i18n.language) : ''
   const transferredLine =
-    bytesTotal > 0 ? `${formatUpdateBytes(bytesDownloaded)} / ${formatUpdateBytes(bytesTotal)}` : ''
-  const title = version ? t('发现新版本 v{{version}}', { version }) : t('发现新版本')
+    bytesDownloaded > 0 && bytesTotal > 0
+      ? `${formatUpdateBytes(bytesDownloaded)} / ${formatUpdateBytes(bytesTotal)}`
+      : bytesDownloaded > 0
+        ? formatUpdateBytes(bytesDownloaded)
+        : ''
+  const title =
+    status === 'checking'
+      ? t('检查软件更新')
+      : status === 'up-to-date'
+        ? t('已是最新版本')
+        : status === 'error' && !version
+          ? t('检查更新失败')
+          : version
+            ? t('发现新版本 v{{version}}', { version })
+            : t('软件更新')
 
   const leadCopy =
-    status === 'permission-required'
-      ? copy.permissionLead
-      : status === 'downloading'
-        ? copy.downloadingLead
-        : status === 'downloaded'
-          ? copy.downloadedLead
-          : status === 'error'
-            ? copy.errorLead
-            : copy.availableLead
+    status === 'checking'
+      ? t('正在检测最新官方版本与最快下载线路…')
+      : status === 'up-to-date'
+        ? t('当前已安装最新正式版本，无需更新。')
+        : status === 'permission-required'
+          ? copy.permissionLead
+          : status === 'downloading'
+            ? copy.downloadingLead
+            : status === 'downloaded'
+              ? copy.downloadedLead
+              : status === 'error'
+                ? copy.errorLead
+                : copy.availableLead
 
   const showRouteControls = status === 'available' || status === 'downloading' || status === 'error'
   const showProgressBar = status === 'downloading' || (status === 'available' && paused && progress > 0)
+
+  const handleDismiss = () => {
+    const shouldHintReentry =
+      status === 'available' ||
+      status === 'downloading' ||
+      status === 'downloaded' ||
+      status === 'permission-required' ||
+      status === 'error'
+    dismiss()
+    if (shouldHintReentry) {
+      addToast(String(t('可随时在「设置顶部 · 软件更新」或长按底栏「设置」继续更新')))
+    }
+  }
 
   const handleOpenDownloads = () => {
     dismiss()
@@ -121,9 +156,19 @@ export function MobileUpdateDialog() {
 
   const actionButtons = (
     <>
-      <Button variant="default" radius="xl" style={ACTION_BUTTON_STYLE} onClick={dismiss}>
-        {status === 'downloading' ? copy.backgroundAction : t('稍后')}
-      </Button>
+      {status === 'up-to-date' ? (
+        <Button radius="xl" style={ACTION_BUTTON_STYLE} onClick={dismiss}>
+          {t('知道了')}
+        </Button>
+      ) : (
+        <Button variant="default" radius="xl" style={ACTION_BUTTON_STYLE} onClick={handleDismiss}>
+          {status === 'downloading'
+            ? copy.backgroundAction
+            : status === 'checking'
+              ? t('后台检查')
+              : t('稍后')}
+        </Button>
+      )}
       {status === 'available' && (
         <Button radius="xl" style={ACTION_BUTTON_STYLE} onClick={() => void downloadUpdate()}>
           {paused ? copy.resumeAction : t('下载更新')}
@@ -170,11 +215,55 @@ export function MobileUpdateDialog() {
   )
 
   return (
-    <AdaptiveModal opened={opened} onClose={dismiss} title={title} centered size="md">
+    <AdaptiveModal
+      opened={opened}
+      onClose={handleDismiss}
+      title={title}
+      centered
+      size="md"
+      className="settings-surface"
+    >
       <Stack gap="sm">
         <Text size="sm" c="chatbox-secondary" style={{ lineHeight: 1.5 }}>
           {leadCopy}
         </Text>
+
+        {status === 'checking' && (
+          <div data-glass="card" style={GLASS_CARD_STYLE}>
+            <Group gap="sm" wrap="nowrap" align="center">
+              <Loader size="sm" color="chatbox-brand" />
+              <Text size="xs" c="chatbox-secondary" style={{ lineHeight: 1.45 }}>
+                {t('正在并行测速并核验官方发布信息…')}
+              </Text>
+            </Group>
+          </div>
+        )}
+
+        {status === 'up-to-date' && (
+          <div data-glass="card" style={GLASS_CARD_STYLE}>
+            <Group gap="sm" wrap="nowrap" align="center">
+              <span
+                aria-hidden="true"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  width: 28,
+                  height: 28,
+                  borderRadius: 999,
+                  flexShrink: 0,
+                  background: 'var(--settings-positive-soft, rgba(31, 122, 76, 0.12))',
+                  color: 'var(--settings-positive, #1f7a4c)',
+                }}
+              >
+                <IconCheck size={16} />
+              </span>
+              <Text size="xs" fw={600} c="chatbox-primary" style={{ lineHeight: 1.45 }}>
+                {t('当前已是最新版本')}
+              </Text>
+            </Group>
+          </div>
+        )}
 
         {packageSummary && (
           <Stack gap={6}>

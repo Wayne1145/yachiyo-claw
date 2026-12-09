@@ -187,7 +187,7 @@ function Index() {
 
   return (
     <Page title="">
-      <div className="p-0 flex flex-col h-full">
+      <div className={inAndroidAppShell ? 'yachiyo-chat-session-shell p-0 flex flex-col h-full' : 'p-0 flex flex-col h-full'}>
         {inAndroidAppShell || messageLayout ? (
           <Stack
             align="center"
@@ -257,19 +257,23 @@ function Index() {
           </Stack>
         )}
 
-        <Stack gap="sm">
-          <InputBox
-            ref={inputBoxRef}
-            sessionType="chat"
-            sessionId="new"
-            model={selectedModel}
-            reasoningSettings={session.settings}
-            onReasoningStrengthChange={handleReasoningStrengthChange}
-            onSelectModel={onSelectModel}
-            onClickSessionSettings={onClickSessionSettings}
-            onSubmit={handleSubmit}
-          />
-        </Stack>
+        {inAndroidAppShell && <div className="yachiyo-message-list-footer-clearance shrink-0" aria-hidden="true" />}
+
+        <div className="yachiyo-chat-composer-wrapper relative shrink-0">
+          <Stack gap="sm">
+            <InputBox
+              ref={inputBoxRef}
+              sessionType="chat"
+              sessionId="new"
+              model={selectedModel}
+              reasoningSettings={session.settings}
+              onReasoningStrengthChange={handleReasoningStrengthChange}
+              onSelectModel={onSelectModel}
+              onClickSessionSettings={onClickSessionSettings}
+              onSubmit={handleSubmit}
+            />
+          </Stack>
+        </div>
       </div>
     </Page>
   )

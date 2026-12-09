@@ -1,12 +1,14 @@
-import { Badge, Button, Group, SimpleGrid, Text, TextInput } from '@mantine/core'
+import { Badge, Button, Group, SimpleGrid, Text } from '@mantine/core'
 import { Capacitor } from '@capacitor/core'
 import { YACHIYO_API_HOST } from '@shared/providers/definitions/yachiyo'
 import { createFileRoute } from '@tanstack/react-router'
 import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { AdaptiveSelect } from '@/components/AdaptiveSelect'
 import { SettingsPage, SettingsSection } from '@/components/settings/SettingsPage'
 import { Sub2ApiBillingCard } from '@/components/settings/Sub2ApiBillingCard'
 import { useProviders } from '@/hooks/useProviders'
+import { triggerHaptic } from '@/mobile/haptics'
 import { aggregateUsage, readUsageEntries, USAGE_CHANGED } from '@/mobile/usage-statistics'
 import { yachiyoUsageNative } from '@/platform/native/yachiyo_usage'
 
@@ -106,6 +108,34 @@ function UsagePage() {
   const billingProviders = useMemo(() => providers.filter((p) => isSub2ApiBillingCandidate(p)), [providers])
   const format = (value: number) => value.toLocaleString()
   const todayStr = dateValue(new Date())
+  const yesterdayStr = dateValue(new Date(Date.now() - 86400000))
+  const dateOptions = useMemo(() => {
+    const options: Array<{ value: string; label: string }> = []
+    const seen = new Set<string>()
+    const base = new Date()
+    for (let offset = 0; offset < 90; offset += 1) {
+      const candidate = new Date(base.getFullYear(), base.getMonth(), base.getDate() - offset)
+      const iso = dateValue(candidate)
+      seen.add(iso)
+      const suffix = iso === todayStr ? ` · ${t('今天')}` : iso === yesterdayStr ? ` · ${t('昨天')}` : ''
+      options.push({ value: iso, label: `${iso}${suffix}` })
+    }
+    for (const extra of [start, end]) {
+      if (extra && !seen.has(extra)) {
+        seen.add(extra)
+        options.push({ value: extra, label: extra })
+      }
+    }
+    return options
+  }, [todayStr, yesterdayStr, start, end, t])
+  const startDateOptions = useMemo(
+    () => dateOptions.filter((option) => option.value <= end || option.value === start),
+    [dateOptions, end, start]
+  )
+  const endDateOptions = useMemo(
+    () => dateOptions.filter((option) => option.value >= start || option.value === end),
+    [dateOptions, start, end]
+  )
   const activeQuickRange = QUICK_RANGES.find(
     (days) => end === todayStr && start === dateValue(new Date(Date.now() - (days - 1) * 86400000))
   )
@@ -127,6 +157,7 @@ function UsagePage() {
                 variant={active ? 'filled' : 'light'}
                 aria-pressed={active}
                 onClick={() => {
+                  triggerHaptic('selection')
                   setEnd(dateValue(new Date()))
                   setStart(dateValue(new Date(Date.now() - (days - 1) * 86400000)))
                 }}
@@ -137,19 +168,27 @@ function UsagePage() {
           })}
         </Group>
         <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="sm">
-          <TextInput
-            type="date"
+          <AdaptiveSelect
             label={t('开始日期')}
             value={start}
-            max={end}
-            onChange={(e) => setStart(e.currentTarget.value)}
+            data={startDateOptions}
+            onChange={(value) => {
+              if (!value) return
+              triggerHaptic('selection')
+              setStart(value)
+              if (value > end) setEnd(value)
+            }}
           />
-          <TextInput
-            type="date"
+          <AdaptiveSelect
             label={t('结束日期')}
             value={end}
-            min={start}
-            onChange={(e) => setEnd(e.currentTarget.value)}
+            data={endDateOptions}
+            onChange={(value) => {
+              if (!value) return
+              triggerHaptic('selection')
+              setEnd(value)
+              if (value < start) setStart(value)
+            }}
           />
         </SimpleGrid>
       </SettingsSection>

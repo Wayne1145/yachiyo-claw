@@ -16,4 +16,11 @@ export {
 
 export { extractContextWindows, transformFullResponse, transformModelEntry, transformProviderModels } from './transform'
 
-export { enrichModelFromRegistry, findModelInRegistry, setRuntimeRegistry } from './enrich'
+export {
+  enrichModelFromRegistry,
+  findModelInRegistry,
+  getLoadedRegistrySync,
+  loadSnapshotRegistry,
+  scheduleSnapshotPreload,
+  setRuntimeRegistry,
+} from './enrich'

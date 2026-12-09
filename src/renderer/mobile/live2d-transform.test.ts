@@ -2,6 +2,7 @@
 
 import { beforeEach, describe, expect, it } from 'vitest'
 import {
+  applyAppleRubberBandValue,
   clampLive2DTransformToStage,
   clearLive2DTransform,
   computeLive2DGestureTransform,
@@ -12,6 +13,7 @@ import {
   matchLive2DFramingPreset,
   normalizeLive2DTransform,
   PINCH_MIN_SPAN_PX,
+  rubberBandLive2DTransformToStage,
   saveLive2DTransform,
 } from './live2d-transform'
 
@@ -146,5 +148,23 @@ describe('Live2D transform persistence', () => {
     // scaleRatio uses clamped 4 / 3, NOT raw 3x, so offset stays anchored at 400%:
     const focalY = (180 - 20) / 800 - 0.5 // -0.3
     expect(clampedAtMax.offsetY).toBeCloseTo(focalY - (4 / 3) * focalY, 5)
+  })
+
+  it('applies Apple asymptotic rubber-band resistance past stage edges without altering in-bounds transforms', () => {
+    expect(applyAppleRubberBandValue(0.2, -0.5, 0.5, 0.3)).toBe(0.2)
+    const pulled = applyAppleRubberBandValue(1.5, -0.5, 0.5, 0.3)
+    expect(pulled).toBeGreaterThan(0.5)
+    expect(pulled).toBeLessThan(0.8)
+
+    const bounds = { stageWidth: 400, stageHeight: 800, modelWidth: 400, modelHeight: 800 }
+    const inBounds = { offsetX: 0.1, offsetY: -0.1, scale: 1.4 }
+    expect(rubberBandLive2DTransformToStage(inBounds, bounds)).toEqual(inBounds)
+
+    const clamped = clampLive2DTransformToStage({ offsetX: 4, offsetY: -4, scale: 1 }, bounds)
+    const damped = rubberBandLive2DTransformToStage({ offsetX: 4, offsetY: -4, scale: 1 }, bounds)
+    expect(damped.offsetX).toBeGreaterThan(clamped.offsetX)
+    expect(damped.offsetX).toBeLessThan(clamped.offsetX + 0.28)
+    expect(damped.offsetY).toBeLessThan(clamped.offsetY)
+    expect(damped.offsetY).toBeGreaterThan(clamped.offsetY - 0.28)
   })
 })

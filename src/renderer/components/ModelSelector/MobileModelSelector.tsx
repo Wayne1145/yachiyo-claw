@@ -4,14 +4,16 @@ import { IconClock, IconCloud, IconDeviceMobile, IconKey, IconSearch, IconStar, 
 import clsx from 'clsx'
 import { LayoutGroup, motion, useReducedMotion } from 'framer-motion'
 import { useAtom } from 'jotai'
-import { forwardRef, useMemo, useState } from 'react'
+import { forwardRef, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Drawer } from 'vaul'
 import { useProviders } from '@/hooks/useProviders'
+import { triggerHaptic } from '@/mobile/haptics'
 import { collapsedProvidersAtom } from '@/stores/atoms/uiAtoms'
 import { lastUsedModelStore } from '@/stores/lastUsedModelStore'
 import { useAndroidPagerGestureLock } from '@/components/yachiyo/android-pager-gesture-lock'
 import { resolveMobileTransition, SPRING_SNAPPY } from '@/components/yachiyo/mobile-motion'
+import { attachAppleRubberBand } from '@/components/yachiyo/useAppleRubberBand'
 import { ModelIcon } from '../icons/ModelIcon'
 import { ScalableIcon } from '../common/ScalableIcon'
 import {
@@ -97,7 +99,19 @@ export const MobileModelSelector = forwardRef<HTMLDivElement, MobileModelSelecto
         .map((entry) => entry.fm)
     }, [allFavoritedModels, modelFilter, search])
     const [open, setOpen] = useState(false)
+    const [listScrollerEl, setListScrollerEl] = useState<HTMLDivElement | null>(null)
+    const [listContentEl, setListContentEl] = useState<HTMLDivElement | null>(null)
     useAndroidPagerGestureLock(open)
+
+    // Keep top edge free for Vaul sheet drag-to-dismiss while adding Apple rubber-band at the bottom edge.
+    useEffect(() => {
+      if (!listScrollerEl || !listContentEl) return
+      return attachAppleRubberBand(listScrollerEl, listContentEl, {
+        allowTop: false,
+        allowBottom: true,
+        alwaysBounce: true,
+      })
+    }, [listScrollerEl, listContentEl])
 
     const recentModels = useMemo(() => {
       const lastUsed = lastUsedModelStore.getState()
@@ -120,6 +134,7 @@ export const MobileModelSelector = forwardRef<HTMLDivElement, MobileModelSelecto
     const firstProviderId = providerTiers[0]?.providers[0]?.id
 
     const toggleProviderCollapse = (providerId: string) => {
+      triggerHaptic('selection')
       setCollapsedProviders((prev) => ({
         ...prev,
         [providerId]: !prev[providerId],
@@ -127,6 +142,7 @@ export const MobileModelSelector = forwardRef<HTMLDivElement, MobileModelSelecto
     }
 
     const handleOptionSubmit = (val: string) => {
+      triggerHaptic('selection')
       onOptionSubmit(val)
       setRecentEntries(loadRecentModels())
       setExpandedBySearch(false)
@@ -251,7 +267,10 @@ export const MobileModelSelector = forwardRef<HTMLDivElement, MobileModelSelecto
                           aria-selected={isActive}
                           data-active={isActive ? 'true' : undefined}
                           className="yachiyo-mobile-model-tab"
-                          onClick={() => onTabChange(tab.value)}
+                          onClick={() => {
+                            triggerHaptic('selection')
+                            onTabChange(tab.value)
+                          }}
                         >
                           {isActive && (
                             <motion.span
@@ -293,147 +312,152 @@ export const MobileModelSelector = forwardRef<HTMLDivElement, MobileModelSelecto
               />
 
               <Stack gap={0} className="flex-1 min-h-0 relative overflow-hidden">
-                {activeTab === 'favorite' ? (
-                  <Stack gap="md" className="yachiyo-mobile-model-list h-full overflow-y-auto scrollbar-none">
-                    {renderFavoriteTab()}
-                    <div className="h-[--mobile-safe-area-inset-bottom] min-h-4" />
-                  </Stack>
-                ) : (
-                  <Stack gap="md" className="yachiyo-mobile-model-list h-full overflow-y-auto scrollbar-none">
-                    {!search.trim() && recentModels.length > 0 && (
-                      <section className="yachiyo-model-recent-section" aria-label={String(t('最近使用'))}>
-                        <div className="yachiyo-model-section-eyebrow">
-                          <IconClock size={12} aria-hidden="true" />
-                          <span>{t('最近使用')}</span>
-                        </div>
-                        <div className="yachiyo-model-recent-strip" data-yachiyo-tab-swipe="block">
-                          {recentModels.map(({ provider, model }) => {
-                            const isSelected = selectedProviderId === provider.id && selectedModelId === model.modelId
-                            return (
-                              <button
-                                key={`${provider.id}/${model.modelId}`}
-                                type="button"
-                                className="yachiyo-model-recent-chip"
-                                data-selected={isSelected ? 'true' : undefined}
-                                onClick={() => handleOptionSubmit(`${provider.id}/${model.modelId}`)}
-                              >
-                                <ModelIcon modelId={model.modelId} providerId={provider.id} size={16} className="shrink-0" />
-                                <span className="yachiyo-model-recent-chip-label">{model.nickname || model.modelId}</span>
-                              </button>
-                            )
-                          })}
-                        </div>
-                      </section>
-                    )}
+                <div ref={setListScrollerEl} className="yachiyo-mobile-model-list h-full overflow-y-auto scrollbar-none">
+                  <div ref={setListContentEl}>
+                    {activeTab === 'favorite' ? (
+                      <Stack gap="md">
+                        {renderFavoriteTab()}
+                        <div className="h-[--mobile-safe-area-inset-bottom] min-h-4" />
+                      </Stack>
+                    ) : (
+                      <Stack gap="md">
+                        {!search.trim() && recentModels.length > 0 && (
+                          <section className="yachiyo-model-recent-section" aria-label={String(t('最近使用'))}>
+                            <div className="yachiyo-model-section-eyebrow">
+                              <IconClock size={12} aria-hidden="true" />
+                              <span>{t('最近使用')}</span>
+                            </div>
+                            <div className="yachiyo-model-recent-strip" data-yachiyo-tab-swipe="block">
+                              {recentModels.map(({ provider, model }) => {
+                                const isSelected = selectedProviderId === provider.id && selectedModelId === model.modelId
+                                return (
+                                  <button
+                                    key={`${provider.id}/${model.modelId}`}
+                                    type="button"
+                                    className="yachiyo-model-recent-chip"
+                                    data-selected={isSelected ? 'true' : undefined}
+                                    onClick={() => handleOptionSubmit(`${provider.id}/${model.modelId}`)}
+                                  >
+                                    <ModelIcon modelId={model.modelId} providerId={provider.id} size={16} className="shrink-0" />
+                                    <span className="yachiyo-model-recent-chip-label">{model.nickname || model.modelId}</span>
+                                  </button>
+                                )
+                              })}
+                            </div>
+                          </section>
+                        )}
 
-                    {showAuto && (
-                      <Flex
-                        component="button"
-                        type="button"
-                        data-selected={!selectedProviderId && !selectedModelId ? 'true' : undefined}
-                        align="center"
-                        gap="xs"
-                        px="sm"
-                        py="xs"
-                        className={clsx(
-                          'yachiyo-mobile-model-item min-h-[48px] w-full rounded-md border-0 outline-none',
-                          !selectedProviderId && !selectedModelId
-                            ? SELECTED_BG_CLASS
-                            : 'bg-transparent active:bg-chatbox-background-brand-secondary-hover',
+                        {showAuto && (
+                          <Flex
+                            component="button"
+                            type="button"
+                            data-selected={!selectedProviderId && !selectedModelId ? 'true' : undefined}
+                            align="center"
+                            gap="xs"
+                            px="sm"
+                            py="xs"
+                            className={clsx(
+                              'yachiyo-mobile-model-item min-h-[48px] w-full rounded-md border-0 outline-none',
+                              !selectedProviderId && !selectedModelId
+                                ? SELECTED_BG_CLASS
+                                : 'bg-transparent active:bg-chatbox-background-brand-secondary-hover',
+                            )}
+                            onClick={() => {
+                              handleOptionSubmit('')
+                            }}
+                          >
+                            <Text
+                              span
+                              size="md"
+                              c="chatbox-secondary"
+                              lineClamp={1}
+                              className="flex-grow-0 flex-shrink text-left"
+                            >
+                              {autoText || t('Auto')}
+                            </Text>
+                          </Flex>
                         )}
-                        onClick={() => {
-                          handleOptionSubmit('')
-                        }}
-                      >
-                        <Text
-                          span
-                          size="md"
-                          c="chatbox-secondary"
-                          lineClamp={1}
-                          className="flex-grow-0 flex-shrink text-left"
-                        >
-                          {autoText || t('Auto')}
-                        </Text>
-                      </Flex>
-                    )}
-                    {providerTiers.length === 0 && !showAuto && (
-                      <div className="yachiyo-mobile-model-empty">
-                        <span className="yachiyo-mobile-model-empty-icon" aria-hidden="true">
-                          <IconSearch size={22} />
-                        </span>
-                        <Text c="chatbox-secondary" size="sm" fw={600} ta="center">
-                          {search.trim() ? t('No results found') : t('No eligible models available')}
-                        </Text>
-                        {search.trim() && (
-                          <Button size="sm" mih={44} px="lg" radius="xl" variant="light" onClick={() => onSearchChange('')}>
-                            {t('Clear')}
-                          </Button>
-                        )}
-                      </div>
-                    )}
-                    {providerTiers.map((tier) => (
-                      <Stack key={tier.key} gap="xs" className="yachiyo-model-tier-group">
-                        {providerTiers.length > 1 && (
-                          <div className="yachiyo-model-tier-header">
-                            {renderTierIcon(tier.key)}
-                            <span>{t(tier.labelKey)}</span>
+                        {providerTiers.length === 0 && !showAuto && (
+                          <div className="yachiyo-mobile-model-empty">
+                            <span className="yachiyo-mobile-model-empty-icon" aria-hidden="true">
+                              <IconSearch size={22} />
+                            </span>
+                            <Text c="chatbox-secondary" size="sm" fw={600} ta="center">
+                              {search.trim() ? t('No results found') : t('No eligible models available')}
+                            </Text>
+                            {search.trim() && (
+                              <Button size="sm" mih={44} px="lg" radius="xl" variant="light" onClick={() => onSearchChange('')}>
+                                {t('Clear')}
+                              </Button>
+                            )}
                           </div>
                         )}
-                        {tier.providers.map((provider) => {
-                          const defaultExpanded = selectedProviderId
-                            ? provider.id === selectedProviderId
-                            : provider.id === firstProviderId
-                          const isCollapsed = search.trim()
-                            ? false
-                            : (collapsedProviders[provider.id] ?? !defaultExpanded)
-                          return (
-                            <Stack key={provider.id} gap="xs">
-                              <ProviderHeader
-                                isCollapsed={isCollapsed}
-                                provider={provider}
-                                modelCount={provider.models?.length || 0}
-                                onClick={() => toggleProviderCollapse(provider.id)}
-                                variant="mobile"
-                                className="yachiyo-mobile-model-provider"
-                              />
+                        {providerTiers.map((tier) => (
+                          <Stack key={tier.key} gap="xs" className="yachiyo-model-tier-group">
+                            {providerTiers.length > 1 && (
+                              <div className="yachiyo-model-tier-header">
+                                {renderTierIcon(tier.key)}
+                                <span>{t(tier.labelKey)}</span>
+                              </div>
+                            )}
+                            {tier.providers.map((provider) => {
+                              const defaultExpanded = selectedProviderId
+                                ? provider.id === selectedProviderId
+                                : provider.id === firstProviderId
+                              const isCollapsed = search.trim()
+                                ? false
+                                : (collapsedProviders[provider.id] ?? !defaultExpanded)
+                              return (
+                                <Stack key={provider.id} gap="xs">
+                                  <ProviderHeader
+                                    isCollapsed={isCollapsed}
+                                    provider={provider}
+                                    modelCount={provider.models?.length || 0}
+                                    onClick={() => toggleProviderCollapse(provider.id)}
+                                    variant="mobile"
+                                    className="yachiyo-mobile-model-provider"
+                                  />
 
-                              <Collapse in={!isCollapsed}>
-                                {!isCollapsed && (
-                                  <Stack gap={4}>
-                                    {provider.models?.map((model: ProviderModelInfo) => {
-                                      const isFavorited = isFavoritedModel(provider.id, model.modelId)
-                                      return (
-                                        <ModelItemInDrawer
-                                          key={model.modelId}
-                                          providerId={provider.id}
-                                          model={model}
-                                          isFavorited={isFavorited}
-                                          isSelected={selectedProviderId === provider.id && selectedModelId === model.modelId}
-                                          onSelect={() => {
-                                            handleOptionSubmit(`${provider.id}/${model.modelId}`)
-                                          }}
-                                          onToggleFavorited={() => {
-                                            if (isFavorited) {
-                                              unfavoriteModel(provider.id, model.modelId)
-                                            } else {
-                                              favoriteModel(provider.id, model.modelId)
-                                            }
-                                          }}
-                                        />
-                                      )
-                                    })}
-                                  </Stack>
-                                )}
-                              </Collapse>
-                            </Stack>
-                          )
-                        })}
+                                  <Collapse in={!isCollapsed}>
+                                    {!isCollapsed && (
+                                      <Stack gap={4}>
+                                        {provider.models?.map((model: ProviderModelInfo) => {
+                                          const isFavorited = isFavoritedModel(provider.id, model.modelId)
+                                          return (
+                                            <ModelItemInDrawer
+                                              key={model.modelId}
+                                              providerId={provider.id}
+                                              model={model}
+                                              isFavorited={isFavorited}
+                                              isSelected={selectedProviderId === provider.id && selectedModelId === model.modelId}
+                                              onSelect={() => {
+                                                handleOptionSubmit(`${provider.id}/${model.modelId}`)
+                                              }}
+                                              onToggleFavorited={() => {
+                                                triggerHaptic('impact-light')
+                                                if (isFavorited) {
+                                                  unfavoriteModel(provider.id, model.modelId)
+                                                } else {
+                                                  favoriteModel(provider.id, model.modelId)
+                                                }
+                                              }}
+                                            />
+                                          )
+                                        })}
+                                      </Stack>
+                                    )}
+                                  </Collapse>
+                                </Stack>
+                              )
+                            })}
+                          </Stack>
+                        ))}
+
+                        <div className="h-[--mobile-safe-area-inset-bottom] min-h-4" />
                       </Stack>
-                    ))}
-
-                    <div className="h-[--mobile-safe-area-inset-bottom] min-h-4" />
-                  </Stack>
-                )}
+                    )}
+                  </div>
+                </div>
               </Stack>
             </Stack>
           </Drawer.Content>

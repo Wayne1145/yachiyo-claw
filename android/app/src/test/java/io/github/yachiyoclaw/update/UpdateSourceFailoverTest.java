@@ -6,9 +6,13 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
+import io.github.yachiyoclaw.download.DownloadTaskStore;
+import io.github.yachiyoclaw.download.DownloadTransfer;
 import java.io.BufferedReader;
+import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
@@ -28,6 +32,7 @@ import java.util.Map;
 import java.util.Random;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
@@ -95,9 +100,231 @@ public class UpdateSourceFailoverTest {
         );
 
         assertEquals("gh.ddlc.top", ranked.get(0).getHost());
-        assertEquals("ghproxy.net", ranked.get(1).getHost());
-        assertEquals("gh-proxy.com", ranked.get(2).getHost());
-        assertEquals("github.com", ranked.get(3).getHost());
+        assertEquals("github.com", ranked.get(1).getHost());
+        assertEquals("ghproxy.net", ranked.get(2).getHost());
+        assertEquals("gh-proxy.com", ranked.get(3).getHost());
+    }
+
+    @Test
+    public void prioritizesOfficialGithubUnderActiveVpnOrProxyInParallelRace() throws Exception {
+        MockMirrorServer fastMirror = startServer(MockMirrorServer.Mode.RANGE_206, validPayload, 5);
+        MockMirrorServer officialGithub = startServer(MockMirrorServer.Mode.RANGE_206, validPayload, 45);
+        MockMirrorServer slowMirror = startServer(MockMirrorServer.Mode.RANGE_206, validPayload, 160);
+
+        Map<String, MockMirrorServer> hostMap = new HashMap<>();
+        hostMap.put("ghfast.top", fastMirror);
+        hostMap.put("gh-proxy.com", slowMirror);
+        hostMap.put("github.com", officialGithub);
+
+        List<URL> candidates = Arrays.asList(
+            new URL("https://ghfast.top/https://github.com/Wayne1145/yachiyo-claw/releases/download/v0.0.32/app.apk"),
+            new URL("https://gh-proxy.com/https://github.com/Wayne1145/yachiyo-claw/releases/download/v0.0.32/app.apk"),
+            new URL("https://github.com/Wayne1145/yachiyo-claw/releases/download/v0.0.32/app.apk")
+        );
+
+        List<URL> rankedVpn = YachiyoUpdateWorker.rankCandidates(
+            candidates,
+            validPayload.length,
+            true,
+            routedOpener(hostMap),
+            () -> false
+        );
+
+        assertEquals("github.com", rankedVpn.get(0).getHost());
+        assertEquals("ghfast.top", rankedVpn.get(1).getHost());
+        assertEquals("gh-proxy.com", rankedVpn.get(2).getHost());
+    }
+
+    @Test
+    public void ranksBySustainedBodyThroughputOverLowTtfbThrottledMirror() throws Exception {
+        MockMirrorServer throttledMirror = startServer(MockMirrorServer.Mode.RANGE_206, validPayload, 2, 160);
+        MockMirrorServer fastOfficial = startServer(MockMirrorServer.Mode.RANGE_206, validPayload, 40, 0);
+
+        Map<String, MockMirrorServer> hostMap = new HashMap<>();
+        hostMap.put("ghfast.top", throttledMirror);
+        hostMap.put("github.com", fastOfficial);
+
+        List<URL> candidates = Arrays.asList(
+            new URL("https://ghfast.top/https://github.com/Wayne1145/yachiyo-claw/releases/download/v0.0.32/app.apk"),
+            new URL("https://github.com/Wayne1145/yachiyo-claw/releases/download/v0.0.32/app.apk")
+        );
+
+        List<URL> ranked = YachiyoUpdateWorker.rankCandidates(
+            candidates,
+            validPayload.length,
+            false,
+            routedOpener(hostMap),
+            () -> false
+        );
+
+        assertEquals("github.com", ranked.get(0).getHost());
+        assertEquals("ghfast.top", ranked.get(1).getHost());
+    }
+
+    @Test
+    public void reusesCachedCdnUrlAndRefreshesAutomaticallyOn403() throws Exception {
+        URL origin = new URL("https://github.com/Wayne1145/yachiyo-claw/releases/download/v0.0.32/app.apk");
+        URL firstCdn = new URL("https://release-assets.githubusercontent.com/signed-v1/app.apk");
+        URL secondCdn = new URL("https://release-assets.githubusercontent.com/signed-v2/app.apk");
+        AtomicReference<URL> cache = new AtomicReference<>(firstCdn);
+        AtomicInteger originHits = new AtomicInteger();
+        AtomicInteger firstCdnHits = new AtomicInteger();
+        AtomicInteger secondCdnHits = new AtomicInteger();
+
+        YachiyoUpdateWorker.SourceResponseFactory opener = (candidate, start, end, resolvedFinalUrl) -> {
+            if (candidate.equals(firstCdn)) {
+                int hit = firstCdnHits.incrementAndGet();
+                // First hit succeeds directly; second hit simulates expired signed URL (403).
+                return mockMemoryResponse(hit == 1 ? 206 : 403, new byte[] { 1, 2, 3, 4 });
+            }
+            if (candidate.equals(origin)) {
+                originHits.incrementAndGet();
+                if (resolvedFinalUrl != null) resolvedFinalUrl.set(secondCdn);
+                return mockMemoryResponse(206, new byte[] { 5, 6, 7, 8 });
+            }
+            if (candidate.equals(secondCdn)) {
+                secondCdnHits.incrementAndGet();
+                return mockMemoryResponse(206, new byte[] { 9, 10, 11, 12 });
+            }
+            throw new IOException("unexpected_url_" + candidate);
+        };
+
+        // 1. Direct hit uses cached firstCdn without hitting origin.
+        try (DownloadTransfer.TransferResponse r1 = YachiyoUpdateWorker.openWithCachedDirectRefresh(origin, cache, 0, 3, opener)) {
+            assertEquals(206, r1.statusCode());
+        }
+        assertEquals(0, originHits.get());
+        assertEquals(1, firstCdnHits.get());
+
+        // 2. Expired 403 triggers transparent origin refresh and updates cache to secondCdn.
+        try (DownloadTransfer.TransferResponse r2 = YachiyoUpdateWorker.openWithCachedDirectRefresh(origin, cache, 4, 7, opener)) {
+            assertEquals(206, r2.statusCode());
+        }
+        assertEquals(1, originHits.get());
+        assertEquals(2, firstCdnHits.get());
+        assertEquals(secondCdn, cache.get());
+
+        // 3. Subsequent chunk hits refreshed secondCdn directly with zero extra origin 302s.
+        try (DownloadTransfer.TransferResponse r3 = YachiyoUpdateWorker.openWithCachedDirectRefresh(origin, cache, 8, 11, opener)) {
+            assertEquals(206, r3.statusCode());
+        }
+        assertEquals(1, originHits.get());
+        assertEquals(1, secondCdnHits.get());
+    }
+
+    @Test
+    public void appliesDifferentiatedThreadsAndSlidingWindowLowSpeedAndStallDetection() throws Exception {
+        URL mirror = new URL("https://ghfast.top/https://github.com/Wayne1145/yachiyo-claw/releases/download/v0.0.32/app.apk");
+        URL official = new URL("https://github.com/Wayne1145/yachiyo-claw/releases/download/v0.0.32/app.apk");
+        assertEquals(3, YachiyoUpdateWorker.threadsForSource(mirror, 8, false));
+        assertEquals(3, YachiyoUpdateWorker.threadsForSource(mirror, 8, true));
+        assertEquals(2, YachiyoUpdateWorker.threadsForSource(mirror, 2, false));
+        assertEquals(4, YachiyoUpdateWorker.threadsForSource(official, 8, false));
+        assertEquals(6, YachiyoUpdateWorker.threadsForSource(official, 8, true));
+
+        // 8-second sliding average catches chronically slow mirrors EVEN when a brief 500ms burst occurs.
+        YachiyoUpdateWorker.SlidingSpeedWindow slow = new YachiyoUpdateWorker.SlidingSpeedWindow(0L, 0L, 8_000L);
+        long bytes = 0L;
+        for (long t = 1_000L; t <= 11_000L; t += 1_000L) {
+            // 50 KB/s average, with one 300 KB spike at t=6s that previously would have reset slowSinceMs.
+            bytes += (t == 6_000L) ? 300_000L : 50_000L;
+            slow.record(t, bytes);
+        }
+        assertFalse("grace + 8s window must be honored", slow.shouldFailoverSlow(10_500L, 3_000L, 8_000L, 256L * 1024L));
+        assertTrue("8s sliding average (~81 KB/s) must fail over below 256 KB/s despite spike",
+            slow.shouldFailoverSlow(11_000L, 3_000L, 8_000L, 256L * 1024L));
+
+        // Healthy 512 KB/s source must NOT fail over.
+        YachiyoUpdateWorker.SlidingSpeedWindow fast = new YachiyoUpdateWorker.SlidingSpeedWindow(0L, 0L, 8_000L);
+        for (long t = 1_000L; t <= 12_000L; t += 1_000L) {
+            fast.record(t, t * 512L);
+        }
+        assertFalse(fast.shouldFailoverSlow(12_000L, 3_000L, 8_000L, 256L * 1024L));
+
+        // Zero-byte stall watchdog trips independently at 8s.
+        YachiyoUpdateWorker.SlidingSpeedWindow stalled = new YachiyoUpdateWorker.SlidingSpeedWindow(1_000L, 100_000L, 8_000L);
+        stalled.record(2_000L, 200_000L);
+        assertFalse(stalled.isZeroByteStalled(9_999L, 8_000L));
+        assertTrue(stalled.isZeroByteStalled(10_000L, 8_000L));
+    }
+
+    @Test
+    public void android11SupersededUpdateWorkerIsIgnoredWithoutRetryingOrCancellingSuccessor() {
+        String taskId = "update-0.0.33-race-test";
+        try {
+            // Simulate initial worker claimed, then replaced by a live source switch worker UUID.
+            DownloadTaskStore.claimActiveWorker(null, taskId, "worker-old");
+            assertFalse(DownloadTaskStore.isSupersededWorker(null, taskId, "worker-old"));
+
+            DownloadTaskStore.claimActiveWorker(null, taskId, "worker-new");
+            assertTrue(DownloadTaskStore.isSupersededWorker(null, taskId, "worker-old"));
+            assertFalse(DownloadTaskStore.isSupersededWorker(null, taskId, "worker-new"));
+
+            // Android 11 (API 30) returns STOP_REASON_LEGACY_UNKNOWN (-1): superseded old worker MUST be
+            // ignored cleanly instead of hitting retry and reverting status to queued / cancelling notifications.
+            assertEquals(
+                "ignore_superseded",
+                YachiyoUpdateWorker.resolveFailureDisposition(
+                    "downloading",
+                    true,
+                    DownloadTaskStore.STOP_REASON_LEGACY_UNKNOWN,
+                    true
+                )
+            );
+            assertEquals(
+                "ignore_superseded",
+                YachiyoUpdateWorker.resolveFailureDisposition(
+                    "downloading",
+                    false,
+                    DownloadTaskStore.STOP_REASON_LEGACY_UNKNOWN,
+                    true
+                )
+            );
+
+            // Non-superseded Android 11 worker preempted by OS MUST still auto-retry.
+            assertEquals(
+                "retry",
+                YachiyoUpdateWorker.resolveFailureDisposition(
+                    "downloading",
+                    true,
+                    DownloadTaskStore.STOP_REASON_LEGACY_UNKNOWN,
+                    false
+                )
+            );
+
+            // Explicit user pause/cancel remains authoritative.
+            assertEquals(
+                "paused",
+                YachiyoUpdateWorker.resolveFailureDisposition(
+                    "paused",
+                    true,
+                    DownloadTaskStore.STOP_REASON_LEGACY_UNKNOWN,
+                    false
+                )
+            );
+            assertEquals(
+                "cancelled",
+                YachiyoUpdateWorker.resolveFailureDisposition(
+                    "cancelled",
+                    true,
+                    DownloadTaskStore.STOP_REASON_LEGACY_UNKNOWN,
+                    false
+                )
+            );
+        } finally {
+            DownloadTaskStore.releaseActiveWorker(null, taskId, "worker-new");
+            DownloadTaskStore.releaseActiveWorker(null, taskId, "worker-old");
+        }
+    }
+
+    private static DownloadTransfer.TransferResponse mockMemoryResponse(int status, byte[] body) {
+        return new DownloadTransfer.TransferResponse() {
+            @Override public int statusCode() { return status; }
+            @Override public String header(String name) { return null; }
+            @Override public long contentLength() { return body.length; }
+            @Override public InputStream body() { return new ByteArrayInputStream(body); }
+            @Override public void close() {}
+        };
     }
 
     @Test
@@ -350,7 +577,11 @@ public class UpdateSourceFailoverTest {
     }
 
     private MockMirrorServer startServer(MockMirrorServer.Mode mode, byte[] body, long delayMs) throws Exception {
-        MockMirrorServer server = new MockMirrorServer(mode, body, delayMs);
+        return startServer(mode, body, delayMs, 0);
+    }
+
+    private MockMirrorServer startServer(MockMirrorServer.Mode mode, byte[] body, long delayMs, long bodyWriteDelayMs) throws Exception {
+        MockMirrorServer server = new MockMirrorServer(mode, body, delayMs, bodyWriteDelayMs);
         servers.add(server);
         return server;
     }
@@ -383,12 +614,14 @@ public class UpdateSourceFailoverTest {
         private final Mode mode;
         private final byte[] body;
         private final long delayMs;
+        private final long bodyWriteDelayMs;
         private volatile boolean closed = false;
 
-        MockMirrorServer(Mode mode, byte[] body, long delayMs) throws Exception {
+        MockMirrorServer(Mode mode, byte[] body, long delayMs, long bodyWriteDelayMs) throws Exception {
             this.mode = mode;
             this.body = body;
             this.delayMs = delayMs;
+            this.bodyWriteDelayMs = bodyWriteDelayMs;
             this.socket = new ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"));
             this.port = socket.getLocalPort();
             Thread accept = new Thread(this::acceptLoop, "mock-update-mirror-" + port);
@@ -425,7 +658,7 @@ public class UpdateSourceFailoverTest {
                 if (delayMs > 0) Thread.sleep(delayMs);
 
                 if (mode == Mode.HTTP_503) {
-                    writeResponse(out, "503 Service Unavailable", null, new byte[0], 0, 0);
+                    writeResponse(out, "503 Service Unavailable", null, new byte[0], 0, 0, 0);
                     return;
                 }
                 if ((mode == Mode.RANGE_206 || mode == Mode.TRUNCATED_RANGE_206)
@@ -437,14 +670,19 @@ public class UpdateSourceFailoverTest {
                     int length = Math.max(0, end - start + 1);
                     String contentRange = "bytes " + start + "-" + end + "/" + body.length;
                     if (mode == Mode.TRUNCATED_RANGE_206) {
-                        int partialLen = Math.max(2048, length / 2);
-                        writeTruncatedResponse(out, "206 Partial Content", contentRange, body, start, length, Math.min(partialLen, length));
+                        if (start == 0) {
+                            // Deliver a full poisoned first chunk (persisted to disk), then drop subsequent chunks.
+                            writeResponse(out, "206 Partial Content", contentRange, body, start, length, bodyWriteDelayMs);
+                        } else {
+                            int partialLen = Math.max(2048, length / 2);
+                            writeTruncatedResponse(out, "206 Partial Content", contentRange, body, start, length, Math.min(partialLen, length));
+                        }
                         return;
                     }
-                    writeResponse(out, "206 Partial Content", contentRange, body, start, length);
+                    writeResponse(out, "206 Partial Content", contentRange, body, start, length, bodyWriteDelayMs);
                     return;
                 }
-                writeResponse(out, "200 OK", null, body, 0, body.length);
+                writeResponse(out, "200 OK", null, body, 0, body.length, bodyWriteDelayMs);
             } catch (Exception ignored) {
             }
         }
@@ -470,7 +708,15 @@ public class UpdateSourceFailoverTest {
             out.flush();
         }
 
-        private static void writeResponse(OutputStream out, String status, String contentRange, byte[] data, int offset, int length) throws IOException {
+        private static void writeResponse(
+            OutputStream out,
+            String status,
+            String contentRange,
+            byte[] data,
+            int offset,
+            int length,
+            long bodyWriteDelayMs
+        ) throws IOException {
             StringBuilder headers = new StringBuilder();
             headers.append("HTTP/1.1 ").append(status).append("\r\n");
             headers.append("Content-Length: ").append(length).append("\r\n");
@@ -479,7 +725,17 @@ public class UpdateSourceFailoverTest {
             }
             headers.append("Connection: close\r\n\r\n");
             out.write(headers.toString().getBytes(StandardCharsets.US_ASCII));
-            if (length > 0) out.write(data, offset, length);
+            if (length > 0) {
+                if (bodyWriteDelayMs > 0) {
+                    int mid = Math.max(1, length / 2);
+                    out.write(data, offset, mid);
+                    out.flush();
+                    try { Thread.sleep(bodyWriteDelayMs); } catch (InterruptedException ignored) {}
+                    out.write(data, offset + mid, length - mid);
+                } else {
+                    out.write(data, offset, length);
+                }
+            }
             out.flush();
         }
 

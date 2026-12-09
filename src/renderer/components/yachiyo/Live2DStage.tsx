@@ -7,6 +7,7 @@ import type { TFunction } from 'i18next'
 import JSZip from 'jszip'
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { triggerHaptic } from '@/mobile/haptics'
 import { getCubismCoreSupport } from '@/mobile/live2d-core-info'
 import {
   createLive2DError,
@@ -37,6 +38,7 @@ import {
   type Live2DTransform,
   type Live2DViewportBounds,
   normalizeLive2DTransform,
+  rubberBandLive2DTransformToStage,
 } from '@/mobile/live2d-transform'
 import { CHATBOX_BUILD_PLATFORM } from '@/variables'
 import type { AndroidTabPageActivity } from './android-tab-page-activity'
@@ -123,6 +125,9 @@ const MAX_CONSECUTIVE_CONTEXT_RECOVERIES = 3
 const CONTEXT_RECOVERY_BACKOFF_MS = [260, 750, 1600] as const
 const CONTEXT_HEALTHY_RESET_MS = 5_000
 const LOW_POWER_MAX_FPS = 15
+const PREVIEW_WINDOW_MAX_FPS = 30
+const PREVIEW_EXPRESSION_WINDOW_MS = 1_500
+const PREVIEW_MOTION_WINDOW_MS = 2_000
 const MAX_PENDING_ACTIONS = 4
 const TAP_COOLDOWN_MS = 650
 const TAP_EXPRESSION_RELAX_MS = 2_600
@@ -810,6 +815,9 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
   const pointersRef = useRef(new Map<number, { x: number; y: number }>())
   const gestureRafRef = useRef<number | undefined>(undefined)
   const gesturePendingTransformRef = useRef<Live2DTransform | undefined>(undefined)
+  const previewWindowTimerRef = useRef<number | undefined>(undefined)
+  const previewWindowActiveRef = useRef(false)
+  const crossedNeutralScaleRef = useRef(false)
   const gestureRef = useRef<{
     transform: Live2DTransform
     centerX: number
@@ -970,28 +978,65 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
     [getStageBounds]
   )
 
-  const paintPreviewFrame = useCallback((instance: ModelInstance) => {
-    const app = appRef.current
-    if (activityRef.current !== 'preview' || !isDocumentVisible() || !app) return
-    try {
-      if (typeof instance.update === 'function') instance.update(16.67)
-      if (typeof app.render === 'function') app.render()
-    } catch {
-      // Guard transient WebGL errors during single-frame preview paint.
+  const stopPreviewAnimationWindow = useCallback(() => {
+    if (previewWindowTimerRef.current !== undefined) {
+      window.clearTimeout(previewWindowTimerRef.current)
+      previewWindowTimerRef.current = undefined
+    }
+    if (!previewWindowActiveRef.current) return
+    previewWindowActiveRef.current = false
+    const ticker = appRef.current?.ticker
+    if (!ticker) return
+    if ('maxFPS' in ticker) {
+      ticker.maxFPS = lowPowerRef.current ? Math.min(LOW_POWER_MAX_FPS, baseMaxFpsRef.current) : baseMaxFpsRef.current
+    }
+    if (activityRef.current !== 'active' || !isDocumentVisible()) {
+      tickerPausedRef.current = true
+      ticker.stop()
     }
   }, [])
+
+  const startPreviewAnimationWindow = useCallback(
+    (instance: ModelInstance, durationMs: number) => {
+      const app = appRef.current
+      if (activityRef.current !== 'preview' || !isDocumentVisible() || !app) return
+      if (previewWindowTimerRef.current !== undefined) {
+        window.clearTimeout(previewWindowTimerRef.current)
+        previewWindowTimerRef.current = undefined
+      }
+      // Paint frame 0 immediately, then run a bounded 30fps preview window so Cubism4's
+      // 1.0s expression fade-in, reset, or motion plays smoothly to completion before stopping.
+      try {
+        if (typeof instance.update === 'function') instance.update(16.67)
+        if (typeof app.render === 'function') app.render()
+      } catch {
+        // Guard transient WebGL errors during preview paint.
+      }
+      previewWindowActiveRef.current = true
+      tickerPausedRef.current = true
+      if ('maxFPS' in app.ticker) {
+        app.ticker.maxFPS = Math.min(PREVIEW_WINDOW_MAX_FPS, baseMaxFpsRef.current)
+      }
+      app.ticker.start()
+      previewWindowTimerRef.current = window.setTimeout(() => {
+        previewWindowTimerRef.current = undefined
+        stopPreviewAnimationWindow()
+      }, durationMs)
+    },
+    [stopPreviewAnimationWindow]
+  )
 
   const performAction = useCallback(
     async (action: Live2DAction, priority: 'normal' | 'force' = 'force', allowPreview = false) => {
       const instance = modelRef.current
       const isVisible = isDocumentVisible()
-      const canPreviewExpression =
+      const canPreviewAction =
         allowPreview &&
-        action.kind === 'expression' &&
-        Boolean(action.expressionName) &&
         activityRef.current === 'preview' &&
-        isVisible
-      if ((activityRef.current !== 'active' && !canPreviewExpression) || !isVisible || !instance) {
+        isVisible &&
+        ((action.kind === 'expression' && Boolean(action.expressionName)) ||
+          (action.kind === 'motion' && Boolean(action.motionGroup)))
+      if ((activityRef.current !== 'active' && !canPreviewAction) || !isVisible || !instance) {
         if (priority === 'force') {
           const queue = pendingActionsRef.current
           if (action.kind === 'expression') {
@@ -1013,7 +1058,7 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
         }
         activeExpressionTokenRef.current = action.token || action.expressionName
         await instance.expression(action.expressionName)
-        if (canPreviewExpression) paintPreviewFrame(instance)
+        if (canPreviewAction) startPreviewAnimationWindow(instance, PREVIEW_EXPRESSION_WINDOW_MS)
       } else if (action.kind === 'motion' && action.motionGroup) {
         const runtime = await ensureCubismRuntime(t)
         const level =
@@ -1021,9 +1066,10 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
             ? runtime.MotionPriority.NORMAL ?? runtime.MotionPriority.FORCE
             : runtime.MotionPriority.FORCE
         await instance.motion(action.motionGroup, action.motionIndex ?? 0, level)
+        if (canPreviewAction) startPreviewAnimationWindow(instance, PREVIEW_MOTION_WINDOW_MS)
       }
     },
-    [paintPreviewFrame, t]
+    [startPreviewAnimationWindow, t]
   )
 
   const flushPendingActions = useCallback(() => {
@@ -1048,9 +1094,9 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
       }
       activeExpressionTokenRef.current = undefined
       await resetModelExpressionInstance(instance, descriptorRef.current.actions)
-      if (allowPreview) paintPreviewFrame(instance)
+      if (allowPreview) startPreviewAnimationWindow(instance, PREVIEW_EXPRESSION_WINDOW_MS)
     },
-    [paintPreviewFrame]
+    [startPreviewAnimationWindow]
   )
 
   useImperativeHandle(ref, () => ({
@@ -1117,10 +1163,11 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
   useEffect(
     () => () => {
       cancelPendingGestureFrame()
+      stopPreviewAnimationWindow()
       if (tapRelaxTimerRef.current !== undefined) window.clearTimeout(tapRelaxTimerRef.current)
       if (rippleTimerRef.current !== undefined) window.clearTimeout(rippleTimerRef.current)
     },
-    [cancelPendingGestureFrame]
+    [cancelPendingGestureFrame, stopPreviewAnimationWindow]
   )
 
   const beginGesture = useCallback(() => {
@@ -1128,6 +1175,11 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
     if (points.length === 0) {
       gestureRef.current = undefined
       return
+    }
+    // Capture the live visual transform so grabbing mid-preset ease never teleports to the end target.
+    if (animatingTransformRef.current) {
+      transformRef.current = { ...displayTransformRef.current }
+      animatingTransformRef.current = false
     }
     const first = points[0]
     const second = points[1] ?? first
@@ -1139,6 +1191,7 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
       width: rect && rect.width > 0 ? rect.width : Math.max(1, viewportRef.current.width),
       height: rect && rect.height > 0 ? rect.height : Math.max(1, viewportRef.current.height),
     }
+    crossedNeutralScaleRef.current = Math.abs(transformRef.current.scale - 1) <= 0.03
     gestureRef.current = {
       transform: { ...transformRef.current },
       centerX: (first.x + second.x) / 2,
@@ -1205,6 +1258,7 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
 
       if (now - lastTapTimeRef.current < TAP_COOLDOWN_MS) return
       lastTapTimeRef.current = now
+      triggerHaptic('impact-light')
 
       tapImpulseRef.current = {
         x: focusX * 0.6,
@@ -1305,12 +1359,21 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
           pinching,
           stageRect: gesture.stageRect,
         })
-        const clamped = clampLive2DTransformToStage(rawTransform, getStageBounds())
-        transformRef.current = clamped
+        const damped = rubberBandLive2DTransformToStage(rawTransform, getStageBounds())
+        if (pinching) {
+          const nearNeutral = Math.abs(damped.scale - 1) <= 0.03
+          if (nearNeutral && !crossedNeutralScaleRef.current) {
+            crossedNeutralScaleRef.current = true
+            triggerHaptic('selection')
+          } else if (!nearNeutral) {
+            crossedNeutralScaleRef.current = false
+          }
+        }
+        transformRef.current = damped
         animatingTransformRef.current = false
-        displayTransformRef.current = { ...clamped }
+        displayTransformRef.current = { ...damped }
         // Zero React state updates during 120Hz gestures; coalesce Pixi fitModel into <=1 rAF/frame.
-        scheduleGestureFrame(clamped)
+        scheduleGestureFrame(damped)
         return
       }
       const candidate = tapCandidateRef.current
@@ -1341,9 +1404,20 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
           beginGesture()
         } else {
           gestureRef.current = undefined
-          const committed = { ...transformRef.current }
-          onLiveScaleChangeRef.current?.(committed.scale)
-          onTransformChangeRef.current?.(committed)
+          const current = transformRef.current
+          const settled = clampLive2DTransformToStage(current, getStageBounds())
+          const overscrolled =
+            Math.abs(settled.offsetX - current.offsetX) > 0.002 ||
+            Math.abs(settled.offsetY - current.offsetY) > 0.002 ||
+            Math.abs(settled.scale - current.scale) > 0.005
+          if (overscrolled) {
+            applyTransform(settled, { animate: true, notify: true })
+          } else {
+            transformRef.current = settled
+            displayTransformRef.current = { ...settled }
+            onLiveScaleChangeRef.current?.(settled.scale)
+            onTransformChangeRef.current?.({ ...settled })
+          }
         }
       }
       const candidate = tapCandidateRef.current
@@ -1362,7 +1436,7 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
         }
       }
     },
-    [beginGesture, editMode, flushGestureFrame, triggerTapAt]
+    [applyTransform, beginGesture, editMode, flushGestureFrame, getStageBounds, triggerTapAt]
   )
 
   useEffect(() => {
@@ -1376,14 +1450,17 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
       const ticker = appRef.current?.ticker
       if (!ticker) return
       if (shouldRun) {
+        stopPreviewAnimationWindow()
         ticker.start()
         flushPendingActions()
       } else {
+        stopPreviewAnimationWindow()
         tickerPausedRef.current = true
         ticker.stop()
       }
     }
     const onPageHide = () => {
+      stopPreviewAnimationWindow()
       tickerPausedRef.current = true
       appRef.current?.ticker.stop()
     }
@@ -1397,7 +1474,7 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
       window.removeEventListener('pagehide', onPageHide)
       window.removeEventListener('pageshow', syncTicker)
     }
-  }, [activity, flushPendingActions])
+  }, [activity, flushPendingActions, stopPreviewAnimationWindow])
 
   const renderEnabled = activity === 'active' || (activity === 'preview' && hasRetainedInstanceRef.current)
 
@@ -1416,6 +1493,7 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
     let rendererCleanup: (() => void) | undefined
 
     const disposeResources = () => {
+      stopPreviewAnimationWindow()
       const app = appRef.current
       const instance = modelRef.current
       appRef.current = undefined
@@ -1841,6 +1919,15 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
               const nextWidth = Math.max(1, host.clientWidth)
               const nextHeight = Math.max(1, host.clientHeight)
               viewportRef.current = { width: nextWidth, height: nextHeight }
+              if (gestureRef.current) {
+                const liveRect = stageRef.current?.getBoundingClientRect()
+                gestureRef.current.stageRect = {
+                  left: liveRect?.left ?? 0,
+                  top: liveRect?.top ?? 0,
+                  width: liveRect && liveRect.width > 0 ? liveRect.width : nextWidth,
+                  height: liveRect && liveRect.height > 0 ? liveRect.height : nextHeight,
+                }
+              }
               if (app) {
                 try {
                   app.renderer.resolution = getLive2DResolution(candidate, window.devicePixelRatio, {
@@ -1992,6 +2079,7 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
       ref={stageRef}
       className="yachiyo-live2d-stage"
       style={editMode ? { touchAction: 'none' } : undefined}
+      data-yachiyo-bounce="block"
       data-yachiyo-tab-swipe={editMode ? 'block' : undefined}
       data-activity={activity}
       data-ready={renderEnabled && ready && !error ? 'true' : 'false'}

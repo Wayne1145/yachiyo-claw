@@ -13,7 +13,12 @@ vi.mock('@tanstack/react-router', () => ({
     select({ location: { pathname: state.pathname } }),
 }))
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({
+    t: (key: string, params?: Record<string, unknown>) =>
+      params
+        ? Object.entries(params).reduce((acc, [name, val]) => acc.replace(`{{${name}}}`, String(val)), key)
+        : key,
+  }),
   initReactI18next: { type: '3rdParty', init: () => {} },
 }))
 vi.mock('@/components/yachiyo/AndroidAppShellContext', () => ({ useInAndroidAppShell: () => true }))
@@ -53,12 +58,21 @@ vi.mock('@/plugins/plugin-manager', () => ({
 
 import { SettingsNavigation } from './SettingsNavigation'
 import { resolveSettingsEntrySummary } from './settings-catalog'
+import { useUpdateStore } from '@/stores/updateStore'
 
 afterEach(cleanup)
 beforeEach(() => {
   state.enabled = true
   state.allowPlugin = true
   state.pathname = '/settings'
+  useUpdateStore.setState({
+    status: 'idle',
+    version: null,
+    progress: 0,
+    paused: false,
+    dismissedVersion: null,
+    dialogOpen: false,
+  })
 })
 
 describe('settings navigation', () => {
@@ -160,5 +174,45 @@ describe('settings navigation', () => {
       text: '已配置',
       tone: 'positive',
     })
+    expect(
+      resolveSettingsEntrySummary('/about', { updateStatus: 'available', updateVersion: '0.0.33' }, identity)
+    ).toEqual({
+      text: '发现新版本 v0.0.33',
+      tone: 'positive',
+    })
+    expect(
+      resolveSettingsEntrySummary('/about', { updateStatus: 'downloading', updateProgress: 68 }, identity)
+    ).toEqual({
+      text: '下载中 68%',
+      tone: 'accent',
+    })
+    expect(resolveSettingsEntrySummary('/about', { updateStatus: 'downloaded' }, identity)).toEqual({
+      text: '待安装',
+      tone: 'positive',
+    })
+    expect(resolveSettingsEntrySummary('/about', { updateStatus: 'idle', appVersion: '0.0.32' }, identity)).toEqual({
+      text: 'v0.0.32',
+      tone: 'default',
+    })
+  })
+
+  it('surfaces a live Apple-style Software Update banner at the top of Settings Home and reopens the dialog on tap', () => {
+    useUpdateStore.setState({
+      status: 'available',
+      version: '0.0.33',
+      dismissedVersion: '0.0.33',
+      dialogOpen: false,
+    })
+    render(<SettingsNavigation />)
+    const banner = screen.getByTestId('settings-update-banner')
+    expect(banner.textContent).toContain('0.0.33')
+    fireEvent.click(banner)
+    expect(useUpdateStore.getState().dialogOpen).toBe(true)
+    expect(useUpdateStore.getState().dismissedVersion).toBeNull()
+
+    // Searching hides the top banner and finds Software Update & About by auto-update keywords.
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: '自动更新' } })
+    expect(screen.queryByTestId('settings-update-banner')).toBeNull()
+    expect(screen.getByRole('link', { name: /软件更新与关于/ }).getAttribute('href')).toBe('/about')
   })
 })

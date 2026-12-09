@@ -1,4 +1,4 @@
-import { ActionIcon, Menu } from '@mantine/core'
+import { ActionIcon, type FloatingPosition, Menu } from '@mantine/core'
 import { IconDots, type IconProps } from '@tabler/icons-react'
 import { motion, useReducedMotion } from 'framer-motion'
 import {
@@ -12,12 +12,14 @@ import {
   useState,
 } from 'react'
 import { useTranslation } from 'react-i18next'
+import { triggerHaptic } from '@/mobile/haptics'
+import { useAndroidPagerGestureLock } from './android-pager-gesture-lock'
+import { resolveMobileTransition, SPRING_SNAPPY } from './mobile-motion'
 import {
   ADAPTIVE_CONTROL_RECOVERY_MARGIN_PX,
   type AdaptiveControlDensity,
   useAdaptiveControlDensity,
 } from './useAdaptiveControlDensity'
-import { useAndroidPagerGestureLock } from './android-pager-gesture-lock'
 import './adaptive-action-cluster.css'
 
 export type AdaptiveActionCollapseStrategy = 'keep' | 'icon' | 'overflow' | 'icon-then-overflow'
@@ -79,11 +81,27 @@ export interface AdaptiveActionClusterProps {
   overflowLabel?: string
 }
 
-const layoutTransition = { duration: 0.18, ease: [0.2, 0.8, 0.2, 1] as const }
+function predictOverflowMenuPosition(triggerEl: HTMLElement | null): FloatingPosition {
+  const isRtl = typeof document !== 'undefined' && document.documentElement.dir === 'rtl'
+  const side = isRtl ? 'start' : 'end'
+  if (!triggerEl || typeof window === 'undefined') return `bottom-${side}` as FloatingPosition
+  const viewportHeight = window.innerHeight || 0
+  if (viewportHeight > 0 && triggerEl.getBoundingClientRect().bottom > viewportHeight * 0.65) {
+    return `top-${side}` as FloatingPosition
+  }
+  return `bottom-${side}` as FloatingPosition
+}
+
+function resolveMenuTransformOrigin(position: FloatingPosition): string {
+  const vertical = position.startsWith('top') ? 'bottom' : 'top'
+  const horizontal = position.endsWith('start') ? 'left' : 'right'
+  return `${vertical} ${horizontal}`
+}
 
 export function AdaptiveActionCluster({ actions, ariaLabel, className, overflowLabel }: AdaptiveActionClusterProps) {
   const { t } = useTranslation()
   const reduceMotion = useReducedMotion()
+  const layoutTransition = useMemo(() => resolveMobileTransition(SPRING_SNAPPY, reduceMotion), [reduceMotion])
   const actionLayoutKey = useMemo(
     () =>
       JSON.stringify(
@@ -102,6 +120,7 @@ export function AdaptiveActionCluster({ actions, ariaLabel, className, overflowL
     useAdaptiveControlDensity<HTMLDivElement>({ contentKey: actionLayoutKey })
   const [overflowCount, setOverflowCount] = useState(0)
   const [menuOpened, setMenuOpened] = useState(false)
+  const [menuPosition, setMenuPosition] = useState<FloatingPosition>('bottom-end')
   useAndroidPagerGestureLock(menuOpened)
   const previousDensityRef = useRef(density)
   const actionElementsRef = useRef(new Map<string, HTMLDivElement>())
@@ -240,6 +259,24 @@ export function AdaptiveActionCluster({ actions, ariaLabel, className, overflowL
   const resolvedOverflowLabel =
     overflowLabel ?? (typeof translatedOverflowLabel === 'string' ? translatedOverflowLabel : 'More')
   const rootClassName = ['yachiyo-adaptive-action-cluster', className].filter(Boolean).join(' ')
+  const menuTransformOrigin = resolveMenuTransformOrigin(menuPosition)
+  const menuVerticalOffset = menuPosition.startsWith('top') ? 6 : -6
+  const anchoredMenuTransition = useMemo(
+    () => ({
+      in: { opacity: 1, transform: 'translate3d(0, 0, 0) scale(1)' },
+      out: { opacity: 0, transform: `translate3d(0, ${menuVerticalOffset}px, 0) scale(0.86)` },
+      common: { transformOrigin: menuTransformOrigin },
+      transitionProperty: 'transform, opacity',
+    }),
+    [menuTransformOrigin, menuVerticalOffset]
+  )
+  const handleMenuOpenedChange = (nextOpened: boolean) => {
+    if (nextOpened) {
+      setMenuPosition(predictOverflowMenuPosition(overflowButtonRef.current))
+      triggerHaptic('impact-light')
+    }
+    setMenuOpened(nextOpened)
+  }
 
   return (
     <div
@@ -276,7 +313,7 @@ export function AdaptiveActionCluster({ actions, ariaLabel, className, overflowL
         return (
           <motion.div
             layout="position"
-            transition={reduceMotion ? { duration: 0 } : layoutTransition}
+            transition={layoutTransition}
             key={action.id}
             ref={(element) => {
               if (element) {
@@ -297,11 +334,22 @@ export function AdaptiveActionCluster({ actions, ariaLabel, className, overflowL
       {overflowActions.length > 0 && (
         <motion.div
           layout="position"
-          transition={reduceMotion ? { duration: 0 } : layoutTransition}
+          transition={layoutTransition}
           ref={overflowTriggerRef}
           className="yachiyo-adaptive-action-overflow"
         >
-          <Menu position="bottom-end" withinPortal opened={menuOpened} onChange={setMenuOpened}>
+          <Menu
+            position={menuPosition}
+            withinPortal
+            opened={menuOpened}
+            onChange={handleMenuOpenedChange}
+            transitionProps={{
+              transition: anchoredMenuTransition,
+              duration: reduceMotion ? 0 : 220,
+              exitDuration: reduceMotion ? 0 : 120,
+              timingFunction: 'var(--yachiyo-ease-spring, cubic-bezier(0.22, 1.12, 0.36, 1))',
+            }}
+          >
             <Menu.Target>
               <ActionIcon
                 ref={overflowButtonRef}
@@ -315,7 +363,12 @@ export function AdaptiveActionCluster({ actions, ariaLabel, className, overflowL
                 <IconDots size={20} aria-hidden />
               </ActionIcon>
             </Menu.Target>
-            <Menu.Dropdown className="yachiyo-adaptive-action-menu" data-yachiyo-tab-swipe="block">
+            <Menu.Dropdown
+              className="yachiyo-adaptive-action-menu"
+              data-glass="sheet"
+              data-position={menuPosition}
+              data-yachiyo-tab-swipe="block"
+            >
               {overflowActions.map((action) => {
                 if (action.collapseStrategy !== 'overflow' && action.collapseStrategy !== 'icon-then-overflow') {
                   return null
@@ -328,12 +381,16 @@ export function AdaptiveActionCluster({ actions, ariaLabel, className, overflowL
                   )
                 }
                 const Icon = action.icon
+                const onSelect = action.menuAction.onSelect
                 return (
                   <Menu.Item
                     key={action.id}
                     disabled={action.disabled || action.menuAction.disabled}
                     leftSection={Icon ? <Icon size={18} aria-hidden /> : undefined}
-                    onClick={action.menuAction.onSelect}
+                    onClick={(event) => {
+                      triggerHaptic('selection')
+                      onSelect(event)
+                    }}
                     data-action-id={action.id}
                   >
                     {action.label}

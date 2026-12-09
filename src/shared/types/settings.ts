@@ -287,6 +287,8 @@ export enum Theme {
 }
 
 export type LiquidGlassQuality = 'auto' | 'full' | 'balanced' | 'reduced'
+export type AutoDownloadUpdateMode = 'wifi' | 'always' | 'off'
+export const DEFAULT_AUTO_DOWNLOAD_UPDATE: AutoDownloadUpdateMode = 'off'
 
 export const SettingsSchema = GlobalSessionSettingsSchema.extend({
   /** Runtime feature-module overrides. Only values differing from the module default are persisted. */
@@ -408,6 +410,7 @@ export const SettingsSchema = GlobalSessionSettingsSchema.extend({
 
   autoLaunch: z.boolean().default(false),
   autoUpdate: z.boolean().default(true), // 是否自动检查更新
+  autoDownloadUpdate: z.enum(['wifi', 'always', 'off']).optional().catch('off'), // 自动下载更新包策略（默认关闭，用户显式开启后生效）
   betaUpdate: z.boolean().default(false), // 是否自动检查 beta 更新
 
   shortcuts: ShortcutSettingSchema,

@@ -255,7 +255,7 @@ describe('chatStore meta-diffing, cache fast-path, LRU eviction & session cleanu
   afterEach(() => {
     vi.unmock('@/platform')
     vi.unmock('@/storage')
-    vi.unmock('@/components/chat/MessageList')
+    vi.unmock('./session/scrollPositionCache')
     vi.unmock('./sessionHelpers')
   })
 
@@ -306,8 +306,9 @@ describe('chatStore meta-diffing, cache fast-path, LRU eviction & session cleanu
       StorageKey: { Settings: 'settings', ConfigVersion: 'configVersion' },
     }))
 
-    vi.doMock('@/components/chat/MessageList', () => ({
-      clearScrollPositionCache: vi.fn(),
+    const clearScrollPositionCacheMock = vi.fn()
+    vi.doMock('./session/scrollPositionCache', () => ({
+      clearScrollPositionCache: clearScrollPositionCacheMock,
     }))
 
     vi.doMock('./sessionHelpers', () => ({
@@ -335,6 +336,7 @@ describe('chatStore meta-diffing, cache fast-path, LRU eviction & session cleanu
       queryClient: queryClientModule.default,
       metaStorageMock,
       storageMock,
+      clearScrollPositionCacheMock,
     }
   }
 
@@ -392,7 +394,8 @@ describe('chatStore meta-diffing, cache fast-path, LRU eviction & session cleanu
       const id = `sess-${i}`
       fixtures[id] = createSessionFixture(id)
     }
-    const { chatStore, compactionAtoms, sessionState } = await loadIsolatedChatStore(fixtures)
+    const { chatStore, compactionAtoms, sessionState, clearScrollPositionCacheMock } =
+      await loadIsolatedChatStore(fixtures)
 
     for (let i = 0; i < 35; i++) {
       const id = `sess-${i}`
@@ -415,6 +418,7 @@ describe('chatStore meta-diffing, cache fast-path, LRU eviction & session cleanu
       streamingText: '',
     })
     expect(sessionState.pendingNameGenerations.has('name-sess-34')).toBe(false)
+    expect(clearScrollPositionCacheMock).toHaveBeenCalledWith('sess-34')
   })
 })
 

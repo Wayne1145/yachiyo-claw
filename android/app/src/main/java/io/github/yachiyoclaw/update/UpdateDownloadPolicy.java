@@ -1,10 +1,10 @@
 package io.github.yachiyoclaw.update;
 
-import java.net.Inet4Address;
-import java.net.Inet6Address;
+import io.github.yachiyoclaw.download.YachiyoDownloadSettingsPlugin;
 import java.net.InetAddress;
 import java.net.MalformedURLException;
 import java.net.URL;
+import java.net.UnknownHostException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -28,6 +28,7 @@ final class UpdateDownloadPolicy {
     static final int MAX_RELEASE_JSON_BYTES = 512 * 1024;
     static final int MAX_REDIRECTS = 5;
     static final int MANIFEST_SCHEMA_VERSION = 1;
+    static final String SOURCE_MODE_AUTO = "auto";
     static final String SOURCE_MODE_MIRROR = "mirror";
     static final String SOURCE_MODE_DIRECT = "direct";
     static final String GITHUB_HOST = "github.com";
@@ -48,7 +49,6 @@ final class UpdateDownloadPolicy {
     private static final String GITHUB_API_MIRROR_PREFIX = "/https://api.github.com" + RELEASE_API_PREFIX;
     private static final Pattern SHA256 = Pattern.compile("(?i)^\\s*(?:sha256:)?([0-9a-f]{64})(?:\\s+[*]?.+)?\\s*$");
     private static final Pattern SEMVER = Pattern.compile("^v?(\\d+)\\.(\\d+)\\.(\\d+)(?:-([0-9A-Za-z.-]+))?$");
-    private static final Pattern IPV4_LITERAL = Pattern.compile("^\\d{1,3}(?:\\.\\d{1,3}){3}$");
 
     /** Curated HTTPS GitHub release acceleration proxies for Mainland China networks, ordered by preference. */
     static final List<String> GITHUB_MIRROR_HOSTS = Collections.unmodifiableList(Arrays.asList(
@@ -56,7 +56,8 @@ final class UpdateDownloadPolicy {
         "gh-proxy.com",
         "ghproxy.net",
         "gh.ddlc.top",
-        "github.moeyy.xyz"
+        "github.moeyy.xyz",
+        "gh-proxy.org"
     ));
 
     private static final Set<String> GITHUB_MIRROR_HOST_SET =
@@ -65,17 +66,29 @@ final class UpdateDownloadPolicy {
     private static final Set<String> GITHUB_ASSET_CDN_HOSTS = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
         "release-assets.githubusercontent.com",
         "objects.githubusercontent.com",
+        "objects-origin.githubusercontent.com",
         "github-releases.githubusercontent.com"
     )));
 
-    /** Edge CDN domain suffixes legitimately used by CN GitHub release acceleration mirrors for 302 hops. */
+    /** Edge CDN domain suffixes legitimately used by GitHub / CN release acceleration mirrors for APK 302 hops. */
     private static final List<String> KNOWN_EDGE_CDN_SUFFIXES = Collections.unmodifiableList(Arrays.asList(
         ".r2.cloudflarestorage.com",
         ".fastly.net",
         ".akamaized.net",
         ".myqcloud.com",
         ".aliyuncs.com",
-        ".byteimg.com"
+        ".byteimg.com",
+        ".amazonaws.com",
+        ".blob.core.windows.net",
+        ".cloudfront.net",
+        ".workers.dev",
+        ".pages.dev",
+        ".b-cdn.net",
+        ".qiniucdn.com",
+        ".qbox.me",
+        ".volces.com",
+        ".cdnhwc1.com",
+        ".edgeone.app"
     ));
 
     private static final List<String> MIRROR_REDIRECT_ASSET_PREFIXES = Collections.unmodifiableList(Arrays.asList(
@@ -83,6 +96,7 @@ final class UpdateDownloadPolicy {
         GITHUB_LATEST_MIRROR_PREFIX,
         "/https://release-assets.githubusercontent.com/",
         "/https://objects.githubusercontent.com/",
+        "/https://objects-origin.githubusercontent.com/",
         "/https://github-releases.githubusercontent.com/"
     ));
 
@@ -100,7 +114,7 @@ final class UpdateDownloadPolicy {
 
     static URL requireInitialReleaseUrl(String value) throws MalformedURLException {
         URL url = new URL(value == null ? "" : value.trim());
-        if (!isHttps(url) || url.getPort() != -1 || hasPathTraversal(url.getPath()) || !isReleaseSource(url)) {
+        if (!isHttps(url) || !isAllowedHttpsPort(url) || hasPathTraversal(url.getPath()) || !isReleaseSource(url)) {
             throw new IllegalArgumentException("update_url_not_allowed");
         }
         return url;
@@ -114,12 +128,16 @@ final class UpdateDownloadPolicy {
             return validated;
         }
         String file = validated.getFile();
-        if (file == null || !file.startsWith("/https://")) {
+        if (file == null) {
             throw new IllegalArgumentException("update_url_not_allowed");
         }
-        URL unwrapped = new URL(file.substring(1));
+        String normalizedFile = normalizeMirrorPrefix(file);
+        if (!normalizedFile.startsWith("/https://")) {
+            throw new IllegalArgumentException("update_url_not_allowed");
+        }
+        URL unwrapped = new URL(normalizedFile.substring(1));
         if (!isHttps(unwrapped)
-            || unwrapped.getPort() != -1
+            || !isAllowedHttpsPort(unwrapped)
             || hasPathTraversal(unwrapped.getPath())
             || !GITHUB_HOST.equals(unwrapped.getHost().toLowerCase(Locale.ROOT))
             || !unwrapped.getPath().toLowerCase(Locale.ROOT).startsWith(RELEASE_PREFIX)) {
@@ -140,7 +158,7 @@ final class UpdateDownloadPolicy {
     /**
      * Builds the ordered transfer candidate list for a verified GitHub release asset.
      * In mirror mode, curated CN acceleration mirrors are prioritized first with official GitHub kept
-     * as the final fallback; in direct mode, only official GitHub is queried.
+     * in the pool; in direct mode, only official GitHub is queried.
      */
     static List<URL> candidateUrls(String value, boolean preferMirror) throws MalformedURLException {
         URL canonical = canonicalGithubReleaseUrl(value);
@@ -157,19 +175,65 @@ final class UpdateDownloadPolicy {
     }
 
     /**
+     * Builds the transfer candidate pool honoring explicit {@code direct} isolation, explicit {@code mirror},
+     * and {@code auto} VPN/proxy-aware official-first routing with automatic multi-mirror failover.
+     */
+    static List<URL> candidateUrls(
+        String value,
+        String sourceMode,
+        boolean preferMirror,
+        boolean vpnOrProxyActive
+    ) throws MalformedURLException {
+        URL canonical = canonicalGithubReleaseUrl(value);
+        if (SOURCE_MODE_DIRECT.equalsIgnoreCase(sourceMode)) {
+            return Collections.singletonList(canonical);
+        }
+        List<URL> candidates = new ArrayList<>();
+        boolean officialFirst = !SOURCE_MODE_MIRROR.equalsIgnoreCase(sourceMode) && (vpnOrProxyActive || !preferMirror);
+        if (officialFirst) {
+            candidates.add(canonical);
+            for (String host : GITHUB_MIRROR_HOSTS) {
+                candidates.add(mirrorUrlForHost(canonical, host));
+            }
+        } else {
+            for (String host : GITHUB_MIRROR_HOSTS) {
+                candidates.add(mirrorUrlForHost(canonical, host));
+            }
+            candidates.add(canonical);
+        }
+        return Collections.unmodifiableList(candidates);
+    }
+
+    /**
      * Builds static {@code update-manifest.json} candidate URLs routed via {@code /releases/latest/download/}
      * which all {@code gh-proxy} mirrors natively support (unlike {@code api.github.com}).
      * In direct mode, returns empty so checkLatestRelease talks exclusively to official {@code api.github.com}.
      */
     static List<URL> manifestCandidateUrls(boolean preferMirror) throws MalformedURLException {
-        if (!preferMirror) {
+        return manifestCandidateUrls(preferMirror, false);
+    }
+
+    /**
+     * Builds static {@code update-manifest.json} candidate URLs. When {@code vpnOrProxyActive} is true
+     * (outside explicit direct mode), official GitHub is placed first ahead of mirrors.
+     */
+    static List<URL> manifestCandidateUrls(boolean preferMirror, boolean vpnOrProxyActive) throws MalformedURLException {
+        if (!preferMirror && !vpnOrProxyActive) {
             return Collections.emptyList();
         }
         List<URL> candidates = new ArrayList<>();
-        for (String host : GITHUB_MIRROR_HOSTS) {
-            candidates.add(new URL("https://" + host + "/" + LATEST_MANIFEST_URL));
+        URL official = new URL(LATEST_MANIFEST_URL);
+        if (vpnOrProxyActive) {
+            candidates.add(official);
+            for (String host : GITHUB_MIRROR_HOSTS) {
+                candidates.add(new URL("https://" + host + "/" + LATEST_MANIFEST_URL));
+            }
+        } else {
+            for (String host : GITHUB_MIRROR_HOSTS) {
+                candidates.add(new URL("https://" + host + "/" + LATEST_MANIFEST_URL));
+            }
+            candidates.add(official);
         }
-        candidates.add(new URL(LATEST_MANIFEST_URL));
         return Collections.unmodifiableList(candidates);
     }
 
@@ -191,7 +255,7 @@ final class UpdateDownloadPolicy {
         if (value == null || value.trim().isEmpty()) return OFFICIAL_RELEASES_PAGE_URL;
         try {
             URL url = new URL(value.trim());
-            if (!isHttps(url) || url.getPort() != -1 || hasPathTraversal(url.getPath())) {
+            if (!isHttps(url) || !isAllowedHttpsPort(url) || hasPathTraversal(url.getPath())) {
                 return OFFICIAL_RELEASES_PAGE_URL;
             }
             String host = url.getHost().toLowerCase(Locale.ROOT);
@@ -204,14 +268,14 @@ final class UpdateDownloadPolicy {
     }
 
     static void requireAllowedReleaseApiUrl(URL url) {
-        if (url == null || !isHttps(url) || url.getPort() != -1 || hasPathTraversal(url.getPath())) {
+        if (url == null || !isHttps(url) || !isAllowedHttpsPort(url) || hasPathTraversal(url.getPath())) {
             throw new IllegalArgumentException("update_redirect_not_allowed");
         }
         String host = url.getHost().toLowerCase(Locale.ROOT);
         if (isForbiddenHostLiteral(host)) {
             throw new IllegalArgumentException("update_redirect_not_allowed");
         }
-        String path = url.getPath().toLowerCase(Locale.ROOT);
+        String path = normalizeMirrorPrefix(url.getPath().toLowerCase(Locale.ROOT));
         boolean officialApi = GITHUB_API_HOST.equals(host) && path.startsWith(RELEASE_API_PREFIX);
         boolean mirrorApi = GITHUB_MIRROR_HOST_SET.contains(host) && path.startsWith(GITHUB_API_MIRROR_PREFIX);
         if (!officialApi && !mirrorApi) {
@@ -220,14 +284,26 @@ final class UpdateDownloadPolicy {
     }
 
     /**
+     * Resolves a redirect {@code Location} header against {@code current}, normalizing mirror
+     * {@code merge_slashes} ({@code /https:/}) and relative redirects cleanly.
+     */
+    static URL resolveRedirectUrl(URL current, String location) throws MalformedURLException {
+        if (current == null || location == null || location.trim().isEmpty()) {
+            throw new IllegalStateException("update_redirect_invalid");
+        }
+        return new URL(current, location.trim());
+    }
+
+    /**
      * Validates redirect targets for static {@code update-manifest.json} fetches.
      * Strictly restricts hops to official GitHub release paths, official GitHub asset CDNs,
      * curated mirror root hosts (with pinned path prefixes), and same-domain mirror edge subdomains.
-     * Deliberately EXCLUDES multi-tenant public cloud CDN suffixes (R2/OSS/COS/Fastly/etc.) so a
-     * compromised mirror cannot redirect manifest reads to an attacker-controlled storage bucket.
+     * Deliberately EXCLUDES multi-tenant public cloud CDN suffixes (R2/OSS/COS/Fastly/etc.) and
+     * user-content hosts (such as {@code raw.githubusercontent.com}) so a compromised mirror cannot
+     * redirect manifest reads to an attacker-controlled storage bucket.
      */
     static void requireAllowedManifestRedirect(URL url) {
-        if (url == null || !isHttps(url) || url.getPort() != -1 || hasPathTraversal(url.getPath())) {
+        if (url == null || !isHttps(url) || !isAllowedHttpsPort(url) || hasPathTraversal(url.getPath())) {
             throw new IllegalArgumentException("update_redirect_not_allowed");
         }
         String host = url.getHost().toLowerCase(Locale.ROOT);
@@ -237,7 +313,7 @@ final class UpdateDownloadPolicy {
         String path = url.getPath().toLowerCase(Locale.ROOT);
         boolean githubRelease = GITHUB_HOST.equals(host)
             && (path.startsWith(RELEASE_PREFIX) || path.startsWith(LATEST_RELEASE_DOWNLOAD_PREFIX));
-        boolean githubMirror = isAllowedMirrorRedirect(host, path);
+        boolean githubMirror = isAllowedMirrorRedirect(host, path, false);
         boolean githubAssetCdn = GITHUB_ASSET_CDN_HOSTS.contains(host);
         boolean mirrorEdgeSubdomain = isMirrorEdgeSubdomain(host);
         if (!githubRelease && !githubMirror && !githubAssetCdn && !mirrorEdgeSubdomain) {
@@ -247,12 +323,12 @@ final class UpdateDownloadPolicy {
 
     /**
      * Validates redirect targets for large APK and sidecar binary transfers.
-     * Permits everything in {@link #requireAllowedManifestRedirect(URL)} plus known edge CDN suffixes
-     * over HTTPS/443; every downloaded binary remains bound by mandatory SHA-256 and APK signing
-     * certificate verification before installation.
+     * Permits everything in {@link #requireAllowedManifestRedirect(URL)} plus {@code *.githubusercontent.com}
+     * and known edge CDN suffixes over HTTPS/443; every downloaded binary remains bound by mandatory
+     * SHA-256 and APK signing certificate verification before installation.
      */
     static void requireAllowedRedirect(URL url) {
-        if (url == null || !isHttps(url) || url.getPort() != -1 || hasPathTraversal(url.getPath())) {
+        if (url == null || !isHttps(url) || !isAllowedHttpsPort(url) || hasPathTraversal(url.getPath())) {
             throw new IllegalArgumentException("update_redirect_not_allowed");
         }
         String host = url.getHost().toLowerCase(Locale.ROOT);
@@ -262,8 +338,8 @@ final class UpdateDownloadPolicy {
         String path = url.getPath().toLowerCase(Locale.ROOT);
         boolean githubRelease = GITHUB_HOST.equals(host)
             && (path.startsWith(RELEASE_PREFIX) || path.startsWith(LATEST_RELEASE_DOWNLOAD_PREFIX));
-        boolean githubMirror = isAllowedMirrorRedirect(host, path);
-        boolean githubAssetCdn = GITHUB_ASSET_CDN_HOSTS.contains(host);
+        boolean githubMirror = isAllowedMirrorRedirect(host, path, true);
+        boolean githubAssetCdn = isGithubAssetOrUserContentHost(host);
         boolean mirrorEdgeSubdomain = isMirrorEdgeSubdomain(host);
         boolean knownEdgeCdn = isKnownEdgeCdnHost(host);
         if (!githubRelease && !githubMirror && !githubAssetCdn && !mirrorEdgeSubdomain && !knownEdgeCdn) {
@@ -272,96 +348,65 @@ final class UpdateDownloadPolicy {
     }
 
     /**
-     * Defense-in-depth DNS SSRF guard invoked before connecting directly (without an HTTP proxy).
-     * Blocks DNS-rebinding targets resolving to loopback, RFC1918 private, link-local, CGNAT, or IPv6 ULA.
+     * Defense-in-depth DNS SSRF guard invoked before connecting directly (without an HTTP/SOCKS proxy).
+     * Always blocks real LAN, loopback, link-local / cloud metadata, TEST-NET, and NAT64/6to4 embeddings,
+     * while allowing standard Clash/Mihomo/sing-box/TProxy Fake-IP pools for verified HTTPS domain names.
      */
     static void requirePublicHost(URL url) throws Exception {
-        if (url == null) throw new IllegalArgumentException("update_redirect_not_allowed");
-        String host = url.getHost().toLowerCase(Locale.ROOT);
-        if (host.isEmpty() || isForbiddenHostLiteral(host)) {
+        requirePublicHost(url, false);
+    }
+
+    static void requirePublicHost(URL url, boolean vpnActive) throws Exception {
+        if (url == null || !isHttps(url) || !isAllowedHttpsPort(url)) {
+            throw new IllegalArgumentException("update_redirect_not_allowed");
+        }
+        resolveAllowedAddresses(url.getHost(), vpnActive);
+    }
+
+    /**
+     * Zero-TOCTOU DNS resolver for OkHttp {@code Dns}: resolves {@code host} once, validates every
+     * returned IP against the SSRF + Fake-IP policy, and hands the exact validated addresses to OkHttp.
+     */
+    static List<InetAddress> resolveAllowedAddresses(String host, boolean vpnActive) throws UnknownHostException {
+        if (host == null || host.isEmpty() || isForbiddenHostLiteral(host.toLowerCase(Locale.ROOT))) {
             throw new IllegalArgumentException("update_redirect_not_allowed");
         }
         InetAddress[] addresses = InetAddress.getAllByName(host);
+        requireAllowedAddresses(host, addresses, vpnActive);
+        return Arrays.asList(addresses);
+    }
+
+    /** Pure-JVM validation of DNS resolution results for a domain host. */
+    static void requireAllowedAddresses(String host, InetAddress[] addresses, boolean vpnActive) {
+        if (host == null || host.isEmpty() || isForbiddenHostLiteral(host.toLowerCase(Locale.ROOT))) {
+            throw new IllegalArgumentException("update_redirect_not_allowed");
+        }
         if (addresses == null || addresses.length == 0) {
             throw new IllegalArgumentException("update_redirect_not_allowed");
         }
         for (InetAddress address : addresses) {
-            if (isPrivateOrNonGlobalAddress(address)) {
+            if (isBlockedAddress(address, true, vpnActive)) {
                 throw new IllegalArgumentException("update_redirect_not_allowed");
             }
         }
     }
 
     static boolean isPrivateOrNonGlobalAddress(InetAddress address) {
-        if (address == null) return true;
-        if (address.isAnyLocalAddress()
-            || address.isLoopbackAddress()
-            || address.isLinkLocalAddress()
-            || address.isSiteLocalAddress()
-            || address.isMulticastAddress()) {
-            return true;
-        }
-        byte[] raw = address.getAddress();
-        if (address instanceof Inet4Address && raw.length == 4) {
-            return isPrivateOrReservedIpv4(raw, 0);
-        }
-        if (address instanceof Inet6Address && raw.length == 16) {
-            int b0 = raw[0] & 0xFF;
-            int b1 = raw[1] & 0xFF;
-            int b2 = raw[2] & 0xFF;
-            int b3 = raw[3] & 0xFF;
-            // IPv6 Unique Local Address fc00::/7
-            if ((b0 & 0xFE) == 0xFC) return true;
-            // IPv6 Discard-Only 100::/64 (RFC 6666)
-            if (b0 == 0x01 && b1 == 0x00 && allZero(raw, 2, 8)) return true;
-            // IPv6 Documentation 2001:db8::/32 (RFC 3849) & Teredo 2001:0000::/32
-            if (b0 == 0x20 && b1 == 0x01 && ((b2 == 0x0D && b3 == 0xB8) || (b2 == 0x00 && b3 == 0x00))) return true;
-            // IPv6 NAT64 well-known prefix 64:ff9b::/96 (RFC 6052) and local-use 64:ff9b:1::/48 (RFC 8215)
-            if (b0 == 0x00 && b1 == 0x64 && b2 == 0xFF && b3 == 0x9B) {
-                if ((raw[4] == 0x00 && raw[5] == 0x01) || allZero(raw, 4, 12)) return true;
-            }
-            // IPv6 6to4 2002::/16 embedding a non-global IPv4 address (RFC 3056)
-            if (b0 == 0x20 && b1 == 0x02 && isPrivateOrReservedIpv4(raw, 2)) return true;
-            // Deprecated IPv4-compatible ::/96 and IPv4-mapped ::ffff:0:0/96
-            if (allZero(raw, 0, 10)) {
-                boolean ipv4Mapped = (raw[10] & 0xFF) == 0xFF && (raw[11] & 0xFF) == 0xFF;
-                boolean ipv4Compat = raw[10] == 0 && raw[11] == 0;
-                if (ipv4Mapped || ipv4Compat) {
-                    return isPrivateOrReservedIpv4(raw, 12);
-                }
-            }
-        }
-        return false;
+        return YachiyoDownloadSettingsPlugin.isPrivateOrNonGlobalAddress(address);
     }
 
-    private static boolean allZero(byte[] raw, int startInclusive, int endExclusive) {
-        for (int i = startInclusive; i < endExclusive; i++) {
-            if (raw[i] != 0) return false;
-        }
-        return true;
+    static boolean isFakeIpAddress(InetAddress address, boolean vpnActive) {
+        return YachiyoDownloadSettingsPlugin.isFakeIpAddress(address, vpnActive);
     }
 
-    private static boolean isPrivateOrReservedIpv4(byte[] raw, int offset) {
-        int b0 = raw[offset] & 0xFF;
-        int b1 = raw[offset + 1] & 0xFF;
-        int b2 = raw[offset + 2] & 0xFF;
-        if (b0 == 0 || b0 == 10 || b0 == 127) return true;
-        if (b0 == 100 && b1 >= 64 && b1 <= 127) return true; // RFC 6598 CGNAT 100.64.0.0/10
-        if (b0 == 169 && b1 == 254) return true; // Link-local / cloud metadata
-        if (b0 == 172 && b1 >= 16 && b1 <= 31) return true; // RFC 1918
-        if (b0 == 192 && b1 == 0 && (b2 == 0 || b2 == 2)) return true; // 192.0.0.0/24 & TEST-NET-1
-        if (b0 == 192 && b1 == 168) return true; // RFC 1918
-        if (b0 == 198 && (b1 == 18 || b1 == 19)) return true; // Benchmark 198.18.0.0/15
-        if (b0 == 198 && b1 == 51 && b2 == 100) return true; // TEST-NET-2
-        if (b0 == 203 && b1 == 0 && b2 == 113) return true; // TEST-NET-3
-        if (b0 >= 224) return true; // Multicast / reserved
-        return false;
+    static boolean isBlockedAddress(InetAddress address, boolean allowFakeIp, boolean vpnActive) {
+        return YachiyoDownloadSettingsPlugin.isBlockedResolvedAddress(address, allowFakeIp, vpnActive);
     }
 
     static boolean isForbiddenHostLiteral(String host) {
         if (host == null || host.isEmpty()) return true;
         String lower = host.toLowerCase(Locale.ROOT);
-        if (lower.startsWith("[") || lower.contains(":") || IPV4_LITERAL.matcher(lower).matches()) return true;
+        if (YachiyoDownloadSettingsPlugin.isIpLiteralHost(lower)) return true;
         return "localhost".equals(lower)
             || lower.endsWith(".localhost")
             || lower.endsWith(".local")
@@ -373,7 +418,9 @@ final class UpdateDownloadPolicy {
     static String normalizeSourceMode(String mode) {
         if (mode == null) throw new IllegalArgumentException("update_source_mode_invalid");
         String normalized = mode.trim().toLowerCase(Locale.ROOT);
-        if (SOURCE_MODE_MIRROR.equals(normalized) || SOURCE_MODE_DIRECT.equals(normalized)) {
+        if (SOURCE_MODE_AUTO.equals(normalized)
+            || SOURCE_MODE_MIRROR.equals(normalized)
+            || SOURCE_MODE_DIRECT.equals(normalized)) {
             return normalized;
         }
         throw new IllegalArgumentException("update_source_mode_invalid");
@@ -391,7 +438,7 @@ final class UpdateDownloadPolicy {
         if (url == null) return GITHUB_HOST;
         String host = url.getHost().toLowerCase(Locale.ROOT);
         if (GITHUB_MIRROR_HOST_SET.contains(host) || isMirrorEdgeSubdomain(host)) return host;
-        if (GITHUB_API_HOST.equals(host) || GITHUB_HOST.equals(host) || GITHUB_ASSET_CDN_HOSTS.contains(host)) {
+        if (GITHUB_API_HOST.equals(host) || GITHUB_HOST.equals(host) || isGithubAssetOrUserContentHost(host)) {
             return GITHUB_HOST;
         }
         return host;
@@ -417,8 +464,34 @@ final class UpdateDownloadPolicy {
         Locale locale,
         TimeZone timeZone
     ) {
+        return resolvePreferMirror(
+            explicitMode,
+            githubMirrorSetting,
+            regionInitialized,
+            detectedCountry,
+            locale,
+            timeZone,
+            false
+        );
+    }
+
+    /**
+     * VPN/proxy-aware overload: when {@code vpnOrProxyActive} is true and the user has NOT explicitly
+     * pinned {@code mirror} mode, prefers official GitHub first rather than being permanently trapped
+     * by cold-start {@code CN} regional defaults.
+     */
+    static boolean resolvePreferMirror(
+        String explicitMode,
+        boolean githubMirrorSetting,
+        boolean regionInitialized,
+        String detectedCountry,
+        Locale locale,
+        TimeZone timeZone,
+        boolean vpnOrProxyActive
+    ) {
         if (SOURCE_MODE_MIRROR.equalsIgnoreCase(explicitMode)) return true;
         if (SOURCE_MODE_DIRECT.equalsIgnoreCase(explicitMode)) return false;
+        if (vpnOrProxyActive) return false;
         if (githubMirrorSetting) return true;
         if (regionInitialized) return false;
         if ("CN".equalsIgnoreCase(detectedCountry)) return true;
@@ -569,7 +642,7 @@ final class UpdateDownloadPolicy {
         try {
             safeVersion(tag);
             URL parsed = new URL(urlValue.trim());
-            if (!isHttps(parsed) || parsed.getPort() != -1 || hasPathTraversal(parsed.getPath())) return false;
+            if (!isHttps(parsed) || !isAllowedHttpsPort(parsed) || hasPathTraversal(parsed.getPath())) return false;
             if (!GITHUB_HOST.equals(parsed.getHost().toLowerCase(Locale.ROOT))) return false;
             if (parsed.getQuery() != null || parsed.getRef() != null) return false;
             String path = parsed.getPath();
@@ -709,7 +782,7 @@ final class UpdateDownloadPolicy {
     private static String tryCanonicalGithubUrl(String url) {
         try {
             URL parsed = new URL(url == null ? "" : url.trim());
-            if (!isHttps(parsed) || parsed.getPort() != -1 || hasPathTraversal(parsed.getPath())) return null;
+            if (!isHttps(parsed) || !isAllowedHttpsPort(parsed) || hasPathTraversal(parsed.getPath())) return null;
             if (!GITHUB_HOST.equals(parsed.getHost().toLowerCase(Locale.ROOT))) return null;
             if (!parsed.getPath().toLowerCase(Locale.ROOT).startsWith(RELEASE_PREFIX)) return null;
             return parsed.toString();
@@ -722,25 +795,58 @@ final class UpdateDownloadPolicy {
         return "https".equalsIgnoreCase(url.getProtocol()) && url.getUserInfo() == null;
     }
 
+    private static boolean isAllowedHttpsPort(URL url) {
+        int port = url.getPort();
+        return port == -1 || port == 443;
+    }
+
     private static boolean hasPathTraversal(String path) {
         if (path == null) return true;
         String lower = path.toLowerCase(Locale.ROOT);
         return lower.contains("/../") || lower.endsWith("/..") || lower.contains("%2e%2e");
     }
 
+    private static String normalizeMirrorPrefix(String path) {
+        if (path == null) return "";
+        if (path.regionMatches(true, 0, "/https:/", 0, "/https:/".length())
+            && !path.regionMatches(true, 0, "/https://", 0, "/https://".length())) {
+            return "/https://" + path.substring("/https:/".length());
+        }
+        return path;
+    }
+
     private static boolean isReleaseSource(URL url) {
         String host = url.getHost().toLowerCase(Locale.ROOT);
-        String path = url.getPath().toLowerCase(Locale.ROOT);
+        String path = normalizeMirrorPrefix(url.getPath().toLowerCase(Locale.ROOT));
         return (GITHUB_HOST.equals(host) && path.startsWith(RELEASE_PREFIX))
             || (GITHUB_MIRROR_HOST_SET.contains(host) && path.startsWith(GITHUB_MIRROR_PREFIX));
     }
 
-    private static boolean isAllowedMirrorRedirect(String host, String path) {
+    private static boolean isAllowedMirrorRedirect(String host, String path, boolean allowWildcardGithubUserContent) {
         if (!GITHUB_MIRROR_HOST_SET.contains(host)) return false;
+        String normalized = normalizeMirrorPrefix(path);
         for (String prefix : MIRROR_REDIRECT_ASSET_PREFIXES) {
-            if (path.startsWith(prefix)) return true;
+            if (normalized.startsWith(prefix)) return true;
+        }
+        // Relative repo path redirects emitted by some mirror proxies (e.g. Location: /Wayne1145/...)
+        if (normalized.startsWith(RELEASE_PREFIX) || normalized.startsWith(LATEST_RELEASE_DOWNLOAD_PREFIX)) {
+            return true;
+        }
+        if (allowWildcardGithubUserContent && normalized.startsWith("/https://")) {
+            int slash = normalized.indexOf('/', "/https://".length());
+            if (slash > "/https://".length()) {
+                String embeddedHost = normalized.substring("/https://".length(), slash);
+                if (!embeddedHost.contains("@") && isGithubAssetOrUserContentHost(embeddedHost)) {
+                    return true;
+                }
+            }
         }
         return false;
+    }
+
+    private static boolean isGithubAssetOrUserContentHost(String host) {
+        if (GITHUB_ASSET_CDN_HOSTS.contains(host)) return true;
+        return host.endsWith(".githubusercontent.com") && host.length() > ".githubusercontent.com".length();
     }
 
     private static boolean isMirrorEdgeSubdomain(String host) {

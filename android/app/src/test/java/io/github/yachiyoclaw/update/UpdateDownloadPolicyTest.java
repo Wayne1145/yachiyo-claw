@@ -73,15 +73,25 @@ public class UpdateDownloadPolicyTest {
     @Test
     public void acceptsOnlyGithubAndAllowlistedMirrorAssetRedirects() throws Exception {
         UpdateDownloadPolicy.requireAllowedRedirect(new URL("https://release-assets.githubusercontent.com/github-production-release-asset/app.apk"));
+        UpdateDownloadPolicy.requireAllowedRedirect(new URL("https://release-assets.githubusercontent.com:443/github-production-release-asset/app.apk"));
         UpdateDownloadPolicy.requireAllowedRedirect(new URL("https://objects.githubusercontent.com/github-production-release-asset-2e65be/app.apk"));
+        UpdateDownloadPolicy.requireAllowedRedirect(new URL("https://objects-origin.githubusercontent.com/github-production-release-asset/app.apk"));
+        UpdateDownloadPolicy.requireAllowedRedirect(new URL("https://media.githubusercontent.com/media/Wayne1145/app.apk"));
         UpdateDownloadPolicy.requireAllowedRedirect(new URL("https://github-releases.githubusercontent.com/12345/app.apk"));
         UpdateDownloadPolicy.requireAllowedRedirect(new URL("https://ghfast.top/https://github.com/Wayne1145/yachiyo-claw/releases/download/v1/app.apk"));
+        UpdateDownloadPolicy.requireAllowedRedirect(new URL("https://ghfast.top/https:/github.com/Wayne1145/yachiyo-claw/releases/download/v1/app.apk"));
+        UpdateDownloadPolicy.requireAllowedRedirect(new URL("https://ghfast.top/Wayne1145/yachiyo-claw/releases/download/v1/app.apk"));
         UpdateDownloadPolicy.requireAllowedRedirect(new URL("https://ghfast.top/https://github.com/Wayne1145/yachiyo-claw/releases/latest/download/update-manifest.json"));
         UpdateDownloadPolicy.requireAllowedRedirect(new URL("https://gh-proxy.com/https://release-assets.githubusercontent.com/123/app.apk"));
+        UpdateDownloadPolicy.requireAllowedRedirect(new URL("https://gh-proxy.org/https://github.com/Wayne1145/yachiyo-claw/releases/download/v1/app.apk"));
         UpdateDownloadPolicy.requireAllowedRedirect(new URL("https://ghproxy.net/https://objects.githubusercontent.com/123/app.apk"));
+        UpdateDownloadPolicy.requireAllowedRedirect(new URL("https://ghproxy.net/https:/objects-origin.githubusercontent.com/123/app.apk"));
         UpdateDownloadPolicy.requireAllowedRedirect(new URL("https://edge1.ghfast.top/cache/yachiyo.apk"));
         UpdateDownloadPolicy.requireAllowedRedirect(new URL("https://dl.gh-proxy.com/blob/yachiyo.apk"));
         UpdateDownloadPolicy.requireAllowedRedirect(new URL("https://mirror-edge.r2.cloudflarestorage.com/yachiyo.apk"));
+        UpdateDownloadPolicy.requireAllowedRedirect(new URL("https://d123.cloudfront.net/yachiyo.apk"));
+        UpdateDownloadPolicy.requireAllowedRedirect(new URL("https://edge.workers.dev/yachiyo.apk"));
+        UpdateDownloadPolicy.requireAllowedRedirect(new URL("https://cdn.volces.com/yachiyo.apk"));
 
         assertThrows(IllegalArgumentException.class, () -> UpdateDownloadPolicy.requireAllowedRedirect(
             new URL("https://example.com/app.apk")
@@ -131,6 +141,105 @@ public class UpdateDownloadPolicyTest {
         assertTrue(UpdateDownloadPolicy.isPrivateOrNonGlobalAddress(InetAddress.getByName("2002:0a00:0001::1")));
         assertFalse(UpdateDownloadPolicy.isPrivateOrNonGlobalAddress(InetAddress.getByName("8.8.8.8")));
         assertFalse(UpdateDownloadPolicy.isPrivateOrNonGlobalAddress(InetAddress.getByName("2606:4700:4700::1111")));
+    }
+
+    @Test
+    public void allowsClashFakeIpForAllowlistedDomainsWhileBlockingRealPrivateNetworks() throws Exception {
+        // Standard Fake-IP pools (198.18.0.0/15, fc00::/18, 2001:2::/48) allowed for domain names
+        // even without TRANSPORT_VPN (OpenClash router / KernelSU TProxy compatibility).
+        UpdateDownloadPolicy.requireAllowedAddresses(
+            "github.com",
+            new InetAddress[] {
+                InetAddress.getByName("198.18.0.1"),
+                InetAddress.getByName("198.19.255.254"),
+                InetAddress.getByName("fc00::1"),
+                InetAddress.getByName("fc00:3fff::1"),
+                InetAddress.getByName("2001:2::1")
+            },
+            false
+        );
+
+        // Outside fc00::/18 (e.g. fc00:4000::1) remains blocked even under VPN.
+        assertThrows(IllegalArgumentException.class, () -> UpdateDownloadPolicy.requireAllowedAddresses(
+            "github.com",
+            new InetAddress[] { InetAddress.getByName("fc00:4000::1") },
+            true
+        ));
+
+        // fd00::/8 and 100.64.0.0/10 are blocked without VPN, allowed only when vpnActive == true.
+        assertThrows(IllegalArgumentException.class, () -> UpdateDownloadPolicy.requireAllowedAddresses(
+            "github.com",
+            new InetAddress[] { InetAddress.getByName("fd00::1") },
+            false
+        ));
+        assertThrows(IllegalArgumentException.class, () -> UpdateDownloadPolicy.requireAllowedAddresses(
+            "github.com",
+            new InetAddress[] { InetAddress.getByName("100.64.0.1") },
+            false
+        ));
+        UpdateDownloadPolicy.requireAllowedAddresses(
+            "github.com",
+            new InetAddress[] {
+                InetAddress.getByName("fd00::1"),
+                InetAddress.getByName("fdfe:dcba:9876::1"),
+                InetAddress.getByName("100.64.0.1")
+            },
+            true
+        );
+
+        // Bare IP literals are NEVER allowed even if the IP is in a Fake-IP pool.
+        assertThrows(IllegalArgumentException.class, () -> UpdateDownloadPolicy.requireAllowedAddresses(
+            "198.18.0.1",
+            new InetAddress[] { InetAddress.getByName("198.18.0.1") },
+            true
+        ));
+        assertThrows(IllegalArgumentException.class, () -> UpdateDownloadPolicy.requireAllowedRedirect(
+            new URL("https://198.18.0.1/yachiyo.apk")
+        ));
+        assertThrows(IllegalArgumentException.class, () -> UpdateDownloadPolicy.requireAllowedRedirect(
+            new URL("https://[fc00::1]/yachiyo.apk")
+        ));
+
+        // Real LAN, loopback, metadata, TEST-NET, NAT64, and 6to4 remain strictly blocked EVEN under VPN.
+        String[] alwaysBlocked = new String[] {
+            "0.0.0.1", "127.0.0.1", "10.0.0.1", "172.16.0.1", "192.168.1.1",
+            "169.254.169.254", "192.0.2.1", "198.51.100.1", "203.0.113.1",
+            "::1", "fe80::1", "ff02::1", "2001:db8::1", "100::1",
+            "64:ff9b::127.0.0.1", "64:ff9b::198.18.0.1", "2002:0a00:0001::1", "2002:c612:0001::1"
+        };
+        for (String ip : alwaysBlocked) {
+            assertThrows(
+                "must stay blocked under VPN: " + ip,
+                IllegalArgumentException.class,
+                () -> UpdateDownloadPolicy.requireAllowedAddresses(
+                    "github.com",
+                    new InetAddress[] { InetAddress.getByName(ip) },
+                    true
+                )
+            );
+        }
+    }
+
+    @Test
+    public void acceptsExplicitPort443AndMergeSlashesCanonicalization() throws Exception {
+        String canonicalWithPort = "https://github.com:443/Wayne1145/yachiyo-claw/releases/download/v0.0.32/app.apk";
+        assertEquals(canonicalWithPort, UpdateDownloadPolicy.canonicalGithubReleaseUrl(canonicalWithPort).toString());
+
+        String mergeSlashesMirror = "https://ghfast.top/https:/github.com/Wayne1145/yachiyo-claw/releases/download/v0.0.32/app.apk";
+        assertEquals(
+            "https://github.com/Wayne1145/yachiyo-claw/releases/download/v0.0.32/app.apk",
+            UpdateDownloadPolicy.canonicalGithubReleaseUrl(mergeSlashesMirror).toString()
+        );
+        UpdateDownloadPolicy.requireAllowedManifestRedirect(
+            new URL("https://objects-origin.githubusercontent.com:443/github-production-release-asset/update-manifest.json")
+        );
+        UpdateDownloadPolicy.requireAllowedReleaseApiUrl(
+            new URL("https://api.github.com:443/repos/Wayne1145/yachiyo-claw/releases/latest")
+        );
+        // Untrusted user-content hosts must still be rejected for manifests even though *.githubusercontent.com works for verified APKs.
+        assertThrows(IllegalArgumentException.class, () -> UpdateDownloadPolicy.requireAllowedManifestRedirect(
+            new URL("https://raw.githubusercontent.com/attacker/repo/main/update-manifest.json")
+        ));
     }
 
     @Test
@@ -242,9 +351,31 @@ public class UpdateDownloadPolicyTest {
         assertTrue(UpdateDownloadPolicy.resolvePreferMirror(
             null, true, true, "US", Locale.US, TimeZone.getTimeZone("America/Los_Angeles")
         ));
+        assertEquals("auto", UpdateDownloadPolicy.normalizeSourceMode(" AUTO "));
         assertEquals("mirror", UpdateDownloadPolicy.normalizeSourceMode("MIRROR"));
         assertEquals("direct", UpdateDownloadPolicy.normalizeSourceMode(" direct "));
         assertThrows(IllegalArgumentException.class, () -> UpdateDownloadPolicy.normalizeSourceMode("custom"));
+
+        // Under active VPN/proxy, cold-start CN githubMirror=true no longer locks updater to slow mirrors.
+        assertFalse(UpdateDownloadPolicy.resolvePreferMirror(
+            null, true, true, "CN", Locale.CHINA, TimeZone.getTimeZone("Asia/Shanghai"), true
+        ));
+        // Explicit user mirror pin still wins when explicitly requested.
+        assertTrue(UpdateDownloadPolicy.resolvePreferMirror(
+            "mirror", true, true, "CN", Locale.CHINA, TimeZone.getTimeZone("Asia/Shanghai"), true
+        ));
+    }
+
+    @Test
+    public void putsOfficialGithubFirstUnderVpnInAutoModeAndIsolatesDirectMode() throws Exception {
+        String canonical = "https://github.com/Wayne1145/yachiyo-claw/releases/download/v0.0.32/yachiyo-arm64-slim.apk";
+        List<URL> autoVpn = UpdateDownloadPolicy.candidateUrls(canonical, "auto", true, true);
+        assertEquals("github.com", autoVpn.get(0).getHost());
+        assertEquals(UpdateDownloadPolicy.GITHUB_MIRROR_HOSTS.size() + 1, autoVpn.size());
+
+        List<URL> directOnly = UpdateDownloadPolicy.candidateUrls(canonical, "direct", true, true);
+        assertEquals(1, directOnly.size());
+        assertEquals("github.com", directOnly.get(0).getHost());
     }
 
     @Test
@@ -351,5 +482,13 @@ public class UpdateDownloadPolicyTest {
 
         Proxy customPort = YachiyoUpdateWorker.resolveProxy("https://proxy.example.com:8443");
         assertEquals(8443, ((InetSocketAddress) customPort.address()).getPort());
+
+        Proxy socks5Proxy = YachiyoUpdateWorker.resolveProxy("socks5://127.0.0.1:7891");
+        assertEquals(Proxy.Type.SOCKS, socks5Proxy.type());
+        assertEquals(7891, ((InetSocketAddress) socks5Proxy.address()).getPort());
+
+        Proxy socks5DefaultPort = YachiyoUpdateWorker.resolveProxy("socks5://127.0.0.1");
+        assertEquals(Proxy.Type.SOCKS, socks5DefaultPort.type());
+        assertEquals(1080, ((InetSocketAddress) socks5DefaultPort.address()).getPort());
     }
 }

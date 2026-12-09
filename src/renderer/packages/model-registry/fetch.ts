@@ -1,8 +1,9 @@
 import { setRuntimeRegistry } from '@shared/model-registry/enrich'
-import { MODELS_DEV_SNAPSHOT } from '@shared/model-registry/snapshot.generated'
 import { transformFullResponse } from '@shared/model-registry/transform'
 import type { ModelRegistryData, ModelsDevResponse } from '@shared/model-registry/types'
 import platform from '@/platform'
+
+const EMPTY_REGISTRY: ModelRegistryData = {}
 
 const BLOB_KEY = 'model-registry-cache-v2'
 const CACHE_EXPIRY_MS = 7 * 24 * 60 * 60 * 1000 // 7 days
@@ -15,9 +16,46 @@ interface CacheEntry {
 }
 
 let memoryCache: ModelRegistryData | null = null
+let snapshotCache: ModelRegistryData | null = null
+let snapshotPromise: Promise<ModelRegistryData> | null = null
+let idleSnapshotScheduled = false
 let fetchPromise: Promise<ModelRegistryData> | null = null
 let registryVersion = 0
 const listeners = new Set<() => void>()
+
+function loadSnapshotFallback(): Promise<ModelRegistryData> {
+  if (snapshotCache) return Promise.resolve(snapshotCache)
+  if (!snapshotPromise) {
+    snapshotPromise = import('@shared/model-registry/snapshot.generated')
+      .then((module) => {
+        snapshotCache = module.MODELS_DEV_SNAPSHOT
+        if (!memoryCache) {
+          applyRegistry(snapshotCache)
+        }
+        return snapshotCache
+      })
+      .catch((error) => {
+        snapshotPromise = null
+        throw error
+      })
+  }
+  return snapshotPromise
+}
+
+function scheduleIdleSnapshotWarmup(): void {
+  if (memoryCache || snapshotCache || snapshotPromise || idleSnapshotScheduled) return
+  if (typeof window === 'undefined' || typeof window.requestIdleCallback !== 'function') return
+  idleSnapshotScheduled = true
+  window.requestIdleCallback(
+    () => {
+      idleSnapshotScheduled = false
+      if (!memoryCache && !snapshotCache) {
+        void loadSnapshotFallback().catch(() => undefined)
+      }
+    },
+    { timeout: 2500 }
+  )
+}
 
 function notifyListeners(): void {
   registryVersion += 1
@@ -58,12 +96,14 @@ function isCacheValid(entry: CacheEntry): boolean {
 
 /**
  * Get the best available registry data synchronously.
- * Lookup chain: memory cache → build-time snapshot.
- * Blob cache is loaded asynchronously via prefetchModelRegistry() on startup.
+ * Lookup chain: memory cache → lazily loaded build-time snapshot → empty lightweight fallback.
+ * Blob cache and build snapshot are loaded asynchronously via prefetchModelRegistry() on idle.
  */
 export function getRegistrySync(): ModelRegistryData {
   if (memoryCache) return memoryCache
-  return MODELS_DEV_SNAPSHOT
+  if (snapshotCache) return snapshotCache
+  scheduleIdleSnapshotWarmup()
+  return EMPTY_REGISTRY
 }
 
 /**
@@ -82,8 +122,9 @@ export async function getRegistry(): Promise<ModelRegistryData> {
     }
   }
 
-  // Cache stale or missing — fetch with fallback to sync data
-  return fetchAndUpdateRegistry(cached?.data ?? MODELS_DEV_SNAPSHOT)
+  // Cache stale or missing — fetch with fallback to cached data or lazy build-time snapshot
+  const fallback = cached?.data ?? (await loadSnapshotFallback())
+  return fetchAndUpdateRegistry(fallback)
 }
 
 /**
@@ -133,7 +174,8 @@ export async function prefetchModelRegistry(): Promise<void> {
     }
   }
 
-  fetchAndUpdateRegistry(cached?.data ?? MODELS_DEV_SNAPSHOT).catch((error: unknown) => {
+  const fallback = cached?.data ?? (await loadSnapshotFallback().catch(() => EMPTY_REGISTRY))
+  fetchAndUpdateRegistry(fallback).catch((error: unknown) => {
     console.error('[model-registry] Prefetch failed:', error)
   })
 }
@@ -144,7 +186,8 @@ export async function prefetchModelRegistry(): Promise<void> {
  */
 export async function forceRefreshRegistry(): Promise<ModelRegistryData> {
   const cached = await readBlobCache()
-  return fetchAndUpdateRegistry(memoryCache ?? cached?.data ?? MODELS_DEV_SNAPSHOT)
+  const fallback = memoryCache ?? cached?.data ?? (await loadSnapshotFallback())
+  return fetchAndUpdateRegistry(fallback)
 }
 
 export function subscribeRegistry(listener: () => void): () => void {

@@ -101,8 +101,7 @@ describe('Round 3 Layout, Typography & Android 11 CSS Contracts', () => {
     expect(taskIndex).toContain('disabled={installing}')
     expect(taskIndex).toContain('let disposed = false')
 
-    const remoteRetry = readRenderer('components/knowledge-base/RemoteRetryModal.tsx')
-    expect(remoteRetry).not.toContain('--mantine-color-gray-0')
+    expect(fs.existsSync(path.join(rendererRoot, 'components/knowledge-base/RemoteRetryModal.tsx'))).toBe(false)
   })
 
   it('enforces Group-1 anti-human UX, avatar deduplication, and Chromium 83 dvh/vh fallbacks', () => {
@@ -170,13 +169,19 @@ describe('Round 3 Layout, Typography & Android 11 CSS Contracts', () => {
     const modalsIndex = readRenderer('modals/index.tsx')
     expect(modalsIndex).not.toContain('./Welcome')
 
-    // ArtifactPreview migrated to AdaptiveModal with Cr83-safe vh/dvh & safe-area
+    // ArtifactPreview migrated to AdaptiveModal with ordered Cr83-safe vh->dvh CSS classes & single mobile close button
     const artifactPreview = readRenderer('modals/ArtifactPreview.tsx')
     expect(artifactPreview).toContain('AdaptiveModal')
     expect(artifactPreview).not.toContain("from '@/components/layout/Overlay'")
     expect(artifactPreview).not.toContain('!max-h-[auto]')
     expect(artifactPreview).not.toContain('!p-0 pb-[')
-    expect(artifactPreview).toContain('h-[100vh] h-[100dvh]')
+    expect(artifactPreview).not.toContain('h-[100vh] h-[100dvh]')
+    expect(artifactPreview).not.toContain('h-[92vh] h-[92dvh]')
+    expect(artifactPreview).not.toContain('h-[78vh] h-[78dvh]')
+    expect(artifactPreview).toContain('yachiyo-artifact-preview-sheet')
+    expect(artifactPreview).toContain('yachiyo-artifact-preview-content')
+    expect(artifactPreview).toContain('yachiyo-artifact-preview-body')
+    expect(artifactPreview).toContain('withCloseButton={!isSmallScreen}')
 
     // SearchDialogContent zero MUI + cancellable scroll timer
     const searchDialogContent = readRenderer('pages/SearchDialogContent.tsx')

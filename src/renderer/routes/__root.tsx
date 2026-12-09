@@ -53,7 +53,7 @@ import { getSessionQueryOptions } from '@/stores/chatStore'
 import { initOnboardingStore, onboardingStore } from '@/stores/onboardingStore'
 import { initSettingsStore, settingsStore, useLanguage, useSettingsStore } from '@/stores/settingsStore'
 import { useUIStore } from '@/stores/uiStore'
-import { useUpdateStore } from '@/stores/updateStore'
+import { reopenUpdateDialog, useUpdateStore } from '@/stores/updateStore'
 import { CHATBOX_BUILD_PLATFORM } from '@/variables'
 import { blobToDataUrl } from './image-creator/-components/constants'
 
@@ -74,11 +74,10 @@ function MobileUpdateDialogGate() {
   const status = useUpdateStore((state) => state.status)
   const version = useUpdateStore((state) => state.version)
   const dismissedVersion = useUpdateStore((state) => state.dismissedVersion)
+  const dialogOpen = useUpdateStore((state) => state.dialogOpen)
   const visible =
     platform.type === 'mobile' &&
-    Boolean(version) &&
-    dismissedVersion !== version &&
-    UPDATE_DIALOG_VISIBLE_STATUSES.has(status)
+    (dialogOpen || (Boolean(version) && dismissedVersion !== version && UPDATE_DIALOG_VISIBLE_STATUSES.has(status)))
   if (!visible) return null
   return (
     <Suspense fallback={null}>
@@ -92,7 +91,6 @@ function BackgroundImageOverlay() {
   const globalBackgroundImageKey = useSettingsStore((s) => s.backgroundImageKey)
   const showSidebar = useUIStore((s) => s.showSidebar)
   const sidebarWidth = useSidebarWidth()
-  const isSmallScreen = useIsSmallScreen()
   const isRootPage = location.pathname === '/'
   const isSessionPage = location.pathname.startsWith('/session/') && location.pathname.length > '/session/'.length
   const sessionId =
@@ -270,6 +268,22 @@ function Root() {
       })
     }
   }, [])
+
+  useEffect(() => {
+    const searchObj = location.search as Record<string, unknown> | undefined
+    const shouldOpenUpdate = searchObj?.openUpdate === true || searchObj?.openUpdate === 'true'
+    if (!shouldOpenUpdate) return
+    reopenUpdateDialog()
+    void router.navigate({
+      to: location.pathname as '/',
+      search: (prev) => {
+        const next = { ...(prev as Record<string, unknown>) }
+        delete next.openUpdate
+        return next
+      },
+      replace: true,
+    })
+  }, [location.pathname, location.search])
 
   // Route → sidebar mode sync
   const setSidebarMode = useUIStore((s) => s.setSidebarMode)
@@ -637,6 +651,7 @@ const createMantineTheme = (scale = 1) =>
 export const Route = createRootRoute({
   validateSearch: z.object({
     settings: z.string().optional(),
+    openUpdate: z.union([z.boolean(), z.string()]).optional(),
   }),
   component: () => {
     useI18nEffect()

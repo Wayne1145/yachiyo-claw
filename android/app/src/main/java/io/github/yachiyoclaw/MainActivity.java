@@ -2,6 +2,8 @@ package io.github.yachiyoclaw;
 
 import android.content.Intent;
 import android.os.Bundle;
+import android.view.View;
+import android.webkit.WebView;
 import com.getcapacitor.BridgeActivity;
 import io.github.yachiyoclaw.agent.YachiyoAgentPlugin;
 import io.github.yachiyoclaw.agent.YachiyoDeviceAccessPlugin;
@@ -55,7 +57,17 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(YachiyoLiquidGlassPlugin.class);
         registerPlugin(YachiyoLiveIslandPlugin.class);
         super.onCreate(savedInstanceState);
+        configureWebViewScrollPhysics();
         handleNavigationIntent(getIntent());
+    }
+
+    private void configureWebViewScrollPhysics() {
+        if (getBridge() == null) return;
+        WebView webView = getBridge().getWebView();
+        if (webView == null) return;
+        webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        webView.setVerticalFadingEdgeEnabled(false);
+        webView.setHorizontalFadingEdgeEnabled(false);
     }
 
     @Override public void onStart() {
@@ -79,12 +91,16 @@ public class MainActivity extends BridgeActivity {
     // the webview picks them up via consumePendingRoute / consumePendingTapTarget.
     private void handleNavigationIntent(Intent intent) {
         if (intent == null) return;
-        if (intent.getBooleanExtra("openDownloads", false)) {
+        boolean openDownloads = intent.getBooleanExtra("openDownloads", false);
+        boolean openUpdate = intent.getBooleanExtra("openUpdate", false);
+        if (openDownloads || openUpdate) {
             intent.removeExtra("openDownloads");
-            YachiyoDownloadSettingsPlugin.setPendingRoute(this, "downloads");
+            intent.removeExtra("openUpdate");
+            String route = openUpdate ? "downloads?openUpdate=true" : "downloads";
+            YachiyoDownloadSettingsPlugin.setPendingRoute(this, route);
             if (bridge != null && bridge.getPlugin("YachiyoDownloads") != null
                 && bridge.getPlugin("YachiyoDownloads").getInstance() instanceof YachiyoDownloadSettingsPlugin downloads) {
-                downloads.emitPendingRoute("downloads");
+                downloads.emitPendingRoute(route);
             }
         }
         String liveIslandId = intent.getStringExtra(YachiyoLiveIslandPlugin.EXTRA_LIVE_ISLAND_ID);

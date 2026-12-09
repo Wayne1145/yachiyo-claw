@@ -142,6 +142,9 @@ describe('AdaptiveActionCluster', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'More actions' }))
     const menuAction = await screen.findByRole('menuitem', { name: 'Secondary' })
+    const dropdown = document.querySelector('.yachiyo-adaptive-action-menu')
+    expect(dropdown?.getAttribute('data-glass')).toBe('sheet')
+    expect(dropdown?.getAttribute('data-position')).toBe('bottom-end')
     expect(screen.getAllByText('Secondary')).toHaveLength(1)
     fireEvent.click(menuAction)
     expect(onSecondary).toHaveBeenCalledOnce()

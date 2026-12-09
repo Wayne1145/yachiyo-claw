@@ -12,7 +12,12 @@ import {
   onNativeLiquidGlassStateChanged,
   setNativeLiquidGlassRegions,
 } from '@/platform/native/yachiyo_liquid_glass'
-import { hasOpenAndroidPagerBlockingLayer } from './android-pager-gesture-lock'
+
+export const YACHIYO_RUBBERBAND_STATE_EVENT = 'yachiyo:rubberband-state'
+
+export interface YachiyoRubberBandStateDetail {
+  bouncing: boolean
+}
 
 export type NativeLiquidGlassAppearance = 'flow-glass' | 'moon-paper'
 
@@ -43,10 +48,12 @@ export interface NativeLiquidGlassRegionTracker {
   flushNow: () => void
   setSuspended: (suspended: boolean) => void
   setTransitioning: (transitioning: boolean) => void
+  setScrollBouncing: (bouncing: boolean) => void
   stop: () => void
 }
 
 const NATIVE_GLASS_REGIONS_ATTR = 'yachiyoNativeGlassRegions'
+const RUBBERBAND_CONTAINER_ATTR = 'data-yachiyo-rubberband-container'
 const DEFAULT_VIEWPORT_SETTLE_MS = 300
 const DEFAULT_SCROLL_SETTLE_MS = 140
 const MAX_UNSCALED_VIEWPORT_SCALE = 1.01
@@ -56,14 +63,27 @@ const CONTENT_SCROLL_EPSILON_PX = 1.0
 const MAX_SCROLL_COUPLED_FOCUS_REGIONS = 6
 const MIN_FOCUS_CARD_SIZE_PX = 24
 
-const EXTRA_BLOCKING_OVERLAY_SELECTOR = [
+const BLOCKING_OVERLAY_SELECTOR = [
+  '[data-yachiyo-pager-gesture-lock="true"]',
+  '[data-menu-dropdown]',
+  '[data-rmiz-modal-overlay]',
+  '[data-vaul-drawer]',
   '.yachiyo-adaptive-overlay',
   '.yachiyo-mobile-model-sheet',
+  '.mantine-Menu-dropdown',
+  '.mantine-Popover-dropdown',
+  '.mantine-Combobox-dropdown',
+  '.mantine-Modal-root',
   '.mantine-Modal-overlay',
+  '.mantine-Drawer-root',
   '.mantine-Drawer-overlay',
+  '[role="dialog"]',
+  '[role="listbox"]',
+  '[role="menu"]',
 ].join(',')
 
 const PORTAL_OVERLAY_SELECTOR = [
+  '[data-yachiyo-glass-surface="popover"]',
   '.yachiyo-adaptive-overlay',
   '.yachiyo-mobile-model-sheet',
   '.mantine-Modal-root',
@@ -342,21 +362,33 @@ function createMeasureFrameCache(windowRef: Window | undefined): MeasureFrameCac
     const cached = scrollableFlowCache.get(element)
     if (cached !== undefined) return cached
     let result = false
-    if (!element.closest(STATIONARY_CHROME_ANCESTOR_SELECTOR) && canReadStyle) {
-      const ownStyle = getStyle(element)
-      if (ownStyle && ownStyle.position !== 'fixed') {
+    if (!element.closest(STATIONARY_CHROME_ANCESTOR_SELECTOR)) {
+      const ownStyle = canReadStyle ? getStyle(element) : undefined
+      if (!ownStyle || ownStyle.position !== 'fixed') {
         let ancestor = element.parentElement
         while (ancestor && !ancestor.classList.contains('yachiyo-mobile-shell')) {
-          const style = getStyle(ancestor)
-          if (!style || style.position === 'fixed') break
-          const scrollableY = style.overflowY === 'auto' || style.overflowY === 'scroll'
-          const scrollableX = style.overflowX === 'auto' || style.overflowX === 'scroll'
+          // Any container participating in Apple-style GPU translate3d rubber-banding (including
+          // short `alwaysBounceVertical` pages where scrollHeight <= clientHeight) moves its
+          // descendants during bounce and must treat them as scroll-coupled.
           if (
-            (scrollableY && ancestor.scrollHeight > ancestor.clientHeight + 1) ||
-            (scrollableX && ancestor.scrollWidth > ancestor.clientWidth + 1)
+            ancestor.hasAttribute(RUBBERBAND_CONTAINER_ATTR) &&
+            ancestor.getAttribute(RUBBERBAND_CONTAINER_ATTR) !== 'false'
           ) {
             result = true
             break
+          }
+          const style = canReadStyle ? getStyle(ancestor) : undefined
+          if (style?.position === 'fixed') break
+          if (style) {
+            const scrollableY = style.overflowY === 'auto' || style.overflowY === 'scroll'
+            const scrollableX = style.overflowX === 'auto' || style.overflowX === 'scroll'
+            if (
+              (scrollableY && ancestor.scrollHeight > ancestor.clientHeight + 1) ||
+              (scrollableX && ancestor.scrollWidth > ancestor.clientWidth + 1)
+            ) {
+              result = true
+              break
+            }
           }
           ancestor = ancestor.parentElement
         }
@@ -590,15 +622,44 @@ function resolveRegionGeometry(
   return { shape: 'rounded-rect', cornerRadius: quantizeHalfPx(fallback) }
 }
 
+function isNativeGlassManagedPopover(element: Element): boolean {
+  return (
+    element.getAttribute('role') === 'menu' &&
+    element.getAttribute('data-yachiyo-glass-surface')?.trim().toLowerCase() === 'popover' &&
+    element.getAttribute('data-yachiyo-glass-priority')?.trim() === '1'
+  )
+}
+
+function isBlockingOverlayVisible(element: Element, frameCache: MeasureFrameCache): boolean {
+  if (!element.isConnected) return false
+  if (element.closest('[hidden], [aria-hidden="true"], [data-hidden], [data-state="closed"]')) return false
+  if (frameCache.canReadStyle) {
+    const style = frameCache.getStyle(element)
+    if (style) {
+      if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') {
+        return false
+      }
+      if (style.opacity !== '') {
+        const opacity = Number.parseFloat(style.opacity)
+        if (Number.isFinite(opacity) && opacity <= 0.01) return false
+      }
+    }
+  }
+  const rect = frameCache.getRect(element)
+  return Number.isFinite(rect.width) && Number.isFinite(rect.height) && rect.width > 0 && rect.height > 0
+}
+
 export function hasBlockingLiquidGlassOverlay(root?: ParentNode | null, windowRef?: Window): boolean {
   const queryRoot = root ?? (typeof document === 'undefined' ? undefined : document)
   if (!queryRoot) return false
-  if (hasOpenAndroidPagerBlockingLayer(queryRoot)) return true
-  const viewport = readVisualViewportMetrics(windowRef)
-  const frameCache = createMeasureFrameCache(windowRef)
-  const extras = Array.from(queryRoot.querySelectorAll(EXTRA_BLOCKING_OVERLAY_SELECTOR))
-  for (const element of extras) {
-    if (isElementVisibleInViewport(element, frameCache, viewport)) return true
+  const effectiveWindow = windowRef ?? (typeof window === 'undefined' ? undefined : window)
+  const frameCache = createMeasureFrameCache(effectiveWindow)
+  const candidates = Array.from(queryRoot.querySelectorAll(BLOCKING_OVERLAY_SELECTOR))
+  for (const element of candidates) {
+    // Allow native-AGSL-managed priority-1 Dock popover menus to stay visible and receive
+    // pixel-accurate POPOVER optical rims rather than clearing the native overlay layer.
+    if (isNativeGlassManagedPopover(element)) continue
+    if (isBlockingOverlayVisible(element, frameCache)) return true
   }
   return false
 }
@@ -869,9 +930,22 @@ export function measureNativeLiquidGlassChrome(options?: {
   // 4. Declarative clean-room floating controls ([data-yachiyo-glass-surface] & semantic [data-glass="chrome"]).
   // Per iOS 26 HIG, content cards (`[data-glass="card"]`) render via CSS translucent surfaces only and
   // never receive a native AGSL specular rim overlay (eliminating harsh white boxes & scroll pop-in).
-  const declarativeNodes = Array.from(
-    root.querySelectorAll('[data-yachiyo-glass-surface], [data-glass="chrome"]')
+  const ownerDoc = root instanceof Document ? root : root.ownerDocument
+  const declarativeSet = new Set<Element>(
+    Array.from(root.querySelectorAll('[data-yachiyo-glass-surface], [data-glass="chrome"]'))
   )
+  // Also discover portaled native-glass popovers mounted directly under document.body
+  // (e.g. Dock long-press quick-action menu) when `root` is scoped to `.yachiyo-mobile-shell`.
+  if (ownerDoc?.body && ownerDoc.body !== root) {
+    for (const portalEl of Array.from(
+      ownerDoc.body.querySelectorAll('[data-yachiyo-glass-surface="popover"]')
+    )) {
+      if (!portalEl.closest('.yachiyo-mobile-shell')) {
+        declarativeSet.add(portalEl)
+      }
+    }
+  }
+  const declarativeNodes = Array.from(declarativeSet)
   const pushDeclarativeTier = (targetPriority: 1 | 2 | 3) => {
     let idx = 0
     for (const node of declarativeNodes) {
@@ -905,7 +979,9 @@ export function measureNativeLiquidGlassChrome(options?: {
             ? true
             : role === 'card'
               ? true
-              : undefined
+              : role === 'popover'
+                ? false
+                : undefined
       const customId = node.getAttribute('data-yachiyo-glass-id')?.trim()
       const id = customId || `glass-p${targetPriority}-${role}-${idx}`
       if (
@@ -1223,6 +1299,7 @@ export function createNativeLiquidGlassRegionTracker(
   let transitioning = Boolean(options.transitioning)
   let viewportAnimating = false
   let contentScrolling = false
+  let scrollBouncing = false
   let nativeDegraded = false
   let rafId: number | null = null
   let settleTimerId: ReturnType<typeof setTimeout> | null = null
@@ -1363,7 +1440,7 @@ export function createNativeLiquidGlassRegionTracker(
         root,
         windowRef: win,
         transitioning,
-        scrolling: contentScrolling,
+        scrolling: contentScrolling || scrollBouncing,
       })
     syncResizeObservations(observedElements)
 
@@ -1491,7 +1568,7 @@ export function createNativeLiquidGlassRegionTracker(
       lastScrollPositions.set(target, { top, left })
     }
 
-    if (!hasScrollCoupledRegions && !contentScrolling) return
+    if (!hasScrollCoupledRegions && !contentScrolling && !scrollBouncing) return
 
     if (!contentScrolling) {
       contentScrolling = true
@@ -1500,15 +1577,41 @@ export function createNativeLiquidGlassRegionTracker(
     cancelScrollSettleTimer()
     if (scrollSettleMs <= 0) {
       contentScrolling = false
-      scheduleSync()
+      if (!scrollBouncing) scheduleSync()
       return
     }
     scrollSettleTimerId = setTimeout(() => {
       scrollSettleTimerId = null
       if (disposed) return
       contentScrolling = false
-      scheduleSync()
+      if (!scrollBouncing) scheduleSync()
     }, scrollSettleMs)
+  }
+
+  // Synchronize with Apple-style GPU translate3d rubber-band overscroll:
+  // drop only scroll-coupled page regions immediately (NEVER suspend or clearRegions, keeping
+  // stationary top/bottom Dock rims locked without flicker), then restore on spring settle.
+  const setScrollBouncing = (nextBouncing: boolean) => {
+    if (disposed || scrollBouncing === nextBouncing) return
+    scrollBouncing = nextBouncing
+    cancelScrollSettleTimer()
+    if (scrollBouncing) {
+      if (!viewportAnimating && !nativeDegraded && !suspended) {
+        flushNow()
+      }
+      return
+    }
+    contentScrolling = false
+    if (!viewportAnimating && !nativeDegraded && !suspended) {
+      scheduleSync()
+    }
+  }
+
+  const onRubberBandState = (event: Event) => {
+    if (disposed) return
+    const detail = (event as CustomEvent<{ bouncing?: unknown }>).detail
+    if (!detail || typeof detail.bouncing !== 'boolean') return
+    setScrollBouncing(detail.bouncing)
   }
 
   // Native thermal / power-saver downgrade hides the Android overlay immediately on the OS side;
@@ -1600,6 +1703,7 @@ export function createNativeLiquidGlassRegionTracker(
       cancelScrollSettleTimer()
       viewportAnimating = false
       contentScrolling = false
+      scrollBouncing = false
       clearIfNeeded(false)
     } else {
       scheduleSync()
@@ -1613,6 +1717,7 @@ export function createNativeLiquidGlassRegionTracker(
 
   win?.addEventListener('resize', onViewportResize, { passive: true })
   win?.addEventListener('orientationchange', onOrientationChange, { passive: true })
+  win?.addEventListener(YACHIYO_RUBBERBAND_STATE_EVENT, onRubberBandState as EventListener)
   win?.visualViewport?.addEventListener('resize', onViewportResize)
   win?.visualViewport?.addEventListener('scroll', onVisualViewportScroll)
   doc?.addEventListener('visibilitychange', onVisibilityChange)
@@ -1637,6 +1742,7 @@ export function createNativeLiquidGlassRegionTracker(
       transitioning = nextTransitioning
       scheduleSync()
     },
+    setScrollBouncing,
     stop() {
       if (disposed) return
       disposed = true
@@ -1645,6 +1751,7 @@ export function createNativeLiquidGlassRegionTracker(
       cancelScrollSettleTimer()
       viewportAnimating = false
       contentScrolling = false
+      scrollBouncing = false
       nativeDegraded = false
       resizeObserver?.disconnect()
       observedResizeElements.clear()
@@ -1657,6 +1764,7 @@ export function createNativeLiquidGlassRegionTracker(
       }
       win?.removeEventListener('resize', onViewportResize)
       win?.removeEventListener('orientationchange', onOrientationChange)
+      win?.removeEventListener(YACHIYO_RUBBERBAND_STATE_EVENT, onRubberBandState as EventListener)
       win?.visualViewport?.removeEventListener('resize', onViewportResize)
       win?.visualViewport?.removeEventListener('scroll', onVisualViewportScroll)
       doc?.removeEventListener('visibilitychange', onVisibilityChange)

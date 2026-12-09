@@ -29,6 +29,7 @@ import {
   stopCodingBuildRun,
   waitForLocalPreviewReady,
 } from '@/mobile/coding-builds'
+import { triggerHaptic } from '@/mobile/haptics'
 import { localPreviewUrl } from '@/mobile/message-project-previews'
 import platform from '@/platform'
 import type { NativeApkInspection } from '@/platform/native/yachiyo_artifact'
@@ -41,6 +42,7 @@ import {
   useCodingProject,
 } from '@/stores/codingProjectStore'
 import { LAYOUT_GROUPS, LAYOUT_IDS, resolveMobileTransition, SPRING_SNAPPY } from '../mobile-motion'
+import { useAppleRubberBand } from '../useAppleRubberBand'
 import {
   copyTextToClipboard,
   EMPTY_ARTIFACTS,
@@ -88,19 +90,24 @@ export function CodingRunView({
   const [previewError, setPreviewError] = useState('')
   const [inspection, setInspection] = useState<(NativeApkInspection & { workspacePath: string }) | null>(null)
   const [busy, setBusy] = useState('')
+  const [previewBusy, setPreviewBusy] = useState(false)
+  const [stoppingPreview, setStoppingPreview] = useState(false)
   const mountedRef = useRef(true)
-  // Generation counter + AbortController prevent Stop -> Start races from overwriting newer preview state.
-  const startSeqRef = useRef(0)
+  // Isolated sequence counters prevent Build/Test runs from superseding or wedging an active Preview startup.
+  const previewSeqRef = useRef(0)
+  const buildSeqRef = useRef(0)
   const previewAbortRef = useRef<AbortController | null>(null)
   const previewStartingRunRef = useRef<CodingBuildRun | null>(null)
   previewStartingRunRef.current = previewStartingRun
   const lastTriggerRef = useRef('')
+  const artifactsBounceRef = useAppleRubberBand<HTMLDivElement>({ alwaysBounce: true })
 
   useEffect(() => {
     mountedRef.current = true
     return () => {
       mountedRef.current = false
-      startSeqRef.current += 1
+      previewSeqRef.current += 1
+      buildSeqRef.current += 1
       previewAbortRef.current?.abort()
       previewAbortRef.current = null
     }
@@ -237,39 +244,44 @@ export function CodingRunView({
   }, [log, visibleLogCount, effectiveSubTab])
 
   const cancelPreviewStartup = useCallback(() => {
-    startSeqRef.current += 1
+    if (stoppingPreview) return
+    previewSeqRef.current += 1
     previewAbortRef.current?.abort()
     previewAbortRef.current = null
     const targetRun = previewStartingRunRef.current || activePreviewRun
     setPreviewStartingPort(null)
     setPreviewStartingRun(null)
-    setBusy((prev) => (prev === 'preview' ? '' : prev))
+    setPreviewBusy(false)
     if (targetRun) {
-      void stopCodingBuildRun(targetRun).then(() => refetch())
+      setStoppingPreview(true)
+      void stopCodingBuildRun(targetRun)
+        .catch(() => undefined)
+        .then(() => refetch())
+        .finally(() => {
+          if (mountedRef.current) setStoppingPreview(false)
+        })
     }
-  }, [activePreviewRun, refetch])
+  }, [activePreviewRun, refetch, stoppingPreview])
 
   const start = useCallback(
     async (kind: 'install' | 'build' | 'test' | 'preview') => {
       if (!project || !profile) return
-      const runSeq = ++startSeqRef.current
       if (kind === 'preview') {
+        if (profile.category !== 'web') return
+        const previewSeq = ++previewSeqRef.current
         previewAbortRef.current?.abort()
         previewAbortRef.current = null
-      }
-      setBusy(kind)
-      setPreviewError('')
-      setSubTab(kind === 'preview' ? 'preview' : 'logs')
-      try {
-        if (kind === 'preview') {
-          if (profile.category !== 'web') return
+        setPreviewBusy(true)
+        setPreviewError('')
+        setSubTab('preview')
+        try {
           let previewPort = await pickPreviewPort(project.id)
-          if (runSeq !== startSeqRef.current || !mountedRef.current) return
+          if (previewSeq !== previewSeqRef.current || !mountedRef.current) return
 
           for (let attempt = 0; attempt < 2; attempt += 1) {
             const previewCommand = buildPreviewCommand(profile.id, previewPort)
             const run = await startCodingBuildRun(project, kind, previewCommand, 600_000)
-            if (runSeq !== startSeqRef.current || !mountedRef.current) {
+            if (previewSeq !== previewSeqRef.current || !mountedRef.current) {
               await stopCodingBuildRun(run).catch(() => undefined)
               return
             }
@@ -290,16 +302,20 @@ export function CodingRunView({
               signal: controller.signal,
             })
 
-            const superseded = runSeq !== startSeqRef.current || !mountedRef.current || controller.signal.aborted
+            const superseded = previewSeq !== previewSeqRef.current || !mountedRef.current || controller.signal.aborted
             if (previewAbortRef.current === controller) {
               previewAbortRef.current = null
             }
             if (superseded) {
               await stopCodingBuildRun(run).catch(() => undefined)
-              if (mountedRef.current && runSeq === startSeqRef.current) {
-                setPreviewStartingPort(null)
-                setPreviewStartingRun(null)
-                await refetch()
+              if (mountedRef.current) {
+                if (previewStartingRunRef.current?.id === run.id) {
+                  setPreviewStartingPort(null)
+                  setPreviewStartingRun(null)
+                }
+                if (previewSeq === previewSeqRef.current) {
+                  await refetch()
+                }
               }
               return
             }
@@ -317,7 +333,7 @@ export function CodingRunView({
               // Auto-retry once on a fresh port if the dev server exited due to a port collision (EADDRINUSE).
               if (attempt === 0 && probe.error === 'preview_process_exited' && isPortInUseError(rawOutput)) {
                 const picked = await pickPreviewPort(project.id)
-                if (runSeq !== startSeqRef.current || !mountedRef.current) return
+                if (previewSeq !== previewSeqRef.current || !mountedRef.current) return
                 previewPort = picked === previewPort ? (previewPort < 65_000 ? previewPort + 1 : 4173) : picked
                 continue
               }
@@ -333,7 +349,7 @@ export function CodingRunView({
             setPreviewStartingRun(null)
             if (platform.registerWorkspacePreview) {
               const preview = await platform.registerWorkspacePreview({ port: previewPort, path: '/' })
-              if (runSeq !== startSeqRef.current || !mountedRef.current) return
+              if (previewSeq !== previewSeqRef.current || !mountedRef.current) return
               if (preview.success && preview.id && preview.url) {
                 const current = await codingProjectStorage.get<CodingBuildRun>('builds', run.id)
                 await codingProjectStorage.put('builds', {
@@ -346,9 +362,24 @@ export function CodingRunView({
             break
           }
           if (mountedRef.current) await refetch()
-          return
+        } catch (reason) {
+          if (mountedRef.current && previewSeq === previewSeqRef.current) {
+            const message = formatCodingError(reason, t)
+            setPreviewStartingPort(null)
+            setPreviewStartingRun(null)
+            setLog(message)
+            setPreviewError(message)
+          }
+        } finally {
+          if (mountedRef.current && previewSeq === previewSeqRef.current) setPreviewBusy(false)
         }
+        return
+      }
 
+      const runSeq = ++buildSeqRef.current
+      setBusy(kind)
+      setSubTab('logs')
+      try {
         const command =
           kind === 'install'
             ? profile.installCommand || ''
@@ -357,23 +388,17 @@ export function CodingRunView({
               : profile.buildCommand
         if (!command) return
         const run = await startCodingBuildRun(project, kind, command, kind === 'build' ? 900_000 : 600_000)
-        if (runSeq !== startSeqRef.current || !mountedRef.current) return
+        if (runSeq !== buildSeqRef.current || !mountedRef.current) return
         logCursorRef.current = { runId: run.id, stdoutOffset: 0, stderrOffset: 0, text: '' }
         setLog('')
         setSelectedRunId(run.id)
         if (mountedRef.current) await refetch()
       } catch (reason) {
-        if (mountedRef.current && runSeq === startSeqRef.current) {
-          const message = formatCodingError(reason, t)
-          setPreviewStartingPort(null)
-          setPreviewStartingRun(null)
-          setLog(message)
-          if (kind === 'preview') {
-            setPreviewError(message)
-          }
+        if (mountedRef.current && runSeq === buildSeqRef.current) {
+          setLog(formatCodingError(reason, t))
         }
       } finally {
-        if (mountedRef.current && runSeq === startSeqRef.current) setBusy('')
+        if (mountedRef.current && runSeq === buildSeqRef.current) setBusy('')
       }
     },
     [profile, project, readLog, refetch, t]
@@ -520,7 +545,11 @@ export function CodingRunView({
                   aria-selected={active}
                   className="coding-sub-segmented-btn"
                   data-active={active ? 'true' : 'false'}
-                  onClick={() => setSubTab(item.id)}
+                  onClick={() => {
+                    if (effectiveSubTab === item.id) return
+                    triggerHaptic('selection')
+                    setSubTab(item.id)
+                  }}
                 >
                   {active && (
                     <motion.span
@@ -598,10 +627,10 @@ export function CodingRunView({
                 <button
                   type="button"
                   className="coding-preview-start-btn"
-                  disabled={busy === 'preview'}
+                  disabled={previewBusy || stoppingPreview}
                   onClick={() => void start('preview')}
                 >
-                  {busy === 'preview' ? <Loader size={13} color="white" /> : <IconPlayerPlay size={14} aria-hidden="true" />}
+                  {previewBusy ? <Loader size={13} color="white" /> : <IconPlayerPlay size={14} aria-hidden="true" />}
                   <span>{t('预览')}</span>
                 </button>
               ) : (
@@ -610,7 +639,7 @@ export function CodingRunView({
                     type="button"
                     className="coding-icon-action-btn"
                     aria-label={String(t('重新加载预览'))}
-                    disabled={!safePreviewUrl}
+                    disabled={!safePreviewUrl || stoppingPreview}
                     onClick={() => setPreviewReloadKey((value) => value + 1)}
                   >
                     <IconRefresh size={16} aria-hidden="true" />
@@ -619,7 +648,7 @@ export function CodingRunView({
                     type="button"
                     className="coding-icon-action-btn"
                     aria-label={String(t('外部打开'))}
-                    disabled={!safePreviewUrl}
+                    disabled={!safePreviewUrl || stoppingPreview}
                     onClick={() => void openExternalPreview()}
                   >
                     <IconExternalLink size={16} aria-hidden="true" />
@@ -629,9 +658,10 @@ export function CodingRunView({
                       type="button"
                       className="coding-icon-action-btn coding-icon-action-danger"
                       aria-label={String(t('停止预览'))}
+                      disabled={stoppingPreview}
                       onClick={cancelPreviewStartup}
                     >
-                      <IconPlayerStop size={16} aria-hidden="true" />
+                      {stoppingPreview ? <Loader size={14} color="red" /> : <IconPlayerStop size={16} aria-hidden="true" />}
                     </button>
                   )}
                 </>
@@ -650,6 +680,8 @@ export function CodingRunView({
                 color="red"
                 variant="light"
                 leftSection={<IconPlayerStop size={14} />}
+                loading={stoppingPreview}
+                disabled={stoppingPreview}
                 onClick={cancelPreviewStartup}
               >
                 {t('停止预览')}
@@ -688,7 +720,8 @@ export function CodingRunView({
               <Button
                 size="compact-md"
                 leftSection={<IconPlayerPlay size={15} />}
-                loading={busy === 'preview'}
+                loading={previewBusy}
+                disabled={stoppingPreview}
                 onClick={() => void start('preview')}
               >
                 {t('预览')}
@@ -722,7 +755,8 @@ export function CodingRunView({
                   size="compact-sm"
                   variant="light"
                   leftSection={<IconBrowser size={14} />}
-                  loading={busy === 'preview'}
+                  loading={previewBusy}
+                  disabled={stoppingPreview}
                   onClick={() => void start('preview')}
                 >
                   {t('预览')}
@@ -860,7 +894,7 @@ export function CodingRunView({
       )}
 
       {effectiveSubTab === 'artifacts' && (
-        <div className="coding-pane-scroll">
+        <div ref={artifactsBounceRef} className="coding-pane-scroll">
           <div className="coding-artifacts-pane">
             <div className="coding-section-head">
               <span className="coding-section-title">{t('产物')}</span>

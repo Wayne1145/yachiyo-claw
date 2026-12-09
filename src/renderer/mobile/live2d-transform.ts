@@ -103,6 +103,43 @@ export function normalizeLive2DTransform(value?: Partial<Live2DTransform> | null
   }
 }
 
+function computeStageOffsetLimits(
+  scale: number,
+  bounds?: Live2DViewportBounds
+): { maxOffsetX: number; maxOffsetY: number; minOffsetY: number } {
+  if (
+    !bounds ||
+    !(bounds.stageWidth > 0) ||
+    !(bounds.stageHeight > 0) ||
+    !(bounds.modelWidth > 0) ||
+    !(bounds.modelHeight > 0)
+  ) {
+    return { maxOffsetX: 0.65, maxOffsetY: 0.85, minOffsetY: -0.75 }
+  }
+  const baseScale = Math.min(bounds.stageWidth / bounds.modelWidth, bounds.stageHeight / bounds.modelHeight) * 0.96
+  const renderedHalfWidthRatio = (bounds.modelWidth * baseScale * scale) / (2 * bounds.stageWidth)
+  const renderedHalfHeightRatio = (bounds.modelHeight * baseScale * scale) / (2 * bounds.stageHeight)
+  const minVisibleStageRatio = 0.22
+  const maxOffsetX = Math.max(0.26, Math.min(1.5, 0.5 + renderedHalfWidthRatio - minVisibleStageRatio))
+  const maxOffsetY = Math.max(0.26, Math.min(1.5, 0.5 + renderedHalfHeightRatio - minVisibleStageRatio))
+  return { maxOffsetX, maxOffsetY, minOffsetY: -maxOffsetY }
+}
+
+/**
+ * Apple UIScrollView asymptotic rubber-band resistance: f(x, d) = (1 - 1 / (x * 0.55 / d + 1)) * d.
+ */
+export function applyAppleRubberBandValue(value: number, min: number, max: number, dimension: number): number {
+  if (!Number.isFinite(value)) return Math.min(max, Math.max(min, 0))
+  if (value >= min && value <= max) return value
+  const safeDim = Math.max(0.05, dimension)
+  if (value < min) {
+    const over = min - value
+    return min - (1 - 1 / ((over * 0.55) / safeDim + 1)) * safeDim
+  }
+  const over = value - max
+  return max + (1 - 1 / ((over * 0.55) / safeDim + 1)) * safeDim
+}
+
 /**
  * Clamps offsets to keep a meaningful portion of the character visible inside the stage,
  * so users can frame freely without accidentally dragging the Live2D model off-screen.
@@ -112,31 +149,32 @@ export function clampLive2DTransformToStage(
   bounds?: Live2DViewportBounds
 ): Live2DTransform {
   const normalized = normalizeLive2DTransform(value)
-  if (
-    !bounds ||
-    !(bounds.stageWidth > 0) ||
-    !(bounds.stageHeight > 0) ||
-    !(bounds.modelWidth > 0) ||
-    !(bounds.modelHeight > 0)
-  ) {
-    return {
-      offsetX: Math.min(0.65, Math.max(-0.65, normalized.offsetX)),
-      offsetY: Math.min(0.85, Math.max(-0.75, normalized.offsetY)),
-      scale: normalized.scale,
-    }
-  }
-
-  const baseScale = Math.min(bounds.stageWidth / bounds.modelWidth, bounds.stageHeight / bounds.modelHeight) * 0.96
-  const renderedHalfWidthRatio = (bounds.modelWidth * baseScale * normalized.scale) / (2 * bounds.stageWidth)
-  const renderedHalfHeightRatio = (bounds.modelHeight * baseScale * normalized.scale) / (2 * bounds.stageHeight)
-  const minVisibleStageRatio = 0.22
-  const maxOffsetX = Math.max(0.26, Math.min(1.5, 0.5 + renderedHalfWidthRatio - minVisibleStageRatio))
-  const maxOffsetY = Math.max(0.26, Math.min(1.5, 0.5 + renderedHalfHeightRatio - minVisibleStageRatio))
-
+  const { maxOffsetX, maxOffsetY, minOffsetY } = computeStageOffsetLimits(normalized.scale, bounds)
   return {
     offsetX: Math.min(maxOffsetX, Math.max(-maxOffsetX, normalized.offsetX)),
-    offsetY: Math.min(maxOffsetY, Math.max(-maxOffsetY, normalized.offsetY)),
+    offsetY: Math.min(maxOffsetY, Math.max(minOffsetY, normalized.offsetY)),
     scale: normalized.scale,
+  }
+}
+
+/**
+ * Applies soft Apple rubber-band resistance when dragging or pinching beyond stage limits,
+ * allowing callers to spring back to `clampLive2DTransformToStage` on pointer release.
+ */
+export function rubberBandLive2DTransformToStage(
+  value?: Partial<Live2DTransform> | null,
+  bounds?: Live2DViewportBounds
+): Live2DTransform {
+  const rawScale = finiteOr(value?.scale, 1)
+  const dampedScale = applyAppleRubberBandValue(rawScale, 0.25, 4, 0.35)
+  const { maxOffsetX, maxOffsetY, minOffsetY } = computeStageOffsetLimits(
+    Math.min(4, Math.max(0.25, dampedScale)),
+    bounds
+  )
+  return {
+    offsetX: applyAppleRubberBandValue(finiteOr(value?.offsetX, 0), -maxOffsetX, maxOffsetX, 0.28),
+    offsetY: applyAppleRubberBandValue(finiteOr(value?.offsetY, 0), minOffsetY, maxOffsetY, 0.28),
+    scale: dampedScale,
   }
 }
 

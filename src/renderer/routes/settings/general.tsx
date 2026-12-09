@@ -3,13 +3,16 @@ import { useSettingsConfirmation } from '@/components/settings/useSettingsConfir
 import { Capacitor } from '@capacitor/core'
 import { Alert, Badge, Button, Checkbox, FileButton, Flex, Group, Radio, Stack, Switch, Text, TextInput } from '@mantine/core'
 import type { Language, ProviderInfo, Settings } from '@shared/types'
+import { type AutoDownloadUpdateMode, DEFAULT_AUTO_DOWNLOAD_UPDATE } from '@shared/types/settings'
 import { IconChevronDown, IconInfoCircle } from '@tabler/icons-react'
 import { createFileRoute } from '@tanstack/react-router'
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AdaptiveSelect } from '@/components/AdaptiveSelect'
 import { languageNameMap, languages } from '@/i18n/locales'
+import { triggerHaptic } from '@/mobile/haptics'
 import platform from '@/platform'
+import { router } from '@/router'
 import {
   flushAndroidDiagnostics,
   usesAndroidDiagnostics,
@@ -37,6 +40,12 @@ import { getRustCoreStatus, type RustCoreStatus } from '@/platform/native/yachiy
 import storage, { StorageKey } from '@/storage'
 import { getMetaStorage, recoverSessionList } from '@/stores/chatStore'
 import { useSettingsStore } from '@/stores/settingsStore'
+import {
+  checkForUpdates,
+  reopenUpdateDialog,
+  requestInstallUpdate,
+  useUpdateStore,
+} from '@/stores/updateStore'
 
 function formatLocalDate(date: Date, withTime = false): string {
   const base = `${date.getFullYear()}-${date.getMonth() + 1}-${date.getDate()}`
@@ -71,6 +80,7 @@ function RouteComponent() {
         </Radio.Group>
       </SettingsSection>
       <LiveIslandSettingsSection />
+      <SoftwareUpdateSettingsSection />
       {platform.type !== 'mobile' && (
         <SettingsSection title={t('Network Proxy')}>
           <TextInput
@@ -84,6 +94,95 @@ function RouteComponent() {
       <BackupRestoreRecoverySection />
       <ExportLogsSection />
     </SettingsPage>
+  )
+}
+
+const SoftwareUpdateSettingsSection = () => {
+  const { t } = useTranslation()
+  const autoUpdate = useSettingsStore((state) => state.autoUpdate)
+  const autoDownloadUpdate = useSettingsStore((state) => state.autoDownloadUpdate ?? DEFAULT_AUTO_DOWNLOAD_UPDATE)
+  const setSettings = useSettingsStore((state) => state.setSettings)
+  const updateStatus = useUpdateStore((state) => state.status)
+  const updateVersion = useUpdateStore((state) => state.version)
+  const updateProgress = useUpdateStore((state) => state.progress)
+
+  const handlePrimaryUpdateAction = () => {
+    triggerHaptic('selection')
+    if (updateStatus === 'downloaded') {
+      void requestInstallUpdate()
+      return
+    }
+    if (
+      updateStatus === 'available' ||
+      updateStatus === 'downloading' ||
+      updateStatus === 'permission-required'
+    ) {
+      reopenUpdateDialog()
+      return
+    }
+    if (platform.type === 'mobile') {
+      void checkForUpdates({ manual: true })
+      return
+    }
+    void router.navigate({ to: '/about' })
+  }
+
+  const primaryActionLabel =
+    updateStatus === 'downloaded'
+      ? t('立即安装')
+      : updateStatus === 'downloading'
+        ? t('正在下载 {{progress}}%', { progress: Math.max(0, Math.min(100, Math.round(updateProgress))) })
+        : updateStatus === 'available'
+          ? updateVersion
+            ? t('发现新版本 v{{version}}', { version: updateVersion })
+            : t('查看软件更新')
+          : updateStatus === 'permission-required'
+            ? t('前往授权')
+            : t('检查软件更新')
+
+  return (
+    <SettingsSection
+      title={t('软件更新与自动更新')}
+      description={t('控制自动检查与自动下载策略，也可随时手动检查新版本。')}
+    >
+      <div className="settings-switch-list" data-testid="general-update-settings">
+        <Switch
+          label={t('启动时自动检查更新')}
+          description={t('应用启动后在后台静默检查官方新版本。')}
+          checked={autoUpdate}
+          onChange={(event) => {
+            triggerHaptic('selection')
+            setSettings({ autoUpdate: event.currentTarget.checked })
+          }}
+        />
+      </div>
+      <AdaptiveSelect
+        label={t('自动下载更新包')}
+        value={autoDownloadUpdate}
+        data={[
+          { value: 'off', label: String(t('关闭（仅提醒）')) },
+          { value: 'wifi', label: String(t('仅 Wi-Fi 自动下载（推荐）')) },
+          { value: 'always', label: String(t('始终自动下载')) },
+        ]}
+        onChange={(value) => {
+          if (value === 'wifi' || value === 'off' || value === 'always') {
+            triggerHaptic('selection')
+            setSettings({ autoDownloadUpdate: value as AutoDownloadUpdateMode })
+          }
+        }}
+      />
+      <div className="settings-actions">
+        <Button
+          variant={updateStatus === 'downloaded' || updateStatus === 'available' ? 'filled' : 'light'}
+          onClick={handlePrimaryUpdateAction}
+        >
+          {primaryActionLabel}
+        </Button>
+        <Button variant="default" onClick={() => void router.navigate({ to: '/about' })}>
+          {t('软件更新与关于')}
+        </Button>
+      </div>
+    </SettingsSection>
   )
 }
 

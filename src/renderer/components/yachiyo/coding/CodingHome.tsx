@@ -12,7 +12,7 @@ import {
   IconX,
 } from '@tabler/icons-react'
 import { useNavigate } from '@tanstack/react-router'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   getBuildTargetProfile,
@@ -26,7 +26,10 @@ import { deleteCodingProject, importCodingProject, inspectCodingToolchain } from
 import { CODING_TEMPLATE_GALLERY, type CodingTemplateCatalogItem } from '@/mobile/coding-templates'
 import { codingProjectStorage } from '@/storage/CodingProjectStorage'
 import { useCodingProjects } from '@/stores/codingProjectStore'
+import { triggerHaptic } from '@/mobile/haptics'
 import { type AndroidCodingHeaderStatusTone, useAndroidCodingHeaderSlot } from '../AndroidCodingHeaderContext'
+import { captureSharedOrigin } from '../sharedTransitionOrigin'
+import { useAppleRubberBand } from '../useAppleRubberBand'
 import { CreateProjectModal } from './CreateProjectModal'
 import {
   CodingErrorBoundary,
@@ -41,6 +44,45 @@ import {
   targetBadgeKind,
 } from './coding-utils'
 
+export const DEVELOP_QUICK_ACTION_EVENT = 'yachiyo:develop-quick-action'
+export const DEVELOP_PENDING_QUICK_ACTION_KEY = `yachiyo:pending-quick-action:${DEVELOP_QUICK_ACTION_EVENT}`
+export const DEVELOP_QUICK_ACTION_TTL_MS = 5_000
+
+export function consumePendingDevelopQuickAction(
+  storage: Pick<Storage, 'getItem' | 'removeItem'> | null | undefined,
+  now = Date.now()
+): string | null {
+  if (!storage) return null
+  try {
+    const raw = storage.getItem(DEVELOP_PENDING_QUICK_ACTION_KEY)
+    if (!raw) return null
+    storage.removeItem(DEVELOP_PENDING_QUICK_ACTION_KEY)
+    const parsed = JSON.parse(raw) as { action?: unknown; ts?: unknown } | null
+    if (!parsed || typeof parsed.action !== 'string') return null
+    const ts = typeof parsed.ts === 'number' ? parsed.ts : Number.NaN
+    if (!Number.isFinite(ts) || now - ts > DEVELOP_QUICK_ACTION_TTL_MS || now - ts < -DEVELOP_QUICK_ACTION_TTL_MS) {
+      return null
+    }
+    return parsed.action
+  } catch {
+    try {
+      storage.removeItem(DEVELOP_PENDING_QUICK_ACTION_KEY)
+    } catch {
+      // Ignore storage access errors in restricted WebViews.
+    }
+    return null
+  }
+}
+
+export function clearPendingDevelopQuickAction(storage: Pick<Storage, 'removeItem'> | null | undefined): void {
+  if (!storage) return
+  try {
+    storage.removeItem(DEVELOP_PENDING_QUICK_ACTION_KEY)
+  } catch {
+    // Ignore storage access errors in restricted WebViews.
+  }
+}
+
 function CodingHomeInner() {
   const navigate = useNavigate()
   const { t } = useTranslation()
@@ -54,6 +96,9 @@ function CodingHomeInner() {
   const [categoryFilter, setCategoryFilter] = useState<HomeCategoryFilter>('all')
   const [projectMetaMap, setProjectMetaMap] = useState<Record<string, ProjectHomeMeta>>({})
   const [capability, setCapability] = useState<ToolchainCapabilitySnapshot | null>(null)
+  const homeScrollRef = useRef<HTMLElement>(null)
+  const homeStackRef = useRef<HTMLDivElement>(null)
+  useAppleRubberBand(homeScrollRef, homeStackRef, { alwaysBounce: true })
 
   const refreshCapability = useCallback(() => {
     void inspectCodingToolchain()
@@ -95,6 +140,29 @@ function CodingHomeInner() {
     setWizardTemplate(template)
     setWizardOpen(true)
   }, [])
+
+  // Handle Dock long-press quick actions both when already mounted (live event) and on lazy first mount (sessionStorage pending slot).
+  useEffect(() => {
+    const storage = typeof window !== 'undefined' ? window.sessionStorage : undefined
+    const dispatchAction = (action: unknown) => {
+      if (action === 'create') {
+        openWizard()
+      }
+    }
+    const pendingAction = consumePendingDevelopQuickAction(storage)
+    if (pendingAction) {
+      dispatchAction(pendingAction)
+    }
+    const onQuickAction = (event: Event) => {
+      clearPendingDevelopQuickAction(storage)
+      const detail = (event as CustomEvent<{ action?: unknown }>).detail
+      dispatchAction(detail?.action)
+    }
+    window.addEventListener(DEVELOP_QUICK_ACTION_EVENT, onQuickAction)
+    return () => {
+      window.removeEventListener(DEVELOP_QUICK_ACTION_EVENT, onQuickAction)
+    }
+  }, [openWizard])
 
   const sandboxReady = Boolean(capability?.sandboxReady)
   const homeHeaderStatus: AndroidCodingHeaderStatusTone = !capability
@@ -188,7 +256,7 @@ function CodingHomeInner() {
   }, [categoryFilter, projects, searchQuery, showFilterControls])
 
   return (
-    <main className="coding-home" data-shell-header={inShellHeader ? 'true' : 'false'}>
+    <main ref={homeScrollRef} className="coding-home" data-shell-header={inShellHeader ? 'true' : 'false'}>
       {!inShellHeader && (
         <header className="coding-fallback-header" data-glass="chrome">
           <div className="coding-fallback-header-title">
@@ -207,7 +275,7 @@ function CodingHomeInner() {
         </header>
       )}
 
-      <div className="coding-home-stack">
+      <div ref={homeStackRef} className="coding-home-stack">
         {error && (
           <Alert color="red" role="alert" className="coding-inline-alert">
             {error}
@@ -290,7 +358,12 @@ function CodingHomeInner() {
                   ) : null
                 }
               />
-              <div className="coding-filter-pills" role="group" aria-label={String(t('目标'))}>
+              <div
+                className="coding-filter-pills"
+                role="group"
+                aria-label={String(t('目标'))}
+                data-yachiyo-tab-swipe="block"
+              >
                 {(
                   [
                     ['all', '全部'],
@@ -351,7 +424,12 @@ function CodingHomeInner() {
                     <button
                       type="button"
                       className="coding-project-row"
-                      onClick={() => void navigate({ to: '/develop/$projectId', params: { projectId: project.id } })}
+                      onClick={(event) => {
+                        const cardEl = event.currentTarget.closest<HTMLElement>('.coding-project-item') ?? event.currentTarget
+                        captureSharedOrigin(`coding-project:${project.id}`, cardEl)
+                        triggerHaptic('selection')
+                        void navigate({ to: '/develop/$projectId', params: { projectId: project.id } })
+                      }}
                     >
                       <span className="coding-target-icon" data-target-kind={kind} aria-hidden="true">
                         <TargetIcon targetId={project.targetId} size={18} />

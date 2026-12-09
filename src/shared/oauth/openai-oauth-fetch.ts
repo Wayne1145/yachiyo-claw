@@ -34,6 +34,41 @@ const OPENAI_FUNCTION_CALL_ID_RE = /^fc_[A-Za-z0-9_-]+$/
 const OPENAI_FUNCTION_CALL_OUTPUT_ID_RE = /^fco_[A-Za-z0-9_-]+$/
 const OPENAI_REASONING_ID_RE = /^rs_[A-Za-z0-9_-]+$/
 const VALID_SESSION_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/
+const MAX_RESPONSES_CALL_ID_LENGTH = 64
+
+function deterministicHashHex(input: string): string {
+  let h1 = 0x811c9dc5
+  let h2 = 0x9e3779b9
+  let h3 = 0x243f6a88
+  let h4 = 0xb7e15162
+  for (let i = 0; i < input.length; i++) {
+    const code = input.charCodeAt(i)
+    h1 = Math.imul(h1 ^ code, 0x01000193) >>> 0
+    h2 = Math.imul(h2 ^ (code + i), 0x85ebca6b) >>> 0
+    h3 = Math.imul(h3 ^ (code ^ (i << 1)), 0xc2b2ae35) >>> 0
+    h4 = Math.imul(h4 ^ ((code << 3) ^ i), 0x27d4eb2f) >>> 0
+  }
+  return [h1, h2, h3, h4].map((lane) => lane.toString(16).padStart(8, '0')).join('')
+}
+
+/**
+ * OpenAI Responses API rejects `call_id` strings longer than 64 characters.
+ * Maps oversized IDs (common with MCP/Gemini tools) deterministically so paired
+ * `function_call` and `function_call_output` items stay matched across turns.
+ */
+export function normalizeResponsesCallId(rawCallId: string): string {
+  const trimmed = rawCallId.trim()
+  if (trimmed.length <= MAX_RESPONSES_CALL_ID_LENGTH) {
+    return trimmed
+  }
+  const hash = deterministicHashHex(trimmed)
+  const safePrefix = trimmed
+    .slice(0, 24)
+    .replace(/[^A-Za-z0-9_-]/g, '_')
+    .replace(/_+$/, '')
+  const prefix = safePrefix.length > 0 ? safePrefix : 'call'
+  return `${prefix}_${hash}`.slice(0, MAX_RESPONSES_CALL_ID_LENGTH)
+}
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -115,6 +150,98 @@ function isStrictCompatibleSchema(node: unknown): boolean {
   return true
 }
 
+function extractPrimitiveLiteralValues(schema: Record<string, unknown>): unknown[] | null {
+  const keys = Object.keys(schema).filter((key) => key !== 'description' && key !== 'title' && key !== 'type')
+  if (keys.length === 1 && keys[0] === 'const') {
+    return [schema.const]
+  }
+  if (keys.length === 1 && keys[0] === 'enum' && Array.isArray(schema.enum)) {
+    return schema.enum
+  }
+  return null
+}
+
+function mergePropertySchemas(existing: unknown, incoming: unknown): unknown {
+  if (!isPlainRecord(existing) || !isPlainRecord(incoming)) {
+    return existing
+  }
+  try {
+    if (JSON.stringify(existing) === JSON.stringify(incoming)) {
+      return existing
+    }
+  } catch {
+    // Fall through to union merge.
+  }
+
+  const existingLiterals = extractPrimitiveLiteralValues(existing)
+  const incomingLiterals = extractPrimitiveLiteralValues(incoming)
+  if (existingLiterals && incomingLiterals) {
+    const mergedEnum = Array.from(new Set([...existingLiterals, ...incomingLiterals]))
+    const sharedType = existing.type !== undefined && existing.type === incoming.type ? existing.type : undefined
+    return {
+      ...(sharedType !== undefined ? { type: sharedType } : {}),
+      enum: mergedEnum,
+      ...(typeof existing.description === 'string'
+        ? { description: existing.description }
+        : typeof incoming.description === 'string'
+          ? { description: incoming.description }
+          : {}),
+    }
+  }
+
+  const existingBranches = Array.isArray(existing.anyOf) ? existing.anyOf : [existing]
+  const incomingBranches = Array.isArray(incoming.anyOf) ? incoming.anyOf : [incoming]
+  return { anyOf: [...existingBranches, ...incomingBranches] }
+}
+
+function flattenRootUnionParameters(parameters: Record<string, unknown>): Record<string, unknown> {
+  if (!Array.isArray(parameters.anyOf)) {
+    return parameters
+  }
+  const properties: Record<string, unknown> = isPlainRecord(parameters.properties) ? { ...parameters.properties } : {}
+  const branchRequiredSets: Set<string>[] = []
+
+  for (const branch of parameters.anyOf) {
+    if (!isPlainRecord(branch)) continue
+    const flattenedBranch = Array.isArray(branch.anyOf) ? flattenRootUnionParameters(branch) : branch
+    if (isPlainRecord(flattenedBranch.properties)) {
+      for (const [propName, propSchema] of Object.entries(flattenedBranch.properties)) {
+        if (!(propName in properties)) {
+          properties[propName] = propSchema
+        } else {
+          properties[propName] = mergePropertySchemas(properties[propName], propSchema)
+        }
+      }
+    }
+    const reqList = Array.isArray(flattenedBranch.required)
+      ? flattenedBranch.required.filter((entry): entry is string => typeof entry === 'string')
+      : []
+    branchRequiredSets.push(new Set(reqList))
+  }
+
+  const rootRequired = Array.isArray(parameters.required)
+    ? parameters.required.filter((entry): entry is string => typeof entry === 'string')
+    : []
+  let intersectedRequired: string[] = []
+  if (branchRequiredSets.length > 0) {
+    const [firstSet, ...restSets] = branchRequiredSets
+    intersectedRequired = Array.from(firstSet).filter((key) => restSets.every((set) => set.has(key)))
+  }
+  const mergedRequired = Array.from(new Set([...rootRequired, ...intersectedRequired]))
+
+  const flattened: Record<string, unknown> = { ...parameters }
+  delete flattened.anyOf
+  delete flattened.oneOf
+  flattened.type = 'object'
+  flattened.properties = properties
+  if (mergedRequired.length > 0) {
+    flattened.required = mergedRequired
+  } else {
+    delete flattened.required
+  }
+  return flattened
+}
+
 export function sanitizeToolsForResponses(tools: unknown[]): unknown[] {
   return tools.map((tool) => {
     if (!isPlainRecord(tool)) return tool
@@ -127,11 +254,11 @@ export function sanitizeToolsForResponses(tools: unknown[]): unknown[] {
     const rawParams = isPlainRecord(tool.parameters)
       ? (sanitizeJsonSchemaForResponses(tool.parameters) as Record<string, unknown>)
       : {}
-    const parameters: Record<string, unknown> = { ...rawParams }
-    if (parameters.type === undefined) {
+    const parameters: Record<string, unknown> = flattenRootUnionParameters({ ...rawParams })
+    if (parameters.type === undefined || parameters.type !== 'object') {
       parameters.type = 'object'
     }
-    if (parameters.type === 'object' && !isPlainRecord(parameters.properties)) {
+    if (!isPlainRecord(parameters.properties)) {
       parameters.properties = {}
     }
     const cleanedTool: Record<string, unknown> = {
@@ -187,19 +314,19 @@ export function sanitizeResponsesInput(
   mode: 'codex' | 'chatgpt',
   options?: { store?: unknown }
 ): unknown[] {
-  const stripItemReferences = options?.store !== true || mode === 'codex'
+  const isStateless = options?.store !== true || mode === 'codex'
   const cleaned: Record<string, unknown>[] = []
 
   for (const item of input) {
     if (!isPlainRecord(item)) continue
-    if (stripItemReferences && item.type === 'item_reference') continue
+    if (isStateless && item.type === 'item_reference') continue
 
     const next: Record<string, unknown> = item.role === 'system' ? { ...item, role: 'developer' } : { ...item }
 
     if (next.type === 'function_call') {
       if (typeof next.call_id !== 'string' || !next.call_id.trim()) continue
       if (typeof next.name !== 'string' || !next.name.trim()) continue
-      next.call_id = next.call_id.trim()
+      next.call_id = normalizeResponsesCallId(next.call_id)
       next.name = next.name.trim()
       sanitizeOptionalItemId(next, OPENAI_FUNCTION_CALL_ID_RE)
       next.arguments = coerceToolStringField(next.arguments, '{}')
@@ -209,7 +336,7 @@ export function sanitizeResponsesInput(
 
     if (next.type === 'function_call_output') {
       if (typeof next.call_id !== 'string' || !next.call_id.trim()) continue
-      next.call_id = next.call_id.trim()
+      next.call_id = normalizeResponsesCallId(next.call_id)
       sanitizeOptionalItemId(next, OPENAI_FUNCTION_CALL_OUTPUT_ID_RE)
       next.output = coerceToolStringField(next.output, '')
       cleaned.push(next)
@@ -217,6 +344,10 @@ export function sanitizeResponsesInput(
     }
 
     if (next.type === 'reasoning') {
+      // Stateless Responses (`store: false`) rejects reasoning items lacking `encrypted_content`.
+      if (isStateless && (typeof next.encrypted_content !== 'string' || !next.encrypted_content.trim())) {
+        continue
+      }
       sanitizeOptionalItemId(next, OPENAI_REASONING_ID_RE)
       cleaned.push(next)
       continue
@@ -282,8 +413,9 @@ export function sanitizeResponsesInput(
   }
   withoutOrphanedReasoning.reverse()
 
-  if (withoutOrphanedReasoning.length === 0) {
-    return [{ role: 'user', content: [{ type: 'input_text', text: 'Continue.' }] }]
+  const hasNonDeveloperItem = withoutOrphanedReasoning.some((item) => item.role !== 'developer')
+  if (!hasNonDeveloperItem) {
+    withoutOrphanedReasoning.push({ role: 'user', content: [{ type: 'input_text', text: 'Continue.' }] })
   }
   return withoutOrphanedReasoning
 }

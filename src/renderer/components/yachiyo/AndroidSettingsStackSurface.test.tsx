@@ -1,5 +1,5 @@
 /** @vitest-environment jsdom */
-import { act, cleanup, render, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { createContext, createRef, useContext, useEffect } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { router } from '@/router'
@@ -172,5 +172,178 @@ describe('AndroidSettingsStackSurface', () => {
     // Rotating from wide to portrait clears stale stack entries.
     rerender(page('/settings/provider/openai', false))
     expect(ref.current?.canPop()).toBe(false)
+  })
+
+  it('keeps persistent L0 Settings Home mounted as an inert parallax underlay while a detail page slides over it', () => {
+    const page = (pathname: string) => (
+      <AndroidSettingsStackSurface pathname={pathname} homeContent={<div data-testid="settings-l0">Home</div>}>
+        <div data-testid="settings-l1">Detail: {pathname}</div>
+      </AndroidSettingsStackSurface>
+    )
+
+    const { container, rerender } = render(page('/settings'))
+    const homeLayer = container.querySelector('.yachiyo-settings-stack-home') as HTMLElement
+    expect(homeLayer).not.toBeNull()
+    expect(homeLayer.getAttribute('data-settings-active')).toBe('true')
+    expect(homeLayer.getAttribute('aria-hidden')).toBeNull()
+    expect(container.querySelector('.yachiyo-settings-stack-page')).toBeNull()
+
+    rerender(page('/settings/themes'))
+    expect(container.querySelector('.yachiyo-settings-stack-home')).toBe(homeLayer)
+    expect(homeLayer.getAttribute('aria-hidden')).toBe('true')
+    expect(homeLayer.getAttribute('data-settings-active')).toBe('false')
+    const detailLayer = container.querySelector('.yachiyo-settings-stack-page') as HTMLElement
+    expect(detailLayer).not.toBeNull()
+    expect(detailLayer.getAttribute('data-detail')).toBe('true')
+    expect(detailLayer.getAttribute('data-settings-path')).toBe('/settings/themes')
+  })
+
+  it('never duplicates live Outlets or DOM IDs during persistent-home L1 <-> L2 transitions (P0-3)', () => {
+    const route = createContext('/settings')
+    function LiveDetailOutlet() {
+      const current = useContext(route)
+      return (
+        <div className="yachiyo-settings-detail">
+          <input id="settings-unique-field" aria-label={current} />
+        </div>
+      )
+    }
+    const page = (pathname: string) => (
+      <route.Provider value={pathname}>
+        <AndroidSettingsStackSurface
+          pathname={pathname}
+          homeContent={<div className="yachiyo-settings-home">Home</div>}
+        >
+          <LiveDetailOutlet />
+        </AndroidSettingsStackSurface>
+      </route.Provider>
+    )
+
+    const { container, rerender } = render(page('/settings'))
+    rerender(page('/settings/themes'))
+    rerender(page('/settings/speech'))
+
+    expect(container.querySelectorAll('#settings-unique-field')).toHaveLength(1)
+    expect(container.querySelectorAll('.yachiyo-settings-stack-page')).toHaveLength(1)
+    expect(container.querySelectorAll('.yachiyo-settings-stack-snapshot')).toHaveLength(0)
+    expect(container.querySelector('#settings-unique-field')?.getAttribute('aria-label')).toBe('/settings/speech')
+  })
+
+  it('skips self-managed rubber-band containers and lazy placeholders while attaching to standard settings scrollers (P1-8)', () => {
+    // 1. Self-managed child (e.g. AndroidAboutWorkspace with data-yachiyo-rubberband-self="true") is never double-attached.
+    const selfManaged = render(
+      <AndroidSettingsStackSurface pathname="/about" homeContent={<div className="yachiyo-settings-home" />}>
+        <div className="yachiyo-workspace" data-yachiyo-rubberband-self="true">
+          About
+        </div>
+      </AndroidSettingsStackSurface>
+    )
+    const aboutScroller = selfManaged.container.querySelector('.yachiyo-workspace') as HTMLElement
+    expect(aboutScroller.getAttribute('data-yachiyo-rubberband-container')).toBeNull()
+    selfManaged.unmount()
+
+    // 2. Lazy fallback placeholder does NOT attach rubber-band to the outer non-scrollable stack page.
+    const lazyPending = render(
+      <AndroidSettingsStackSurface pathname="/about" homeContent={<div className="yachiyo-settings-home" />}>
+        <div className="yachiyo-lazy-fallback" aria-busy="true" />
+      </AndroidSettingsStackSurface>
+    )
+    const outerPage = lazyPending.container.querySelector('.yachiyo-settings-stack-page') as HTMLElement
+    expect(outerPage.getAttribute('data-yachiyo-rubberband-container')).toBeNull()
+    lazyPending.unmount()
+
+    // 3. Standard unmanaged .yachiyo-settings-detail scroller receives rubber-band cleanly.
+    const standard = render(
+      <AndroidSettingsStackSurface pathname="/settings/themes" homeContent={<div className="yachiyo-settings-home" />}>
+        <div className="yachiyo-settings-detail">Themes</div>
+      </AndroidSettingsStackSurface>
+    )
+    const detailScroller = standard.container.querySelector('.yachiyo-settings-detail') as HTMLElement
+    expect(detailScroller.getAttribute('data-yachiyo-rubberband-container')).toBe('true')
+  })
+
+  it('disables L0-peeking edge swipe on L2 routes and immediately resets drag/commit state on entryKey change without a 600ms freeze or bounce (P1 #615)', async () => {
+    class PointerEventMock extends MouseEvent {
+      readonly pointerId: number
+      constructor(type: string, init: PointerEventInit = {}) {
+        super(type, init)
+        this.pointerId = init.pointerId ?? 1
+      }
+    }
+
+    const onEdgePop = vi.fn()
+    const renderStack = (pathname: string) => (
+      <AndroidSettingsStackSurface
+        pathname={pathname}
+        homeContent={<div className="yachiyo-settings-home">Home</div>}
+        onEdgePop={onEdgePop}
+      >
+        <div className="yachiyo-settings-detail">Detail: {pathname}</div>
+      </AndroidSettingsStackSurface>
+    )
+
+    // 1. L0 -> L1 (/settings/provider) -> L2 (/settings/provider/openai): L2 must NOT expose L0-peeking edge swipe.
+    const view = render(renderStack('/settings'))
+    view.rerender(renderStack('/settings/provider'))
+    expect(view.container.querySelector('.yachiyo-settings-stack-page')?.getAttribute('data-edge-swipe-home')).toBe('true')
+
+    view.rerender(renderStack('/settings/provider/openai'))
+    const l2Page = view.container.querySelector('.yachiyo-settings-stack-page') as HTMLElement
+    const homeLayer = view.container.querySelector('.yachiyo-settings-stack-home') as HTMLElement
+    expect(l2Page.getAttribute('data-edge-swipe-home')).toBe('false')
+
+    vi.spyOn(l2Page, 'getBoundingClientRect').mockReturnValue({
+      left: 0,
+      top: 0,
+      right: 360,
+      bottom: 800,
+      width: 360,
+      height: 800,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    })
+    fireEvent(l2Page, new PointerEventMock('pointerdown', { bubbles: true, button: 0, pointerId: 1, clientX: 10, clientY: 300 }))
+    fireEvent(l2Page, new PointerEventMock('pointermove', { bubbles: true, pointerId: 1, clientX: 220, clientY: 300 }))
+    fireEvent(l2Page, new PointerEventMock('pointerup', { bubbles: true, pointerId: 1, clientX: 220, clientY: 300 }))
+    expect(onEdgePop).not.toHaveBeenCalled()
+    expect(homeLayer.getAttribute('data-settings-active')).toBe('false')
+
+    // Multi-hop stack (/settings -> /about -> /settings/downloads) also disables L0-peeking edge swipe.
+    view.rerender(renderStack('/settings'))
+    view.rerender(renderStack('/about'))
+    expect(view.container.querySelector('.yachiyo-settings-stack-page')?.getAttribute('data-edge-swipe-home')).toBe('true')
+    view.rerender(renderStack('/settings/downloads'))
+    expect(view.container.querySelector('.yachiyo-settings-stack-page')?.getAttribute('data-edge-swipe-home')).toBe('false')
+
+    // 2. Popping back to L1 re-enables L0 edge swipe; if a committed pop lands on another detail entryKey,
+    // edgeCommitted + dragX reset synchronously on key change with zero 600ms stall or bounce from right.
+    view.rerender(renderStack('/about'))
+    const l1Page = view.container.querySelector('.yachiyo-settings-stack-page') as HTMLElement
+    expect(l1Page.getAttribute('data-edge-swipe-home')).toBe('true')
+    vi.spyOn(l1Page, 'getBoundingClientRect').mockReturnValue({
+      left: 0,
+      top: 0,
+      right: 360,
+      bottom: 800,
+      width: 360,
+      height: 800,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    })
+
+    fireEvent(l1Page, new PointerEventMock('pointerdown', { bubbles: true, button: 0, pointerId: 2, clientX: 8, clientY: 300 }))
+    fireEvent(l1Page, new PointerEventMock('pointermove', { bubbles: true, pointerId: 2, clientX: 240, clientY: 300 }))
+    fireEvent(l1Page, new PointerEventMock('pointerup', { bubbles: true, pointerId: 2, clientX: 240, clientY: 300 }))
+
+    await waitFor(() => expect(onEdgePop).toHaveBeenCalledTimes(1))
+
+    // Simulate landing on a different detail entryKey (isDetail stays true): must reset immediately, never wait 600ms.
+    view.rerender(renderStack('/settings/themes'))
+    expect(homeLayer.getAttribute('data-settings-active')).toBe('false')
+    const nextDetailPage = view.container.querySelector('.yachiyo-settings-stack-page') as HTMLElement
+    expect(nextDetailPage.getAttribute('data-settings-path')).toBe('/settings/themes')
+    expect(nextDetailPage.style.transform).toBe('')
   })
 })

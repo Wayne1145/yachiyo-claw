@@ -10,6 +10,7 @@ import { ModelProviderEnum, ModelProviderType } from '@shared/types'
 import { getProviderDefinition } from '@shared/providers'
 import { YACHIYO_API_HOST, YACHIYO_DEFAULT_MODEL } from '@shared/providers/definitions/yachiyo'
 import { normalizeOpenAIApiHostAndPath } from '@shared/utils/llm_utils'
+import { getMessageText } from '@shared/utils/message'
 import { useSyncExternalStore } from 'react'
 import { copyAgentSessionConfig, saveAgentSessionConfig } from '@/mobile/agent-session-config'
 import { buildAgentIdentityPrompt } from '@/mobile/agent-profile'
@@ -36,12 +37,14 @@ import {
 
 const STORAGE_KEY = 'yachiyo-scheduled-agent-tasks-v1'
 const MANUAL_RUN_OVERLAY_KEY = 'yachiyo-scheduled-manual-runs-v1'
+const RUNTIME_FINGERPRINT_KEY = 'yachiyo-scheduled-runtime-fingerprint-v1'
 const CHANGE_EVENT = 'yachiyo-scheduled-agent-tasks-change'
 const NATIVE_MIGRATION_KEY = 'yachiyo-scheduled-agent-tasks-native-migrated-v1'
 
 interface ManualRunOverlay {
   lastRunAt: number
   lastSessionId?: string
+  lastResult?: string
   lastError?: string
   status?: ScheduledTaskStatus
 }
@@ -120,6 +123,8 @@ let cachedRaw = ''
 let cachedTasks: ScheduledAgentTask[] = []
 let draining = false
 let nativeInitialization: Promise<void> | null = null
+let nativeSchedulesLoaded = false
+let pendingRuntimeResync = false
 
 function usesNativeScheduler(): boolean {
   return Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android'
@@ -239,6 +244,7 @@ export function projectNativeSchedule(
   const resolvedLastSessionId = manualIsNewer
     ? (manual.lastSessionId || meta.sessionId || previous?.lastSessionId)
     : (meta.sessionId || previous?.lastSessionId)
+  const resolvedLastResult = manualIsNewer ? (manual.lastResult ?? '') : record.lastResult
   const resolvedLastError = manualIsNewer
     ? manual.lastError
     : record.status === 'succeeded'
@@ -259,7 +265,7 @@ export function projectNativeSchedule(
     createdAt: record.createdAt,
     lastRunAt: resolvedLastRunAt,
     lastSessionId: resolvedLastSessionId,
-    lastResult: record.lastResult,
+    lastResult: resolvedLastResult,
     lastError: resolvedLastError,
     nativeStatus: record.status,
     currentExecutionId: record.currentExecutionId,
@@ -643,6 +649,14 @@ async function initializeNativeScheduler(): Promise<void> {
     }
     await reconcileNativeSchedules()
     await refreshNativeSchedules()
+    nativeSchedulesLoaded = true
+    const currentFingerprint = getHeadlessRuntimeFingerprint()
+    const persistedFingerprint =
+      typeof localStorage !== 'undefined' ? localStorage.getItem(RUNTIME_FINGERPRINT_KEY) : null
+    if (pendingRuntimeResync || persistedFingerprint !== currentFingerprint) {
+      pendingRuntimeResync = false
+      await resyncNativeScheduleRuntimes()
+    }
     await drainNativeScheduleEvents()
   })().catch((error) => {
     // Allow subsequent calls to retry after a transient native scheduler startup error.
@@ -696,14 +710,32 @@ export async function executeScheduledAgentTask(
   const startedAt = Date.now()
   try {
     const sessionId = await createAndRunAgentConversation(task, options.navigateToConversation ?? true)
-    const session = queryClient.getQueryData<{ messages?: Array<{ error?: string }> }>([TASK_SESSION_QUERY_KEY, sessionId])
+    const session = queryClient.getQueryData<{ messages?: Array<{ error?: string; role?: string; contentParts?: unknown[]; content?: string }> }>([
+      TASK_SESSION_QUERY_KEY,
+      sessionId,
+    ])
     const lastMessage = session?.messages?.[session.messages.length - 1]
     if (lastMessage?.error) throw new Error(String(lastMessage.error).slice(0, 1_024))
+    const completedAt = Date.now()
+    const replyText =
+      lastMessage && lastMessage.role === 'assistant' ? getMessageText(lastMessage as never).trim().slice(0, 1_024) : ''
+    const manualLastResult = JSON.stringify({
+      sessionId,
+      runAt: startedAt,
+      completedAt,
+      ...(replyText ? { text: replyText } : {}),
+    })
     const consumeSchedule = options.consumeSchedule ?? false
     const repeating = task.repeat !== 'once'
     const nextStatus: ScheduledTaskStatus = consumeSchedule && !repeating ? 'completed' : 'scheduled'
     if (usesNativeScheduler()) {
-      saveManualRunOverlay(id, { lastRunAt: startedAt, lastSessionId: sessionId, lastError: undefined, status: nextStatus })
+      saveManualRunOverlay(id, {
+        lastRunAt: startedAt,
+        lastSessionId: sessionId,
+        lastResult: manualLastResult,
+        lastError: undefined,
+        status: nextStatus,
+      })
     }
     updateScheduledAgentTask(
       id,
@@ -716,6 +748,7 @@ export async function executeScheduledAgentTask(
             : task.runAt,
         lastRunAt: startedAt,
         lastSessionId: sessionId,
+        lastResult: manualLastResult,
         lastError: undefined,
       },
       { persistNative: false }
@@ -725,7 +758,7 @@ export async function executeScheduledAgentTask(
     const repeating = task.repeat !== 'once'
     const errorMessage = error instanceof Error ? error.message : String(error)
     if (usesNativeScheduler()) {
-      saveManualRunOverlay(id, { lastRunAt: startedAt, lastError: errorMessage, status: 'failed' })
+      saveManualRunOverlay(id, { lastRunAt: startedAt, lastResult: '', lastError: errorMessage, status: 'failed' })
     }
     updateScheduledAgentTask(
       id,
@@ -737,6 +770,7 @@ export async function executeScheduledAgentTask(
             ? calculateNextScheduledRunAt(task.repeat, task.runAt, Date.now())
             : task.runAt,
         lastRunAt: startedAt,
+        lastResult: '',
         lastError: errorMessage,
       },
       { persistNative: false }
@@ -768,13 +802,14 @@ export async function runDueScheduledAgentTasks(now = Date.now()): Promise<void>
   }
 }
 
-function getHeadlessRuntimeFingerprint(): string {
+export function getHeadlessRuntimeFingerprint(): string {
   const settings = settingsStore.getState()
   const selected = settings.defaultChatModel ?? {
     provider: ModelProviderEnum.Yachiyo,
     model: YACHIYO_DEFAULT_MODEL,
   }
   const provider = settings.providers?.[selected.provider]
+  const custom = settings.customProviders?.find((entry) => entry.id === selected.provider)
   return [
     selected.provider,
     selected.model,
@@ -782,15 +817,46 @@ function getHeadlessRuntimeFingerprint(): string {
     provider?.oauth?.accessToken || '',
     provider?.apiHost || '',
     provider?.apiPath || '',
+    custom?.type || '',
+    custom?.defaultSettings?.apiHost || '',
+    custom?.defaultSettings?.apiPath || '',
+    settings.defaultPrompt || '',
+    buildAgentIdentityPrompt() || '',
     settings.reasoningStrength || '',
   ].join('|')
 }
 
 export async function resyncNativeScheduleRuntimes(): Promise<void> {
   if (!usesNativeScheduler()) return
-  const enabledTasks = cachedTasks.filter((task) => task.enabled)
-  if (enabledTasks.length === 0) return
-  await Promise.all(enabledTasks.map((task) => upsertNativeSchedule(nativeScheduleInput(task)).catch(() => undefined)))
+  if (!nativeSchedulesLoaded) {
+    pendingRuntimeResync = true
+    return
+  }
+  const fingerprint = getHeadlessRuntimeFingerprint()
+  const eligibleTasks = cachedTasks.filter(
+    (task) => task.enabled && task.status !== 'running' && task.nativeStatus !== 'running' && task.nativeStatus !== 'claimed'
+  )
+  let allSucceeded = true
+  if (eligibleTasks.length > 0) {
+    const results = await Promise.all(
+      eligibleTasks.map((task) =>
+        upsertNativeSchedule(nativeScheduleInput(task))
+          .then(() => true)
+          .catch(() => false)
+      )
+    )
+    allSucceeded = results.every(Boolean)
+  }
+  const skippedRunning = cachedTasks.some(
+    (task) => task.enabled && (task.status === 'running' || task.nativeStatus === 'running' || task.nativeStatus === 'claimed')
+  )
+  if (allSucceeded && !skippedRunning && typeof localStorage !== 'undefined') {
+    try {
+      localStorage.setItem(RUNTIME_FINGERPRINT_KEY, fingerprint)
+    } catch {
+      // Ignore storage quota errors on fingerprint persistence.
+    }
+  }
 }
 
 export function installScheduledAgentTaskRunner(): () => void {

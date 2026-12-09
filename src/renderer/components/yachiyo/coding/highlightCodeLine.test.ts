@@ -68,4 +68,19 @@ describe('highlightCodeLine zero-dependency tokenizer', () => {
     expect(htmlLines[2][0]).toEqual({ kind: 'comment', text: '-->' })
     expect(htmlLines[2].some((tok) => tok.kind === 'tag' && tok.text === '<span>')).toBe(true)
   })
+
+  it('closes multi-line block comments on >800-char lines and treats /*/ as unclosed', () => {
+    const longClosingLine = `${'x'.repeat(820)} */ const afterLong = 1`
+    const longResult = highlightCodeLines(['/* open', longClosingLine, 'const restored = true'], 'TS')
+    expect(longResult[0]).toEqual([{ kind: 'comment', text: '/* open' }])
+    expect(longResult[1][0].kind).toBe('comment')
+    expect(longResult[1][0].text.endsWith('*/')).toBe(true)
+    expect(longResult[1][1].kind).toBe('plain')
+    expect(longResult[2].some((tok) => tok.kind === 'keyword' && tok.text === 'const')).toBe(true)
+
+    const slashStarSlash = highlightCodeLines(['/*/', 'still inside comment', '*/ const ok = 1'], 'TS')
+    expect(slashStarSlash[1]).toEqual([{ kind: 'comment', text: 'still inside comment' }])
+    expect(slashStarSlash[2][0]).toEqual({ kind: 'comment', text: '*/' })
+    expect(slashStarSlash[2].some((tok) => tok.kind === 'keyword' && tok.text === 'const')).toBe(true)
+  })
 })

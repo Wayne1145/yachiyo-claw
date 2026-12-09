@@ -380,6 +380,176 @@ public class DownloadTransferTest {
         assertArrayEquals(payload, Files.readAllBytes(target.toPath()));
     }
 
+    @Test public void chunkedTransferSkipsZeroZeroProbeAndPreservesChunksAcrossThreadCountChanges() throws Exception {
+        File target = new File(folder.getRoot(), "chunked-handoff.bin");
+        long chunkSize = 128L * 1024L;
+        AtomicInteger zeroZeroProbes = new AtomicInteger();
+        DownloadTransfer.ConnectionFactory delegate = factory();
+        DownloadTransfer.ConnectionFactory trackingFactory = (start, end) -> {
+            if (start == 0L && end == 0L) zeroZeroProbes.incrementAndGet();
+            return delegate.open(start, end);
+        };
+
+        // Phase 1: Start with 3 threads (mirror cap) and stop deterministically once >= 2 chunks are persisted.
+        DownloadTransfer.StopSignal stopAfterPart = () -> DownloadTransfer.resumableBytes(target, payload.length) >= 2L * chunkSize;
+        assertThrows(Exception.class, () -> DownloadTransfer.download(
+            target,
+            payload.length,
+            sha,
+            3,
+            0,
+            chunkSize,
+            Boolean.TRUE,
+            trackingFactory,
+            noProgress,
+            stopAfterPart
+        ));
+        assertEquals("pre-probed rangeSupportKnown=TRUE must skip Range 0-0 probe", 0, zeroZeroProbes.get());
+        long resumableAfterPhase1 = DownloadTransfer.resumableBytes(target, payload.length);
+        assertTrue("completed chunks must be tracked for resume", resumableAfterPhase1 >= chunkSize);
+
+        // Phase 2: Switch to 6 threads (official VPN cap) and verify completed chunks are NOT re-downloaded.
+        server.servedBytes.set(0);
+        DownloadTransfer.download(
+            target,
+            payload.length,
+            sha,
+            6,
+            0,
+            chunkSize,
+            Boolean.TRUE,
+            trackingFactory,
+            noProgress,
+            noStop
+        );
+        assertEquals(0, zeroZeroProbes.get());
+        assertArrayEquals(payload, Files.readAllBytes(target.toPath()));
+        assertTrue(
+            "switching from 3 to 6 threads must reuse completed chunks instead of restarting from 0",
+            server.servedBytes.get() <= payload.length - resumableAfterPhase1
+        );
+    }
+
+    @Test public void fatalChunkFailureNeverMarksAbortedSiblingChunksCompleted() throws Exception {
+        File target = new File(folder.getRoot(), "fatal-sibling-guard.bin");
+        long chunkSize = 128L * 1024L;
+        CountDownLatch slowSiblingsStarted = new CountDownLatch(2);
+        CountDownLatch releaseSlowSiblings = new CountDownLatch(1);
+        DownloadTransfer.ResponseFactory faultyFactory = (start, end) -> {
+            int chunkIdx = (int) (start / chunkSize);
+            if (chunkIdx == 0) {
+                // Chunk 0 completes cleanly.
+                return sliceResponse(206, start, end, payload.length, payload, null, null);
+            }
+            if (chunkIdx == 1) {
+                // Wait until sibling chunks 2 & 3 are mid-stream, then fail fatally (non-retryable 404).
+                slowSiblingsStarted.await(5, TimeUnit.SECONDS);
+                return new DownloadTransfer.TransferResponse() {
+                    @Override public int statusCode() { return 404; }
+                    @Override public String header(String name) { return null; }
+                    @Override public long contentLength() { return 0; }
+                    @Override public InputStream body() { return new java.io.ByteArrayInputStream(new byte[0]); }
+                    @Override public void close() {}
+                };
+            }
+            // Sibling chunks 2 & 3 write only a partial slice, then pause until fatalError triggers abort.
+            return sliceResponse(206, start, end, payload.length, payload, slowSiblingsStarted, releaseSlowSiblings);
+        };
+
+        assertThrows(Exception.class, () -> DownloadTransfer.download(
+            target,
+            payload.length,
+            sha,
+            4,
+            0,
+            chunkSize,
+            Boolean.TRUE,
+            faultyFactory,
+            noProgress,
+            noStop
+        ));
+        releaseSlowSiblings.countDown();
+
+        // Only genuinely finished chunk(s) (e.g. chunk 0) may be recorded as completed; aborted partial
+        // sibling chunks MUST NOT be marked completed in chunks.properties.
+        long resumable = DownloadTransfer.resumableBytes(target, payload.length);
+        assertTrue("aborted partial sibling chunks must not inflate resumableBytes", resumable <= chunkSize);
+
+        // Resuming from a healthy server must download all incomplete/aborted chunks and pass SHA-256 cleanly.
+        DownloadTransfer.download(
+            target,
+            payload.length,
+            sha,
+            4,
+            0,
+            chunkSize,
+            Boolean.TRUE,
+            factory(),
+            noProgress,
+            noStop
+        );
+        assertArrayEquals(payload, Files.readAllBytes(target.toPath()));
+    }
+
+    private static DownloadTransfer.TransferResponse sliceResponse(
+        int status,
+        long start,
+        long end,
+        int total,
+        byte[] data,
+        CountDownLatch onHalfway,
+        CountDownLatch gateAfterHalfway
+    ) {
+        int len = (int) (end - start + 1L);
+        String contentRange = "bytes " + start + "-" + end + "/" + total;
+        return new DownloadTransfer.TransferResponse() {
+            @Override public int statusCode() { return status; }
+            @Override public String header(String name) {
+                return "Content-Range".equalsIgnoreCase(name) ? contentRange : null;
+            }
+            @Override public long contentLength() { return len; }
+            @Override public InputStream body() {
+                if (onHalfway == null) {
+                    return new java.io.ByteArrayInputStream(data, (int) start, len);
+                }
+                return new InputStream() {
+                    private int cursor = 0;
+                    private boolean paused = false;
+
+                    @Override public int read() throws IOException {
+                        byte[] single = new byte[1];
+                        int n = read(single, 0, 1);
+                        return n <= 0 ? -1 : (single[0] & 0xFF);
+                    }
+
+                    @Override public int read(byte[] b, int off, int reqLen) throws IOException {
+                        if (cursor >= len) return -1;
+                        if (!paused) {
+                            paused = true;
+                            int firstSlice = Math.min(Math.min(reqLen, 4096), len - cursor);
+                            System.arraycopy(data, (int) start + cursor, b, off, firstSlice);
+                            cursor += firstSlice;
+                            onHalfway.countDown();
+                            return firstSlice;
+                        }
+                        if (gateAfterHalfway != null) {
+                            try { gateAfterHalfway.await(500, TimeUnit.MILLISECONDS); }
+                            catch (InterruptedException interrupted) {
+                                Thread.currentThread().interrupt();
+                                throw new IOException("interrupted", interrupted);
+                            }
+                        }
+                        int slice = Math.min(Math.min(reqLen, 4096), len - cursor);
+                        System.arraycopy(data, (int) start + cursor, b, off, slice);
+                        cursor += slice;
+                        return slice;
+                    }
+                };
+            }
+            @Override public void close() {}
+        };
+    }
+
     // --- helpers ---
 
     private static String sha256(byte[] data) throws Exception {

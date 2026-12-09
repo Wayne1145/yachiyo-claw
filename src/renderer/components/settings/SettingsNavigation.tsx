@@ -1,5 +1,13 @@
 import { SystemProviders } from '@shared/defaults'
-import { IconChevronRight, IconPuzzle, IconSearch, IconX } from '@tabler/icons-react'
+import {
+  IconChevronRight,
+  IconDownload,
+  IconPuzzle,
+  IconRefresh,
+  IconSearch,
+  IconShieldCheck,
+  IconX,
+} from '@tabler/icons-react'
 import { Link, useRouterState } from '@tanstack/react-router'
 import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -11,10 +19,13 @@ import { registerBuiltinFeatures } from '@/features/builtin-features'
 import { getEnabledFeatureIds, resolveRendererFeaturePlatform } from '@/features/feature-runtime'
 import { getSettingsEntries } from '@/features/ui-registry'
 import { normalizeAndroidShellPathname } from '@/mobile/android-app-shell'
+import { triggerHaptic } from '@/mobile/haptics'
 import { getSharedUserContext } from '@/mobile/shared-user-context'
+import platform from '@/platform'
 import { usePluginStore } from '@/plugins/plugin-manager'
 import { useSettingsStore } from '@/stores/settingsStore'
 import { useThemeStore } from '@/stores/themeStore'
+import { reopenUpdateDialog, useUpdateStore } from '@/stores/updateStore'
 import {
   CORE_SETTINGS,
   DEVELOPER_SETTINGS,
@@ -59,8 +70,27 @@ export function SettingsNavigation({
   const contributionPluginIds = usePluginStore((state) => state.contributionPluginIds)
   const activeThemeId = useThemeStore((state) => state.activeThemeId)
   const installedThemes = useThemeStore((state) => state.installed)
+  const updateStatus = useUpdateStore((state) => state.status)
+  const updateVersion = useUpdateStore((state) => state.version)
+  const updateProgress = useUpdateStore((state) => state.progress)
+  const updatePaused = useUpdateStore((state) => state.paused)
+  const [appVersion, setAppVersion] = useState('')
   const [hasUserMemory, setHasUserMemory] = useState<boolean>(() => (compact ? false : hasConfiguredSharedMemory()))
   const systemProviders = useMemo(() => (compact ? [] : SystemProviders()), [compact])
+
+  useEffect(() => {
+    if (compact) return
+    let active = true
+    void platform
+      .getVersion?.()
+      .then((value) => {
+        if (active && value) setAppVersion(value)
+      })
+      .catch(() => undefined)
+    return () => {
+      active = false
+    }
+  }, [compact])
 
   useEffect(() => {
     if (compact) return
@@ -111,6 +141,10 @@ export function SettingsNavigation({
       installedThemes,
       hasSharedUserMemory: hasUserMemory,
       installedPluginsCount: plugins.length,
+      updateStatus,
+      updateVersion,
+      updateProgress,
+      appVersion,
       systemProviders,
     }),
     [
@@ -124,10 +158,65 @@ export function SettingsNavigation({
       installedThemes,
       hasUserMemory,
       plugins.length,
+      updateStatus,
+      updateVersion,
+      updateProgress,
+      appVersion,
       systemProviders,
     ]
   )
   const trimmedQuery = query.trim()
+  const showUpdateBanner =
+    !compact &&
+    !trimmedQuery &&
+    (updateStatus === 'available' ||
+      updateStatus === 'downloading' ||
+      updateStatus === 'downloaded' ||
+      updateStatus === 'permission-required')
+  const bannerTone =
+    updateStatus === 'downloaded' || updateStatus === 'permission-required' ? 'positive' : 'accent'
+  const bannerTitle =
+    updateStatus === 'downloaded'
+      ? updateVersion
+        ? t('更新已就绪 · v{{version}}', { version: updateVersion })
+        : t('更新安装包已就绪')
+      : updateStatus === 'permission-required'
+        ? t('软件更新待授权安装')
+        : updateStatus === 'downloading'
+          ? updateVersion
+            ? t('正在下载 v{{version}}', { version: updateVersion })
+            : t('正在下载软件更新')
+          : updateVersion
+            ? t('软件更新 · v{{version}}', { version: updateVersion })
+            : t('发现新版本')
+  const bannerDesc =
+    updateStatus === 'downloaded'
+      ? t('安装包已通过安全校验，点击立即安装')
+      : updateStatus === 'permission-required'
+        ? t('允许安装未知应用权限后即可继续升级')
+        : updateStatus === 'downloading'
+          ? t('正在后台高速下载，点击查看进度与线路')
+          : updatePaused
+            ? t('下载已暂停，点击继续下载新版本')
+            : t('点击查看更新日志、切换通道或立即下载')
+  const bannerBadge =
+    updateStatus === 'downloaded'
+      ? t('立即安装')
+      : updateStatus === 'permission-required'
+        ? t('前往授权')
+        : updateStatus === 'downloading'
+          ? `${Math.max(0, Math.min(100, Math.round(updateProgress)))}%`
+          : updatePaused
+            ? t('继续下载')
+            : t('查看更新')
+  const BannerIcon =
+    updateStatus === 'downloaded' || updateStatus === 'permission-required'
+      ? IconShieldCheck
+      : updateStatus === 'downloading'
+        ? IconDownload
+        : IconRefresh
+  const showBannerProgress =
+    updateStatus === 'downloading' || (updateStatus === 'available' && updatePaused && updateProgress > 0)
 
   return (
     <div
@@ -165,6 +254,39 @@ export function SettingsNavigation({
           </button>
         )}
       </div>
+      {showUpdateBanner && (
+        <button
+          type="button"
+          className="settings-update-banner"
+          data-status={updateStatus}
+          data-tone={bannerTone}
+          data-testid="settings-update-banner"
+          onClick={() => {
+            triggerHaptic('selection')
+            reopenUpdateDialog()
+          }}
+        >
+          <span className="settings-update-banner-icon" aria-hidden="true">
+            <BannerIcon size={20} stroke={1.85} />
+          </span>
+          <span className="settings-update-banner-copy">
+            <strong className="settings-update-banner-title">{bannerTitle}</strong>
+            <span className="settings-update-banner-desc">{bannerDesc}</span>
+          </span>
+          <span className="settings-update-banner-trailing">
+            <span className="settings-update-banner-badge">{bannerBadge}</span>
+            <IconChevronRight size={17} aria-hidden="true" />
+          </span>
+          {showBannerProgress && (
+            <span className="settings-update-banner-progress" aria-hidden="true">
+              <span
+                className="settings-update-banner-progress-bar"
+                style={{ width: `${Math.max(4, Math.min(100, Math.round(updateProgress)))}%` }}
+              />
+            </span>
+          )}
+        </button>
+      )}
       <nav aria-label={String(t('设置分类'))} className="settings-navigation-groups">
         {SETTINGS_GROUPS.map((group) => {
           const items = visible.filter((entry) => entry.group === group.id)

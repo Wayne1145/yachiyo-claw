@@ -16,11 +16,14 @@ import {
 } from '@tabler/icons-react'
 import { useAtomValue, useSetAtom } from 'jotai'
 import {
+  type ComponentPropsWithoutRef,
+  createContext,
   type FC,
   forwardRef,
   memo,
   type UIEventHandler,
   useCallback,
+  useContext,
   useEffect,
   useImperativeHandle,
   useMemo,
@@ -28,12 +31,19 @@ import {
   useState,
 } from 'react'
 import { useTranslation } from 'react-i18next'
-import { type StateSnapshot, Virtuoso, type VirtuosoHandle } from 'react-virtuoso'
+import { Virtuoso, type VirtuosoHandle } from 'react-virtuoso'
 import { platformTypeAtom } from '@/hooks/useNeedRoomForWinControls'
 import { useIsSmallScreen } from '@/hooks/useScreenChange'
 import { useInAndroidAppShell } from '@/components/yachiyo/AndroidAppShellContext'
+import { attachAppleRubberBand } from '@/components/yachiyo/useAppleRubberBand'
 import { cn } from '@/lib/utils'
+import { triggerHaptic } from '@/mobile/haptics'
 import * as atoms from '@/stores/atoms'
+import {
+  clearScrollPositionCache,
+  getScrollPosition,
+  setScrollPosition,
+} from '@/stores/session/scrollPositionCache'
 import {
   deleteFork,
   expandFork,
@@ -55,28 +65,7 @@ import Message from './Message'
 import MessageNavigation, { ScrollToBottomButton } from './MessageNavigation'
 import SummaryMessage from './SummaryMessage'
 
-// LRU-like cache with max size to prevent unbounded memory growth
-const MAX_SCROLL_CACHE_SIZE = 100
-const sessionScrollPositionCache = new Map<string, StateSnapshot>()
-
-function setScrollPosition(sessionId: string, snapshot: StateSnapshot) {
-  // Delete and re-add to move to end (most recently used)
-  sessionScrollPositionCache.delete(sessionId)
-  sessionScrollPositionCache.set(sessionId, snapshot)
-
-  // Evict oldest entries if over limit
-  if (sessionScrollPositionCache.size > MAX_SCROLL_CACHE_SIZE) {
-    const firstKey = sessionScrollPositionCache.keys().next().value
-    if (firstKey) {
-      sessionScrollPositionCache.delete(firstKey)
-    }
-  }
-}
-
-// Export cleanup function for use when sessions are deleted
-export function clearScrollPositionCache(sessionId: string) {
-  sessionScrollPositionCache.delete(sessionId)
-}
+export { clearScrollPositionCache }
 
 export interface MessageListRef {
   scrollToTop: (behavior?: ScrollBehavior) => void
@@ -101,9 +90,32 @@ type MessageRenderItem =
       messages: [SessionMessage] | [SessionMessage, SessionMessage]
     }
 
+const VirtuosoListTargetContext = createContext<((node: HTMLDivElement | null) => void) | null>(null)
+
+const VirtuosoRubberBandList = forwardRef<HTMLDivElement, ComponentPropsWithoutRef<'div'>>((props, forwardedRef) => {
+  const onListNode = useContext(VirtuosoListTargetContext)
+  const mergedRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      if (typeof forwardedRef === 'function') {
+        forwardedRef(node)
+      } else if (forwardedRef) {
+        forwardedRef.current = node
+      }
+      onListNode?.(node)
+    },
+    [forwardedRef, onListNode]
+  )
+  return <div {...props} ref={mergedRef} />
+})
+
 const androidMessageListComponents = {
   Header: () => <div className="yachiyo-message-list-header-clearance" aria-hidden="true" />,
   Footer: () => <div className="yachiyo-message-list-footer-clearance" aria-hidden="true" />,
+  List: VirtuosoRubberBandList,
+}
+
+const mobileRubberBandComponents = {
+  List: VirtuosoRubberBandList,
 }
 
 const MessageList = forwardRef<MessageListRef, MessageListProps>((props, ref) => {
@@ -181,6 +193,14 @@ const MessageList = forwardRef<MessageListRef, MessageListProps>((props, ref) =>
 
   const virtuoso = useRef<VirtuosoHandle>(null)
   const messageListRef = useRef<HTMLDivElement>(null)
+  const [virtuosoScrollerEl, setVirtuosoScrollerEl] = useState<HTMLElement | null>(null)
+  const [virtuosoListEl, setVirtuosoListEl] = useState<HTMLDivElement | null>(null)
+  const handleVirtuosoScrollerRef = useCallback((node: HTMLElement | Window | null) => {
+    setVirtuosoScrollerEl(node instanceof HTMLElement ? node : null)
+  }, [])
+  const handleVirtuosoListNode = useCallback((node: HTMLDivElement | null) => {
+    setVirtuosoListEl(node)
+  }, [])
   const androidHeaderClearanceRef = useRef(0)
   const prevFooterClearanceRef = useRef(0)
   const atBottomRef = useRef(false)
@@ -202,14 +222,16 @@ const MessageList = forwardRef<MessageListRef, MessageListProps>((props, ref) =>
   const handleMessageNavigationVisibleChanged = useCallback((v: boolean) => setMessageNavigationVisible(v), [])
 
   const handleScrollToTop = useCallback(() => {
+    if (inAndroidAppShell || isSmallScreen) triggerHaptic('selection')
     if (inAndroidAppShell) {
       virtuoso.current?.scrollTo({ top: 0, behavior: 'smooth' })
       return
     }
     virtuoso.current?.scrollToIndex({ index: 0, align: 'start', behavior: 'smooth' })
-  }, [inAndroidAppShell])
+  }, [inAndroidAppShell, isSmallScreen])
 
   const handleScrollToBottom = useCallback(() => {
+    if (inAndroidAppShell || isSmallScreen) triggerHaptic('impact-light')
     const scroll = () => virtuoso.current?.scrollTo({ top: Infinity, behavior: 'smooth' })
     if (!inAndroidAppShell) {
       scroll()
@@ -222,9 +244,10 @@ const MessageList = forwardRef<MessageListRef, MessageListProps>((props, ref) =>
       bottomScrollFrameRef.current = undefined
       scroll()
     })
-  }, [inAndroidAppShell])
+  }, [inAndroidAppShell, isSmallScreen])
 
   const handleScrollToPrev = useCallback(() => {
+    if (inAndroidAppShell || isSmallScreen) triggerHaptic('selection')
     if (messageListRef?.current && virtuoso?.current) {
       const containerRect = messageListRef.current.getBoundingClientRect()
       for (let i = 0; i < renderItems.length; i++) {
@@ -390,6 +413,16 @@ const MessageList = forwardRef<MessageListRef, MessageListProps>((props, ref) =>
   useEffect(() => {
     setMessageListElement(messageListRef)
   }, [])
+
+  // Attach Apple rubber-band physics to Virtuoso's inner components.List wrapper
+  // (NEVER translate [data-virtuoso-scroller] itself, which would distort Virtuoso's height math).
+  useEffect(() => {
+    if (!(inAndroidAppShell || isSmallScreen) || !virtuosoScrollerEl || !virtuosoListEl) return
+    return attachAppleRubberBand(virtuosoScrollerEl, virtuosoListEl, {
+      allowTop: true,
+      allowBottom: true,
+    })
+  }, [inAndroidAppShell, isSmallScreen, virtuosoScrollerEl, virtuosoListEl])
 
   useEffect(() => {
     const element = messageListRef.current
@@ -597,6 +630,8 @@ const MessageList = forwardRef<MessageListRef, MessageListProps>((props, ref) =>
     setIsNewMessage: (value: boolean) => setIsNewMessage(value),
   }))
 
+  const restoredScrollSnapshot = getScrollPosition(currentSession.id)
+
   return (
     <div className={cn('w-full flex-1 min-h-0 mx-auto', props.className)}>
       <BlockCodeCollapsedStateProvider defaultCollapsed={!!settingsStore.getState().autoCollapseCodeBlock}>
@@ -607,33 +642,42 @@ const MessageList = forwardRef<MessageListRef, MessageListProps>((props, ref) =>
           )}
           ref={messageListRef}
         >
-          <Virtuoso
-            style={{ scrollbarGutter: 'stable' }}
-            className={platformType === 'win32' ? 'scrollbar-custom' : ''}
-            data={renderItems}
-            ref={virtuoso}
-            followOutput={inAndroidAppShell ? 'auto' : 'smooth'}
-            atBottomThreshold={inAndroidAppShell || isSmallScreen ? 48 : 16}
-            components={inAndroidAppShell ? androidMessageListComponents : undefined}
-            {...(sessionScrollPositionCache.has(currentSession.id)
-              ? {
-                  restoreStateFrom: sessionScrollPositionCache.get(currentSession.id),
-                  // 需要额外设置 initialScrollTop，否则恢复位置后 scrollTop 为 0。这时如果用户没有滚动，那么下次保存时 scrollTop 将记为 0，导致下一次恢复时位置始终为顶部。
-                  initialScrollTop: sessionScrollPositionCache.get(currentSession.id)?.scrollTop,
-                }
-              : {
-                  initialTopMostItemIndex: inAndroidAppShell
-                    ? { index: Math.max(0, renderItems.length - 1), align: 'end' as const }
-                    : Math.max(0, renderItems.length - 1),
-                })}
-            increaseViewportBy={
-              inAndroidAppShell || isSmallScreen ? { top: 600, bottom: 600 } : { top: 2000, bottom: 2000 }
-            }
-            itemContent={renderItemContent}
-            atTopStateChange={setAtTop}
-            atBottomStateChange={handleAtBottomStateChange}
-            onScroll={handleScroll}
-          />
+          <VirtuosoListTargetContext.Provider value={handleVirtuosoListNode}>
+            <Virtuoso
+              style={{ scrollbarGutter: 'stable' }}
+              className={platformType === 'win32' ? 'scrollbar-custom' : ''}
+              data={renderItems}
+              ref={virtuoso}
+              scrollerRef={handleVirtuosoScrollerRef}
+              followOutput={inAndroidAppShell ? 'auto' : 'smooth'}
+              atBottomThreshold={inAndroidAppShell || isSmallScreen ? 48 : 16}
+              components={
+                inAndroidAppShell
+                  ? androidMessageListComponents
+                  : isSmallScreen
+                    ? mobileRubberBandComponents
+                    : undefined
+              }
+              {...(restoredScrollSnapshot
+                ? {
+                    restoreStateFrom: restoredScrollSnapshot,
+                    // 需要额外设置 initialScrollTop，否则恢复位置后 scrollTop 为 0。这时如果用户没有滚动，那么下次保存时 scrollTop 将记为 0，导致下一次恢复时位置始终为顶部。
+                    initialScrollTop: restoredScrollSnapshot.scrollTop,
+                  }
+                : {
+                    initialTopMostItemIndex: inAndroidAppShell
+                      ? { index: Math.max(0, renderItems.length - 1), align: 'end' as const }
+                      : Math.max(0, renderItems.length - 1),
+                  })}
+              increaseViewportBy={
+                inAndroidAppShell || isSmallScreen ? { top: 600, bottom: 600 } : { top: 2000, bottom: 2000 }
+              }
+              itemContent={renderItemContent}
+              atTopStateChange={setAtTop}
+              atBottomStateChange={handleAtBottomStateChange}
+              onScroll={handleScroll}
+            />
+          </VirtuosoListTargetContext.Provider>
 
           {!(isSmallScreen || inAndroidAppShell) ? (
             <MessageNavigation
@@ -646,52 +690,59 @@ const MessageList = forwardRef<MessageListRef, MessageListProps>((props, ref) =>
             />
           ) : (
             <>
-              <Transition mounted={showScrollToPrev && !atTop} transition="fade-down">
-                {(transitionStyle) => (
-                  <Flex
-                    style={
-                      inAndroidAppShell
-                        ? {
-                            ...transitionStyle,
-                            top: 'max(8px, var(--yachiyo-message-header-clearance, var(--flow-header-height, 56px)))',
-                          }
-                        : transitionStyle
-                    }
-                    className={cn(
-                      'absolute z-20 leading-tight',
-                      inAndroidAppShell
-                        ? 'yachiyo-scroll-jump-pill left-3 right-3 rounded-full bg-chatbox-background-secondary shadow-sm'
-                        : 'top-0 left-0 right-0 bg-chatbox-background-secondary'
-                    )}
-                  >
-                    {[
-                      { text: t('Return to the top'), icon: IconArrowBarToUp, onClick: handleScrollToTop },
-                      {
-                        text: t('Back to previous message'),
-                        icon: IconArrowUp,
-                        onClick: handleScrollToPrev,
-                      },
-                    ].map((item, idx) => (
+              <div
+                className="pointer-events-none absolute left-0 right-0 z-20 flex justify-center px-3"
+                style={
+                  inAndroidAppShell
+                    ? {
+                        top: 'max(8px, var(--yachiyo-message-header-clearance, var(--flow-header-height, 56px)))',
+                      }
+                    : { top: '8px' }
+                }
+              >
+                <Transition mounted={showScrollToPrev && !atTop} transition="fade-down">
+                  {(transitionStyle) => (
+                    <Flex
+                      align="center"
+                      style={transitionStyle}
+                      className="yachiyo-scroll-jump-pill pointer-events-auto inline-flex items-center rounded-full border border-solid border-[var(--flow-divider,var(--chatbox-border-primary))] bg-[var(--flow-content-fill,var(--chatbox-background-primary))] px-1 shadow-md leading-tight"
+                    >
                       <Button
-                        key={item.text}
                         variant="transparent"
-                        className={cn('w-1/2', idx === 0 ? 'border-r border-r-chatbox-border-primary' : '')}
                         classNames={{
                           section: '!mr-xxs',
                         }}
                         size="xs"
                         mih={44}
-                        py={8}
-                        c="chatbox-tertiary"
-                        onClick={item.onClick}
-                        leftSection={<ScalableIcon icon={item.icon} size={16} />}
+                        px={12}
+                        c="chatbox-secondary"
+                        onClick={handleScrollToTop}
+                        leftSection={<ScalableIcon icon={IconArrowBarToUp} size={15} />}
                       >
-                        {item.text}
+                        {t('Return to the top')}
                       </Button>
-                    ))}
-                  </Flex>
-                )}
-              </Transition>
+                      <span
+                        aria-hidden="true"
+                        className="h-4 w-px shrink-0 bg-[var(--flow-divider,var(--chatbox-border-primary))]"
+                      />
+                      <Button
+                        variant="transparent"
+                        classNames={{
+                          section: '!mr-xxs',
+                        }}
+                        size="xs"
+                        mih={44}
+                        px={12}
+                        c="chatbox-secondary"
+                        onClick={handleScrollToPrev}
+                        leftSection={<ScalableIcon icon={IconArrowUp} size={15} />}
+                      >
+                        {t('Back to previous message')}
+                      </Button>
+                    </Flex>
+                  )}
+                </Transition>
+              </div>
               <Transition mounted={!atBottom} transition="slide-up">
                 {(transitionStyle) => (
                   <ScrollToBottomButton

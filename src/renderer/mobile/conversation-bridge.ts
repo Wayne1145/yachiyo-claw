@@ -14,19 +14,57 @@ import { getAgentWorkingDirectory } from './agent-broker'
 import { copyAgentSessionConfig, getAgentSessionConfig, saveAgentSessionConfig } from './agent-session-config'
 import { createChatSessionFromTask, sanitizeBridgedMessage, syncTaskSessionToChat } from './conversation-sync'
 
-function cancelActiveChatSessionGenerations(chat: Session): void {
+async function cancelActiveChatSessionGenerations(
+  chat: Session,
+  options?: { persistCleanup?: boolean }
+): Promise<boolean> {
+  let hadActiveGeneration = false
   for (const message of chat.messages) {
-    if (message.cancel || message.generating) {
+    if (
+      message.cancel ||
+      message.generating ||
+      (message.contentParts || []).some((part) => part.type === 'tool-call' && part.state === 'call')
+    ) {
       message.cancel?.()
+      hadActiveGeneration = true
     }
   }
   for (const thread of chat.threads ?? []) {
     for (const message of thread.messages) {
-      if (message.cancel || message.generating) {
+      if (
+        message.cancel ||
+        message.generating ||
+        (message.contentParts || []).some((part) => part.type === 'tool-call' && part.state === 'call')
+      ) {
         message.cancel?.()
+        hadActiveGeneration = true
       }
     }
   }
+
+  if (!hadActiveGeneration) {
+    return false
+  }
+
+  // Yield one microtask so in-flight AbortSignal listeners observe cancellation
+  // before we serialize the cleaned stopped snapshot into chatStore.
+  await Promise.resolve()
+
+  if (options?.persistCleanup) {
+    const cleanedMessages = chat.messages.map((message) => sanitizeBridgedMessage(message))
+    const cleanedThreads = chat.threads?.map((thread) => ({
+      ...thread,
+      messages: thread.messages.map((message) => sanitizeBridgedMessage(message)),
+    }))
+    await Promise.resolve(
+      chatStore.updateSessionWithMessages(chat.id, {
+        messages: cleanedMessages,
+        ...(cleanedThreads ? { threads: cleanedThreads } : {}),
+      })
+    ).catch(() => undefined)
+  }
+
+  return true
 }
 
 export async function findTaskForChatSession(sessionId: string): Promise<TaskSession | null> {
@@ -38,9 +76,9 @@ export async function ensureAgentTaskForChat(sessionId: string): Promise<TaskSes
   const chat = await chatStore.getSession(sessionId)
   if (!chat) throw new Error('chat_session_not_found')
 
-  // Stop any in-flight Chat stream before copying messages into Agent mode so
-  // half-streamed `generating: true` drafts or dual streams never race.
-  cancelActiveChatSessionGenerations(chat)
+  // Stop any in-flight Chat stream and clear transient `generating` flags on the
+  // Chat session before copying into Agent mode so async abort writes cannot race.
+  await cancelActiveChatSessionGenerations(chat, { persistCleanup: true })
 
   // Mirror the initiator (Chat) as the single source of truth in its exact array order.
   // Never re-sort by `timestamp`: editing an older message in Chat updates its timestamp
@@ -61,7 +99,7 @@ export async function ensureAgentTaskForChat(sessionId: string): Promise<TaskSes
         {
           name: chat.name,
           messages: mirroredMessages,
-          settings: chat.settings,
+          ...(chat.settings ? { settings: chat.settings } : {}),
           workingDirectory,
         },
         { skipLinkedChatSync: true }
@@ -74,7 +112,7 @@ export async function ensureAgentTaskForChat(sessionId: string): Promise<TaskSes
     name: chat.name,
     workingDirectory,
     messages: mirroredMessages,
-    settings: chat.settings,
+    ...(chat.settings ? { settings: chat.settings } : {}),
   })
 }
 
@@ -89,7 +127,7 @@ export async function ensureChatSessionForTask(taskId: string): Promise<string> 
   if (task.linkedSessionId) {
     const linked = await chatStore.getSession(task.linkedSessionId)
     if (linked) {
-      cancelActiveChatSessionGenerations(linked)
+      await cancelActiveChatSessionGenerations(linked, { persistCleanup: false })
       await syncTaskSessionToChat(task)
       return linked.id
     }

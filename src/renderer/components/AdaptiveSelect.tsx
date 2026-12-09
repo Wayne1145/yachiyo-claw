@@ -13,6 +13,7 @@ import { type KeyboardEvent, useEffect, useId, useMemo, useRef, useState } from 
 import { useTranslation } from 'react-i18next'
 import { useAndroidPagerGestureLock } from '@/components/yachiyo/android-pager-gesture-lock'
 import { resolveMobileTransition, SPRING_SNAPPY } from '@/components/yachiyo/mobile-motion'
+import { triggerHaptic } from '@/mobile/haptics'
 
 export interface AdaptiveSelectProps extends Omit<MantineSelectProps, 'onChange'> {
   onChange?: (value: string | null) => void
@@ -207,6 +208,7 @@ export function AdaptiveSelect({
 
   const handleSelectOption = (option: NormalizedOption) => {
     if (option.disabled) return
+    triggerHaptic('selection')
     const isSame = option.value === currentValue
     if (isSame && allowDeselect && clearable) {
       commitValue(null)
@@ -244,6 +246,7 @@ export function AdaptiveSelect({
     const predicted = predictInitialPosition(preferredPosition, triggerRef.current)
     setPopoverPosition(predicted)
     setResolvedPosition(predicted)
+    triggerHaptic('impact-light')
     setOpened(true)
   }
 
@@ -296,7 +299,14 @@ export function AdaptiveSelect({
 
   const isOpened = opened && !disabled
   const isTopPlacement = resolvedPosition.startsWith('top')
-  const verticalOffset = isTopPlacement ? 4 : -4
+  const verticalOffset = isTopPlacement ? 6 : -6
+  const panelTransformOrigin = resolvedPosition.startsWith('left')
+    ? 'center right'
+    : resolvedPosition.startsWith('right')
+      ? 'center left'
+      : isTopPlacement
+        ? 'bottom center'
+        : 'top center'
 
   let flatCursor = -1
 
@@ -375,6 +385,7 @@ export function AdaptiveSelect({
                 className="yachiyo-select-clear"
                 onClick={(event) => {
                   event.stopPropagation()
+                  triggerHaptic('selection')
                   commitValue(null)
                 }}
               >
@@ -394,20 +405,20 @@ export function AdaptiveSelect({
           <motion.div
             className="yachiyo-select-panel"
             data-position={resolvedPosition}
-            initial={reducedMotion ? { opacity: 1 } : { opacity: 0, scale: 0.96, y: verticalOffset }}
+            initial={reducedMotion ? { opacity: 1 } : { opacity: 0, scale: 0.88, y: verticalOffset }}
             animate={
               isOpened
                 ? { opacity: 1, scale: 1, y: 0 }
                 : reducedMotion
                   ? { opacity: 0 }
-                  : { opacity: 0, scale: 0.97, y: verticalOffset }
+                  : { opacity: 0, scale: 0.9, y: verticalOffset }
             }
             transition={
               isOpened
                 ? resolveMobileTransition(SPRING_SNAPPY, reducedMotion)
-                : { duration: reducedMotion ? 0.01 : 0.11, ease: 'easeOut' }
+                : { duration: reducedMotion ? 0.01 : 0.12, ease: [0.22, 1, 0.36, 1] }
             }
-            style={{ transformOrigin: isTopPlacement ? 'bottom center' : 'top center' }}
+            style={{ transformOrigin: panelTransformOrigin }}
           >
             {showSearch && (
               <div className="yachiyo-select-search">
