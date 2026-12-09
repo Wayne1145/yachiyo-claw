@@ -45,7 +45,7 @@ rusqlite = { version = "0.32", features = ["bundled", "modern_sqlite"] }
 
 # Document parsing (pure Rust, no C decompression dependencies)
 flate2 = "1.0"
-zip = { version = "2.2", default-features = false, features = ["deflate"] }
+zip = { version = "9.0", default-features = false, features = ["deflate"] }
 quick-xml = "0.37"
 
 # Crypto, encoding, text & IDs (pure Rust)
