@@ -372,6 +372,32 @@ jobs:
 
           "${apksigner}" verify --verbose --print-certs "${apk}"
 
+      - name: Verify Android update manifest pipeline
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --check scripts/generate-android-update-manifest.mjs
+          node --check scripts/verify-android-update-release.mjs
+
+          stage="${RUNNER_TEMP}/android-update-manifest-ci"
+          rm -rf "${stage}"
+          mkdir -p "${stage}"
+          staged_apk="${stage}/yachiyo-claw-release.apk"
+          manifest="${stage}/update-manifest.json"
+
+          cp android/app/build/outputs/apk/debug/app-debug.apk "${staged_apk}"
+          sha256="$(sha256sum "${staged_apk}" | awk '{print $1}')"
+          printf '%s  yachiyo-claw-release.apk\n' "${sha256}" > "${staged_apk}.sha256"
+
+          node scripts/generate-android-update-manifest.mjs \
+            --apk "${staged_apk}" \
+            --output "${manifest}" \
+            --notes "CI manifest validation"
+          node scripts/verify-android-update-release.mjs \
+            --apk "${staged_apk}" \
+            --manifest "${manifest}" \
+            --skip-signature-check
+
       - name: Upload debug APK
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:

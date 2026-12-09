@@ -6,14 +6,18 @@ import { IconArrowUp } from '@tabler/icons-react'
 import { useQuery } from '@tanstack/react-query'
 import { memo, useEffect, useMemo, useRef } from 'react'
 import { ContextUsageBar } from '@/components/common/ContextUsageBar'
+import { useTaskContextTokens } from '@/hooks/useTaskContextTokens'
 import { speakText } from '@/mobile/speech-runtime'
 import { getContextMessageIds } from '@/packages/context-management/context-builder'
 import { useContextTokens } from '@/packages/context-management/context-tokens'
 import { getSessionQueryOptions, useSession } from '@/stores/chatStore'
+import { useTaskSessionRecord } from '@/stores/taskSessionStore'
 import { CompressionModal } from '../common/CompressionModal'
 import { ScalableIcon } from '../common/ScalableIcon'
 import { MobileTokenUsageSection } from './MobileToolsSheetSections'
 import TokenCountMenu from './TokenCountMenu'
+
+const EMPTY_MESSAGES: Message[] = []
 
 function selectLatestFinishedAssistant(session: Session | null): string | null {
   if (!session?.messages?.length) return null
@@ -41,7 +45,7 @@ export const AutoSpeakSubscriber = memo(function AutoSpeakSubscriber({
   enabled: boolean
 }) {
   const effectiveSessionId = enabled && sessionId && sessionId !== 'new' ? sessionId : null
-  const { data: latestFinished } = useQuery({
+  const { data: latestFinished, isSuccess } = useQuery({
     ...getSessionQueryOptions(effectiveSessionId ?? ''),
     enabled: Boolean(effectiveSessionId),
     select: selectLatestFinishedAssistant,
@@ -53,6 +57,12 @@ export const AutoSpeakSubscriber = memo(function AutoSpeakSubscriber({
     if (!effectiveSessionId) {
       initializedSessionRef.current = null
       spokenIdRef.current = undefined
+      return
+    }
+    // Wait for the initial session query to settle before arming auto-speak;
+    // otherwise a cold-loaded session resolves with a historical reply after
+    // initializedSessionRef was already stamped and speaks old history aloud.
+    if (!isSuccess) {
       return
     }
     if (initializedSessionRef.current !== effectiveSessionId) {
@@ -69,13 +79,14 @@ export const AutoSpeakSubscriber = memo(function AutoSpeakSubscriber({
     if (assistantId === spokenIdRef.current) return
     spokenIdRef.current = assistantId
     if (text) void speakText(text)
-  }, [effectiveSessionId, latestFinished])
+  }, [effectiveSessionId, isSuccess, latestFinished])
 
   return null
 })
 
 type ComposerTokenProps = {
   sessionId?: string
+  taskId?: string
   isNewSession: boolean
   generating: boolean
   settings: SessionSettings
@@ -85,12 +96,33 @@ type ComposerTokenProps = {
   effectiveContextWindow: number | null
 }
 
-/**
- * Isolated context usage progress bar. Pauses session subscription during active
- * streaming (`generating === true`) and keeps the last known count so 30–80 tok/s
- * token updates cause zero re-renders.
- */
-export const ComposerContextUsageBar = memo(function ComposerContextUsageBar({
+const TaskComposerContextUsageBar = memo(function TaskComposerContextUsageBar({
+  taskId,
+  generating,
+  model,
+  effectiveContextWindow,
+}: {
+  taskId: string
+  generating: boolean
+  model?: { provider: string; modelId: string }
+  effectiveContextWindow: number | null
+}) {
+  const { data: taskSession } = useTaskSessionRecord(!generating ? taskId : null)
+  const { totalTokens } = useTaskContextTokens({
+    taskId,
+    messages: !generating ? (taskSession?.messages ?? EMPTY_MESSAGES) : EMPTY_MESSAGES,
+    model,
+    compactionPoints: taskSession?.compactionPoints,
+  })
+  const lastKnownTotalRef = useRef(0)
+  if (!generating) {
+    lastKnownTotalRef.current = totalTokens
+  }
+  const displayedTokens = generating ? lastKnownTotalRef.current : totalTokens
+  return <ContextUsageBar used={displayedTokens} limit={effectiveContextWindow} />
+})
+
+const SessionComposerContextUsageBar = memo(function SessionComposerContextUsageBar({
   sessionId,
   isNewSession,
   generating,
@@ -99,7 +131,7 @@ export const ComposerContextUsageBar = memo(function ComposerContextUsageBar({
   modelSupportToolUseForFile,
   constructedMessage,
   effectiveContextWindow,
-}: ComposerTokenProps) {
+}: Omit<ComposerTokenProps, 'taskId'>) {
   const { session } = useSession(!isNewSession && !generating ? sessionId || null : null)
   const { totalTokens } = useContextTokens({
     sessionId: !generating ? sessionId || null : null,
@@ -118,54 +150,68 @@ export const ComposerContextUsageBar = memo(function ComposerContextUsageBar({
 })
 
 /**
- * Mounted ONLY when the mobile `+` tools sheet is open, so `useSession` and
- * `useContextTokens` incur zero cost during normal chat & streaming.
+ * Isolated context usage progress bar. Pauses session subscription during active
+ * streaming (`generating === true`) and keeps the last known count so 30–80 tok/s
+ * token updates cause zero re-renders.
  */
-export const MobileToolsTokenUsagePanel = memo(function MobileToolsTokenUsagePanel({
-  sessionId,
-  isNewSession,
+export const ComposerContextUsageBar = memo(function ComposerContextUsageBar(props: ComposerTokenProps) {
+  if (props.taskId) {
+    return (
+      <TaskComposerContextUsageBar
+        taskId={props.taskId}
+        generating={props.generating}
+        model={props.model}
+        effectiveContextWindow={props.effectiveContextWindow}
+      />
+    )
+  }
+  return <SessionComposerContextUsageBar {...props} />
+})
+
+type MobileToolsTokenUsagePanelProps = ComposerTokenProps & {
+  onCompressClick?: () => void
+  autoCompactionEnabled: boolean
+  isCompacting: boolean
+  contextWindowKnown: boolean
+  onAutoCompactionChange?: (enabled: boolean) => void
+}
+
+const TaskMobileToolsTokenUsagePanel = memo(function TaskMobileToolsTokenUsagePanel({
+  taskId,
+  generating,
   settings,
   model,
-  modelSupportToolUseForFile,
-  constructedMessage,
   effectiveContextWindow,
   onCompressClick,
   autoCompactionEnabled,
   isCompacting,
   contextWindowKnown,
   onAutoCompactionChange,
-}: Omit<ComposerTokenProps, 'generating'> & {
-  onCompressClick?: () => void
-  autoCompactionEnabled: boolean
-  isCompacting: boolean
-  contextWindowKnown: boolean
-  onAutoCompactionChange?: (enabled: boolean) => void
-}) {
-  const { session } = useSession(!isNewSession ? sessionId || null : null)
-  const currentContextMessageIds = useMemo(() => {
-    if (isNewSession || !session?.messages.length) return null
-    return getContextMessageIds(session, settings.maxContextMessageCount)
-  }, [isNewSession, session, settings.maxContextMessageCount])
+}: MobileToolsTokenUsagePanelProps & { taskId: string }) {
+  const { data: taskSession } = useTaskSessionRecord(!generating ? taskId : null)
   const { contextTokens, currentInputTokens, totalTokens, isCalculating, pendingTasks, messageCount } =
-    useContextTokens({
-      sessionId: sessionId || null,
-      session,
-      settings,
+    useTaskContextTokens({
+      taskId,
+      messages: !generating ? (taskSession?.messages ?? EMPTY_MESSAGES) : EMPTY_MESSAGES,
       model,
-      modelSupportToolUseForFile,
-      constructedMessage,
+      compactionPoints: taskSession?.compactionPoints,
     })
+  const lastKnownRef = useRef({ contextTokens: 0, currentInputTokens: 0, totalTokens: 0, messageCount: 0 })
+  if (!generating) {
+    lastKnownRef.current = { contextTokens, currentInputTokens, totalTokens, messageCount }
+  }
+  const stats = generating ? lastKnownRef.current : { contextTokens, currentInputTokens, totalTokens, messageCount }
 
   return (
     <MobileTokenUsageSection
-      currentInputTokens={currentInputTokens}
-      contextTokens={contextTokens}
-      totalTokens={totalTokens}
-      isCalculating={isCalculating}
-      pendingTasks={pendingTasks}
-      totalContextMessages={messageCount}
+      currentInputTokens={stats.currentInputTokens}
+      contextTokens={stats.contextTokens}
+      totalTokens={stats.totalTokens}
+      isCalculating={!generating && isCalculating}
+      pendingTasks={generating ? 0 : pendingTasks}
+      totalContextMessages={stats.messageCount}
       contextWindow={effectiveContextWindow ?? undefined}
-      currentMessageCount={currentContextMessageIds?.length ?? 0}
+      currentMessageCount={stats.messageCount}
       maxContextMessageCount={settings.maxContextMessageCount}
       onCompressClick={onCompressClick}
       autoCompactionEnabled={autoCompactionEnabled}
@@ -176,11 +222,7 @@ export const MobileToolsTokenUsagePanel = memo(function MobileToolsTokenUsagePan
   )
 })
 
-/**
- * Isolated desktop token usage button & menu. Pauses session subscription while
- * streaming so InputBox stays completely immune to streaming token re-renders.
- */
-export const DesktopTokenCountPanel = memo(function DesktopTokenCountPanel({
+const SessionMobileToolsTokenUsagePanel = memo(function SessionMobileToolsTokenUsagePanel({
   sessionId,
   isNewSession,
   generating,
@@ -194,13 +236,7 @@ export const DesktopTokenCountPanel = memo(function DesktopTokenCountPanel({
   isCompacting,
   contextWindowKnown,
   onAutoCompactionChange,
-}: ComposerTokenProps & {
-  onCompressClick?: () => void
-  autoCompactionEnabled: boolean
-  isCompacting: boolean
-  contextWindowKnown: boolean
-  onAutoCompactionChange?: (enabled: boolean) => void
-}) {
+}: Omit<MobileToolsTokenUsagePanelProps, 'taskId'>) {
   const { session } = useSession(!isNewSession && !generating ? sessionId || null : null)
   const currentContextMessageIds = useMemo(() => {
     if (isNewSession || !session?.messages.length) return null
@@ -215,11 +251,93 @@ export const DesktopTokenCountPanel = memo(function DesktopTokenCountPanel({
       modelSupportToolUseForFile,
       constructedMessage,
     })
-  const lastKnownTotalRef = useRef(0)
+  const lastKnownRef = useRef({
+    contextTokens: 0,
+    currentInputTokens: 0,
+    totalTokens: 0,
+    messageCount: 0,
+    currentMessageCount: 0,
+  })
+  const currentMessageCount = currentContextMessageIds?.length ?? 0
   if (!generating) {
-    lastKnownTotalRef.current = totalTokens
+    lastKnownRef.current = { contextTokens, currentInputTokens, totalTokens, messageCount, currentMessageCount }
   }
-  const displayedTotal = generating ? lastKnownTotalRef.current : totalTokens
+  const stats = generating
+    ? lastKnownRef.current
+    : { contextTokens, currentInputTokens, totalTokens, messageCount, currentMessageCount }
+
+  return (
+    <MobileTokenUsageSection
+      currentInputTokens={stats.currentInputTokens}
+      contextTokens={stats.contextTokens}
+      totalTokens={stats.totalTokens}
+      isCalculating={!generating && isCalculating}
+      pendingTasks={generating ? 0 : pendingTasks}
+      totalContextMessages={stats.messageCount}
+      contextWindow={effectiveContextWindow ?? undefined}
+      currentMessageCount={stats.currentMessageCount}
+      maxContextMessageCount={settings.maxContextMessageCount}
+      onCompressClick={onCompressClick}
+      autoCompactionEnabled={autoCompactionEnabled}
+      isCompacting={isCompacting}
+      contextWindowKnown={contextWindowKnown}
+      onAutoCompactionChange={onAutoCompactionChange}
+    />
+  )
+})
+
+/**
+ * Mounted ONLY when the mobile `+` tools sheet is open, so `useSession` and
+ * `useContextTokens` incur zero cost during normal chat & streaming.
+ */
+export const MobileToolsTokenUsagePanel = memo(function MobileToolsTokenUsagePanel(
+  props: MobileToolsTokenUsagePanelProps
+) {
+  if (props.taskId) {
+    return <TaskMobileToolsTokenUsagePanel {...props} taskId={props.taskId} />
+  }
+  return <SessionMobileToolsTokenUsagePanel {...props} />
+})
+
+type DesktopTokenCountPanelProps = ComposerTokenProps & {
+  onCompressClick?: () => void
+  autoCompactionEnabled: boolean
+  isCompacting: boolean
+  contextWindowKnown: boolean
+  onAutoCompactionChange?: (enabled: boolean) => void
+}
+
+const DesktopTokenCountBadge = memo(function DesktopTokenCountBadge({
+  currentInputTokens,
+  contextTokens,
+  displayedTotal,
+  isCalculating,
+  pendingTasks,
+  messageCount,
+  effectiveContextWindow,
+  currentMessageCount,
+  maxContextMessageCount,
+  onCompressClick,
+  autoCompactionEnabled,
+  isCompacting,
+  contextWindowKnown,
+  onAutoCompactionChange,
+}: {
+  currentInputTokens: number
+  contextTokens: number
+  displayedTotal: number
+  isCalculating: boolean
+  pendingTasks: number
+  messageCount: number
+  effectiveContextWindow: number | null
+  currentMessageCount: number
+  maxContextMessageCount?: number
+  onCompressClick?: () => void
+  autoCompactionEnabled: boolean
+  isCompacting: boolean
+  contextWindowKnown: boolean
+  onAutoCompactionChange?: (enabled: boolean) => void
+}) {
   const tokenPercentage = useMemo(() => {
     if (!effectiveContextWindow || effectiveContextWindow <= 0) return null
     return Math.round((displayedTotal / effectiveContextWindow) * 100)
@@ -234,8 +352,8 @@ export const DesktopTokenCountPanel = memo(function DesktopTokenCountPanel({
       pendingTasks={pendingTasks}
       totalContextMessages={messageCount}
       contextWindow={effectiveContextWindow ?? undefined}
-      currentMessageCount={currentContextMessageIds?.length ?? 0}
-      maxContextMessageCount={settings.maxContextMessageCount}
+      currentMessageCount={currentMessageCount}
+      maxContextMessageCount={maxContextMessageCount}
       onCompressClick={onCompressClick}
       autoCompactionEnabled={autoCompactionEnabled}
       isCompacting={isCompacting}
@@ -259,6 +377,116 @@ export const DesktopTokenCountPanel = memo(function DesktopTokenCountPanel({
       </Flex>
     </TokenCountMenu>
   )
+})
+
+const TaskDesktopTokenCountPanel = memo(function TaskDesktopTokenCountPanel({
+  taskId,
+  generating,
+  settings,
+  model,
+  effectiveContextWindow,
+  onCompressClick,
+  autoCompactionEnabled,
+  isCompacting,
+  contextWindowKnown,
+  onAutoCompactionChange,
+}: DesktopTokenCountPanelProps & { taskId: string }) {
+  const { data: taskSession } = useTaskSessionRecord(!generating ? taskId : null)
+  const { contextTokens, currentInputTokens, totalTokens, isCalculating, pendingTasks, messageCount } =
+    useTaskContextTokens({
+      taskId,
+      messages: !generating ? (taskSession?.messages ?? EMPTY_MESSAGES) : EMPTY_MESSAGES,
+      model,
+      compactionPoints: taskSession?.compactionPoints,
+    })
+  const lastKnownTotalRef = useRef(0)
+  if (!generating) {
+    lastKnownTotalRef.current = totalTokens
+  }
+  const displayedTotal = generating ? lastKnownTotalRef.current : totalTokens
+  return (
+    <DesktopTokenCountBadge
+      currentInputTokens={currentInputTokens}
+      contextTokens={contextTokens}
+      displayedTotal={displayedTotal}
+      isCalculating={!generating && isCalculating}
+      pendingTasks={generating ? 0 : pendingTasks}
+      messageCount={messageCount}
+      effectiveContextWindow={effectiveContextWindow}
+      currentMessageCount={messageCount}
+      maxContextMessageCount={settings.maxContextMessageCount}
+      onCompressClick={onCompressClick}
+      autoCompactionEnabled={autoCompactionEnabled}
+      isCompacting={isCompacting}
+      contextWindowKnown={contextWindowKnown}
+      onAutoCompactionChange={onAutoCompactionChange}
+    />
+  )
+})
+
+const SessionDesktopTokenCountPanel = memo(function SessionDesktopTokenCountPanel({
+  sessionId,
+  isNewSession,
+  generating,
+  settings,
+  model,
+  modelSupportToolUseForFile,
+  constructedMessage,
+  effectiveContextWindow,
+  onCompressClick,
+  autoCompactionEnabled,
+  isCompacting,
+  contextWindowKnown,
+  onAutoCompactionChange,
+}: Omit<DesktopTokenCountPanelProps, 'taskId'>) {
+  const { session } = useSession(!isNewSession && !generating ? sessionId || null : null)
+  const currentContextMessageIds = useMemo(() => {
+    if (isNewSession || !session?.messages.length) return null
+    return getContextMessageIds(session, settings.maxContextMessageCount)
+  }, [isNewSession, session, settings.maxContextMessageCount])
+  const { contextTokens, currentInputTokens, totalTokens, isCalculating, pendingTasks, messageCount } =
+    useContextTokens({
+      sessionId: !generating ? sessionId || null : null,
+      session,
+      settings,
+      model,
+      modelSupportToolUseForFile,
+      constructedMessage,
+    })
+  const lastKnownTotalRef = useRef(0)
+  if (!generating) {
+    lastKnownTotalRef.current = totalTokens
+  }
+  const displayedTotal = generating ? lastKnownTotalRef.current : totalTokens
+  return (
+    <DesktopTokenCountBadge
+      currentInputTokens={currentInputTokens}
+      contextTokens={contextTokens}
+      displayedTotal={displayedTotal}
+      isCalculating={!generating && isCalculating}
+      pendingTasks={generating ? 0 : pendingTasks}
+      messageCount={messageCount}
+      effectiveContextWindow={effectiveContextWindow}
+      currentMessageCount={currentContextMessageIds?.length ?? 0}
+      maxContextMessageCount={settings.maxContextMessageCount}
+      onCompressClick={onCompressClick}
+      autoCompactionEnabled={autoCompactionEnabled}
+      isCompacting={isCompacting}
+      contextWindowKnown={contextWindowKnown}
+      onAutoCompactionChange={onAutoCompactionChange}
+    />
+  )
+})
+
+/**
+ * Isolated desktop token usage button & menu. Pauses session subscription while
+ * streaming so InputBox stays completely immune to streaming token re-renders.
+ */
+export const DesktopTokenCountPanel = memo(function DesktopTokenCountPanel(props: DesktopTokenCountPanelProps) {
+  if (props.taskId) {
+    return <TaskDesktopTokenCountPanel {...props} taskId={props.taskId} />
+  }
+  return <SessionDesktopTokenCountPanel {...props} />
 })
 
 /**

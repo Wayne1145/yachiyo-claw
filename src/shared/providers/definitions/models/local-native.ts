@@ -111,6 +111,7 @@ export default class LocalNativeModel implements ModelInterface {
     }
     for await (const event of this.chatStream(messages, streamOptions)) {
       if (event.type === 'text-delta') text += event.text
+      else if (event.type === 'reset') text = ''
     }
     const contentParts = [{ type: 'text' as const, text }]
     options.onResultChange?.({ contentParts })
@@ -163,7 +164,11 @@ export default class LocalNativeModel implements ModelInterface {
     try {
       while (stepNumber < maxSteps) {
         if (stepNumber > 0) {
-          conversation = trimConversationToContextBudget(conversation, promptBudgetTokens)
+          const stepToolOverhead = estimateLocalToolOverheadChars(
+            filterTools(allTools, options.activeTools),
+            computeLocalContextCharBudget(promptBudgetTokens),
+          )
+          conversation = trimConversationToContextBudget(conversation, promptBudgetTokens, stepToolOverhead)
         }
         const activeTools =
           options.agentMode && options.activeTools?.length
@@ -215,6 +220,7 @@ export default class LocalNativeModel implements ModelInterface {
           } else if (event.type === 'reset') {
             responseText = ''
             toolCalls.length = 0
+            yield { type: 'reset' } as ModelStreamPart<T>
           } else if (event.type === 'status') {
             yield { type: 'status', status: event.status as never } as ModelStreamPart<T>
           } else if (event.type === 'metrics') {
@@ -776,18 +782,23 @@ export async function stabilizeLocalConversationWithRustFallback<T extends ToolS
   sessionId?: string
 }): Promise<StabilizedLocalConversationResult<T>> {
   const tsFallback = (): StabilizedLocalConversationResult<T> => {
+    const pinnedTools = limitToolsForLocalModel(
+      input.candidateTools,
+      input.messages,
+      input.model,
+      input.agentMode,
+      input.sessionId,
+    )
+    const toolOverheadChars = estimateLocalToolOverheadChars(
+      pinnedTools,
+      computeLocalContextCharBudget(input.maxContextTokens),
+    )
     const preparedMessages = prepareLocalConversation(
       input.messages,
       input.model,
       input.maxContextTokens,
       input.sessionId,
-    )
-    const pinnedTools = limitToolsForLocalModel(
-      input.candidateTools,
-      preparedMessages,
-      input.model,
-      input.agentMode,
-      input.sessionId,
+      toolOverheadChars,
     )
     return {
       messages: preparedMessages,
@@ -933,6 +944,12 @@ export async function stabilizeLocalConversationWithRustFallback<T extends ToolS
         }
       }
     }
+
+    const rustToolOverhead = estimateLocalToolOverheadChars(
+      pinnedTools,
+      computeLocalContextCharBudget(input.maxContextTokens),
+    )
+    finalMessages = trimConversationToContextBudget(finalMessages, input.maxContextTokens, rustToolOverhead)
 
     return {
       messages: finalMessages,
@@ -1439,9 +1456,12 @@ export async function repairLocalToolCallsWithRustFallback(input: {
             name: event.name,
             arguments: event.arguments,
           }))
-        return {
-          calls: normalizeRepairedToolCalls(rustCalls, allowedSet, reqId, cap),
-          usedRustCore: true,
+        const normalized = normalizeRepairedToolCalls(rustCalls, allowedSet, reqId, cap)
+        if (normalized.length > 0 || !input.rawOutput.toLowerCase().includes('<|call>')) {
+          return {
+            calls: normalized,
+            usedRustCore: true,
+          }
         }
       }
     } catch {
@@ -1673,10 +1693,77 @@ function estimateMessageChars(message: ModelMessage): number {
   return chars
 }
 
+function estimateLocalToolOverheadChars(tools: ToolSet | undefined, charBudget: number): number {
+  if (!tools) return 0
+  const count = Object.keys(tools).length
+  if (count === 0) return 0
+  // Native GGUF LocalToolProtocol injects up to ~4096 chars of compact tool definitions;
+  // reserve a proportional share while keeping at least 512 chars for user/system prompt text.
+  return Math.min(Math.max(0, charBudget - 512), Math.min(4096, count * 420))
+}
+
+function truncateTextHeadTail(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text
+  const marker = '\n...[truncated for local context]...\n'
+  if (maxChars <= marker.length + 16) return text.slice(0, Math.max(16, maxChars))
+  const contentBudget = maxChars - marker.length
+  const headChars = Math.floor(contentBudget * 0.65)
+  const tailChars = Math.max(0, contentBudget - headChars)
+  return `${text.slice(0, headChars).trimEnd()}${marker}${text.slice(text.length - tailChars).trimStart()}`
+}
+
+function clampMessageToCharBudget(message: ModelMessage, maxChars: number): ModelMessage {
+  if (estimateMessageChars(message) <= maxChars) return message
+  if (typeof message.content === 'string') {
+    const textBudget = Math.max(128, maxChars - 16)
+    return {
+      ...message,
+      content: truncateTextHeadTail(message.content, textBudget),
+    } as ModelMessage
+  }
+  if (!Array.isArray(message.content)) return message
+  let nonTextChars = 16
+  let totalTextChars = 0
+  for (const part of message.content) {
+    if (!part || typeof part !== 'object') continue
+    const item = part as Record<string, unknown>
+    if (item.type === 'text' && typeof item.text === 'string') {
+      totalTextChars += item.text.length
+    } else if (item.type === 'image' || item.type === 'file') {
+      nonTextChars += 768
+    } else {
+      try {
+        nonTextChars += JSON.stringify(item).length
+      } catch {
+        nonTextChars += 128
+      }
+    }
+  }
+  if (totalTextChars === 0) return message
+  const allowedTextChars = Math.max(128, maxChars - nonTextChars)
+  if (totalTextChars <= allowedTextChars) return message
+  let remaining = allowedTextChars
+  const nextParts = message.content.map((part) => {
+    if (!part || typeof part !== 'object') return part
+    const item = part as Record<string, unknown>
+    if (item.type !== 'text' || typeof item.text !== 'string') return part
+    const share = Math.max(64, Math.floor((item.text.length / totalTextChars) * allowedTextChars))
+    const budget = Math.min(remaining, share)
+    remaining = Math.max(0, remaining - budget)
+    return { ...item, text: truncateTextHeadTail(item.text, Math.max(64, budget)) }
+  })
+  return { ...message, content: nextParts } as ModelMessage
+}
+
 /** Keeps history within the local model's context budget while preserving system prompt and recent turns. */
-function trimConversationToContextBudget(messages: ModelMessage[], maxContextTokens: number): ModelMessage[] {
+function trimConversationToContextBudget(
+  messages: ModelMessage[],
+  maxContextTokens: number,
+  toolOverheadChars = 0,
+): ModelMessage[] {
   // Reserve 25% of context for the model's reply; keep at least 512 tokens for prompt input.
   const charBudget = computeLocalContextCharBudget(maxContextTokens)
+  const effectiveBudget = Math.max(512, charBudget - Math.max(0, toolOverheadChars))
 
   const systemMessages: ModelMessage[] = []
   const historyMessages: ModelMessage[] = []
@@ -1685,20 +1772,38 @@ function trimConversationToContextBudget(messages: ModelMessage[], maxContextTok
     else historyMessages.push(message)
   }
 
-  if (historyMessages.length <= 2) return [...systemMessages, ...historyMessages]
-
-  let usedChars = systemMessages.reduce((sum, message) => sum + estimateMessageChars(message), 0)
+  const systemChars = systemMessages.reduce((sum, message) => sum + estimateMessageChars(message), 0)
+  const historyBudget = Math.max(384, effectiveBudget - systemChars)
   const totalHistoryChars = historyMessages.reduce((sum, message) => sum + estimateMessageChars(message), 0)
-  if (usedChars + totalHistoryChars <= charBudget) {
+
+  if (historyMessages.length <= 2) {
+    if (totalHistoryChars <= historyBudget) {
+      return [...systemMessages, ...historyMessages]
+    }
+    if (historyMessages.length === 1) {
+      return [...systemMessages, clampMessageToCharBudget(historyMessages[0], historyBudget)]
+    }
+    // 2 history messages exceeding budget: favor the latest turn while keeping head+tail of each.
+    const latestBudget = Math.max(256, Math.floor(historyBudget * 0.65))
+    const earlierBudget = Math.max(128, historyBudget - latestBudget)
+    return [
+      ...systemMessages,
+      clampMessageToCharBudget(historyMessages[0], earlierBudget),
+      clampMessageToCharBudget(historyMessages[1], latestBudget),
+    ]
+  }
+
+  if (totalHistoryChars <= historyBudget) {
     return [...systemMessages, ...historyMessages]
   }
 
   // Keep the most recent turns that fit in budget; always retain at least the latest turn.
+  let usedChars = systemChars
   const kept: ModelMessage[] = []
   for (let index = historyMessages.length - 1; index >= 0; index -= 1) {
     const candidate = historyMessages[index]
     const cost = estimateMessageChars(candidate)
-    if (kept.length > 0 && usedChars + cost > charBudget) break
+    if (kept.length > 0 && usedChars + cost > effectiveBudget) break
     kept.push(candidate)
     usedChars += cost
   }
@@ -1706,6 +1811,9 @@ function trimConversationToContextBudget(messages: ModelMessage[], maxContextTok
   // Strict chat templates (e.g. Gemma 4) require conversations to start on a user turn after system.
   while (kept.length > 1 && kept[0].role !== 'user') {
     kept.shift()
+  }
+  if (kept.length === 1 && estimateMessageChars(kept[0]) > historyBudget) {
+    kept[0] = clampMessageToCharBudget(kept[0], historyBudget)
   }
   return [...systemMessages, ...kept]
 }
@@ -1715,6 +1823,7 @@ function prepareLocalConversation(
   model: ProviderModelInfo,
   maxContextTokens: number,
   sessionId?: string,
+  toolOverheadChars = 0,
 ): ModelMessage[] {
   const userTurnCount = messages.reduce((count, message) => count + (message.role === 'user' ? 1 : 0), 0)
   const compacted = isSubOneBillionModel(model.modelId)
@@ -1737,7 +1846,7 @@ function prepareLocalConversation(
         return compactPrompt === original ? message : ({ ...message, content: compactPrompt } as ModelMessage)
       })
 
-  return trimConversationToContextBudget(compacted, maxContextTokens)
+  return trimConversationToContextBudget(compacted, maxContextTokens, toolOverheadChars)
 }
 
 function isSubOneBillionModel(modelId: string): boolean {

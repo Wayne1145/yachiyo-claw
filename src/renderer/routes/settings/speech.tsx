@@ -1,5 +1,7 @@
 import { AdaptiveSelect } from '@/components/AdaptiveSelect'
 import { SettingsActions, SettingsPage, SettingsSection } from '@/components/settings/SettingsPage'
+import { useSettingsConfirmation } from '@/components/settings/useSettingsConfirmation'
+import { useAndroidDirtyGuard } from '@/components/yachiyo/android-dirty-guard'
 import { Button, PasswordInput, Text, Textarea, TextInput } from '@mantine/core'
 import { IconChevronDown } from '@tabler/icons-react'
 import { createFileRoute } from '@tanstack/react-router'
@@ -49,6 +51,7 @@ function isValidHeadersJson(raw: string): boolean {
 
 function SpeechSettingsPage() {
   const { t } = useTranslation()
+  const { confirm, confirmation } = useSettingsConfirmation()
   const [value, setValue] = useState(getSpeechSettings)
   const [credentials, setCredentials] = useState<SpeechCredentials>({
     asrApiKey: '',
@@ -56,6 +59,9 @@ function SpeechSettingsPage() {
     asrHeaders: '',
     ttsHeaders: '',
   })
+  const [dirty, setDirty] = useState(false)
+  const [asrHeadersOpen, setAsrHeadersOpen] = useState(false)
+  const [ttsHeadersOpen, setTtsHeadersOpen] = useState(false)
   const [saving, setSaving] = useState(false)
   const [saved, setSaved] = useState(false)
   const [error, setError] = useState('')
@@ -67,7 +73,14 @@ function SpeechSettingsPage() {
   const mountedRef = useRef(true)
   const loadSeqRef = useRef(0)
 
+  useAndroidDirtyGuard('settings:speech', {
+    isDirty: () => dirty,
+    message: String(t('Discard Changes?')),
+    confirmLeave: () => confirm(String(t('Discard Changes?'))),
+  })
+
   const patch = (next: Partial<SpeechSettings>) => {
+    setDirty(true)
     setSaved(false)
     setError('')
     setValue((current) => ({ ...current, ...next }))
@@ -105,6 +118,7 @@ function SpeechSettingsPage() {
   }, [loadCredentials])
 
   const patchCredentials = (next: Partial<SpeechCredentials>) => {
+    setDirty(true)
     setSaved(false)
     setError('')
     setCredentials((current) => ({ ...current, ...next }))
@@ -128,7 +142,9 @@ function SpeechSettingsPage() {
   const save = async () => {
     if (credentialsState !== 'ready' || saving) return
     if (asrHeadersInvalid || ttsHeadersInvalid) {
-      setError(String(t('语音设置保存失败')))
+      if (asrHeadersInvalid) setAsrHeadersOpen(true)
+      if (ttsHeadersInvalid) setTtsHeadersOpen(true)
+      setError(String(t('附加请求头必须是有效的 JSON 对象')))
       return
     }
     setSaving(true)
@@ -136,12 +152,15 @@ function SpeechSettingsPage() {
     try {
       await saveSpeechCredentials(credentials)
       saveSpeechSettings(value)
+      if (!mountedRef.current) return
+      setDirty(false)
       setSaved(true)
       setError('')
     } catch (cause) {
+      if (!mountedRef.current) return
       setError(cause instanceof Error ? cause.message : String(t('语音设置保存失败')))
     } finally {
-      setSaving(false)
+      if (mountedRef.current) setSaving(false)
     }
   }
 
@@ -189,7 +208,11 @@ function SpeechSettingsPage() {
                 onChange={(event) => patch({ language: event.currentTarget.value })}
               />
             </div>
-            <details className="settings-inline-disclosure" open={Boolean(credentials.asrHeaders.trim()) || undefined}>
+            <details
+              className="settings-inline-disclosure"
+              open={asrHeadersOpen || Boolean(credentials.asrHeaders.trim())}
+              onToggle={(event) => setAsrHeadersOpen(event.currentTarget.open)}
+            >
               <summary>
                 <span>{t('ASR 附加请求头（JSON，可选）')}</span>
                 <IconChevronDown size={16} className="settings-inline-disclosure-chevron" aria-hidden="true" />
@@ -269,7 +292,11 @@ function SpeechSettingsPage() {
           />
         </div>
         {remoteTts && (
-          <details className="settings-inline-disclosure" open={Boolean(credentials.ttsHeaders.trim()) || undefined}>
+          <details
+            className="settings-inline-disclosure"
+            open={ttsHeadersOpen || Boolean(credentials.ttsHeaders.trim())}
+            onToggle={(event) => setTtsHeadersOpen(event.currentTarget.open)}
+          >
             <summary>
               <span>{t('TTS 附加请求头（JSON，可选）')}</span>
               <IconChevronDown size={16} className="settings-inline-disclosure-chevron" aria-hidden="true" />
@@ -317,6 +344,7 @@ function SpeechSettingsPage() {
           </Text>
         )}
       </SettingsActions>
+      {confirmation}
     </SettingsPage>
   )
 }

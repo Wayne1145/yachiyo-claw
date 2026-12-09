@@ -1,6 +1,6 @@
 import { ModelProviderEnum, ModelProviderType } from '../../types'
+import { createLazyModel } from '../lazy-model'
 import { defineProvider } from '../registry'
-import OpenRouter from './models/openrouter'
 
 export const openRouterProvider = defineProvider({
   id: ModelProviderEnum.OpenRouter,
@@ -171,17 +171,20 @@ export const openRouterProvider = defineProvider({
     ],
   },
   createModel: (config) => {
-    return new OpenRouter(
-      {
-        apiKey: config.effectiveApiKey,
-        model: config.model,
-        temperature: config.settings.temperature,
-        topP: config.settings.topP,
-        maxOutputTokens: config.settings.maxTokens,
-        stream: config.settings.stream,
-      },
-      config.dependencies
-    )
+    return createLazyModel({ name: 'OpenRouter', model: config.model }, async () => {
+      const { default: OpenRouter } = await import('./models/openrouter')
+      return new OpenRouter(
+        {
+          apiKey: config.effectiveApiKey,
+          model: config.model,
+          temperature: config.settings.temperature,
+          topP: config.settings.topP,
+          maxOutputTokens: config.settings.maxTokens,
+          stream: config.settings.stream,
+        },
+        config.dependencies
+      )
+    })
   },
   getDisplayName: (modelId, providerSettings) => {
     return `OpenRouter API (${providerSettings?.models?.find((m) => m.modelId === modelId)?.nickname || modelId})`

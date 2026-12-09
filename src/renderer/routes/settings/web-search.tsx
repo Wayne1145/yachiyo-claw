@@ -17,6 +17,8 @@ export const Route = createFileRoute('/settings/web-search')({
   component: RouteComponent,
 })
 
+const WEB_SEARCH_CHECK_TIMEOUT_MS = 15_000
+
 function RouteComponent() {
   const { t } = useTranslation()
   const setSettings = useSettingsStore((state) => state.setSettings)
@@ -26,10 +28,16 @@ function RouteComponent() {
   const queritCheckRef = useRef(0)
   const bochaCheckRef = useRef(0)
   const tavilyCheckRef = useRef(0)
+  const queritAbortRef = useRef<AbortController | null>(null)
+  const bochaAbortRef = useRef<AbortController | null>(null)
+  const tavilyAbortRef = useRef<AbortController | null>(null)
   useEffect(() => {
     mountedRef.current = true
     return () => {
       mountedRef.current = false
+      queritAbortRef.current?.abort()
+      bochaAbortRef.current?.abort()
+      tavilyAbortRef.current?.abort()
     }
   }, [])
 
@@ -39,11 +47,16 @@ function RouteComponent() {
     const apiKey = extension.webSearch.queritApiKey?.trim()
     if (!apiKey) return
     const checkId = ++queritCheckRef.current
+    queritAbortRef.current?.abort()
+    const controller = new AbortController()
+    queritAbortRef.current = controller
+    const timeoutId = window.setTimeout(() => controller.abort(), WEB_SEARCH_CHECK_TIMEOUT_MS)
     setCheckingQuerit(true)
     setQueritAvailable(undefined)
     try {
       await ofetch(QUERIT_SEARCH_URL, {
         method: 'POST',
+        signal: controller.signal,
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${apiKey}`,
@@ -54,6 +67,8 @@ function RouteComponent() {
     } catch {
       if (mountedRef.current && queritCheckRef.current === checkId) setQueritAvailable(false)
     } finally {
+      window.clearTimeout(timeoutId)
+      if (queritAbortRef.current === controller) queritAbortRef.current = null
       if (mountedRef.current && queritCheckRef.current === checkId) setCheckingQuerit(false)
     }
   }
@@ -64,14 +79,26 @@ function RouteComponent() {
     const apiKey = extension.webSearch.bochaApiKey?.trim()
     if (!apiKey) return
     const checkId = ++bochaCheckRef.current
+    bochaAbortRef.current?.abort()
+    const controller = new AbortController()
+    bochaAbortRef.current = controller
+    let timeoutId: number | undefined
     setCheckingBocha(true)
     setBochaAvailable(undefined)
     try {
-      await new BochaSearch(apiKey).search('Yachiyo Claw')
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        timeoutId = window.setTimeout(() => {
+          controller.abort()
+          reject(new Error('bocha_check_timeout'))
+        }, WEB_SEARCH_CHECK_TIMEOUT_MS)
+      })
+      await Promise.race([new BochaSearch(apiKey).search('Yachiyo Claw'), timeoutPromise])
       if (mountedRef.current && bochaCheckRef.current === checkId) setBochaAvailable(true)
     } catch {
       if (mountedRef.current && bochaCheckRef.current === checkId) setBochaAvailable(false)
     } finally {
+      if (timeoutId !== undefined) window.clearTimeout(timeoutId)
+      if (bochaAbortRef.current === controller) bochaAbortRef.current = null
       if (mountedRef.current && bochaCheckRef.current === checkId) setCheckingBocha(false)
     }
   }
@@ -82,11 +109,16 @@ function RouteComponent() {
     const apiKey = extension.webSearch.tavilyApiKey?.trim()
     if (!apiKey) return
     const checkId = ++tavilyCheckRef.current
+    tavilyAbortRef.current?.abort()
+    const controller = new AbortController()
+    tavilyAbortRef.current = controller
+    const timeoutId = window.setTimeout(() => controller.abort(), WEB_SEARCH_CHECK_TIMEOUT_MS)
     setCheckingTavily(true)
     setTavilyAvailable(undefined)
     try {
       await ofetch('https://api.tavily.com/search', {
         method: 'POST',
+        signal: controller.signal,
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${apiKey}`,
@@ -102,11 +134,15 @@ function RouteComponent() {
     } catch {
       if (mountedRef.current && tavilyCheckRef.current === checkId) setTavilyAvailable(false)
     } finally {
+      window.clearTimeout(timeoutId)
+      if (tavilyAbortRef.current === controller) tavilyAbortRef.current = null
       if (mountedRef.current && tavilyCheckRef.current === checkId) setCheckingTavily(false)
     }
   }
 
-  const supportsParseLink = PROVIDERS_WITH_PARSE_LINK.has(extension.webSearch.provider)
+  const effectiveProvider =
+    extension.webSearch.provider === 'build-in' || !extension.webSearch.provider ? 'bing' : extension.webSearch.provider
+  const supportsParseLink = PROVIDERS_WITH_PARSE_LINK.has(effectiveProvider)
 
   return (
     <SettingsPage title={t('Web Search')} description={t('搜索服务与网页检索')}>
@@ -119,7 +155,7 @@ function RouteComponent() {
             { value: 'bocha', label: 'Bocha' },
             { value: 'querit', label: 'Querit' },
           ]}
-          value={extension.webSearch.provider}
+          value={effectiveProvider}
           onChange={(e) =>
             e &&
             setSettings({
@@ -158,7 +194,7 @@ function RouteComponent() {
           </Group>
         </Stack>
 
-        {extension.webSearch.provider === 'bing' && (
+        {effectiveProvider === 'bing' && (
           <Text size="xs" c="chatbox-tertiary">
             {t(
               'Bing Search is provided for free use, but it may have limitations and is subject to change by Microsoft.'
@@ -167,14 +203,14 @@ function RouteComponent() {
         )}
 
         {/* Tavily API Key */}
-        {extension.webSearch.provider === 'tavily' && (
+        {effectiveProvider === 'tavily' && (
           <Stack gap="xs">
             <Text size="sm" fw={600}>
               {t('Tavily API Key')}
             </Text>
             <div className="settings-inline-row">
               <PasswordInput
-                value={extension.webSearch.tavilyApiKey}
+                value={extension.webSearch.tavilyApiKey || ''}
                 onChange={(e) => {
                   tavilyCheckRef.current += 1
                   setCheckingTavily(false)
@@ -226,14 +262,14 @@ function RouteComponent() {
         )}
 
         {/* BoCha API Key */}
-        {extension.webSearch.provider === 'bocha' && (
+        {effectiveProvider === 'bocha' && (
           <Stack gap="xs">
             <Text size="sm" fw={600}>
               {t('BoCha API Key')}
             </Text>
             <div className="settings-inline-row">
               <PasswordInput
-                value={extension.webSearch.bochaApiKey}
+                value={extension.webSearch.bochaApiKey || ''}
                 onChange={(e) => {
                   bochaCheckRef.current += 1
                   setCheckingBocha(false)
@@ -285,14 +321,14 @@ function RouteComponent() {
         )}
 
         {/* Querit API Key */}
-        {extension.webSearch.provider === 'querit' && (
+        {effectiveProvider === 'querit' && (
           <Stack gap="xs">
             <Text size="sm" fw={600}>
               {t('Querit API Key')}
             </Text>
             <div className="settings-inline-row">
               <PasswordInput
-                value={extension.webSearch.queritApiKey}
+                value={extension.webSearch.queritApiKey || ''}
                 onChange={(e) => {
                   queritCheckRef.current += 1
                   setCheckingQuerit(false)

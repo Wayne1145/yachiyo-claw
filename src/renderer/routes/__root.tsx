@@ -2,12 +2,11 @@ import { z } from 'zod'
 import { ErrorBoundary } from '@/components/common/ErrorBoundary'
 import Toasts from '@/components/common/Toasts'
 import { AndroidAppShell } from '@/components/yachiyo/AndroidAppShell'
-import { MobileUpdateDialog } from '@/components/yachiyo/MobileUpdateDialog'
 import useAppTheme from '@/hooks/useAppTheme'
 import { useSystemLanguageWhenInit } from '@/hooks/useDefaultSystemLanguage'
 import { useI18nEffect } from '@/hooks/useI18nEffect'
 import useNeedRoomForWinControls from '@/hooks/useNeedRoomForWinControls'
-import { useSidebarWidth } from '@/hooks/useScreenChange'
+import { useIsSmallScreen, useSidebarWidth } from '@/hooks/useScreenChange'
 import useShortcut from '@/hooks/useShortcut'
 import '@/modals'
 import NiceModal from '@ebay/nice-modal-react'
@@ -39,9 +38,6 @@ import {
   Title,
   Tooltip,
 } from '@mantine/core'
-import { Box, Grid } from '@mui/material'
-import CssBaseline from '@mui/material/CssBaseline'
-import { ThemeProvider } from '@mui/material/styles'
 import { useQuery } from '@tanstack/react-query'
 import { createRootRoute, Outlet, useLocation } from '@tanstack/react-router'
 import { lazy, Suspense, useEffect, useMemo, useRef } from 'react'
@@ -57,16 +53,46 @@ import { getSessionQueryOptions } from '@/stores/chatStore'
 import { initOnboardingStore, onboardingStore } from '@/stores/onboardingStore'
 import { initSettingsStore, settingsStore, useLanguage, useSettingsStore } from '@/stores/settingsStore'
 import { useUIStore } from '@/stores/uiStore'
+import { useUpdateStore } from '@/stores/updateStore'
 import { CHATBOX_BUILD_PLATFORM } from '@/variables'
 import { blobToDataUrl } from './image-creator/-components/constants'
 
 const DesktopSidebar = lazy(() => import('@/Sidebar'))
+const LazyMobileUpdateDialog = lazy(() =>
+  import('@/components/yachiyo/MobileUpdateDialog').then((m) => ({ default: m.MobileUpdateDialog }))
+)
+
+const UPDATE_DIALOG_VISIBLE_STATUSES = new Set([
+  'available',
+  'downloading',
+  'downloaded',
+  'permission-required',
+  'error',
+])
+
+function MobileUpdateDialogGate() {
+  const status = useUpdateStore((state) => state.status)
+  const version = useUpdateStore((state) => state.version)
+  const dismissedVersion = useUpdateStore((state) => state.dismissedVersion)
+  const visible =
+    platform.type === 'mobile' &&
+    Boolean(version) &&
+    dismissedVersion !== version &&
+    UPDATE_DIALOG_VISIBLE_STATUSES.has(status)
+  if (!visible) return null
+  return (
+    <Suspense fallback={null}>
+      <LazyMobileUpdateDialog />
+    </Suspense>
+  )
+}
 
 function BackgroundImageOverlay() {
   const location = useLocation()
   const globalBackgroundImageKey = useSettingsStore((s) => s.backgroundImageKey)
   const showSidebar = useUIStore((s) => s.showSidebar)
   const sidebarWidth = useSidebarWidth()
+  const isSmallScreen = useIsSmallScreen()
   const isRootPage = location.pathname === '/'
   const isSessionPage = location.pathname.startsWith('/session/') && location.pathname.length > '/session/'.length
   const sessionId =
@@ -201,6 +227,7 @@ function Root() {
 
   const showSidebar = useUIStore((s) => s.showSidebar)
   const sidebarWidth = useSidebarWidth()
+  const isSmallScreen = useIsSmallScreen()
 
   useEffect(() => {
     // Only redirect to the last session when landing on the root route; never hijack deep links.
@@ -266,7 +293,7 @@ function Root() {
   }, [needRoomForMacWindowControls])
 
   return (
-    <Box
+    <div
       className={`box-border App relative${useAndroidAppShell ? ' yachiyo-app-shell-root' : ''}`}
       spellCheck={spellCheck}
       dir={language === 'ar' ? 'rtl' : 'ltr'}
@@ -279,33 +306,32 @@ function Root() {
           </ErrorBoundary>
         </AndroidAppShell>
       ) : (
-        <Grid container className="h-full relative z-[1]">
+        <div className="flex h-full relative z-[1]">
           <Suspense fallback={null}>
             <DesktopSidebar />
           </Suspense>
-          <Box
-            className="h-full w-full"
-            sx={{
-              flexGrow: 1,
-              ...(showSidebar
+          <div
+            className="h-full w-full flex-1 min-w-0"
+            style={
+              !isSmallScreen && showSidebar
                 ? language === 'ar'
-                  ? { paddingRight: { sm: `${sidebarWidth}px` } }
-                  : { paddingLeft: { sm: `${sidebarWidth}px` } }
-                : {}),
-            }}
+                  ? { paddingRight: `${sidebarWidth}px` }
+                  : { paddingLeft: `${sidebarWidth}px` }
+                : undefined
+            }
           >
             <ErrorBoundary key={location.pathname} name="main">
               <Outlet />
             </ErrorBoundary>
-          </Box>
-        </Grid>
+          </div>
+        </div>
       )}
       <PictureDialog />
       <SearchDialog />
       <Toasts />
       <SettingsModal />
-      <MobileUpdateDialog />
-    </Box>
+      <MobileUpdateDialogGate />
+    </div>
   )
 }
 
@@ -616,7 +642,7 @@ export const Route = createRootRoute({
     useI18nEffect()
     useSystemLanguageWhenInit()
     useShortcut()
-    const theme = useAppTheme()
+    useAppTheme()
     const realTheme = useUIStore((state) => state.realTheme)
     const fontSize = useSettingsStore((state) => state.fontSize)
     useEffect(() => {
@@ -626,14 +652,11 @@ export const Route = createRootRoute({
 
     return (
       <MantineProvider theme={mantineTheme} forceColorScheme={realTheme}>
-        <ThemeProvider theme={theme}>
-          <CssBaseline />
-          <NiceModal.Provider>
-            <ErrorBoundary>
-              <Root />
-            </ErrorBoundary>
-          </NiceModal.Provider>
-        </ThemeProvider>
+        <NiceModal.Provider>
+          <ErrorBoundary>
+            <Root />
+          </ErrorBoundary>
+        </NiceModal.Provider>
       </MantineProvider>
     )
   },

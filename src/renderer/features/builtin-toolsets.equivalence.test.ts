@@ -31,4 +31,15 @@ describe('builtin toolset registry (post-switchover sanity)', () => {
       expect(typeof result.instructions).toBe('string')
     })
   }
+
+  it('instructs agent mode to stream ordinary Markdown answer before calling agent_complete', async () => {
+    const result = await buildToolsForSession(makeModel(), {
+      webBrowsing: false,
+      messages: [],
+      featureOptions: { 'core-agent': { agentMode: true } },
+    })
+    expect(result.instructions).toContain('<agent_kernel>')
+    expect(result.instructions).toContain('ordinary assistant text')
+    expect(result.instructions).not.toContain('Do not finish an actionable request with ordinary assistant text')
+  })
 })

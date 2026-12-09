@@ -23,7 +23,7 @@ import {
 } from '@shared/types'
 import { setAgentWorkingDirectory } from '@/mobile/agent-broker'
 import { saveAgentSessionConfig } from '@/mobile/agent-session-config'
-import { codingErrorMessageKey } from '@/mobile/coding-projects'
+import { codingErrorMessagePayload } from '@/mobile/coding-projects'
 import platform from '@/platform'
 import { taskSessionStore } from '@/stores/taskSessionStore'
 
@@ -335,9 +335,12 @@ export function operationKindLabelKey(kind: CodingChangeOperation['kind']): stri
   return '修改'
 }
 
-export function formatCodingError(reason: unknown, t: (key: string) => unknown): string {
-  const mappedKey = codingErrorMessageKey(reason)
-  if (mappedKey) return String(t(mappedKey))
+export function formatCodingError(
+  reason: unknown,
+  t: (key: string, opts?: Record<string, unknown>) => unknown
+): string {
+  const payload = codingErrorMessagePayload(reason)
+  if (payload) return String(t(payload.key, payload.params))
   return reason instanceof Error ? reason.message : String(reason)
 }
 

@@ -125,5 +125,8 @@ export interface ChatStreamOptions {
 
 export type ModelStatus = MessageStatus
 
-// ModelStreamPart extends AI SDK's TextStreamPart with custom status events
-export type ModelStreamPart<T extends ToolSet = ToolSet> = TextStreamPart<T> | { type: 'status'; status: MessageStatus }
+// ModelStreamPart extends AI SDK's TextStreamPart with custom status and reset events
+export type ModelStreamPart<T extends ToolSet = ToolSet> =
+  | TextStreamPart<T>
+  | { type: 'status'; status: MessageStatus }
+  | { type: 'reset' }

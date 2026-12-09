@@ -252,14 +252,13 @@ public class DownloadTransferTest {
         server = new RangeServer(payload);
         File target = new File(folder.getRoot(), "cancel.bin");
 
-        AtomicInteger checks = new AtomicInteger();
-        DownloadTransfer.StopSignal stopSoon = () -> checks.incrementAndGet() >= 4;
+        File segDir = new File(target.getPath() + ".segments");
+        File part = new File(segDir, "000.part");
+        DownloadTransfer.StopSignal stopSoon = () -> part.isFile() && part.length() > 0;
         assertThrows(Exception.class, () ->
             DownloadTransfer.download(target, payload.length, sha, 1, 8L * 1024 * 1024, factory(), noProgress, stopSoon));
 
-        File segDir = new File(target.getPath() + ".segments");
         assertTrue("paused segments must be preserved for resume", segDir.isDirectory());
-        File part = new File(segDir, "000.part");
         assertTrue(part.isFile());
         assertTrue("some bytes should already be on disk", part.length() > 0);
         assertTrue(part.length() < payload.length);
@@ -355,6 +354,30 @@ public class DownloadTransferTest {
         assertEquals(0L, DownloadTransfer.mergePeakBytes(4_000_000_000L, 1));
         assertEquals(500_000_000L, DownloadTransfer.mergePeakBytes(4_000_000_000L, 8));
         assertEquals(0L, DownloadTransfer.mergePeakBytes(0L, 8));
+    }
+
+    @Test public void reconcileStalePartHonorsStopSignalWithoutPromotingOrDeletingDuringHash() throws Exception {
+        File target = new File(folder.getRoot(), "reconcile-abortable.bin");
+        File part = new File(target.getPath() + ".part");
+        Files.write(part.toPath(), payload);
+
+        // 1. Already stopped before hashing starts -> neither promotes nor deletes .part.
+        assertFalse(DownloadTransfer.reconcileStalePart(target, payload.length, sha, () -> true));
+        assertFalse("stopped worker must not promote .part", target.exists());
+        assertTrue("stopped worker must preserve .part for pause/cancel cleanup", part.isFile());
+
+        // 2. Stops mid-hash (after first 256 KB buffer chunk of 1 MB payload) -> aborts cleanly.
+        AtomicInteger checks = new AtomicInteger();
+        DownloadTransfer.StopSignal stopMidHash = () -> checks.incrementAndGet() >= 4;
+        assertFalse(DownloadTransfer.reconcileStalePart(target, payload.length, sha, stopMidHash));
+        assertFalse("mid-hash abort must not promote .part", target.exists());
+        assertTrue("mid-hash abort must not delete unverified .part", part.isFile());
+
+        // 3. Running normally once resumed -> verifies and promotes atomically.
+        assertTrue(DownloadTransfer.reconcileStalePart(target, payload.length, sha, noStop));
+        assertTrue(target.isFile());
+        assertFalse(part.exists());
+        assertArrayEquals(payload, Files.readAllBytes(target.toPath()));
     }
 
     // --- helpers ---

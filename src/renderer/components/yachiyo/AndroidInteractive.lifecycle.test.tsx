@@ -556,13 +556,16 @@ describe('AndroidInteractive transient resources', () => {
     expect(screen.getByRole('button', { name: '恢复默认背景' })).toBeTruthy()
   })
 
-  it('shows collapsible Quick Expression & Motion pill only when model exposes actions and triggers them in 1 tap', async () => {
+  it('keeps the stage free of persistent expression HUD and houses manual expression/motion preview inside Settings', async () => {
     mocks.listLive2DModels.mockResolvedValueOnce([
       { id: 'model-1', name: 'Plain', source: 'plain.json', actions: [], builtIn: true },
     ])
     const { unmount } = render(<AndroidInteractive sessionId="session-1" onSessionChange={vi.fn()} />)
     await waitFor(() => expect(mocks.listLive2DModels).toHaveBeenCalled())
     expect(screen.queryByRole('button', { name: '表情与动作' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '交互设置' }))
+    await screen.findByRole('dialog', { name: '交互设置' })
+    expect(screen.queryByText('形象表情预览')).toBeNull()
     unmount()
 
     const smileAction = { token: 'xiaomimi', kind: 'expression' as const, expressionName: 'xiaomimi' }
@@ -577,11 +580,12 @@ describe('AndroidInteractive transient resources', () => {
       },
     ])
     render(<AndroidInteractive sessionId="session-1" onSessionChange={vi.fn()} />)
-    const toggle = await screen.findByRole('button', { name: '表情与动作' })
-    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    await waitFor(() => expect(mocks.listLive2DModels).toHaveBeenCalledTimes(2))
+    // Persistent floating stage HUD is gone so Yachiyo's face is never obscured.
+    expect(screen.queryByRole('button', { name: '表情与动作' })).toBeNull()
 
-    fireEvent.click(toggle)
-    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    fireEvent.click(screen.getByRole('button', { name: '交互设置' }))
+    await screen.findByText('形象表情预览')
     fireEvent.click(screen.getByRole('button', { name: 'xiaomimi' }))
     expect(mocks.perform).toHaveBeenCalledWith(smileAction)
     // Clicking the active expression chip a second time resets expression cleanly.
@@ -671,19 +675,78 @@ describe('AndroidInteractive transient resources', () => {
         callbacks?.onAudioLevel?.(0.74)
       }
     )
-    mocks.sessionMessages = [{ id: 'msg-audio', role: 'assistant', text: '测试真口型同步。', generating: false }]
-    render(<AndroidInteractive sessionId="session-audio" onSessionChange={vi.fn()} activity="active" />)
+    mocks.sessionMessages = [{ id: 'msg-audio', role: 'assistant', text: '测试真口型同步。', generating: true }]
+    const { rerender } = render(<AndroidInteractive sessionId="session-audio" onSessionChange={vi.fn()} activity="active" />)
     const stage = await screen.findByTestId('live2d-stage')
     const textbox = screen.getByRole('textbox') as HTMLTextAreaElement
     const blurSpy = vi.spyOn(textbox, 'blur')
 
     await waitFor(() => expect(mocks.setAudioLevel).toHaveBeenCalledWith(0.74))
 
+    mocks.sessionMessages = [{ id: 'msg-audio', role: 'assistant', text: '测试真口型同步。', generating: false }]
+    rerender(<AndroidInteractive sessionId="session-audio" onSessionChange={vi.fn()} activity="active" />)
+
     fireEvent.focus(textbox)
     fireEvent.change(textbox, { target: { value: '你好八千代' } })
     fireEvent.click(screen.getByRole('button', { name: '发送消息' }))
     expect(blurSpy).toHaveBeenCalled()
     expect(stage.getAttribute('data-low-power')).toBe('false')
+  })
+
+  it('never auto-speaks already-completed historical replies on tab entry or session switch, while preserving manual replay', async () => {
+    mocks.sessionMessages = [{ id: 'msg-old-1', role: 'assistant', text: '这是昨天的旧回复。', generating: false }]
+    const { rerender } = render(<AndroidInteractive sessionId="session-old" onSessionChange={vi.fn()} activity="active" />)
+    await screen.findByText('这是昨天的旧回复。')
+    await Promise.resolve()
+    expect(mocks.speakText).not.toHaveBeenCalled()
+
+    // Switching to another historical session with a different completed assistant message must also stay silent.
+    mocks.sessionMessages = [{ id: 'msg-old-2', role: 'assistant', text: '另一段旧历史记录。', generating: false }]
+    rerender(<AndroidInteractive sessionId="session-old-2" onSessionChange={vi.fn()} activity="active" />)
+    await screen.findByText('另一段旧历史记录。')
+    await Promise.resolve()
+    expect(mocks.speakText).not.toHaveBeenCalled()
+
+    // Explicit manual replay button still speaks on demand.
+    fireEvent.click(screen.getByRole('button', { name: '重播语音' }))
+    await waitFor(() => expect(mocks.speakText).toHaveBeenCalledTimes(1))
+  })
+
+  it('hides the subtitle response card while in Live2D move mode and clamps camera PiP inside scene bounds', async () => {
+    const track = { stop: vi.fn() }
+    const stream = { getTracks: () => [track] } as unknown as MediaStream
+    mocks.getUserMedia.mockResolvedValue(stream)
+    mocks.sessionMessages = [{ id: 'msg-move', role: 'assistant', text: '字幕卡片应让位给移动面板。', generating: false }]
+    const { container } = render(<AndroidInteractive sessionId="session-move" onSessionChange={vi.fn()} activity="active" />)
+    await screen.findByText('字幕卡片应让位给移动面板。')
+
+    fireEvent.click(screen.getByRole('button', { name: '交互设置' }))
+    fireEvent.click(await screen.findByRole('button', { name: '调整角色位置' }))
+    expect(screen.getByRole('dialog', { name: 'Live2D 移动模式' })).toBeTruthy()
+    expect(screen.queryByText('字幕卡片应让位给移动面板。')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '取消' }))
+    await screen.findByText('字幕卡片应让位给移动面板。')
+
+    // Enable camera PiP and drag far past scene edges -> clamped inside scene bounds.
+    fireEvent.click(screen.getByRole('button', { name: '交互设置' }))
+    fireEvent.click(await screen.findByRole('button', { name: '摄像头' }))
+    const scene = container.querySelector('.yachiyo-interactive-scene') as HTMLElement
+    const preview = await waitFor(() => {
+      const el = container.querySelector('.yachiyo-camera-preview')
+      expect(el).not.toBeNull()
+      return el as HTMLElement
+    })
+    Object.defineProperty(scene, 'clientWidth', { configurable: true, value: 390 })
+    Object.defineProperty(scene, 'clientHeight', { configurable: true, value: 844 })
+    Object.defineProperty(preview, 'offsetWidth', { configurable: true, value: 112 })
+    Object.defineProperty(preview, 'offsetHeight', { configurable: true, value: 148 })
+    Object.defineProperty(preview, 'offsetLeft', { configurable: true, value: 14 })
+    Object.defineProperty(preview, 'offsetTop', { configurable: true, value: 80 })
+
+    dispatchPointerEvent(preview, 'pointerdown', { pointerId: 33, button: 0, isPrimary: true, clientX: 50, clientY: 100 })
+    dispatchPointerEvent(preview, 'pointermove', { pointerId: 33, clientX: 2000, clientY: -2000 })
+    // maxX = 390 - 8 - 112 - 14 = 256, minY = 8 - 80 = -72
+    expect(preview.style.transform).toBe('translate(256px, -72px)')
   })
 
   it('parses Realtime visibleText markers with turnId dedup, forwards realtime outputLevel imperatively, and clears chip highlight on onExpressionReset', async () => {
@@ -710,9 +773,9 @@ describe('AndroidInteractive transient resources', () => {
     rerender(<AndroidInteractive sessionId="session-rt" onSessionChange={vi.fn()} activity="active" />)
     expect(mocks.perform).toHaveBeenCalledTimes(1)
 
-    // Simulating the 2.6s head-pat relax clears the active expression chip highlight.
-    const toggle = await screen.findByRole('button', { name: '表情与动作' })
-    fireEvent.click(toggle)
+    // Simulating the 2.6s head-pat relax clears the active expression chip highlight inside Settings.
+    fireEvent.click(screen.getByRole('button', { name: '交互设置' }))
+    await screen.findByText('形象表情预览')
     expect(screen.getByRole('button', { name: 'xiaomimi' }).getAttribute('aria-pressed')).toBe('true')
     mocks.stageOnExpressionReset?.()
     await waitFor(() =>

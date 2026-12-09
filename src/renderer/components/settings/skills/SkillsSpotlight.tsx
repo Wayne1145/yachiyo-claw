@@ -96,6 +96,9 @@ const SkillsSpotlight: FC<{
     hasNextPage,
     isFetchingNextPage,
     isLoading: isSearchLoading,
+    isError: isSearchError,
+    error: searchError,
+    refetch: refetchSearch,
   } = useInfiniteQuery({
     queryKey: ['skills-market-search', debouncedSearchQuery],
     queryFn: async ({ pageParam = 0, signal }) => {
@@ -104,6 +107,9 @@ const SkillsSpotlight: FC<{
         `https://skills.sh/api/search?q=${encodeURIComponent(debouncedSearchQuery)}&limit=${requestedLimit}`,
         { signal }
       )
+      if (!response.ok) {
+        throw new Error(`SkillHub HTTP ${response.status}`)
+      }
       const data = (await response.json()) as { skills?: MarketplaceSkill[] }
       const skills = data.skills ?? []
       const hasMore = skills.length >= requestedLimit && requestedLimit < SEARCH_MAX_LIMIT
@@ -365,7 +371,8 @@ const SkillsSpotlight: FC<{
         <div
           ref={listRef}
           onScroll={handleListScroll}
-          style={{ maxHeight: '55vh', overflowY: 'auto', display: 'grid', gap: 12 }}
+          className="max-h-[55vh] max-h-[55dvh] overflow-y-auto"
+          style={{ display: 'grid', gap: 12 }}
         >
           {filteredPopular.length > 0 && (
             <Stack gap="xs">
@@ -401,7 +408,7 @@ const SkillsSpotlight: FC<{
                         </Text>
                       </Flex>
                       {entryInstalled ? (
-                        <Badge size="xs" variant="light" color="teal" style={{ flexShrink: 0 }}>
+                        <Badge size="xs" variant="light" color="chatbox-success" style={{ flexShrink: 0 }}>
                           {t('Installed')}
                         </Badge>
                       ) : installing === entryKey ? (
@@ -463,6 +470,24 @@ const SkillsSpotlight: FC<{
                     {t('Searching skills...')}
                   </Text>
                 </Flex>
+              ) : isSearchError ? (
+                <div className="settings-callout" data-tone="error" role="alert">
+                  <Stack gap="xs">
+                    <Text size="sm" fw={580} c="chatbox-error">
+                      {t('SkillHub 搜索失败')}
+                    </Text>
+                    <Text size="xs" c="chatbox-tertiary" style={{ overflowWrap: 'anywhere' }}>
+                      {searchError instanceof Error
+                        ? searchError.message
+                        : t('Please check your network connection and try again.')}
+                    </Text>
+                    <Flex justify="flex-end">
+                      <Button size="xs" variant="default" onClick={() => void refetchSearch()}>
+                        {t('Retry')}
+                      </Button>
+                    </Flex>
+                  </Stack>
+                </div>
               ) : searchResults.length === 0 ? (
                 <Text size="sm" c="chatbox-tertiary" py="xs">
                   {t('Nothing found...')}
@@ -501,7 +526,7 @@ const SkillsSpotlight: FC<{
                             </Text>
                           </Flex>
                           {skillInstalled ? (
-                            <Badge size="xs" variant="light" color="teal" style={{ flexShrink: 0 }}>
+                            <Badge size="xs" variant="light" color="chatbox-success" style={{ flexShrink: 0 }}>
                               {t('Installed')}
                             </Badge>
                           ) : installing === skillKey ? (

@@ -118,8 +118,8 @@ html[data-yachiyo-appearance="moon-paper"] .settings-surface {
   --settings-error: #a93524;
   --settings-error-soft: rgba(169, 53, 36, 0.1);
   --settings-error-border: rgba(169, 53, 36, 0.28);
-  --settings-fill: var(--moon-card, var(--chatbox-background-primary, #fffdf9));
-  --settings-field: var(--moon-field, rgba(130, 108, 82, 0.075));
+  --settings-fill: var(--moon-field, var(--chatbox-background-primary, #fffdf9));
+  --settings-field: var(--chatbox-background-tertiary, #ede7dc);
   --settings-field-hover: rgba(130, 108, 82, 0.13);
   --settings-line: var(--moon-line, var(--chatbox-border-primary, rgba(92, 74, 52, 0.14)));
   --settings-card-rim: inset 0 1px 0 rgba(255, 253, 248, 0.85);
@@ -136,7 +136,7 @@ html[data-yachiyo-appearance="moon-paper"][data-theme="dark"] .settings-surface 
   --settings-error: #f08a7e;
   --settings-error-soft: rgba(240, 138, 126, 0.15);
   --settings-error-border: rgba(240, 138, 126, 0.32);
-  --settings-fill: var(--moon-card, var(--chatbox-background-primary, #252725));
+  --settings-fill: var(--moon-field, var(--chatbox-background-primary, #252725));
   --settings-field: rgba(235, 224, 206, 0.065);
   --settings-field-hover: rgba(235, 224, 206, 0.11);
   --settings-line: var(--moon-line, var(--chatbox-border-primary, rgba(224, 212, 194, 0.13)));
@@ -748,6 +748,16 @@ html[data-yachiyo-appearance="flow-glass"] .settings-search {
   appearance: none;
 }
 
+.settings-search input:focus {
+  outline: none;
+  box-shadow: none;
+}
+
+.settings-search input:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
 .settings-search input::-webkit-search-cancel-button {
   display: none;
 }
@@ -759,6 +769,7 @@ html[data-yachiyo-appearance="flow-glass"] .settings-search {
 .settings-search > svg {
   flex-shrink: 0;
   margin-right: 10px;
+  transition: color 140ms ease;
 }
 
 [dir="rtl"] .settings-search > svg {
@@ -811,8 +822,37 @@ html[data-yachiyo-appearance="flow-glass"] .settings-search {
 }
 
 .settings-search:focus-within {
-  border-color: var(--settings-accent);
-  box-shadow: var(--settings-card-rim), 0 0 0 3px var(--settings-accent-soft);
+  border-color: rgba(15, 28, 46, 0.2);
+  box-shadow: var(--settings-card-rim), 0 4px 16px -4px rgba(15, 28, 46, 0.12);
+}
+
+.settings-search:focus-within > svg {
+  color: var(--settings-text);
+}
+
+html[data-theme="dark"] .settings-search:focus-within {
+  border-color: rgba(255, 255, 255, 0.28);
+  box-shadow: var(--settings-card-rim), 0 6px 20px -4px rgba(0, 0, 0, 0.42);
+}
+
+html[data-yachiyo-appearance="flow-glass"] .settings-search:focus-within {
+  border-color: rgba(15, 28, 46, 0.22);
+  box-shadow: var(--settings-card-rim), 0 4px 16px -4px rgba(15, 28, 46, 0.13);
+}
+
+html[data-yachiyo-appearance="flow-glass"][data-theme="dark"] .settings-search:focus-within {
+  border-color: rgba(255, 255, 255, 0.3);
+  box-shadow: var(--settings-card-rim), 0 6px 20px -4px rgba(0, 0, 0, 0.44);
+}
+
+html[data-yachiyo-appearance="moon-paper"] .settings-search:focus-within {
+  border-color: rgba(66, 49, 29, 0.34);
+  box-shadow: var(--settings-card-rim), 0 4px 14px -4px rgba(66, 49, 29, 0.1);
+}
+
+html[data-yachiyo-appearance="moon-paper"][data-theme="dark"] .settings-search:focus-within {
+  border-color: rgba(242, 234, 221, 0.28);
+  box-shadow: var(--settings-card-rim), 0 6px 18px -4px rgba(0, 0, 0, 0.38);
 }
 
 /* ── Settings Home Grouped Navigation ──────────────────────────────── */
@@ -1770,8 +1810,30 @@ html[data-yachiyo-appearance="moon-paper"][data-theme="dark"] [data-group="app"]
 .settings-surface .mantine-Input-input:focus,
 .settings-surface .mantine-Input-input:focus-within {
   outline: none;
-  border-color: var(--settings-accent);
-  box-shadow: 0 0 0 3px var(--settings-accent-soft);
+  border-color: rgba(15, 28, 46, 0.24);
+  box-shadow: 0 0 0 2px rgba(15, 28, 46, 0.06);
+}
+
+.settings-surface .mantine-Input-input:focus-visible {
+  outline: none;
+}
+
+html[data-theme="dark"] .settings-surface .mantine-Input-input:focus,
+html[data-theme="dark"] .settings-surface .mantine-Input-input:focus-within {
+  border-color: rgba(255, 255, 255, 0.28);
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.08);
+}
+
+html[data-yachiyo-appearance="moon-paper"] .settings-surface .mantine-Input-input:focus,
+html[data-yachiyo-appearance="moon-paper"] .settings-surface .mantine-Input-input:focus-within {
+  border-color: rgba(66, 49, 29, 0.34);
+  box-shadow: 0 0 0 2px rgba(66, 49, 29, 0.07);
+}
+
+html[data-yachiyo-appearance="moon-paper"][data-theme="dark"] .settings-surface .mantine-Input-input:focus,
+html[data-yachiyo-appearance="moon-paper"][data-theme="dark"] .settings-surface .mantine-Input-input:focus-within {
+  border-color: rgba(242, 234, 221, 0.28);
+  box-shadow: 0 0 0 2px rgba(242, 234, 221, 0.08);
 }
 
 .settings-surface .mantine-Input-input[data-variant="unstyled"] {
@@ -1954,21 +2016,28 @@ html[data-yachiyo-appearance="moon-paper"][data-theme="dark"] [data-group="app"]
   min-width: 0;
 }
 
-/* Suppress cheap click-triggered focus rectangles; preserve keyboard :focus-visible */
+/* Suppress cheap click-triggered focus rectangles; preserve keyboard :focus-visible on non-text controls.
+ * Text inputs & textareas signal focus via their container surface + caret (W3C matches :focus-visible on click/tap). */
 .settings-surface button:focus:not(:focus-visible),
 .settings-surface a:focus:not(:focus-visible),
 .settings-surface summary:focus:not(:focus-visible),
-.settings-surface input:focus:not(:focus-visible),
-.settings-surface textarea:focus:not(:focus-visible),
 .settings-surface select:focus:not(:focus-visible) {
+  outline: none;
+}
+
+.settings-surface input:focus,
+.settings-surface textarea:focus {
+  outline: none;
+}
+
+.settings-surface input:not([type="checkbox"]):not([type="radio"]):focus-visible,
+.settings-surface textarea:focus-visible {
   outline: none;
 }
 
 .settings-surface button:focus-visible,
 .settings-surface a:focus-visible,
 .settings-surface summary:focus-visible,
-.settings-surface input:focus-visible,
-.settings-surface textarea:focus-visible,
 .settings-surface select:focus-visible {
   outline: 2px solid var(--settings-accent);
   outline-offset: 2px;
@@ -1982,6 +2051,7 @@ html[data-yachiyo-appearance="moon-paper"][data-theme="dark"] [data-group="app"]
 }
 
 .settings-appearance-option {
+  position: relative;
   min-width: 0;
   padding: 14px 8px;
   min-height: 78px;
@@ -2000,7 +2070,7 @@ html[data-yachiyo-appearance="moon-paper"][data-theme="dark"] [data-group="app"]
   transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease, transform 110ms ease;
 }
 
-.settings-appearance-option > * + * {
+.settings-appearance-option:not([data-animated-pill="true"]) > * + * {
   margin-top: 8px;
 }
 
@@ -2018,6 +2088,51 @@ html[data-yachiyo-appearance="moon-paper"][data-theme="dark"] [data-group="app"]
   box-shadow: inset 0 0 0 1px var(--settings-accent);
   color: var(--settings-accent);
   font-weight: 620;
+}
+
+/* Shared layoutId spring pill for Display Mode ("Follow System / Light / Dark") across Desktop, Web & Android.
+   Keep non-active tiles free of z-index stacking contexts so the flying pill glides cleanly above neighbors. */
+.settings-appearance-option[data-animated-pill="true"] {
+  position: relative;
+}
+
+.settings-appearance-option[data-animated-pill="true"] > * + * {
+  margin-top: 0;
+}
+
+.settings-appearance-option[data-animated-pill="true"][aria-pressed="true"] {
+  z-index: 2;
+  border-color: var(--settings-line);
+  background: var(--settings-field);
+  box-shadow: none;
+  color: var(--settings-accent);
+  font-weight: 620;
+}
+
+.settings-appearance-pill {
+  position: absolute;
+  top: -1px;
+  right: -1px;
+  bottom: -1px;
+  left: -1px;
+  z-index: 0;
+  border-radius: inherit;
+  border: 1.5px solid var(--settings-accent);
+  background: var(--settings-accent-soft);
+  pointer-events: none;
+}
+
+.settings-appearance-option-content {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+
+.settings-appearance-option-content > * + * {
+  margin-top: 8px;
 }
 
 .settings-font-preview {

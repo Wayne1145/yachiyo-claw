@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   createInitialState,
   finalizeReasoningDuration,
+  materializeAgentTerminalReply,
   processStreamChunk,
   type StreamProcessorCallbacks,
 } from './stream-chunk-processor'
@@ -185,5 +186,178 @@ describe('processStreamChunk', () => {
     const result = await processStreamChunk(chunk('error'), state, callbacks)
     expect(result.skipUpdate).toBe(false)
     expect(result.state.contentParts).toHaveLength(0)
+  })
+
+  it('materializes Markdown reply text when agent_complete finishes without visible post-tool text', async () => {
+    let state = createInitialState()
+    state = (
+      await processStreamChunk(
+        chunk('tool-call', { toolCallId: 'tc-bash', toolName: 'sandbox_bash', args: { command: 'uname -a' } }),
+        state,
+        callbacks
+      )
+    ).state
+    state = (
+      await processStreamChunk(
+        chunk('tool-result', { toolCallId: 'tc-bash', result: { stdout: 'Linux ubuntu 6.8' } }),
+        state,
+        callbacks
+      )
+    ).state
+    state = (
+      await processStreamChunk(
+        chunk('tool-call', {
+          toolCallId: 'tc-done',
+          toolName: 'agent_complete',
+          args: {
+            summary: '本地 Ubuntu 24.04 环境正常运行。',
+            evidence: ['uname -a: Linux ubuntu 6.8', '本地 Ubuntu 24.04 环境正常运行。'],
+          },
+        }),
+        state,
+        callbacks
+      )
+    ).state
+    const finished = await processStreamChunk(
+      chunk('tool-result', {
+        toolCallId: 'tc-done',
+        result: {
+          ok: true,
+          code: 'agent_completed',
+          summary: '本地 Ubuntu 24.04 环境正常运行。',
+          evidence: ['uname -a: Linux ubuntu 6.8', '本地 Ubuntu 24.04 环境正常运行。'],
+        },
+      }),
+      state,
+      callbacks
+    )
+
+    const textParts = finished.state.contentParts.filter((part) => part.type === 'text')
+    expect(textParts).toHaveLength(1)
+    expect(textParts[0]).toEqual({
+      type: 'text',
+      text: '本地 Ubuntu 24.04 环境正常运行。\n\n- uname -a: Linux ubuntu 6.8',
+    })
+    // Re-running materialization on finalize is strictly idempotent.
+    expect(materializeAgentTerminalReply(finished.state.contentParts)).toBe(finished.state.contentParts)
+  })
+
+  it('does not duplicate reply text when the model already streamed Markdown before agent_complete', async () => {
+    let state = createInitialState()
+    state = (
+      await processStreamChunk(
+        chunk('tool-call', { toolCallId: 'tc-bash', toolName: 'sandbox_bash', args: { command: 'uname -a' } }),
+        state,
+        callbacks
+      )
+    ).state
+    state = (
+      await processStreamChunk(
+        chunk('tool-result', { toolCallId: 'tc-bash', result: { stdout: 'Linux' } }),
+        state,
+        callbacks
+      )
+    ).state
+    state = (
+      await processStreamChunk(chunk('text-delta', { text: '已经完成 Ubuntu 环境检查，一切正常。' }), state, callbacks)
+    ).state
+    state = (
+      await processStreamChunk(
+        chunk('tool-call', {
+          toolCallId: 'tc-done',
+          toolName: 'agent_complete',
+          args: { summary: 'Ubuntu checked', evidence: ['uname -a'] },
+        }),
+        state,
+        callbacks
+      )
+    ).state
+    const finished = await processStreamChunk(
+      chunk('tool-result', {
+        toolCallId: 'tc-done',
+        result: { ok: true, code: 'agent_completed', summary: 'Ubuntu checked', evidence: ['uname -a'] },
+      }),
+      state,
+      callbacks
+    )
+
+    const textParts = finished.state.contentParts.filter((part) => part.type === 'text')
+    expect(textParts).toHaveLength(1)
+    expect(textParts[0]).toEqual({ type: 'text', text: '已经完成 Ubuntu 环境检查，一切正常。' })
+  })
+
+  it('materializes final summary even if the model only streamed a pre-tool intro before running tools', async () => {
+    let state = createInitialState()
+    state = (await processStreamChunk(chunk('text-delta', { text: '我先帮你检查一下环境。' }), state, callbacks)).state
+    state = (
+      await processStreamChunk(
+        chunk('tool-call', { toolCallId: 'tc-1', toolName: 'sandbox_bash', args: { command: 'lsb_release -a' } }),
+        state,
+        callbacks
+      )
+    ).state
+    state = (
+      await processStreamChunk(chunk('tool-result', { toolCallId: 'tc-1', result: { stdout: 'Ubuntu 24.04' } }), state, callbacks)
+    ).state
+    state = (
+      await processStreamChunk(
+        chunk('tool-call', {
+          toolCallId: 'tc-blocked',
+          toolName: 'agent_blocked',
+          args: {
+            summary: 'Ubuntu 24.04 插件尚未安装。',
+            blocker_code: 'ubuntu_missing',
+            evidence: ['ubuntu-runtime_status: not_installed'],
+            user_action: '请先在插件中心安装 Ubuntu 运行时插件。',
+          },
+        }),
+        state,
+        callbacks
+      )
+    ).state
+    const finished = await processStreamChunk(
+      chunk('tool-result', {
+        toolCallId: 'tc-blocked',
+        result: {
+          ok: false,
+          code: 'ubuntu_missing',
+          summary: 'Ubuntu 24.04 插件尚未安装。',
+          evidence: ['ubuntu-runtime_status: not_installed'],
+          nextHint: '请先在插件中心安装 Ubuntu 运行时插件。',
+        },
+      }),
+      state,
+      callbacks
+    )
+
+    const textParts = finished.state.contentParts.filter((part) => part.type === 'text')
+    expect(textParts).toHaveLength(2)
+    expect(textParts[1]).toEqual({
+      type: 'text',
+      text: 'Ubuntu 24.04 插件尚未安装。\n\n**需要你配合的操作**\n请先在插件中心安装 Ubuntu 运行时插件。\n\n- ubuntu-runtime_status: not_installed',
+    })
+  })
+
+  it('handles reset chunk by discarding trailing text/reasoning while keeping prior tool calls', async () => {
+    let state = createInitialState()
+    state = (
+      await processStreamChunk(
+        chunk('tool-call', { toolCallId: 'tc-1', toolName: 'search', args: { q: 'docs' } }),
+        state,
+        callbacks
+      )
+    ).state
+    state = (
+      await processStreamChunk(chunk('tool-result', { toolCallId: 'tc-1', result: { ok: true } }), state, callbacks)
+    ).state
+    state = (await processStreamChunk(chunk('reasoning-delta', { text: 'stale thought' }), state, callbacks)).state
+    state = (await processStreamChunk(chunk('text-delta', { text: 'partial dirty output' }), state, callbacks)).state
+
+    const resetResult = await processStreamChunk(chunk('reset'), state, callbacks)
+    expect(resetResult.skipUpdate).toBe(false)
+    expect(resetResult.state.contentParts).toHaveLength(1)
+    expect(resetResult.state.contentParts[0]).toMatchObject({ type: 'tool-call', toolCallId: 'tc-1', state: 'result' })
+    expect(resetResult.state.currentTextPart).toBeUndefined()
+    expect(resetResult.state.currentReasoningPart).toBeUndefined()
   })
 })

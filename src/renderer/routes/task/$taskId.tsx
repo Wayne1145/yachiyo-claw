@@ -10,6 +10,7 @@ import {
   IconFolder,
   IconLayoutSidebarLeftExpand,
   IconMenu2,
+  IconReload,
   IconRocket,
   IconX,
 } from '@tabler/icons-react'
@@ -24,8 +25,9 @@ import Divider from '@/components/common/Divider'
 import { ScalableIcon } from '@/components/common/ScalableIcon'
 import TaskMessageRenderer from '@/components/chat/Message'
 import { MessageAttachmentGrid } from '@/components/chat/MessageAttachmentGrid'
+import { ScrollToBottomButton } from '@/components/chat/MessageNavigation'
 import { ImageInStorage } from '@/components/Image'
-import InputBox, { type InputBoxPayload } from '@/components/InputBox'
+import InputBox, { type InputBoxPayload, type InputBoxRef } from '@/components/InputBox'
 import TokenCountMenu from '@/components/InputBox/TokenCountMenu'
 import { ReasoningStrengthControl } from '@/components/ReasoningStrengthControl'
 import WindowControls from '@/components/layout/WindowControls'
@@ -64,10 +66,18 @@ export const Route = createFileRoute('/task/$taskId')({
   component: TaskSessionRoute,
 })
 
+const TASK_ROUTE_SAFE_AREA_STYLE = {
+  paddingTop: 'calc(var(--yachiyo-header-height, 56px) + 16px)',
+  paddingBottom: 'calc(var(--yachiyo-dock-height, 74px) + 16px)',
+} as const
+
 function TaskSessionRoute() {
   const { taskId } = Route.useParams()
   const { t } = useTranslation()
   const navigate = useNavigate()
+  const inAndroidAppShell = useInAndroidAppShell()
+  const isSmallScreen = useIsSmallScreen()
+  const isCompactViewport = inAndroidAppShell || isSmallScreen
   const { data: session, isFetching } = useTaskSessionRecord(taskId)
 
   useEffect(() => {
@@ -76,7 +86,7 @@ function TaskSessionRoute() {
 
   if (isFetching && !session) {
     return (
-      <Center h="100%">
+      <Center h="100%" px="md" style={TASK_ROUTE_SAFE_AREA_STYLE}>
         <Loader size="lg" />
       </Center>
     )
@@ -84,13 +94,18 @@ function TaskSessionRoute() {
 
   if (!session) {
     return (
-      <Center h="100%">
+      <Center h="100%" px="md" style={TASK_ROUTE_SAFE_AREA_STYLE}>
         <Stack align="center" gap="md">
-          <Text fw={600} size="lg">
+          <Text fw={600} size="lg" ta="center">
             {t('Task not found')}
           </Text>
-          <Button variant="outline" onClick={() => navigate({ to: '/task' })}>
-            {t('Back to Tasks')}
+          <Button
+            variant="outline"
+            radius="xl"
+            mih={44}
+            onClick={() => navigate({ to: isCompactViewport ? '/' : '/task', replace: true })}
+          >
+            {isCompactViewport ? t('Back to HomePage') : t('Back to Tasks')}
           </Button>
         </Stack>
       </Center>
@@ -274,7 +289,15 @@ function ToolCallItem({ tc }: { tc: ToolCallInfo }) {
   )
 }
 
-function TaskMessageBubble({ message, sessionName }: { message: Message; sessionName?: string }) {
+function TaskMessageBubble({
+  message,
+  sessionName,
+  onRetry,
+}: {
+  message: Message
+  sessionName?: string
+  onRetry?: () => void
+}) {
   const { t } = useTranslation()
   const isUser = message.role === 'user'
   const hasContent = message.contentParts.some(
@@ -385,9 +408,25 @@ function TaskMessageBubble({ message, sessionName }: { message: Message; session
             </Flex>
           )}
           {message.error && (
-            <Text size="sm" c="red">
-              {message.error}
-            </Text>
+            <Stack gap="xs" mt={4}>
+              <Text size="sm" c="red">
+                {message.error}
+              </Text>
+              {onRetry && (
+                <Flex>
+                  <Button
+                    variant="light"
+                    color="red"
+                    size="xs"
+                    radius="xl"
+                    leftSection={<IconReload size={14} />}
+                    onClick={onRetry}
+                  >
+                    {t('Retry')}
+                  </Button>
+                </Flex>
+              )}
+            </Stack>
           )}
         </Box>
       )}
@@ -403,8 +442,15 @@ function TaskChat({ session }: { session: NonNullable<ReturnType<typeof useTaskS
 
   const { t } = useTranslation()
   const queryClient = useQueryClient()
+  const inputBoxRef = useRef<InputBoxRef>(null)
+  const messageListContainerRef = useRef<HTMLDivElement>(null)
   const scrollAreaRef = useRef<HTMLDivElement>(null)
   const shouldAutoScrollRef = useRef(true)
+  const isUserTouchingRef = useRef(false)
+  const scrollRafRef = useRef<number | undefined>(undefined)
+  const footerScrollRafRef = useRef<number | undefined>(undefined)
+  const prevFooterClearanceRef = useRef(0)
+  const [atBottom, setAtBottom] = useState(true)
   const [pendingDirectory, setPendingDirectory] = useState<string | null>(null)
   const showSidebar = useUIStore((s) => s.showSidebar)
   const setShowSidebar = useUIStore((s) => s.setShowSidebar)
@@ -413,6 +459,10 @@ function TaskChat({ session }: { session: NonNullable<ReturnType<typeof useTaskS
   const defaultChatModel = useSettingsStore((state) => state.defaultChatModel)
 
   const generating = session.messages.some((m) => m.generating)
+  const sessionRef = useRef(session)
+  sessionRef.current = session
+  const generatingRef = useRef(generating)
+  generatingRef.current = generating
   const visibleMessages = useMemo(
     () => session.messages.filter((message) => !inAndroidAppShell || message.role !== 'system'),
     [session.messages, inAndroidAppShell]
@@ -472,69 +522,126 @@ function TaskChat({ session }: { session: NonNullable<ReturnType<typeof useTaskS
     return Math.round((totalTokens / contextWindow) * 100)
   }, [totalTokens, contextWindow])
 
+  const reasoningSettings = useMemo(
+    () => ({ ...(session.settings || {}), provider: model?.provider, modelId: model?.modelId }),
+    [session.settings, model?.provider, model?.modelId]
+  )
+
   const handleSelectModel = useCallback(
     async (provider: string, modelId: string) => {
-      const updated = await updateTaskSession(session.id, {
-        settings: { ...(session.settings || {}), provider, modelId },
+      const current = sessionRef.current
+      const updated = await updateTaskSession(current.id, {
+        settings: { ...(current.settings || {}), provider, modelId },
       })
       if (updated) {
-        queryClient.setQueryData([TASK_SESSION_QUERY_KEY, session.id], updated)
+        queryClient.setQueryData([TASK_SESSION_QUERY_KEY, current.id], updated)
       }
       lastUsedModelStore.getState().setTaskModel(provider, modelId)
     },
-    [session.id, session.settings, queryClient]
+    [queryClient]
   )
 
   const handleReasoningStrength = useCallback(
     async (reasoningStrength: NonNullable<NonNullable<typeof session.settings>['reasoningStrength']>) => {
-      const updated = await updateTaskSession(session.id, {
-        settings: { ...(session.settings || {}), reasoningStrength },
+      const current = sessionRef.current
+      const updated = await updateTaskSession(current.id, {
+        settings: { ...(current.settings || {}), reasoningStrength },
       })
-      if (updated) queryClient.setQueryData([TASK_SESSION_QUERY_KEY, session.id], updated)
+      if (updated) queryClient.setQueryData([TASK_SESSION_QUERY_KEY, current.id], updated)
     },
-    [session.id, session.settings, queryClient]
+    [queryClient]
   )
 
   const applyDirectoryChange = useCallback(
     async (path: string) => {
-      if (path === session.workingDirectory) return
+      const current = sessionRef.current
+      if (path === current.workingDirectory) return
       platform.sandboxReset?.()
-      const updated = await updateTaskSession(session.id, {
+      const updated = await updateTaskSession(current.id, {
         workingDirectory: path,
         messages: [],
       })
       if (updated) {
-        queryClient.setQueryData([TASK_SESSION_QUERY_KEY, session.id], updated)
+        queryClient.setQueryData([TASK_SESSION_QUERY_KEY, current.id], updated)
       }
     },
-    [session.id, session.workingDirectory, queryClient]
+    [queryClient]
   )
 
   const handleSelectDirectory = useCallback(
     async (path: string) => {
-      if (path === session.workingDirectory) return
-      if (session.messages.length > 0) {
+      const current = sessionRef.current
+      if (path === current.workingDirectory) return
+      if (current.messages.length > 0) {
         setPendingDirectory(path)
         return
       }
       await applyDirectoryChange(path)
     },
-    [applyDirectoryChange, session.messages.length, session.workingDirectory]
+    [applyDirectoryChange]
   )
 
-  const handleSend = useCallback(
-    async ({ constructedMessage, needGenerating, onUserMessageReady }: InputBoxPayload) => {
-      if (generating) return
-      shouldAutoScrollRef.current = true
-      await submitTaskMessage(session.id, constructedMessage, { needGenerating, onUserMessageReady })
-    },
-    [generating, session.id]
-  )
+  const handleSend = useCallback(async ({ constructedMessage, needGenerating, onUserMessageReady }: InputBoxPayload) => {
+    if (generatingRef.current) return
+    shouldAutoScrollRef.current = true
+    setAtBottom(true)
+    await submitTaskMessage(sessionRef.current.id, constructedMessage, { needGenerating, onUserMessageReady })
+  }, [])
 
   const handleStop = useCallback(() => {
-    void cancelTaskGeneration(session.id)
+    void cancelTaskGeneration(sessionRef.current.id)
     return true
-  }, [session.id])
+  }, [])
+
+  const handlePickStarterPrompt = useCallback((prompt: string) => {
+    inputBoxRef.current?.setInput(prompt)
+  }, [])
+
+  const handleRetryMessage = useCallback(
+    async (failedMessageId: string) => {
+      if (generatingRef.current) return
+      const current = sessionRef.current
+      const failedIndex = current.messages.findIndex((m) => m.id === failedMessageId)
+      if (failedIndex < 0) return
+      let userIndex = -1
+      for (let i = failedIndex - 1; i >= 0; i -= 1) {
+        if (current.messages[i].role === 'user') {
+          userIndex = i
+          break
+        }
+      }
+      if (userIndex < 0) return
+      const prevUserMessage = current.messages[userIndex]
+      const trimmedMessages = current.messages.slice(0, userIndex)
+      const updated = await updateTaskSession(current.id, { messages: trimmedMessages })
+      if (updated) {
+        queryClient.setQueryData([TASK_SESSION_QUERY_KEY, current.id], updated)
+      }
+      const retryMessage: Message = {
+        ...prevUserMessage,
+        id: `${prevUserMessage.id}-retry-${Date.now()}`,
+        timestamp: Date.now(),
+      }
+      shouldAutoScrollRef.current = true
+      setAtBottom(true)
+      await submitTaskMessage(current.id, retryMessage, { needGenerating: true })
+    },
+    [queryClient]
+  )
+
+  const handleScrollToBottom = useCallback(() => {
+    shouldAutoScrollRef.current = true
+    setAtBottom(true)
+    const viewport = scrollAreaRef.current?.querySelector<HTMLElement>(
+      '[data-radix-scroll-area-viewport], .mantine-ScrollArea-viewport'
+    )
+    if (!viewport) return
+    if (typeof viewport.scrollTo === 'function') {
+      viewport.scrollTo({ top: viewport.scrollHeight, behavior: 'smooth' })
+    } else {
+      viewport.scrollTop = viewport.scrollHeight
+    }
+  }, [])
 
   useEffect(() => {
     if (!isTaskGenerating() && session.messages.some((m) => m.generating)) {
@@ -544,23 +651,51 @@ function TaskChat({ session }: { session: NonNullable<ReturnType<typeof useTaskS
   }, [session.id])
 
   useEffect(() => {
-    const viewport = scrollAreaRef.current?.querySelector(
+    const viewport = scrollAreaRef.current?.querySelector<HTMLElement>(
       '[data-radix-scroll-area-viewport], .mantine-ScrollArea-viewport'
     )
     if (!viewport) return
-    const onScroll = () => {
+    const syncScrollState = () => {
       const distanceFromBottom = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight
-      shouldAutoScrollRef.current = distanceFromBottom < 80
+      const nearBottom = distanceFromBottom < 80
+      shouldAutoScrollRef.current = nearBottom && !isUserTouchingRef.current
+      setAtBottom((prev) => (prev === nearBottom ? prev : nearBottom))
     }
-    viewport.addEventListener('scroll', onScroll, { passive: true })
-    return () => viewport.removeEventListener('scroll', onScroll)
+    const onTouchStart = () => {
+      isUserTouchingRef.current = true
+      shouldAutoScrollRef.current = false
+    }
+    const onTouchEnd = () => {
+      isUserTouchingRef.current = false
+      syncScrollState()
+    }
+    viewport.addEventListener('scroll', syncScrollState, { passive: true })
+    viewport.addEventListener('touchstart', onTouchStart, { passive: true })
+    viewport.addEventListener('touchend', onTouchEnd, { passive: true })
+    viewport.addEventListener('touchcancel', onTouchEnd, { passive: true })
+    viewport.addEventListener('pointerdown', onTouchStart, { passive: true })
+    viewport.addEventListener('pointerup', onTouchEnd, { passive: true })
+    viewport.addEventListener('pointercancel', onTouchEnd, { passive: true })
+    return () => {
+      viewport.removeEventListener('scroll', syncScrollState)
+      viewport.removeEventListener('touchstart', onTouchStart)
+      viewport.removeEventListener('touchend', onTouchEnd)
+      viewport.removeEventListener('touchcancel', onTouchEnd)
+      viewport.removeEventListener('pointerdown', onTouchStart)
+      viewport.removeEventListener('pointerup', onTouchEnd)
+      viewport.removeEventListener('pointercancel', onTouchEnd)
+    }
   }, [])
 
   useEffect(() => {
-    if (!shouldAutoScrollRef.current) return
-    requestAnimationFrame(() => {
-      if (scrollAreaRef.current && shouldAutoScrollRef.current) {
-        const viewport = scrollAreaRef.current.querySelector(
+    if (!shouldAutoScrollRef.current || isUserTouchingRef.current) return
+    if (scrollRafRef.current !== undefined) {
+      cancelAnimationFrame(scrollRafRef.current)
+    }
+    scrollRafRef.current = requestAnimationFrame(() => {
+      scrollRafRef.current = undefined
+      if (scrollAreaRef.current && shouldAutoScrollRef.current && !isUserTouchingRef.current) {
+        const viewport = scrollAreaRef.current.querySelector<HTMLElement>(
           '[data-radix-scroll-area-viewport], .mantine-ScrollArea-viewport'
         )
         if (viewport) {
@@ -568,23 +703,61 @@ function TaskChat({ session }: { session: NonNullable<ReturnType<typeof useTaskS
         }
       }
     })
+    return () => {
+      if (scrollRafRef.current !== undefined) {
+        cancelAnimationFrame(scrollRafRef.current)
+        scrollRafRef.current = undefined
+      }
+    }
   }, [session.messages])
 
   useEffect(() => {
-    const element = scrollAreaRef.current
+    const element = messageListContainerRef.current
     if (!element || !inAndroidAppShell) return
-    const header = element.closest('.yachiyo-mobile-shell')?.querySelector('.yachiyo-mobile-header-drawer')
-    // Match ordinary chat's header clearance, including the expanded Agent controls.
+    const shell = element.closest('.yachiyo-mobile-shell')
+    const sessionShell = element.closest('.yachiyo-chat-session-shell') ?? shell
+    const header = shell?.querySelector<HTMLElement>('.yachiyo-mobile-header-drawer')
+    const composer = sessionShell?.querySelector<HTMLElement>('.yachiyo-chat-composer-wrapper')
+    // Match ordinary chat's header & footer clearance, including expanded Agent controls.
     const measure = () => {
-      const overlap = header
-        ? Math.max(0, header.getBoundingClientRect().bottom - element.getBoundingClientRect().top + 10)
-        : 0
-      element.style.setProperty('--yachiyo-message-header-clearance', `${overlap}px`)
+      const viewportRect = element.getBoundingClientRect()
+      const headerRect = header?.getBoundingClientRect()
+      const headerOverlap =
+        headerRect && headerRect.height > 0 && viewportRect.height > 0
+          ? Math.max(0, Math.ceil(headerRect.bottom - viewportRect.top))
+          : 0
+      const measuredHeader = headerOverlap > 0 ? headerOverlap + 10 : 0
+      element.style.setProperty('--yachiyo-message-header-clearance', `${measuredHeader}px`)
+
+      const composerRect = composer?.getBoundingClientRect()
+      const composerOverlap =
+        composerRect && composerRect.height > 0 && viewportRect.height > 0
+          ? Math.max(0, Math.ceil(viewportRect.bottom - composerRect.top))
+          : 0
+      const nextFooterClearance = composerOverlap > 0 ? composerOverlap + 12 : 0
+      element.style.setProperty('--yachiyo-message-footer-clearance', `${nextFooterClearance}px`)
+      if (
+        nextFooterClearance > prevFooterClearanceRef.current &&
+        prevFooterClearanceRef.current > 0 &&
+        shouldAutoScrollRef.current &&
+        !isUserTouchingRef.current
+      ) {
+        if (footerScrollRafRef.current !== undefined) cancelAnimationFrame(footerScrollRafRef.current)
+        footerScrollRafRef.current = requestAnimationFrame(() => {
+          footerScrollRafRef.current = undefined
+          const viewport = scrollAreaRef.current?.querySelector<HTMLElement>(
+            '[data-radix-scroll-area-viewport], .mantine-ScrollArea-viewport'
+          )
+          if (viewport) viewport.scrollTop = viewport.scrollHeight
+        })
+      }
+      prevFooterClearanceRef.current = nextFooterClearance
     }
     measure()
     const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(measure)
     observer?.observe(element)
     if (header) observer?.observe(header)
+    if (composer) observer?.observe(composer)
     window.addEventListener('resize', measure)
     window.addEventListener('orientationchange', measure)
     window.visualViewport?.addEventListener('resize', measure)
@@ -593,6 +766,12 @@ function TaskChat({ session }: { session: NonNullable<ReturnType<typeof useTaskS
       window.removeEventListener('resize', measure)
       window.removeEventListener('orientationchange', measure)
       window.visualViewport?.removeEventListener('resize', measure)
+      if (footerScrollRafRef.current !== undefined) {
+        cancelAnimationFrame(footerScrollRafRef.current)
+        footerScrollRafRef.current = undefined
+      }
+      element.style.removeProperty('--yachiyo-message-header-clearance')
+      element.style.removeProperty('--yachiyo-message-footer-clearance')
     }
   }, [inAndroidAppShell])
 
@@ -614,7 +793,9 @@ function TaskChat({ session }: { session: NonNullable<ReturnType<typeof useTaskS
     <Flex
       direction="column"
       h="100%"
-      className={inAndroidAppShell ? 'flex flex-col h-full overflow-hidden' : 'yachiyo-task-chat overflow-hidden'}
+      className={
+        inAndroidAppShell ? 'yachiyo-chat-session-shell flex flex-col h-full overflow-hidden' : 'yachiyo-task-chat overflow-hidden'
+      }
     >
       {!inAndroidAppShell && (
         <Flex h={48} align="center" px="md" className="shrink-0 title-bar">
@@ -648,96 +829,140 @@ function TaskChat({ session }: { session: NonNullable<ReturnType<typeof useTaskS
       {!inAndroidAppShell && <Divider />}
 
       <BlockCodeCollapsedStateProvider defaultCollapsed={false}>
-        <ScrollArea
-          flex={1}
-          ref={scrollAreaRef}
-          type="auto"
-          className={inAndroidAppShell ? 'yachiyo-android-message-list min-h-0' : undefined}
-        >
-          <Stack
-            gap={inAndroidAppShell ? 0 : 'sm'}
-            maw={inAndroidAppShell ? 896 : 800}
-            mx="auto"
-            py={inAndroidAppShell ? 0 : 'md'}
-            px={inAndroidAppShell ? 0 : 'md'}
-            className="min-h-full"
+        <Box ref={messageListContainerRef} className="relative flex flex-1 flex-col min-h-0">
+          <ScrollArea
+            flex={1}
+            ref={scrollAreaRef}
+            type="auto"
+            className={inAndroidAppShell ? 'yachiyo-android-message-list min-h-0' : undefined}
           >
-            {inAndroidAppShell && <div className="yachiyo-message-list-header-clearance" aria-hidden="true" />}
-            {visibleMessages.length === 0 &&
-              (inAndroidAppShell ? (
-                <Stack align="center" justify="center" gap="sm" flex={1} className="yachiyo-chat-landing-slot">
-                  <YachiyoChatLanding />
-                </Stack>
-              ) : (
-                <Center py="xl">
-                  <Stack align="center" gap="md">
-                    {session.workingDirectory === TASK_DEFAULT_DIRECTORY ? (
-                      <>
-                        <Box
-                          className="flex items-center justify-center rounded-full"
-                          style={{ width: 72, height: 72, backgroundColor: 'var(--chatbox-background-secondary)' }}
+            <Stack
+              gap={inAndroidAppShell ? 0 : 'sm'}
+              maw={inAndroidAppShell ? 896 : 800}
+              mx="auto"
+              py={inAndroidAppShell ? 0 : 'md'}
+              px={inAndroidAppShell ? 0 : 'md'}
+              className="min-h-full"
+            >
+              {inAndroidAppShell && visibleMessages.length > 0 && (
+                <div className="yachiyo-message-list-header-clearance" aria-hidden="true" />
+              )}
+              {visibleMessages.length === 0 &&
+                (inAndroidAppShell ? (
+                  <Stack align="center" justify="center" gap="sm" flex={1} className="yachiyo-chat-landing-slot">
+                    <YachiyoChatLanding
+                      selectedModel={model}
+                      isSmallScreen={isSmallScreen || inAndroidAppShell}
+                      onPickPrompt={handlePickStarterPrompt}
+                    />
+                  </Stack>
+                ) : (
+                  <Center py="xl">
+                    <Stack align="center" gap="md">
+                      {session.workingDirectory === TASK_DEFAULT_DIRECTORY ? (
+                        <>
+                          <Box
+                            className="flex items-center justify-center rounded-full"
+                            style={{ width: 72, height: 72, backgroundColor: 'var(--chatbox-background-secondary)' }}
+                          >
+                            <IconRocket size={48} className="text-[var(--mantine-color-dimmed)]" stroke={1.5} />
+                          </Box>
+                          <Text c="dimmed" size="md" ta="center">
+                            {t('Send a message to start. Choose a working directory for file access.')}
+                          </Text>
+                        </>
+                      ) : (
+                        <>
+                          <Box
+                            className="flex items-center justify-center rounded-full"
+                            style={{ width: 72, height: 72, backgroundColor: 'var(--chatbox-background-secondary)' }}
+                          >
+                            <IconFolder size={48} className="text-[var(--mantine-color-dimmed)]" stroke={1.5} />
+                          </Box>
+                          <Text c="dimmed" size="md" ta="center">
+                            {inAndroidAppShell
+                              ? mobileAgentConfig.deviceControlEnabled
+                                ? t('描述你希望手机完成的事情，Agent 会观察界面并调用设备工具。')
+                                : t('描述你希望完成的任务，Agent 可使用内部工具、Skills、MCP 和 Linux 沙箱。')
+                              : t('Send a message to start working in this directory.')}
+                          </Text>
+                          <Text c="dimmed" size="xs" ta="center" className="font-mono">
+                            {session.workingDirectory}
+                          </Text>
+                        </>
+                      )}
+                    </Stack>
+                  </Center>
+                ))}
+              {visibleMessages.map((msg, index) => {
+                const canRetry =
+                  msg.role === 'assistant' &&
+                  Boolean(msg.error) &&
+                  !generating &&
+                  visibleMessages.slice(0, index).some((candidate) => candidate.role === 'user')
+                return inAndroidAppShell ? (
+                  <Stack key={msg.id} gap={0}>
+                    <TaskMessageRenderer
+                      id={msg.id}
+                      sessionId={session.linkedSessionId || session.id}
+                      sessionName={linkedChat?.name || session.name}
+                      sessionType="chat"
+                      msg={msg}
+                      buttonGroup={msg.role === 'assistant' ? 'copy-only' : 'none'}
+                      readOnly
+                      assistantAvatarKey={linkedChat?.assistantAvatarKey}
+                      sessionPicUrl={linkedChat?.picUrl}
+                    />
+                    {canRetry && (
+                      <Flex px="md" pb="xs">
+                        <Button
+                          variant="light"
+                          color="red"
+                          size="sm"
+                          mih={44}
+                          radius="xl"
+                          leftSection={<IconReload size={15} />}
+                          onClick={() => void handleRetryMessage(msg.id)}
                         >
-                          <IconRocket size={48} className="text-[var(--mantine-color-dimmed)]" stroke={1.5} />
-                        </Box>
-                        <Text c="dimmed" size="md" ta="center">
-                          {t('Send a message to start. Choose a working directory for file access.')}
-                        </Text>
-                      </>
-                    ) : (
-                      <>
-                        <Box
-                          className="flex items-center justify-center rounded-full"
-                          style={{ width: 72, height: 72, backgroundColor: 'var(--chatbox-background-secondary)' }}
-                        >
-                          <IconFolder size={48} className="text-[var(--mantine-color-dimmed)]" stroke={1.5} />
-                        </Box>
-                        <Text c="dimmed" size="md" ta="center">
-                          {inAndroidAppShell
-                            ? mobileAgentConfig.deviceControlEnabled
-                              ? t('描述你希望手机完成的事情，Agent 会观察界面并调用设备工具。')
-                              : t('描述你希望完成的任务，Agent 可使用内部工具、Skills、MCP 和 Linux 沙箱。')
-                            : t('Send a message to start working in this directory.')}
-                        </Text>
-                        <Text c="dimmed" size="xs" ta="center" className="font-mono">
-                          {session.workingDirectory}
-                        </Text>
-                      </>
+                          {t('Retry')}
+                        </Button>
+                      </Flex>
                     )}
                   </Stack>
-                </Center>
-              ))}
-            {visibleMessages.map((msg) =>
-              inAndroidAppShell ? (
-                <TaskMessageRenderer
-                  key={msg.id}
-                  id={msg.id}
-                  sessionId={session.linkedSessionId || session.id}
-                  sessionName={linkedChat?.name || session.name}
-                  sessionType="chat"
-                  msg={msg}
-                  buttonGroup={msg.role === 'assistant' ? 'copy-only' : 'none'}
-                  readOnly
-                  assistantAvatarKey={linkedChat?.assistantAvatarKey}
-                  sessionPicUrl={linkedChat?.picUrl}
-                />
-              ) : (
-                <TaskMessageBubble key={msg.id} message={msg} sessionName={session.name} />
-              )
-            )}
-          </Stack>
-        </ScrollArea>
+                ) : (
+                  <TaskMessageBubble
+                    key={msg.id}
+                    message={msg}
+                    sessionName={session.name}
+                    onRetry={canRetry ? () => void handleRetryMessage(msg.id) : undefined}
+                  />
+                )
+              })}
+              {inAndroidAppShell && <div className="yachiyo-message-list-footer-clearance" aria-hidden="true" />}
+            </Stack>
+          </ScrollArea>
+          {inAndroidAppShell && !atBottom && visibleMessages.length > 0 && (
+            <ScrollToBottomButton inAndroidAppShell onClick={handleScrollToBottom} />
+          )}
+        </Box>
       </BlockCodeCollapsedStateProvider>
 
-      <Box className={inAndroidAppShell ? 'relative shrink-0' : 'yachiyo-task-composer py-3 px-4 shrink-0'}>
+      <Box
+        className={
+          inAndroidAppShell ? 'yachiyo-chat-composer-wrapper relative shrink-0' : 'yachiyo-task-composer py-3 px-4 shrink-0'
+        }
+      >
         <Box maw={inAndroidAppShell ? undefined : 800} mx="auto">
           <Stack gap={4} className={inAndroidAppShell ? undefined : 'yachiyo-task-composer-panel'}>
             <InputBox
+              ref={inputBoxRef}
               sessionType="chat"
               sessionId={session.linkedSessionId || session.id}
+              taskId={session.id}
               generating={generating}
               model={model}
               fullWidth={!inAndroidAppShell}
-              reasoningSettings={{ ...session.settings, provider: model?.provider, modelId: model?.modelId }}
+              reasoningSettings={reasoningSettings}
               onReasoningStrengthChange={handleReasoningStrength}
               onSelectModel={handleSelectModel}
               onSubmit={handleSend}

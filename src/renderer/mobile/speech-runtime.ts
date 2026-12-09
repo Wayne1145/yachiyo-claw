@@ -554,7 +554,8 @@ async function speakWithAndroid(text: string, callbacks: SpeechPlaybackCallbacks
         clearRangeDecay()
         rangeDecayTimer = globalThis.setTimeout(() => {
           rangeDecayTimer = undefined
-          if (started) callbacks.onAudioLevel?.(0.16)
+          // Decay cleanly back to 0 during pauses so characters never freeze mid-open on coarse TTS engines.
+          if (started) callbacks.onAudioLevel?.(0)
         }, Math.min(260, 95 + span * 18))
       })
     } catch {

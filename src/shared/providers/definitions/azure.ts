@@ -1,6 +1,6 @@
 import { ModelProviderEnum, ModelProviderType } from '../../types'
+import { createLazyModel } from '../lazy-model'
 import { defineProvider } from '../registry'
-import AzureOpenAI from './models/azure'
 
 export const azureProvider = defineProvider({
   id: ModelProviderEnum.Azure,
@@ -15,23 +15,27 @@ export const azureProvider = defineProvider({
     apiVersion: '2024-05-01-preview',
   },
   createModel: (config) => {
-    return new AzureOpenAI(
-      {
-        azureEndpoint: config.providerSetting.endpoint || config.providerSetting.apiHost || '',
-        model: config.model,
-        azureDalleDeploymentName: config.providerSetting.dalleDeploymentName || '',
-        azureApikey: config.effectiveApiKey,
-        azureApiVersion: config.providerSetting.apiVersion || '2024-05-01-preview',
-        temperature: config.settings.temperature,
-        topP: config.settings.topP,
-        maxOutputTokens: config.settings.maxTokens,
-        dalleStyle: config.settings.dalleStyle || 'vivid',
-        imageGenerateNum: config.settings.imageGenerateNum || 1,
-        injectDefaultMetadata: config.globalSettings.injectDefaultMetadata,
-        stream: config.settings.stream,
-      },
-      config.dependencies
-    )
+    const azureEndpoint = config.providerSetting.endpoint || config.providerSetting.apiHost || ''
+    return createLazyModel({ name: 'Azure OpenAI', model: config.model, apiHost: azureEndpoint }, async () => {
+      const { default: AzureOpenAI } = await import('./models/azure')
+      return new AzureOpenAI(
+        {
+          azureEndpoint,
+          model: config.model,
+          azureDalleDeploymentName: config.providerSetting.dalleDeploymentName || '',
+          azureApikey: config.effectiveApiKey,
+          azureApiVersion: config.providerSetting.apiVersion || '2024-05-01-preview',
+          temperature: config.settings.temperature,
+          topP: config.settings.topP,
+          maxOutputTokens: config.settings.maxTokens,
+          dalleStyle: config.settings.dalleStyle || 'vivid',
+          imageGenerateNum: config.settings.imageGenerateNum || 1,
+          injectDefaultMetadata: config.globalSettings.injectDefaultMetadata,
+          stream: config.settings.stream,
+        },
+        config.dependencies
+      )
+    })
   },
   getDisplayName: (modelId, providerSettings, sessionType) => {
     if (sessionType === 'picture') {

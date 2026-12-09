@@ -183,6 +183,14 @@ const LiveIslandSettingsSection = () => {
   const [testing, setTesting] = useState(false)
   const [testNotice, setTestNotice] = useState<'sent' | 'failed' | null>(null)
   const mutationVersionRef = useRef(0)
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   useEffect(() => {
     if (!isAndroidNative) return
@@ -283,9 +291,11 @@ const LiveIslandSettingsSection = () => {
     setTestNotice(null)
     try {
       const result = await sendNativeTestLiveIsland()
-      setTestNotice(result.started ? 'sent' : 'failed')
+      if (mountedRef.current) setTestNotice(result.started ? 'sent' : 'failed')
+    } catch {
+      if (mountedRef.current) setTestNotice('failed')
     } finally {
-      setTesting(false)
+      if (mountedRef.current) setTesting(false)
     }
   }
 
@@ -347,7 +357,7 @@ const LiveIslandSettingsSection = () => {
                     caps.supportTier === 'android16_live_updates'
                       ? 'chatbox-brand'
                       : caps.supportTier === 'native_protocol'
-                        ? 'teal'
+                        ? 'chatbox-success'
                         : 'gray'
                   }
                   size="sm"
@@ -409,10 +419,47 @@ const LiveIslandSettingsSection = () => {
   )
 }
 
+const MAX_BACKUP_IMPORT_BYTES = 50 * 1024 * 1024
+const FORBIDDEN_IMPORT_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+const ALLOWED_IMPORT_STORAGE_KEYS = new Set<string>([
+  StorageKey.Settings,
+  StorageKey.MyCopilots,
+  StorageKey.ChatSessions,
+  StorageKey.ChatSessionSettings,
+  StorageKey.PictureSessionSettings,
+])
+
+function isAllowedImportStorageKey(key: string): boolean {
+  if (!key || FORBIDDEN_IMPORT_KEYS.has(key) || key.startsWith('__')) return false
+  if (ALLOWED_IMPORT_STORAGE_KEYS.has(key)) return true
+  return key.startsWith('session:') && key.length > 'session:'.length && key.length <= 256
+}
+
+function sanitizeJsonValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(sanitizeJsonValue)
+  if (value && typeof value === 'object') {
+    const clean: Record<string, unknown> = Object.create(null)
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (FORBIDDEN_IMPORT_KEYS.has(k)) continue
+      clean[k] = sanitizeJsonValue(v)
+    }
+    return clean
+  }
+  return value
+}
+
 const BackupRestoreRecoverySection = () => {
   const { t } = useTranslation()
   const { confirm, confirmation } = useSettingsConfirmation()
   const importResetRef = useRef<() => void>(null)
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   const [importTips, setImportTips] = useState('')
   const [exportError, setExportError] = useState('')
@@ -579,80 +626,139 @@ const BackupRestoreRecoverySection = () => {
     importResetRef.current?.()
     if (isLoading || !file) return
 
+    if (file.size > MAX_BACKUP_IMPORT_BYTES) {
+      setImportTips(String(t('备份文件过大，最大支持 50 MB。')))
+      return
+    }
+
     const approved = await confirm(
       `${file.name}\n\n${String(t('Upon import, changes will take effect immediately and existing data will be overwritten'))}`
     )
-    if (!approved) return
+    if (!approved || !mountedRef.current) return
 
-    const errTip = t('Import failed, unsupported data format')
+    const errTip = String(t('Import failed, unsupported data format'))
     setIsImporting(true)
     setImportTips('')
 
     const reader = new FileReader()
     reader.onload = (event) => {
       void (async () => {
+        const rollbackStorage: Array<{ key: string; existed: boolean; value: unknown }> = []
+        const createdMetaIds: string[] = []
+        let metaStorageRef: Awaited<ReturnType<typeof getMetaStorage>> | null = null
         try {
           const result = event.target?.result
           if (typeof result !== 'string') {
             throw new Error('FileReader result is not string')
           }
-          const importData = JSON.parse(result)
+          const rawParsed: unknown = JSON.parse(result)
+          if (!rawParsed || typeof rawParsed !== 'object' || Array.isArray(rawParsed)) {
+            throw new Error('Backup root must be a JSON object')
+          }
+          const importData = sanitizeJsonValue(rawParsed) as Record<string, unknown>
           const { migrateOnData } = await import('@/stores/migration')
           // 如果导入数据中包含了老的版本号，应该仅仅针对老的版本号进行迁移
           await migrateOnData(
             {
-              getData: (key, defaultValue) => Promise.resolve(importData[key] ?? defaultValue),
+              getData: (key, defaultValue) => {
+                if (FORBIDDEN_IMPORT_KEYS.has(key)) return Promise.resolve(defaultValue)
+                return Promise.resolve((importData[key] as typeof defaultValue) ?? defaultValue)
+              },
               setData: (key, value) => {
-                importData[key] = value
+                if (!FORBIDDEN_IMPORT_KEYS.has(key)) {
+                  importData[key] = sanitizeJsonValue(value)
+                }
                 return Promise.resolve()
               },
               setAll: (data) => {
-                Object.assign(importData, data)
+                for (const [k, v] of Object.entries(data)) {
+                  if (!FORBIDDEN_IMPORT_KEYS.has(k)) {
+                    importData[k] = sanitizeJsonValue(v)
+                  }
+                }
                 return Promise.resolve()
               },
             },
             false
           )
 
-          const entriesToImport = Object.entries(importData).filter(
-            ([key]) => key !== StorageKey.ChatSessionsList && key !== StorageKey.ConfigVersion && !key.startsWith('__')
-          )
+          const entriesToImport = Object.entries(importData).filter(([key]) => isAllowedImportStorageKey(key))
 
           const importedChatSessions = Array.isArray(importData[StorageKey.ChatSessionsList])
-            ? importData[StorageKey.ChatSessionsList]
+            ? (importData[StorageKey.ChatSessionsList] as Array<Record<string, unknown>>).filter(
+                (item) => item && typeof item === 'object' && typeof item.id === 'string' && item.id.trim().length > 0
+              )
             : undefined
+
+          if (entriesToImport.length === 0 && (!importedChatSessions || importedChatSessions.length === 0)) {
+            throw new Error('No supported backup entries found')
+          }
+
+          // Snapshot existing values before mutating storage so partial failures can roll back atomically.
+          for (const [key] of entriesToImport) {
+            const previous = await storage.getItem(key, null)
+            rollbackStorage.push({ key, existed: previous !== null, value: previous })
+          }
 
           for (const [key, value] of entriesToImport) {
             await storage.setItemNow(key, value)
           }
 
-          if (importedChatSessions) {
+          if (importedChatSessions && importedChatSessions.length > 0) {
             const metaStorage = await getMetaStorage()
+            metaStorageRef = metaStorage
             for (const item of importedChatSessions) {
-              const existing = await metaStorage.getById(item.id)
+              const id = String(item.id)
+              const existing = await metaStorage.getById(id)
               if (!existing) {
                 await metaStorage.create({
-                  ...item,
-                  sortOrder: item.sortOrder ?? Date.now(),
-                  createdAt: item.createdAt ?? Date.now(),
+                  ...(item as unknown as Parameters<typeof metaStorage.create>[0]),
+                  sortOrder: typeof item.sortOrder === 'number' ? item.sortOrder : Date.now(),
+                  createdAt: typeof item.createdAt === 'number' ? item.createdAt : Date.now(),
                 })
+                createdMetaIds.push(id)
               }
             }
           }
 
           await Promise.resolve(platform.relaunch()) // 重启应用以生效
-          setIsImporting(false)
+          if (mountedRef.current) setIsImporting(false)
         } catch (err) {
           console.error('Import failed:', err)
-          setImportTips(errTip)
-          setIsImporting(false)
+          // Best-effort atomic rollback of any keys and session metas written before the error.
+          for (const snapshot of rollbackStorage) {
+            try {
+              if (snapshot.existed) {
+                await storage.setItemNow(snapshot.key, snapshot.value)
+              } else {
+                await storage.removeItem(snapshot.key)
+              }
+            } catch (rollbackErr) {
+              console.error('Failed to rollback storage key:', snapshot.key, rollbackErr)
+            }
+          }
+          if (metaStorageRef && createdMetaIds.length > 0) {
+            for (const createdId of createdMetaIds) {
+              try {
+                await metaStorageRef.delete(createdId)
+              } catch (rollbackErr) {
+                console.error('Failed to rollback session meta:', createdId, rollbackErr)
+              }
+            }
+          }
+          if (mountedRef.current) {
+            setImportTips(errTip)
+            setIsImporting(false)
+          }
         }
       })()
     }
     reader.onerror = (event) => {
       console.error('FileReader error while importing backup:', event.target?.error)
-      setImportTips(errTip)
-      setIsImporting(false)
+      if (mountedRef.current) {
+        setImportTips(errTip)
+        setIsImporting(false)
+      }
     }
     reader.readAsText(file)
   }
@@ -671,9 +777,9 @@ const BackupRestoreRecoverySection = () => {
             <div className="settings-checklist">
               {[
                 { label: t('Settings'), value: ExportDataItem.Setting },
-                { label: t('API KEY & License'), value: ExportDataItem.Key },
+                { label: t('API 密钥'), value: ExportDataItem.Key },
                 { label: t('Chat History'), value: ExportDataItem.Conversations },
-                { label: t('My Copilots'), value: ExportDataItem.Copilot },
+                { label: t('自定义助手预设'), value: ExportDataItem.Copilot },
               ].map(({ label, value }) => (
                 <Checkbox
                   key={value}
@@ -723,7 +829,7 @@ const BackupRestoreRecoverySection = () => {
                 {t('Upon import, changes will take effect immediately and existing data will be overwritten')}
               </Text>
             </div>
-            {importTips && <Alert variant="light" color="yellow" title={importTips} icon={<IconInfoCircle />} />}
+            {importTips && <Alert variant="light" color="chatbox-warning" title={importTips} icon={<IconInfoCircle />} />}
             <div className="settings-actions">
               <FileButton
                 resetRef={importResetRef}
@@ -759,7 +865,7 @@ const BackupRestoreRecoverySection = () => {
             {recoveryResult && (
               <Alert
                 variant="light"
-                color={recoveryResult.success ? (hasPartialFailure ? 'yellow' : 'green') : 'red'}
+                color={recoveryResult.success ? (hasPartialFailure ? 'chatbox-warning' : 'chatbox-success') : 'red'}
                 title={
                   recoveryResult.success
                     ? t('Recovered {{count}} conversations', { count: recoveryResult.recovered })
@@ -859,7 +965,7 @@ const AndroidRuntimeDiagnosticsBadges = () => {
           <span className="settings-diagnostics-label">{t('运行环境诊断')}</span>
           <Group gap="xs" wrap="wrap">
             {rustStatus && (
-              <Badge variant="light" color={rustReady ? 'teal' : 'gray'} size="sm">
+              <Badge variant="light" color={rustReady ? 'chatbox-success' : 'gray'} size="sm">
                 {rustLabel}
               </Badge>
             )}

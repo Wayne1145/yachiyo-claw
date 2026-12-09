@@ -2,18 +2,17 @@
  * Strict Android 11 / Chromium 83 safety: physical paddings, classic flex spacing (no flex gap),
  * plain fallbacks before color-mix() and dvh, and zero blue tap-highlight or click focus boxes.
  */
-.yachiyo-search-dialog .MuiBackdrop-root {
+.yachiyo-search-dialog .yachiyo-search-dialog-backdrop {
   background: rgba(15, 22, 32, 0.32);
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
 }
 
-.yachiyo-search-dialog .MuiDialog-paper {
+.yachiyo-search-dialog .yachiyo-search-dialog-paper {
   overflow: hidden;
   width: min(560px, calc(100% - 24px));
   max-height: min(76vh, 680px);
   max-height: min(76dvh, 680px);
-  margin: calc(16px + var(--mobile-safe-area-inset-top, 0px)) 12px calc(16px + var(--mobile-safe-area-inset-bottom, 0px));
   border: 1px solid var(--chatbox-border-primary);
   border-radius: var(--yachiyo-r-surface, 22px);
   color: var(--chatbox-tint-primary);
@@ -22,9 +21,13 @@
   box-shadow: 0 20px 54px -10px rgba(15, 22, 32, 0.24);
 }
 
-.yachiyo-search-dialog-content.MuiDialogContent-root {
+.yachiyo-search-dialog .yachiyo-search-dialog-content {
   overflow: hidden;
   padding: 10px;
+}
+
+.yachiyo-search-dialog-body {
+  min-width: 0;
 }
 
 .yachiyo-search-command {
@@ -104,7 +107,14 @@
   color: var(--chatbox-tint-primary) !important;
   caret-color: var(--chatbox-tint-brand);
   outline: none !important;
+  box-shadow: none !important;
   -webkit-tap-highlight-color: transparent;
+}
+
+.yachiyo-search-command-input:focus,
+.yachiyo-search-command-input:focus-visible {
+  outline: none !important;
+  box-shadow: none !important;
 }
 
 .yachiyo-search-command-input::placeholder {
@@ -163,7 +173,7 @@
 .yachiyo-search-submit-button:focus-visible,
 .yachiyo-search-close-button:focus-visible,
 .yachiyo-search-command-item:focus-visible {
-  outline: 2px solid var(--chatbox-tint-brand, #007aff);
+  outline: 2px solid var(--chatbox-tint-brand, currentColor);
   outline-offset: 2px;
 }
 
@@ -242,16 +252,16 @@
 }
 
 /* Flow Glass popover material — unified with --flow-panel-backdrop & --flow-glass-ring-chrome. */
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-dialog .MuiBackdrop-root {
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-dialog .yachiyo-search-dialog-backdrop {
   background: rgba(12, 20, 30, 0.28);
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
 }
 
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-dialog .MuiDialog-paper {
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-dialog .yachiyo-search-dialog-paper,
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-adaptive-sheet.yachiyo-search-dialog {
   isolation: isolate;
   border: 0;
-  border-radius: var(--flow-r-popover, var(--yachiyo-r-surface, 22px));
   color: var(--flow-text);
   background-color: var(--flow-popover-fill);
   background-image: var(--flow-glass-sheen);
@@ -260,6 +270,10 @@ html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-dialog .MuiDialog-pap
     var(--flow-shadow-sheet);
   backdrop-filter: var(--flow-panel-backdrop);
   -webkit-backdrop-filter: var(--flow-panel-backdrop);
+}
+
+html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-dialog .yachiyo-search-dialog-paper {
+  border-radius: var(--flow-r-popover, var(--yachiyo-r-surface, 22px));
 }
 
 html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-command {
@@ -286,20 +300,13 @@ html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-input-wrap[data-has-v
 }
 
 html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-command [cmdk-input-wrapper]:focus-within {
-  border-color: var(--flow-blue);
+  border-color: var(--flow-edge-light);
   /* biome-ignore lint/suspicious/noDuplicateProperties: Chromium 83 fallback before color-mix() */
-  border-color: color-mix(in srgb, var(--flow-blue) 52%, var(--flow-edge-mid));
+  border-color: color-mix(in srgb, var(--flow-text) 22%, var(--flow-edge-mid));
   background: var(--flow-control-fill);
-  background: color-mix(in srgb, var(--flow-blue) 6%, var(--flow-control-fill));
   box-shadow:
     inset 0 1px 0 var(--flow-edge-light),
     inset 0 -1px 0 var(--flow-edge-dark),
-    0 0 0 2px rgba(0, 122, 255, 0.14),
-    var(--flow-shadow-control);
-  box-shadow:
-    inset 0 1px 0 var(--flow-edge-light),
-    inset 0 -1px 0 var(--flow-edge-dark),
-    0 0 0 2px color-mix(in srgb, var(--flow-blue) 14%, transparent),
     var(--flow-shadow-control);
 }
 
@@ -405,34 +412,39 @@ html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-command [cmdk-empty] 
   color: var(--flow-text-secondary);
 }
 
-html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-quality="reduced"] .yachiyo-search-dialog .MuiBackdrop-root,
-html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-quality="reduced"] .yachiyo-search-dialog .MuiDialog-paper,
+html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-quality="reduced"] .yachiyo-search-dialog .yachiyo-search-dialog-backdrop,
+html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-quality="reduced"] .yachiyo-search-dialog .yachiyo-search-dialog-paper,
+html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-quality="reduced"] .yachiyo-adaptive-sheet.yachiyo-search-dialog,
 html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-quality="reduced"] .yachiyo-search-dialog [cmdk-input-wrapper] {
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
 }
 
-html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-quality="reduced"] .yachiyo-search-dialog .MuiDialog-paper {
+html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-quality="reduced"] .yachiyo-search-dialog .yachiyo-search-dialog-paper,
+html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-quality="reduced"] .yachiyo-adaptive-sheet.yachiyo-search-dialog {
   background-color: var(--flow-popover-fill);
   background-image: none;
 }
 
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
-  html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-dialog .MuiBackdrop-root,
-  html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-dialog .MuiDialog-paper,
+  html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-dialog .yachiyo-search-dialog-backdrop,
+  html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-dialog .yachiyo-search-dialog-paper,
+  html[data-yachiyo-appearance="flow-glass"] .yachiyo-adaptive-sheet.yachiyo-search-dialog,
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-dialog [cmdk-input-wrapper] {
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
   }
 
-  html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-dialog .MuiDialog-paper {
+  html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-dialog .yachiyo-search-dialog-paper,
+  html[data-yachiyo-appearance="flow-glass"] .yachiyo-adaptive-sheet.yachiyo-search-dialog {
     background-color: var(--flow-popover-fill);
     background-image: none;
   }
 }
 
 @media (prefers-contrast: more) {
-  html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-dialog .MuiDialog-paper,
+  html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-dialog .yachiyo-search-dialog-paper,
+  html[data-yachiyo-appearance="flow-glass"] .yachiyo-adaptive-sheet.yachiyo-search-dialog,
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-dialog [cmdk-input-wrapper],
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-dialog .yachiyo-search-command-item {
     border-width: 2px;
@@ -452,7 +464,8 @@ html[data-yachiyo-appearance="flow-glass"][data-yachiyo-liquid-glass-quality="re
 }
 
 @media (forced-colors: active) {
-  html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-dialog .MuiDialog-paper,
+  html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-dialog .yachiyo-search-dialog-paper,
+  html[data-yachiyo-appearance="flow-glass"] .yachiyo-adaptive-sheet.yachiyo-search-dialog,
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-dialog [cmdk-input-wrapper],
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-dialog .yachiyo-search-command-item,
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-search-dialog .yachiyo-search-result-item {

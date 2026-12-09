@@ -76,6 +76,7 @@ import { yachiyoDownloadsNative } from '@/platform/native/yachiyo_downloads'
 import { getRustCoreStatus, type RustCoreStatus } from '@/platform/native/yachiyo_rust_core'
 import { AdaptiveSelect } from '@/components/AdaptiveSelect'
 import { AdaptiveModal } from '@/components/common/AdaptiveModal'
+import { useSettingsConfirmation } from '@/components/settings/useSettingsConfirmation'
 import { useAndroidDirtyGuard } from './android-dirty-guard'
 import { useInAndroidAppShell } from './AndroidAppShellContext'
 import { formatModelBytes } from './format-model-bytes'
@@ -249,6 +250,7 @@ function formatFallbackReason(t: Translate, reason: string): string {
 export function LocalModelCenter() {
   const { t: i18nT } = useTranslation()
   const t = i18nT as Translate
+  const { confirm, confirmation } = useSettingsConfirmation()
   const inAndroidAppShell = useInAndroidAppShell()
   const [view, setView] = useState<ModelCenterView>('community')
   const [query, setQuery] = useState('')
@@ -1306,7 +1308,15 @@ export function LocalModelCenter() {
                       aria-label={t('删除 {{repository}}', { repository: job.repository })}
                       loading={pendingAction === 'delete'}
                       disabled={pending || isBenchmarking}
-                      onClick={() => void runJobAction(job.id, 'delete', () => removeDownloadedModel(job.modelId))}
+                      onClick={() => {
+                        void (async () => {
+                          const approved = await confirm(
+                            String(t('确定删除本地模型“{{name}}”吗？删除后需重新下载。', { name: job.repository })),
+                          )
+                          if (!approved || !mountedRef.current) return
+                          await runJobAction(job.id, 'delete', () => removeDownloadedModel(job.modelId))
+                        })()
+                      }}
                     >
                       <IconTrash size={18} />
                     </ActionIcon>
@@ -1578,6 +1588,7 @@ export function LocalModelCenter() {
             })}
           </div>
         )}
+        {confirmation}
       </main>
     )
   }
@@ -1769,11 +1780,21 @@ export function LocalModelCenter() {
                       leftSection={<IconX size={17} />}
                       loading={activeJobPendingAction === 'cancel'}
                       disabled={activeJobPending}
-                      onClick={() =>
-                        void runJobAction(activeJob.id, 'cancel', () =>
-                          yachiyoModelManagerNative.cancel({ jobId: activeJob.id }),
-                        )
-                      }
+                      onClick={() => {
+                        void (async () => {
+                          const approved = await confirm(
+                            String(
+                              t('确定要取消“{{title}}”的下载吗？', {
+                                title: activeModel.name || activeModel.repository,
+                              }),
+                            ),
+                          )
+                          if (!approved || !mountedRef.current) return
+                          await runJobAction(activeJob.id, 'cancel', () =>
+                            yachiyoModelManagerNative.cancel({ jobId: activeJob.id }),
+                          )
+                        })()
+                      }}
                     >
                       {t('取消下载')}
                     </Button>
@@ -1804,7 +1825,19 @@ export function LocalModelCenter() {
                     aria-label={t('删除')}
                     loading={activeJobPendingAction === 'delete'}
                     disabled={activeJobPending}
-                    onClick={() => void runJobAction(activeJob.id, 'delete', removeModel)}
+                    onClick={() => {
+                      void (async () => {
+                        const approved = await confirm(
+                          String(
+                            t('确定删除本地模型“{{name}}”吗？删除后需重新下载。', {
+                              name: activeModel.name || activeModel.repository,
+                            }),
+                          ),
+                        )
+                        if (!approved || !mountedRef.current) return
+                        await runJobAction(activeJob.id, 'delete', removeModel)
+                      })()
+                    }}
                   >
                     <IconTrash size={18} />
                   </ActionIcon>
@@ -2002,6 +2035,7 @@ export function LocalModelCenter() {
             </AdaptiveModal.Actions>
           </Stack>
         </AdaptiveModal>
+        {confirmation}
       </>
     )
   }
@@ -2198,6 +2232,7 @@ export function LocalModelCenter() {
           </div>
         )}
       </div>
+      {confirmation}
     </main>
   )
 }

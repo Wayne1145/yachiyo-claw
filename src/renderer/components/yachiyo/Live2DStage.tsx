@@ -31,7 +31,9 @@ import {
 } from '@/mobile/live2d-performance'
 import {
   clampLive2DTransformToStage,
+  computeLive2DGestureTransform,
   DEFAULT_LIVE2D_TRANSFORM,
+  type Live2DGestureStageRect,
   type Live2DTransform,
   type Live2DViewportBounds,
   normalizeLive2DTransform,
@@ -54,8 +56,8 @@ export interface Live2DTapReaction {
 }
 
 export interface Live2DStageHandle {
-  perform: (action: Live2DAction) => Promise<void>
-  resetExpression: () => Promise<void>
+  perform: (action: Live2DAction, options?: { allowPreview?: boolean }) => Promise<void>
+  resetExpression: (options?: { allowPreview?: boolean }) => Promise<void>
   setAudioLevel: (level: number | undefined) => void
   getTransform: () => Live2DTransform
   setTransform: (transform: Live2DTransform, options?: { animate?: boolean }) => void
@@ -77,6 +79,7 @@ export interface Live2DStageProps {
   onReady?: () => void
   onRenderInfo?: (info: { width: number; height: number; scale: number }) => void
   onTransformChange?: (transform: Live2DTransform) => void
+  onLiveScaleChange?: (scale: number) => void
   onTapReaction?: (reaction: Live2DTapReaction) => void
   onExpressionReset?: () => void
   onFallbackToBuiltIn?: () => void
@@ -88,6 +91,8 @@ interface CoreModelParameterApi {
 }
 
 interface InternalModelExtended {
+  originalWidth?: number
+  originalHeight?: number
   coreModel?: CoreModelParameterApi
   lipSyncIds?: string[]
   motionManager?: {
@@ -586,8 +591,14 @@ function getNaturalModelSize(model: ModelInstance): { width: number; height: num
   }
 }
 
-function fitModel(model: ModelInstance, width: number, height: number, transform: Live2DTransform) {
-  const natural = getNaturalModelSize(model)
+function fitModel(
+  model: ModelInstance,
+  width: number,
+  height: number,
+  transform: Live2DTransform,
+  cachedNaturalSize?: { width: number; height: number }
+) {
+  const natural = cachedNaturalSize ?? getNaturalModelSize(model)
   const scale = Math.min(width / natural.width, height / natural.height) * 0.96 * transform.scale
   model.anchor.set(0.5, 0.5)
   model.scale.set(scale)
@@ -748,6 +759,7 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
     onReady,
     onRenderInfo,
     onTransformChange,
+    onLiveScaleChange,
     onTapReaction,
     onExpressionReset,
     onFallbackToBuiltIn,
@@ -761,13 +773,16 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
   const hostRef = useRef<HTMLDivElement>(null)
   const appRef = useRef<Application>()
   const modelRef = useRef<ModelInstance>()
+  const naturalSizeRef = useRef<{ width: number; height: number } | undefined>(undefined)
   const descriptorRef = useRef(descriptor)
   const activityRef = useRef(activity)
+  const editModeRef = useRef(editMode)
   const lowPowerRef = useRef(lowPower)
   const baseMaxFpsRef = useRef(60)
   const onReadyRef = useRef(onReady)
   const onRenderInfoRef = useRef(onRenderInfo)
   const onTransformChangeRef = useRef(onTransformChange)
+  const onLiveScaleChangeRef = useRef(onLiveScaleChange)
   const onTapReactionRef = useRef(onTapReaction)
   const onExpressionResetRef = useRef(onExpressionReset)
   const onFallbackToBuiltInRef = useRef(onFallbackToBuiltIn)
@@ -793,11 +808,15 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
   const animatingTransformRef = useRef(false)
   const viewportRef = useRef({ width: 1, height: 1 })
   const pointersRef = useRef(new Map<number, { x: number; y: number }>())
+  const gestureRafRef = useRef<number | undefined>(undefined)
+  const gesturePendingTransformRef = useRef<Live2DTransform | undefined>(undefined)
   const gestureRef = useRef<{
     transform: Live2DTransform
     centerX: number
     centerY: number
     distance: number
+    pinching: boolean
+    stageRect: Live2DGestureStageRect
   }>()
   const tapCandidateRef = useRef<{ pointerId: number; x: number; y: number; time: number; moved: boolean }>()
   const lastTapTimeRef = useRef(0)
@@ -824,10 +843,12 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
 
   descriptorRef.current = descriptor
   activityRef.current = activity
+  editModeRef.current = editMode
   lowPowerRef.current = lowPower
   onReadyRef.current = onReady
   onRenderInfoRef.current = onRenderInfo
   onTransformChangeRef.current = onTransformChange
+  onLiveScaleChangeRef.current = onLiveScaleChange
   onTapReactionRef.current = onTapReaction
   onExpressionResetRef.current = onExpressionReset
   onFallbackToBuiltInRef.current = onFallbackToBuiltIn
@@ -856,7 +877,7 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
   const getStageBounds = useCallback((): Live2DViewportBounds | undefined => {
     const instance = modelRef.current
     if (!instance) return undefined
-    const natural = getNaturalModelSize(instance)
+    const natural = naturalSizeRef.current ?? getNaturalModelSize(instance)
     return {
       stageWidth: viewportRef.current.width,
       stageHeight: viewportRef.current.height,
@@ -864,6 +885,56 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
       modelHeight: natural.height,
     }
   }, [])
+
+  const cancelPendingGestureFrame = useCallback(() => {
+    if (gestureRafRef.current !== undefined) {
+      if (typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(gestureRafRef.current)
+      }
+      gestureRafRef.current = undefined
+    }
+    gesturePendingTransformRef.current = undefined
+  }, [])
+
+  const flushGestureFrame = useCallback(() => {
+    if (gestureRafRef.current !== undefined) {
+      if (typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(gestureRafRef.current)
+      }
+      gestureRafRef.current = undefined
+    }
+    const pending = gesturePendingTransformRef.current
+    gesturePendingTransformRef.current = undefined
+    if (!pending) return
+    const instance = modelRef.current
+    if (instance) {
+      fitModel(instance, viewportRef.current.width, viewportRef.current.height, pending, naturalSizeRef.current)
+    }
+    onLiveScaleChangeRef.current?.(pending.scale)
+  }, [])
+
+  const scheduleGestureFrame = useCallback(
+    (next: Live2DTransform) => {
+      gesturePendingTransformRef.current = next
+      if (gestureRafRef.current !== undefined) return
+      if (typeof requestAnimationFrame === 'function') {
+        gestureRafRef.current = requestAnimationFrame(() => {
+          gestureRafRef.current = undefined
+          const pending = gesturePendingTransformRef.current
+          gesturePendingTransformRef.current = undefined
+          if (!pending) return
+          const instance = modelRef.current
+          if (instance) {
+            fitModel(instance, viewportRef.current.width, viewportRef.current.height, pending, naturalSizeRef.current)
+          }
+          onLiveScaleChangeRef.current?.(pending.scale)
+        })
+      } else {
+        flushGestureFrame()
+      }
+    },
+    [flushGestureFrame]
+  )
 
   const applyTransform = useCallback(
     (
@@ -887,8 +958,11 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
       } else {
         animatingTransformRef.current = false
         displayTransformRef.current = { ...normalized }
-        if (instance) fitModel(instance, viewportRef.current.width, viewportRef.current.height, normalized)
+        if (instance) {
+          fitModel(instance, viewportRef.current.width, viewportRef.current.height, normalized, naturalSizeRef.current)
+        }
       }
+      onLiveScaleChangeRef.current?.(normalized.scale)
       if (options?.notify) {
         onTransformChangeRef.current?.({ ...normalized })
       }
@@ -896,10 +970,28 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
     [getStageBounds]
   )
 
+  const paintPreviewFrame = useCallback((instance: ModelInstance) => {
+    const app = appRef.current
+    if (activityRef.current !== 'preview' || !isDocumentVisible() || !app) return
+    try {
+      if (typeof instance.update === 'function') instance.update(16.67)
+      if (typeof app.render === 'function') app.render()
+    } catch {
+      // Guard transient WebGL errors during single-frame preview paint.
+    }
+  }, [])
+
   const performAction = useCallback(
-    async (action: Live2DAction, priority: 'normal' | 'force' = 'force') => {
+    async (action: Live2DAction, priority: 'normal' | 'force' = 'force', allowPreview = false) => {
       const instance = modelRef.current
-      if (activityRef.current !== 'active' || !isDocumentVisible() || !instance) {
+      const isVisible = isDocumentVisible()
+      const canPreviewExpression =
+        allowPreview &&
+        action.kind === 'expression' &&
+        Boolean(action.expressionName) &&
+        activityRef.current === 'preview' &&
+        isVisible
+      if ((activityRef.current !== 'active' && !canPreviewExpression) || !isVisible || !instance) {
         if (priority === 'force') {
           const queue = pendingActionsRef.current
           if (action.kind === 'expression') {
@@ -921,6 +1013,7 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
         }
         activeExpressionTokenRef.current = action.token || action.expressionName
         await instance.expression(action.expressionName)
+        if (canPreviewExpression) paintPreviewFrame(instance)
       } else if (action.kind === 'motion' && action.motionGroup) {
         const runtime = await ensureCubismRuntime(t)
         const level =
@@ -930,7 +1023,7 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
         await instance.motion(action.motionGroup, action.motionIndex ?? 0, level)
       }
     },
-    [t]
+    [paintPreviewFrame, t]
   )
 
   const flushPendingActions = useCallback(() => {
@@ -941,21 +1034,27 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
     }
   }, [performAction])
 
-  const resetExpression = useCallback(async () => {
-    if (activityRef.current !== 'active' || !isDocumentVisible()) return
-    const instance = modelRef.current
-    if (!instance) return
-    tapExpressionGenRef.current += 1
-    if (tapRelaxTimerRef.current !== undefined) {
-      window.clearTimeout(tapRelaxTimerRef.current)
-      tapRelaxTimerRef.current = undefined
-    }
-    activeExpressionTokenRef.current = undefined
-    await resetModelExpressionInstance(instance, descriptorRef.current.actions)
-  }, [])
+  const resetExpression = useCallback(
+    async (options?: { allowPreview?: boolean }) => {
+      const isVisible = isDocumentVisible()
+      const allowPreview = Boolean(options?.allowPreview && activityRef.current === 'preview')
+      if ((activityRef.current !== 'active' && !allowPreview) || !isVisible) return
+      const instance = modelRef.current
+      if (!instance) return
+      tapExpressionGenRef.current += 1
+      if (tapRelaxTimerRef.current !== undefined) {
+        window.clearTimeout(tapRelaxTimerRef.current)
+        tapRelaxTimerRef.current = undefined
+      }
+      activeExpressionTokenRef.current = undefined
+      await resetModelExpressionInstance(instance, descriptorRef.current.actions)
+      if (allowPreview) paintPreviewFrame(instance)
+    },
+    [paintPreviewFrame]
+  )
 
   useImperativeHandle(ref, () => ({
-    perform: (action) => performAction(action, 'force'),
+    perform: (action, options) => performAction(action, 'force', Boolean(options?.allowPreview)),
     resetExpression,
     setAudioLevel: (level) => {
       audioLevelRef.current = level
@@ -966,6 +1065,8 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
   }))
 
   useEffect(() => {
+    // Never overwrite live gesture transform with stale parent props mid-drag/pinch.
+    if (pointersRef.current.size > 0) return
     applyTransform(transform ?? DEFAULT_LIVE2D_TRANSFORM)
   }, [applyTransform, transform])
 
@@ -976,13 +1077,32 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
   }, [lowPower])
 
   useEffect(() => {
-    if (editMode) {
-      tapCandidateRef.current = undefined
+    const view = appRef.current?.view
+    if (view) {
+      view.style.touchAction = editMode ? 'none' : ''
+    }
+    if (!editMode) {
+      cancelPendingGestureFrame()
+      pointersRef.current.clear()
+      gestureRef.current = undefined
       return
     }
-    pointersRef.current.clear()
-    gestureRef.current = undefined
-  }, [editMode])
+    tapCandidateRef.current = undefined
+    const stage = stageRef.current
+    if (!stage) return
+    // Non-passive touch listeners block Android WebView native pinch-zoom/scroll takeover (pointercancel)
+    // without interfering with PointerEvents delivery.
+    const preventNativeTouch = (event: TouchEvent) => {
+      if (event.target instanceof Element && event.target.closest('.yachiyo-live2d-error-panel')) return
+      if (event.cancelable) event.preventDefault()
+    }
+    stage.addEventListener('touchstart', preventNativeTouch, { passive: false })
+    stage.addEventListener('touchmove', preventNativeTouch, { passive: false })
+    return () => {
+      stage.removeEventListener('touchstart', preventNativeTouch)
+      stage.removeEventListener('touchmove', preventNativeTouch)
+    }
+  }, [cancelPendingGestureFrame, editMode])
 
   useEffect(() => {
     if (!ready || activity !== 'active' || !isDocumentVisible()) return
@@ -996,10 +1116,11 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
 
   useEffect(
     () => () => {
+      cancelPendingGestureFrame()
       if (tapRelaxTimerRef.current !== undefined) window.clearTimeout(tapRelaxTimerRef.current)
       if (rippleTimerRef.current !== undefined) window.clearTimeout(rippleTimerRef.current)
     },
-    []
+    [cancelPendingGestureFrame]
   )
 
   const beginGesture = useCallback(() => {
@@ -1010,11 +1131,21 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
     }
     const first = points[0]
     const second = points[1] ?? first
+    const pinching = points.length >= 2
+    const rect = stageRef.current?.getBoundingClientRect()
+    const stageRect: Live2DGestureStageRect = {
+      left: rect?.left ?? 0,
+      top: rect?.top ?? 0,
+      width: rect && rect.width > 0 ? rect.width : Math.max(1, viewportRef.current.width),
+      height: rect && rect.height > 0 ? rect.height : Math.max(1, viewportRef.current.height),
+    }
     gestureRef.current = {
       transform: { ...transformRef.current },
       centerX: (first.x + second.x) / 2,
       centerY: (first.y + second.y) / 2,
-      distance: Math.max(1, Math.hypot(second.x - first.x, second.y - first.y)),
+      distance: pinching ? Math.hypot(second.x - first.x, second.y - first.y) : 0,
+      pinching,
+      stageRect,
     }
   }, [])
 
@@ -1118,6 +1249,14 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
       if (activityRef.current !== 'active') return
       if (editMode) {
         event.preventDefault()
+        // Clear stale ghost pointers if a fresh primary touch begins with leftover entries.
+        if (event.isPrimary && pointersRef.current.size > 0 && !pointersRef.current.has(event.pointerId)) {
+          pointersRef.current.clear()
+        }
+        // Only track up to 2 active fingers for 1-finger pan / 2-finger focal pinch.
+        if (pointersRef.current.size >= 2 && !pointersRef.current.has(event.pointerId)) {
+          return
+        }
         pointersRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY })
         try {
           event.currentTarget.setPointerCapture(event.pointerId)
@@ -1150,17 +1289,28 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
         if (!gesture || points.length === 0) return
         const first = points[0]
         const second = points[1] ?? first
+        const pinching = points.length >= 2 && gesture.pinching
         const centerX = (first.x + second.x) / 2
         const centerY = (first.y + second.y) / 2
-        const distance = Math.max(1, Math.hypot(second.x - first.x, second.y - first.y))
-        applyTransform(
-          {
-            offsetX: gesture.transform.offsetX + (centerX - gesture.centerX) / Math.max(1, viewportRef.current.width),
-            offsetY: gesture.transform.offsetY + (centerY - gesture.centerY) / Math.max(1, viewportRef.current.height),
-            scale: points.length > 1 ? gesture.transform.scale * (distance / gesture.distance) : gesture.transform.scale,
-          },
-          { clampToStage: true, animate: false, notify: true }
-        )
+        const currentDistance = pinching ? Math.hypot(second.x - first.x, second.y - first.y) : 0
+
+        const rawTransform = computeLive2DGestureTransform({
+          startTransform: gesture.transform,
+          startCenterX: gesture.centerX,
+          startCenterY: gesture.centerY,
+          currentCenterX: centerX,
+          currentCenterY: centerY,
+          startDistance: gesture.distance,
+          currentDistance,
+          pinching,
+          stageRect: gesture.stageRect,
+        })
+        const clamped = clampLive2DTransformToStage(rawTransform, getStageBounds())
+        transformRef.current = clamped
+        animatingTransformRef.current = false
+        displayTransformRef.current = { ...clamped }
+        // Zero React state updates during 120Hz gestures; coalesce Pixi fitModel into <=1 rAF/frame.
+        scheduleGestureFrame(clamped)
         return
       }
       const candidate = tapCandidateRef.current
@@ -1170,21 +1320,31 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
         }
       }
     },
-    [applyTransform, editMode]
+    [editMode, getStageBounds, scheduleGestureFrame]
   )
 
   const finishPointer = useCallback(
     (event: React.PointerEvent<HTMLDivElement>) => {
       if (pointersRef.current.has(event.pointerId)) {
+        flushGestureFrame()
         pointersRef.current.delete(event.pointerId)
-        try {
-          if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-            event.currentTarget.releasePointerCapture(event.pointerId)
+        if (event.type !== 'lostpointercapture') {
+          try {
+            if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+              event.currentTarget.releasePointerCapture(event.pointerId)
+            }
+          } catch {
+            // Safe no-op when pointer capture was already released.
           }
-        } catch {
-          // Safe no-op when pointer capture was already released.
         }
-        beginGesture()
+        if (pointersRef.current.size > 0) {
+          beginGesture()
+        } else {
+          gestureRef.current = undefined
+          const committed = { ...transformRef.current }
+          onLiveScaleChangeRef.current?.(committed.scale)
+          onTransformChangeRef.current?.(committed)
+        }
       }
       const candidate = tapCandidateRef.current
       if (candidate && candidate.pointerId === event.pointerId) {
@@ -1202,7 +1362,7 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
         }
       }
     },
-    [beginGesture, editMode, triggerTapAt]
+    [beginGesture, editMode, flushGestureFrame, triggerTapAt]
   )
 
   useEffect(() => {
@@ -1260,11 +1420,12 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
       const instance = modelRef.current
       appRef.current = undefined
       modelRef.current = undefined
+      naturalSizeRef.current = undefined
       if (app) {
         destroyPixiApplication(app, { children: true, texture: true, baseTexture: true })
       } else {
         try {
-          instance?.destroy()
+          instance?.destroy({ children: true, texture: true, baseTexture: true })
         } catch {
           // The model may have failed before its internal renderer was created.
         }
@@ -1362,6 +1523,7 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
           app.view.style.width = '100%'
           app.view.style.height = '100%'
           app.view.style.display = 'block'
+          app.view.style.touchAction = editModeRef.current ? 'none' : ''
           replaceCanvas(host, app.view)
           appRef.current = app
           if (activityRef.current !== 'active' || !isDocumentVisible()) app.ticker.stop()
@@ -1455,7 +1617,7 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
           phase = 'render'
           instance = loadedInstance
           if (disposed) {
-            loadedInstance.destroy()
+            loadedInstance.destroy({ children: true, texture: true, baseTexture: true })
             revokeAttemptBlob()
             if (appRef.current === app) {
               appRef.current = undefined
@@ -1473,9 +1635,21 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
           modelRef.current = loadedInstance
           app.stage.addChild(loadedInstance)
           instanceAdded = true
+          const internalModel = loadedInstance.internalModel as unknown as InternalModelExtended | undefined
+          const origW = internalModel?.originalWidth
+          const origH = internalModel?.originalHeight
+          naturalSizeRef.current =
+            typeof origW === 'number' &&
+            Number.isFinite(origW) &&
+            origW > 0 &&
+            typeof origH === 'number' &&
+            Number.isFinite(origH) &&
+            origH > 0
+              ? { width: origW, height: origH }
+              : getNaturalModelSize(loadedInstance)
           displayTransformRef.current = { ...transformRef.current }
           animatingTransformRef.current = false
-          fitModel(loadedInstance, width, height, displayTransformRef.current)
+          fitModel(loadedInstance, width, height, displayTransformRef.current, naturalSizeRef.current)
           if (activityRef.current === 'active') hasRetainedInstanceRef.current = true
 
           onRenderInfoRef.current?.({
@@ -1484,7 +1658,6 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
             scale: resolution,
           })
 
-          const internalModel = loadedInstance.internalModel as unknown as InternalModelExtended | undefined
           const core = internalModel?.coreModel
           const lipSyncIds = resolveLipSyncParameterIds(internalModel)
 
@@ -1596,7 +1769,13 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
                   displayTransformRef.current = { ...target }
                   animatingTransformRef.current = false
                 }
-                fitModel(loadedInstance, viewportRef.current.width, viewportRef.current.height, displayTransformRef.current)
+                fitModel(
+                  loadedInstance,
+                  viewportRef.current.width,
+                  viewportRef.current.height,
+                  displayTransformRef.current,
+                  naturalSizeRef.current
+                )
               }
 
               // Drive subtle focus gaze into Cubism focusController so eyes, head, and hair physics respond naturally.
@@ -1687,7 +1866,7 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
               )
               displayTransformRef.current = clampedDisplay
               try {
-                fitModel(loadedInstance, nextWidth, nextHeight, clampedDisplay)
+                fitModel(loadedInstance, nextWidth, nextHeight, clampedDisplay, naturalSizeRef.current)
               } catch {
                 // Ignore if model is already tearing down.
               }
@@ -1723,7 +1902,7 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
           if (disposed) {
             if (instance && !instanceAdded) {
               try {
-                instance.destroy()
+                instance.destroy({ children: true, texture: true, baseTexture: true })
               } catch {
                 // The owning effect already disposed the partial renderer.
               }
@@ -1734,7 +1913,7 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
           if (appRef.current === app) appRef.current = undefined
           if (instance && !instanceAdded) {
             try {
-              instance.destroy()
+              instance.destroy({ children: true, texture: true, baseTexture: true })
             } catch {
               // Ignore partial model cleanup and continue with a lower quality.
             }
@@ -1812,6 +1991,7 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
     <div
       ref={stageRef}
       className="yachiyo-live2d-stage"
+      style={editMode ? { touchAction: 'none' } : undefined}
       data-yachiyo-tab-swipe={editMode ? 'block' : undefined}
       data-activity={activity}
       data-ready={renderEnabled && ready && !error ? 'true' : 'false'}
@@ -1823,8 +2003,14 @@ export const Live2DStage = forwardRef<Live2DStageHandle, Live2DStageProps>(funct
       onPointerMove={handlePointerMove}
       onPointerUp={finishPointer}
       onPointerCancel={finishPointer}
+      onLostPointerCapture={finishPointer}
     >
-      <div ref={hostRef} className="yachiyo-live2d-canvas-host" aria-hidden="true" />
+      <div
+        ref={hostRef}
+        className="yachiyo-live2d-canvas-host"
+        style={editMode ? { touchAction: 'none' } : undefined}
+        aria-hidden="true"
+      />
       {editMode && <div className="yachiyo-live2d-framing-guides" aria-hidden="true" />}
       {tapRipple && (
         <span

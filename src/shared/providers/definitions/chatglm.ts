@@ -1,6 +1,6 @@
 import { ModelProviderEnum, ModelProviderType } from '../../types'
+import { createLazyModel, isOpenAICompatibleToolUseSupported } from '../lazy-model'
 import { defineProvider } from '../registry'
-import ChatGLM from './models/chatglm'
 
 export const chatGLMProvider = defineProvider({
   id: ModelProviderEnum.ChatGLM6B,
@@ -54,16 +54,27 @@ export const chatGLMProvider = defineProvider({
     ],
   },
   createModel: (config) => {
-    return new ChatGLM(
+    return createLazyModel(
       {
-        apiKey: config.effectiveApiKey,
+        name: 'ChatGLM',
         model: config.model,
-        temperature: config.settings.temperature,
-        topP: config.settings.topP,
-        maxOutputTokens: config.settings.maxTokens,
-        stream: config.settings.stream,
+        apiHost: 'https://open.bigmodel.cn/api/paas/v4',
+        isSupportToolUse: (scope) => isOpenAICompatibleToolUseSupported(config.model, scope),
       },
-      config.dependencies
+      async () => {
+        const { default: ChatGLM } = await import('./models/chatglm')
+        return new ChatGLM(
+          {
+            apiKey: config.effectiveApiKey,
+            model: config.model,
+            temperature: config.settings.temperature,
+            topP: config.settings.topP,
+            maxOutputTokens: config.settings.maxTokens,
+            stream: config.settings.stream,
+          },
+          config.dependencies
+        )
+      }
     )
   },
   getDisplayName: (modelId, providerSettings) => {

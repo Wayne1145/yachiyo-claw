@@ -1,6 +1,6 @@
 import { ModelProviderEnum, ModelProviderType } from '../../types'
+import { createLazyModel, isOpenAICompatibleToolUseSupported } from '../lazy-model'
 import { defineProvider } from '../registry'
-import LMStudio from './models/lmstudio'
 
 export const lmStudioProvider = defineProvider({
   id: ModelProviderEnum.LMStudio,
@@ -10,16 +10,27 @@ export const lmStudioProvider = defineProvider({
     apiHost: 'http://127.0.0.1:1234',
   },
   createModel: (config) => {
-    return new LMStudio(
+    return createLazyModel(
       {
-        apiHost: config.formattedApiHost,
+        name: 'LM Studio',
         model: config.model,
-        temperature: config.settings.temperature,
-        topP: config.settings.topP,
-        maxOutputTokens: config.settings.maxTokens,
-        stream: config.settings.stream,
+        apiHost: config.formattedApiHost,
+        isSupportToolUse: (scope) => isOpenAICompatibleToolUseSupported(config.model, scope),
       },
-      config.dependencies
+      async () => {
+        const { default: LMStudio } = await import('./models/lmstudio')
+        return new LMStudio(
+          {
+            apiHost: config.formattedApiHost,
+            model: config.model,
+            temperature: config.settings.temperature,
+            topP: config.settings.topP,
+            maxOutputTokens: config.settings.maxTokens,
+            stream: config.settings.stream,
+          },
+          config.dependencies
+        )
+      }
     )
   },
   getDisplayName: (modelId, providerSettings) => {

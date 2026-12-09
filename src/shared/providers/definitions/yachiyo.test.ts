@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { chatSessionSettings } from '../../defaults'
 import { ModelProviderEnum, ModelProviderType } from '../../types'
 import type { ModelDependencies } from '../../types/adapters'
+import { resolveModel } from '../lazy-model'
 import Claude from './models/claude'
 import OpenAI from './models/openai'
 import OpenAIResponses from './models/openai-responses'
@@ -62,9 +63,13 @@ describe('Yachiyo provider', () => {
     })
   })
 
-  it('supports Responses and Anthropic transports for each configured model', () => {
-    const responses = createYachiyoModel(createDependencies(), 'test-key', YACHIYO_API_HOST, 'openai-responses')
-    const anthropic = createYachiyoModel(createDependencies(), 'test-key', YACHIYO_API_HOST, 'anthropic')
+  it('supports Responses and Anthropic transports for each configured model', async () => {
+    const responses = await resolveModel(
+      createYachiyoModel(createDependencies(), 'test-key', YACHIYO_API_HOST, 'openai-responses')
+    )
+    const anthropic = await resolveModel(
+      createYachiyoModel(createDependencies(), 'test-key', YACHIYO_API_HOST, 'anthropic')
+    )
 
     expect(responses).toBeInstanceOf(OpenAIResponses)
     expect((responses as OpenAIResponses).options).toMatchObject({
@@ -75,8 +80,10 @@ describe('Yachiyo provider', () => {
     expect((anthropic as Claude).options.claudeApiHost).toBe(YACHIYO_API_HOST)
   })
 
-  it('creates the shared OpenAI Chat Completions transport', () => {
-    const model = createYachiyoModel(createDependencies())
+  it('creates the shared OpenAI Chat Completions transport', async () => {
+    const lazy = createYachiyoModel(createDependencies())
+    expect(lazy.isSupportToolUse()).toBe(true)
+    const model = await resolveModel(lazy)
 
     expect(model).toBeInstanceOf(OpenAI)
     expect((model as OpenAI).options).toMatchObject({
@@ -87,8 +94,8 @@ describe('Yachiyo provider', () => {
     expect(model.isSupportToolUse()).toBe(true)
   })
 
-  it('ignores a stored host override for the product service', () => {
-    const model = createYachiyoModel(createDependencies(), 'test-key', 'https://untrusted.example/v1')
+  it('ignores a stored host override for the product service', async () => {
+    const model = await resolveModel(createYachiyoModel(createDependencies(), 'test-key', 'https://untrusted.example/v1'))
 
     expect((model as OpenAI).options.apiHost).toBe(YACHIYO_API_HOST)
   })
@@ -103,7 +110,7 @@ describe('Yachiyo provider', () => {
         { status: 200, headers: { 'Content-Type': 'application/json' } }
       )
     )
-    const model = createYachiyoModel(createDependencies(apiRequest), 'secret-test-key')
+    const model = await resolveModel(createYachiyoModel(createDependencies(apiRequest), 'secret-test-key'))
 
     await expect((model as OpenAI).listModels()).resolves.toEqual([{ modelId: DISCOVERED_MODEL, type: 'chat' }])
     expect(apiRequest).toHaveBeenCalledWith({

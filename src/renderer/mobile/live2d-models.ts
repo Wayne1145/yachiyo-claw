@@ -1,5 +1,5 @@
-import JSZip from 'jszip'
-import localforage from 'localforage'
+import type JSZip from 'jszip'
+import { createLazyLocalforageInstance } from '@/storage/lazy-localforage'
 import { createLive2DError, normalizeLive2DError } from './live2d-errors'
 import { detectLive2DMocVersion } from './live2d-performance'
 
@@ -52,8 +52,8 @@ const ONBOARDING_KEY = 'yachiyo.live2d.onboarded.v1'
 const LEGACY_BACKGROUND_KEY = 'yachiyo.interactive.background'
 const BACKGROUND_BLOB_KEY = 'interactive:background:v1'
 export const STORED_LIVE2D_PROTOCOL = 'stored-live2d://'
-const modelStorage = localforage.createInstance({ name: 'yachiyo-claw', storeName: 'live2d-models' })
-const backgroundStorage = localforage.createInstance({ name: 'yachiyo-claw', storeName: 'live2d-backgrounds' })
+const getModelStorage = createLazyLocalforageInstance({ name: 'yachiyo-claw', storeName: 'live2d-models' })
+const getBackgroundStorage = createLazyLocalforageInstance({ name: 'yachiyo-claw', storeName: 'live2d-backgrounds' })
 const BACKGROUND_CHANGED_EVENT = 'yachiyo-interactive-background-changed'
 
 interface BackgroundCacheEntry {
@@ -203,26 +203,33 @@ export async function loadLive2DModelBlob(
   descriptor: Pick<Live2DModelDescriptor, 'id' | 'blobKey'>
 ): Promise<Blob | null> {
   const key = descriptor.blobKey || `model:${descriptor.id}`
+  const modelStorage = await getModelStorage()
   const blob = await modelStorage.getItem<Blob>(key)
   return blob instanceof Blob ? blob : null
 }
 
 export async function listLive2DModels(): Promise<Live2DModelDescriptor[]> {
-  const imported = await Promise.all(
-    readStoredRegistry().map(async (stored) => {
-      const blob = await modelStorage.getItem<Blob>(stored.blobKey)
-      if (!blob) return null
-      return {
-        id: stored.id,
-        name: stored.name,
-        source: `${STORED_LIVE2D_PROTOCOL}${stored.id}`,
-        blobKey: stored.blobKey,
-        builtIn: false,
-        actions: stored.actions,
-        mocVersion: stored.mocVersion,
-      } as Live2DModelDescriptor
-    })
-  )
+  const storedModels = readStoredRegistry()
+  const imported = storedModels.length
+    ? await (async () => {
+        const modelStorage = await getModelStorage()
+        return Promise.all(
+          storedModels.map(async (stored) => {
+            const blob = await modelStorage.getItem<Blob>(stored.blobKey)
+            if (!blob) return null
+            return {
+              id: stored.id,
+              name: stored.name,
+              source: `${STORED_LIVE2D_PROTOCOL}${stored.id}`,
+              blobKey: stored.blobKey,
+              builtIn: false,
+              actions: stored.actions,
+              mocVersion: stored.mocVersion,
+            } as Live2DModelDescriptor
+          })
+        )
+      })()
+    : []
   const available: Live2DModelDescriptor[] = [BUILT_IN_YACHIYO_MODEL]
   for (const model of imported) {
     if (model) available.push(model)
@@ -298,7 +305,8 @@ export async function importLive2DModel(file: File): Promise<Live2DModelDescript
   validateLive2DArchiveLimits(file.size, 0, 0)
   let zip: JSZip
   try {
-    zip = await JSZip.loadAsync(file)
+    const { default: JSZipModule } = await import('jszip')
+    zip = await JSZipModule.loadAsync(file)
   } catch (reason) {
     throw createLive2DError('L2D-IMP-001', { technicalDetail: normalizeLive2DError(reason, { phase: 'import' }).technicalDetail })
   }
@@ -351,6 +359,7 @@ export async function importLive2DModel(file: File): Promise<Live2DModelDescript
   // Slice reuses the underlying File handle instead of copying up to 256MB into RAM via arrayBuffer().
   const blob = file.slice(0, file.size, 'application/zip')
 
+  const modelStorage = await getModelStorage()
   try {
     await modelStorage.setItem(blobKey, blob)
   } catch (reason) {
@@ -374,7 +383,10 @@ export async function deleteLive2DModel(id: string): Promise<void> {
   if (id === BUILT_IN_LIVE2D_MODEL_ID) return
   const models = readStoredRegistry()
   const target = models.find((model) => model.id === id)
-  if (target) await modelStorage.removeItem(target.blobKey)
+  if (target) {
+    const modelStorage = await getModelStorage()
+    await modelStorage.removeItem(target.blobKey)
+  }
   writeStoredRegistry(models.filter((model) => model.id !== id))
   if (getSelectedLive2DModelId() === id) setSelectedLive2DModelId(BUILT_IN_LIVE2D_MODEL_ID)
 }
@@ -430,6 +442,7 @@ async function resolveInteractiveBackgroundEntry(): Promise<BackgroundCacheEntry
   const loadVersion = backgroundCacheVersion
   const pending = (async (): Promise<BackgroundCacheEntry | undefined> => {
     try {
+      const backgroundStorage = await getBackgroundStorage()
       const stored = await backgroundStorage.getItem<Blob | string>(BACKGROUND_BLOB_KEY)
       if (loadVersion !== backgroundCacheVersion) return currentBackgroundEntry
       if (stored instanceof Blob) {
@@ -447,8 +460,8 @@ async function resolveInteractiveBackgroundEntry(): Promise<BackgroundCacheEntry
       if (loadVersion !== backgroundCacheVersion) return currentBackgroundEntry
       if (legacy) {
         // Migrate oversized base64 background out of 5MB localStorage into IndexedDB.
-        void backgroundStorage
-          .setItem(BACKGROUND_BLOB_KEY, legacy)
+        void getBackgroundStorage()
+          .then((backgroundStorage) => backgroundStorage.setItem(BACKGROUND_BLOB_KEY, legacy))
           .then(() => {
             try {
               localStorage.removeItem(LEGACY_BACKGROUND_KEY)
@@ -516,6 +529,7 @@ export async function saveInteractiveBackground(file: Blob): Promise<{ url: stri
   const resolvedUrl = entry?.url || objectUrl
   notifyBackgroundChanged(resolvedUrl)
   try {
+    const backgroundStorage = await getBackgroundStorage()
     await backgroundStorage.setItem(BACKGROUND_BLOB_KEY, file)
     try {
       localStorage.removeItem(LEGACY_BACKGROUND_KEY)
@@ -534,6 +548,7 @@ export async function clearInteractiveBackground(): Promise<void> {
   setCurrentBackgroundEntry(undefined)
   notifyBackgroundChanged('')
   try {
+    const backgroundStorage = await getBackgroundStorage()
     await backgroundStorage.removeItem(BACKGROUND_BLOB_KEY)
   } catch {
     // Ignore storage removal errors

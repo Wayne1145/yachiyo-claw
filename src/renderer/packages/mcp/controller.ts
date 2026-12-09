@@ -1,8 +1,5 @@
-import { experimental_createMCPClient as createMCPClient } from '@ai-sdk/mcp'
 import { Capacitor } from '@capacitor/core'
 import type { OAuthClientProvider } from '@modelcontextprotocol/sdk/client/auth.js'
-import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js'
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { validateMobileMCPServerConfig } from '@shared/types/mcp'
 import { CORE_AGENT_PRINCIPAL } from '@shared/agent'
 import type { ToolSet } from 'ai'
@@ -15,7 +12,7 @@ import { settingsStore } from '@/stores/settingsStore'
 import type { MCPServerConfig, MCPServerStatus } from './types'
 
 type TransportConfig = MCPServerConfig['transport']
-type MCPClient = Awaited<ReturnType<typeof createMCPClient>>
+type MCPClient = Awaited<ReturnType<(typeof import('@ai-sdk/mcp'))['experimental_createMCPClient']>>
 
 async function createClient(
   transportConfig: TransportConfig,
@@ -27,6 +24,12 @@ async function createClient(
     throw new Error('stdio MCP transports are unavailable on mobile.')
   }
   if (transportConfig.type === 'http') {
+    const [{ experimental_createMCPClient: createMCPClient }, { SSEClientTransport }, { StreamableHTTPClientTransport }] =
+      await Promise.all([
+        import('@ai-sdk/mcp'),
+        import('@modelcontextprotocol/sdk/client/sse.js'),
+        import('@modelcontextprotocol/sdk/client/streamableHttp.js'),
+      ])
     const safeFetch = Capacitor.isNativePlatform() ? createSafeMcpOAuthFetch() : undefined
     const createSseClient = async () => {
       const transport = new SSEClientTransport(new URL(transportConfig.url), {

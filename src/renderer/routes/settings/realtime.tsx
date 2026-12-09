@@ -1,9 +1,12 @@
+import { Capacitor } from '@capacitor/core'
 import { Button, PasswordInput, Switch, Text, TextInput } from '@mantine/core'
 import { createFileRoute } from '@tanstack/react-router'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AdaptiveSelect } from '@/components/AdaptiveSelect'
 import { SettingsActions, SettingsPage, SettingsSection } from '@/components/settings/SettingsPage'
+import { useSettingsConfirmation } from '@/components/settings/useSettingsConfirmation'
+import { useAndroidDirtyGuard } from '@/components/yachiyo/android-dirty-guard'
 import { realtimeEndpoint } from '@/mobile/realtime-protocol'
 import {
   getRealtimeApiKey,
@@ -18,11 +21,20 @@ export const Route = createFileRoute('/settings/realtime')({ component: Realtime
 
 function RealtimeSettingsPage() {
   const { t } = useTranslation()
+  const { confirm, confirmation } = useSettingsConfirmation()
   const [value, setValue] = useState(getRealtimeSettings)
   const [key, setKey] = useState('')
+  const [dirty, setDirty] = useState(false)
   const [loadState, setLoadState] = useState<'loading' | 'ready' | 'error'>('loading')
   const [saving, setSaving] = useState(false)
   const [feedback, setFeedback] = useState<{ text: string; tone: 'success' | 'error' } | null>(null)
+  const isAndroidNative = Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android'
+
+  useAndroidDirtyGuard('settings:realtime', {
+    isDirty: () => dirty,
+    message: String(t('Discard Changes?')),
+    confirmLeave: () => confirm(String(t('Discard Changes?'))),
+  })
 
   const tRef = useRef(t)
   tRef.current = t
@@ -56,11 +68,40 @@ function RealtimeSettingsPage() {
   }, [loadApiKey])
 
   const patchValue = (updater: (current: typeof value) => typeof value) => {
+    setDirty(true)
     setFeedback(null)
     setValue(updater)
   }
 
   const protocolDefaults = REALTIME_DEFAULTS[value.protocol]
+  const hasCustomProtocolFields =
+    value.endpoint.trim() !== protocolDefaults.endpoint ||
+    value.model.trim() !== protocolDefaults.model ||
+    value.voice.trim() !== protocolDefaults.voice
+
+  const handleProtocolChange = (protocol: string | null) => {
+    if (!protocol || protocol === value.protocol) return
+    const nextProtocol = protocol as RealtimeProtocol
+    const applyProtocol = () => {
+      patchValue((current) => ({
+        ...REALTIME_DEFAULTS[nextProtocol],
+        video: current.video,
+        vadThreshold: current.vadThreshold,
+      }))
+    }
+    if (!hasCustomProtocolFields) {
+      applyProtocol()
+      return
+    }
+    void (async () => {
+      const approved = await confirm(
+        String(t('切换协议将用新协议的默认地址、模型和音色覆盖当前自定义配置，是否继续？'))
+      )
+      if (approved && mountedRef.current) {
+        applyProtocol()
+      }
+    })()
+  }
 
   return (
     <SettingsPage
@@ -76,14 +117,7 @@ function RealtimeSettingsPage() {
             { value: 'openai', label: 'OpenAI Realtime (GA)' },
             { value: 'dashscope', label: 'DashScope / Qwen Omni Realtime' },
           ]}
-          onChange={(protocol) =>
-            protocol &&
-            patchValue((current) => ({
-              ...REALTIME_DEFAULTS[protocol as RealtimeProtocol],
-              video: current.video,
-              vadThreshold: current.vadThreshold,
-            }))
-          }
+          onChange={handleProtocolChange}
         />
         <TextInput
           label={t('WebSocket 地址')}
@@ -100,6 +134,7 @@ function RealtimeSettingsPage() {
           value={key}
           disabled={loadState !== 'ready' || saving}
           onChange={(e) => {
+            setDirty(true)
             setFeedback(null)
             setKey(e.currentTarget.value)
           }}
@@ -138,7 +173,9 @@ function RealtimeSettingsPage() {
         />
         <Text size="xs" c="chatbox-tertiary">
           {t(
-            '模型名可按上游实际 ID 修改。模板不是可用性保证；需上游同时支持该协议、音频与图像。Android 使用 Keystore 加密密钥。'
+            isAndroidNative
+              ? '模型名可按上游实际 ID 修改。模板不是可用性保证；需上游同时支持该协议、音频与图像。Android 使用 Keystore 加密密钥。'
+              : '模型名可按上游实际 ID 修改。模板不是可用性保证；需上游同时支持该协议、音频与图像。'
           )}
         </Text>
       </SettingsSection>
@@ -160,11 +197,14 @@ function RealtimeSettingsPage() {
               realtimeEndpoint(value)
               await saveRealtimeApiKey(key.trim())
               saveRealtimeSettings(value)
+              if (!mountedRef.current) return
+              setDirty(false)
               setFeedback({ text: String(t('已保存')), tone: 'success' })
             } catch {
+              if (!mountedRef.current) return
               setFeedback({ text: String(t('请检查 WSS 地址、模型 ID 和密钥配置')), tone: 'error' })
             } finally {
-              setSaving(false)
+              if (mountedRef.current) setSaving(false)
             }
           }}
         >
@@ -180,6 +220,7 @@ function RealtimeSettingsPage() {
           </Text>
         )}
       </SettingsActions>
+      {confirmation}
     </SettingsPage>
   )
 }

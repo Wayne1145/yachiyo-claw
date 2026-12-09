@@ -3,10 +3,12 @@ import { Button, Textarea } from '@mantine/core'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AdaptiveModal } from '@/components/common/AdaptiveModal'
+import { useIsSmallScreen } from '@/hooks/useScreenChange'
 
 const AttachLink = NiceModal.create(() => {
   const modal = useModal()
   const { t } = useTranslation()
+  const isSmallScreen = useIsSmallScreen()
   const [input, setInput] = useState('')
   const onClose = () => {
     modal.resolve([])
@@ -29,7 +31,7 @@ const AttachLink = NiceModal.create(() => {
   const onKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
     const ctrlOrCmd = event.ctrlKey || event.metaKey
     // ctrl + enter 提交
-    if (event.keyCode === 13 && ctrlOrCmd) {
+    if (event.key === 'Enter' && ctrlOrCmd) {
       event.preventDefault()
       onSubmit()
       return
@@ -37,17 +39,9 @@ const AttachLink = NiceModal.create(() => {
   }
 
   return (
-    <AdaptiveModal
-      opened={modal.visible}
-      onClose={() => {
-        modal.resolve()
-        modal.hide()
-      }}
-      centered
-      title={t('Attach Link')}
-    >
+    <AdaptiveModal opened={modal.visible} onClose={onClose} centered title={t('Attach Link')} className="settings-surface">
       <Textarea
-        autoFocus
+        autoFocus={!isSmallScreen}
         autosize
         minRows={5}
         maxRows={15}
@@ -55,6 +49,9 @@ const AttachLink = NiceModal.create(() => {
         value={input}
         onChange={onInput}
         onKeyDown={onKeyDown}
+        styles={{
+          input: { fontSize: isSmallScreen ? 16 : undefined },
+        }}
       />
 
       <AdaptiveModal.Actions>

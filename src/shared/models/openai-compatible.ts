@@ -3,9 +3,11 @@ import { extractReasoningMiddleware, wrapLanguageModel } from 'ai'
 import type { ProviderModelInfo, ToolUseScope } from '../types'
 import type { ModelDependencies } from '../types/adapters'
 import AbstractAISDKModel from './abstract-ai-sdk'
-import { ApiError } from './errors'
+import { fetchRemoteModels } from './fetch-remote-models'
 import type { ModelInterface } from './types'
 import { createFetchWithProxy } from './utils/fetch-proxy'
+
+export { fetchRemoteModels }
 
 export interface OpenAICompatibleSettings {
   apiKey: string
@@ -80,119 +82,4 @@ export default abstract class OpenAICompatible extends AbstractAISDKModel implem
       return []
     })
   }
-}
-
-interface ListModelsResponse {
-  object: 'list'
-  data: {
-    id: string
-    object: 'model'
-    created: number
-    owned_by?: string
-    // OpenRouter specific fields
-    name?: string
-    context_length?: number
-    context_window?: number
-    max_context_length?: number
-    input_token_limit?: number
-    max_model_len?: number
-    architecture?: {
-      input_modalities?: string[]
-      output_modalities?: string[]
-      tokenizer?: string
-    }
-    pricing?: {
-      prompt?: string
-      completion?: string
-      image?: string
-      request?: string
-      web_search?: string
-      internal_reasoning?: string
-    }
-    top_provider?: {
-      is_moderated?: boolean
-    }
-    canonical_slug?: string
-    hugging_face_id?: string
-    per_request_limits?: Record<string, any>
-    supported_parameters?: string[]
-  }[]
-}
-
-export async function fetchRemoteModels(
-  params: {
-    apiHost: string
-    apiKey: string
-    useProxy?: boolean
-    extraHeaders?: Record<string, string>
-    customFetch?: typeof globalThis.fetch
-  },
-  dependencies: ModelDependencies
-) {
-  const headers = {
-    Authorization: `Bearer ${params.apiKey}`,
-    ...(params.extraHeaders || {}),
-  }
-  const response = params.customFetch
-    ? await params.customFetch(`${params.apiHost}/models`, {
-        method: 'GET',
-        headers,
-      })
-    : await dependencies.request.apiRequest({
-        url: `${params.apiHost}/models`,
-        method: 'GET',
-        headers,
-        useProxy: params.useProxy,
-      })
-  const json: ListModelsResponse = await response.json()
-  if (!json.data) {
-    throw new ApiError(JSON.stringify(json))
-  }
-  return json.data.map((item) => {
-    const modelInfo: ProviderModelInfo = {
-      modelId: item.id,
-      type: 'chat',
-    }
-
-    // Add nickname from OpenRouter name field
-    if (item.name) {
-      modelInfo.nickname = item.name
-    }
-
-    // Add context window if available
-    const contextWindow =
-      item.context_length ?? item.context_window ?? item.max_context_length ?? item.input_token_limit ?? item.max_model_len
-    if (contextWindow && contextWindow > 0) {
-      modelInfo.contextWindow = contextWindow
-    }
-
-    // Add capabilities based on architecture
-    if (item.architecture) {
-      const capabilities: ProviderModelInfo['capabilities'] = []
-
-      // Check for vision capability
-      if (item.architecture.input_modalities?.includes('image')) {
-        capabilities.push('vision')
-      }
-
-      // Check for web search capability (OpenRouter specific)
-      if (item.pricing?.web_search && item.pricing.web_search !== '0') {
-        capabilities.push('web_search')
-      }
-
-      // Check for reasoning capability (OpenRouter specific)
-      if (item.pricing?.internal_reasoning && item.pricing.internal_reasoning !== '0') {
-        capabilities.push('reasoning')
-      }
-
-      // Note: tool_use capability cannot be determined from OpenRouter response
-      // It would need to be added from local defaults
-
-      if (capabilities.length > 0) {
-        modelInfo.capabilities = capabilities
-      }
-    }
-
-    return modelInfo
-  })
 }

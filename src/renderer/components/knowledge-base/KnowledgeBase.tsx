@@ -10,6 +10,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AdaptiveModal } from '@/components/common/AdaptiveModal'
 import { useProviders } from '@/hooks/useProviders'
+import { useIsSmallScreen } from '@/hooks/useScreenChange'
 import { toastError } from '@/packages/toast'
 import platform from '@/platform'
 import { useSettingsStore } from '@/stores/settingsStore'
@@ -121,6 +122,7 @@ const ModelPill: React.FC<ModelPillProps> = ({
 
 const KnowledgeBasePage: React.FC = () => {
   const { t } = useTranslation()
+  const isSmallScreen = useIsSmallScreen()
   const [kbList, setKbList] = useState<KnowledgeBase[]>([])
   const [newKbName, setNewKbName] = useState('')
   const [showCreate, setShowCreate] = useState(false)
@@ -133,7 +135,8 @@ const KnowledgeBasePage: React.FC = () => {
   const [editKb, setEditKb] = useState<(Partial<KnowledgeBase> & { id: number }) | null>(null)
   const [editRerankModel, setEditRerankModel] = useState<string | null>(null)
   const [editVisionModel, setEditVisionModel] = useState<string | null>(null)
-  const [deleteConfirmKb, setDeleteConfirmKb] = useState<(Partial<KnowledgeBase> & { id: number }) | null>(null)
+  const [confirmingDeleteKb, setConfirmingDeleteKb] = useState(false)
+  const [deletingKb, setDeletingKb] = useState(false)
   const [isUnsupportedPlatform, setIsUnsupportedPlatform] = useState(false)
 
   // Legacy knowledge bases created through the retired Chatbox cloud provider.
@@ -295,9 +298,17 @@ const KnowledgeBasePage: React.FC = () => {
   }
 
   const handleEditKb = (kb: KnowledgeBase) => {
+    setConfirmingDeleteKb(false)
     setEditKb(kb)
     setEditRerankModel(kb.rerankModel ? `${kb.rerankModel}` : null)
     setEditVisionModel(kb.visionModel ? `${kb.visionModel}` : null)
+  }
+
+  const closeEditKb = () => {
+    setConfirmingDeleteKb(false)
+    setEditKb(null)
+    setEditRerankModel(null)
+    setEditVisionModel(null)
   }
 
   const handleSaveEditKb = async () => {
@@ -310,9 +321,7 @@ const KnowledgeBasePage: React.FC = () => {
         rerankModel: editRerankModel || '',
         visionModel: editVisionModel || '',
       })
-      setEditKb(null)
-      setEditRerankModel(null)
-      setEditVisionModel(null)
+      closeEditKb()
       fetchKbList()
     } catch (e) {
       toastError(t('Failed to update knowledge base, Error: {{error}}', { error: e }))
@@ -320,14 +329,21 @@ const KnowledgeBasePage: React.FC = () => {
   }
 
   const handleDeleteKb = async () => {
-    if (!deleteConfirmKb) return
+    if (!editKb || deletingKb) return
+    setDeletingKb(true)
     try {
-      await knowledgeBaseController.delete(deleteConfirmKb.id)
-      setDeleteConfirmKb(null)
-      setEditKb(null) // Close edit modal if it's open
+      await knowledgeBaseController.delete(editKb.id)
+      closeEditKb()
       fetchKbList()
     } catch (error) {
       console.error('Failed to delete knowledge base:', error)
+      toastError(
+        t('Failed to delete knowledge base, Error: {{error}}', {
+          error: error instanceof Error ? error.message : String(error),
+        })
+      )
+    } finally {
+      setDeletingKb(false)
     }
   }
 
@@ -370,7 +386,7 @@ const KnowledgeBasePage: React.FC = () => {
         className="settings-surface"
       >
         <Stack gap="md">
-          <KnowledgeBaseNameInput value={newKbName} onChange={setNewKbName} autoFocus />
+          <KnowledgeBaseNameInput value={newKbName} onChange={setNewKbName} autoFocus={!isSmallScreen} />
 
           <DocumentParserSelector parserConfig={newDocumentParser} onParserConfigChange={setNewDocumentParser} />
           <KnowledgeBaseModelSelectors
@@ -395,8 +411,8 @@ const KnowledgeBasePage: React.FC = () => {
       </AdaptiveModal>
       <AdaptiveModal
         opened={!!editKb}
-        onClose={() => setEditKb(null)}
-        title={t('Edit Knowledge Base')}
+        onClose={closeEditKb}
+        title={confirmingDeleteKb ? t('Delete Knowledge Base') : t('Edit Knowledge Base')}
         centered
         className="settings-surface"
       >
@@ -428,39 +444,34 @@ const KnowledgeBasePage: React.FC = () => {
               />
             </>
           )}
-          <KnowledgeBaseFormActions
-            onCancel={() => setEditKb(null)}
-            onConfirm={handleSaveEditKb}
-            confirmText={t('Save')}
-            showDelete
-            onDelete={() => setDeleteConfirmKb(editKb)}
-          />
-        </Stack>
-      </AdaptiveModal>
-      {/* Delete Confirmation Modal */}
-      <AdaptiveModal
-        opened={!!deleteConfirmKb}
-        onClose={() => setDeleteConfirmKb(null)}
-        title={t('Delete Knowledge Base')}
-        centered
-        size="sm"
-        className="settings-surface"
-      >
-        <Stack gap="md">
-          <Text size="sm">
-            {t('Are you sure you want to delete the knowledge base')} "{deleteConfirmKb?.name}"?
-          </Text>
-          <Text size="sm" c="dimmed">
-            {t('This action cannot be undone. All documents and their embeddings will be permanently deleted.')}
-          </Text>
-          <AdaptiveModal.Actions>
-            <Button variant="default" onClick={() => setDeleteConfirmKb(null)}>
-              {t('Cancel')}
-            </Button>
-            <Button color="red" onClick={handleDeleteKb}>
-              {t('Delete')}
-            </Button>
-          </AdaptiveModal.Actions>
+          {confirmingDeleteKb ? (
+            <div className="settings-callout" data-tone="error" role="alert">
+              <Stack gap="sm">
+                <Text size="sm" fw={580}>
+                  {t('Are you sure you want to delete the knowledge base')} "{editKb?.name}"?
+                </Text>
+                <Text size="xs" c="dimmed">
+                  {t('This action cannot be undone. All documents and their embeddings will be permanently deleted.')}
+                </Text>
+                <AdaptiveModal.Actions>
+                  <Button variant="default" onClick={() => setConfirmingDeleteKb(false)} disabled={deletingKb}>
+                    {t('Cancel')}
+                  </Button>
+                  <Button color="red" loading={deletingKb} onClick={handleDeleteKb}>
+                    {t('Delete')}
+                  </Button>
+                </AdaptiveModal.Actions>
+              </Stack>
+            </div>
+          ) : (
+            <KnowledgeBaseFormActions
+              onCancel={closeEditKb}
+              onConfirm={handleSaveEditKb}
+              confirmText={t('Save')}
+              showDelete
+              onDelete={() => setConfirmingDeleteKb(true)}
+            />
+          )}
         </Stack>
       </AdaptiveModal>
       {!isUnsupportedPlatform && (

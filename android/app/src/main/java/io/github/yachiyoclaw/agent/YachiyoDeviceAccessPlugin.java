@@ -64,6 +64,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -88,6 +90,7 @@ public class YachiyoDeviceAccessPlugin extends Plugin {
 
     private static final int SHIZUKU_REQUEST_CODE = 8_000;
     private static final int MAX_OUTPUT_BYTES = 2 * 1024 * 1024;
+    private static final int MAX_CANCELLED_SHIZUKU_IDS = 256;
     private final ExecutorService executor = Executors.newCachedThreadPool();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private Shizuku.OnRequestPermissionResultListener permissionListener;
@@ -105,7 +108,8 @@ public class YachiyoDeviceAccessPlugin extends Plugin {
     private BroadcastReceiver deviceControlStopReceiver;
     private DeviceControlIslandBridge deviceControlIslandBridge;
     private final ConcurrentHashMap<String, IRemoteProcess> activeShizukuProcesses = new ConcurrentHashMap<>();
-    private final Set<String> cancelledShizukuExecutions = ConcurrentHashMap.newKeySet();
+    private final ShizukuCommandPolicy.BoundedCancellationSet cancelledShizukuExecutions =
+        new ShizukuCommandPolicy.BoundedCancellationSet(MAX_CANCELLED_SHIZUKU_IDS);
 
     @Override
     public void load() {
@@ -143,7 +147,10 @@ public class YachiyoDeviceAccessPlugin extends Plugin {
         JSObject result = new JSObject();
         result.put("overlay", Settings.canDrawOverlays(getContext()));
         PowerManager powerManager = (PowerManager) getContext().getSystemService(Context.POWER_SERVICE);
-        result.put("batteryOptimizationIgnored", powerManager.isIgnoringBatteryOptimizations(getContext().getPackageName()));
+        result.put(
+            "batteryOptimizationIgnored",
+            powerManager != null && powerManager.isIgnoringBatteryOptimizations(getContext().getPackageName())
+        );
         result.put(
             "notificationsGranted",
             Build.VERSION.SDK_INT < 33 ||
@@ -1019,7 +1026,19 @@ public class YachiyoDeviceAccessPlugin extends Plugin {
         IShizukuService service = IShizukuService.Stub.asInterface(Shizuku.getBinder());
         IRemoteProcess process = service.newProcess(command, null, directory);
         if (process == null) throw new IOException("shizuku_process_unavailable");
-        if (executionId != null) activeShizukuProcesses.put(executionId, process);
+        if (executionId != null) {
+            activeShizukuProcesses.put(executionId, process);
+            // Close cancel-start TOCTOU: if cancel arrived between the pre-check and put(), kill immediately.
+            if (cancelledShizukuExecutions.contains(executionId)) {
+                activeShizukuProcesses.remove(executionId, process);
+                destroyProcessQuietly(process);
+                throw new InterruptedException("shizuku_execution_cancelled");
+            }
+        }
+        Future<String> stdout = null;
+        Future<String> stderr = null;
+        Future<Integer> exit = null;
+        boolean processExited = false;
         try {
             if (stdin != null) {
                 ParcelFileDescriptor stdinDescriptor = process.getOutputStream();
@@ -1031,27 +1050,58 @@ public class YachiyoDeviceAccessPlugin extends Plugin {
             }
             ParcelFileDescriptor stdoutDescriptor = process.getInputStream();
             ParcelFileDescriptor stderrDescriptor = process.getErrorStream();
-            Future<String> stdout = collectDescriptor(stdoutDescriptor);
-            Future<String> stderr = collectDescriptor(stderrDescriptor);
+            stdout = collectDescriptor(stdoutDescriptor);
+            stderr = collectDescriptor(stderrDescriptor);
             Callable<Integer> waiter = process::waitFor;
-            Future<Integer> exit = executor.submit(waiter);
+            exit = executor.submit(waiter);
             boolean timedOut = false;
             int exitCode;
             try {
                 exitCode = exit.get(timeoutMs, TimeUnit.MILLISECONDS);
+                processExited = true;
             } catch (TimeoutException timeout) {
                 timedOut = true;
-                process.destroy();
+                destroyProcessQuietly(process);
                 exitCode = 124;
             }
             JSObject result = new JSObject();
-            result.put("stdout", stdout.get(2, TimeUnit.SECONDS));
-            result.put("stderr", stderr.get(2, TimeUnit.SECONDS));
+            result.put("stdout", collectOutputQuietly(stdout, process));
+            result.put("stderr", collectOutputQuietly(stderr, process));
             result.put("exitCode", exitCode);
             result.put("timedOut", timedOut);
             return result;
         } finally {
+            if (exit != null && !exit.isDone()) exit.cancel(true);
+            if (stdout != null && !stdout.isDone()) stdout.cancel(true);
+            if (stderr != null && !stderr.isDone()) stderr.cancel(true);
+            if (!processExited) {
+                destroyProcessQuietly(process);
+            }
             if (executionId != null) activeShizukuProcesses.remove(executionId, process);
+        }
+    }
+
+    private static void destroyProcessQuietly(IRemoteProcess process) {
+        if (process == null) return;
+        try {
+            process.destroy();
+        } catch (Throwable ignored) {
+            // Remote process may already have exited or Shizuku binder may have disconnected.
+        }
+    }
+
+    private static String collectOutputQuietly(Future<String> future, IRemoteProcess process) throws InterruptedException {
+        if (future == null) return "";
+        try {
+            return future.get(2, TimeUnit.SECONDS);
+        } catch (TimeoutException timeout) {
+            // Child process may have forked a background holder on stdout/stderr FD; tear down cleanly
+            // without leaking the remote process or failing an otherwise completed execution.
+            future.cancel(true);
+            destroyProcessQuietly(process);
+            return "";
+        } catch (ExecutionException | CancellationException ignored) {
+            return "";
         }
     }
 

@@ -68,10 +68,11 @@ const coreAgentFactory: FeatureToolsetFactory = async (context) => {
   return {
     instructions: [
       '\n<agent_kernel>',
-      'This is a host-managed tool loop. Do not finish an actionable request with ordinary assistant text.',
+      'This is a host-managed tool loop. Keep using tools until the requested outcome is verified or a real blocker is proven.',
       'First call agent_environment_status when runtime capabilities or the selected workspace matter.',
-      'Use tools until the requested outcome is verified. Recover from retryable failures by correcting parameters, inspecting state, or choosing another tool.',
-      'Call agent_complete only after concrete evidence proves the requested outcome. Call agent_blocked only after a tool result proves a blocker that cannot be resolved with another available tool.',
+      'Recover from retryable failures by correcting parameters, inspecting state, or choosing another tool.',
+      'When verification is complete, first stream your clear, complete Markdown final answer to the user in ordinary assistant text, then call agent_complete with only a brief verification summary and concrete evidence to end the loop. Never put the full user-facing answer only inside tool parameters.',
+      'If blocked after verifying with available tools that no alternative tool can resolve the issue, first explain the blocker and needed action in ordinary assistant text, then call agent_blocked with a brief summary, evidence, and user_action.',
       'A plan, explanation, partial artifact, unverified command, or an opened page is not completion.',
       '</agent_kernel>\n',
     ].join('\n'),
@@ -98,7 +99,8 @@ const coreAgentFactory: FeatureToolsetFactory = async (context) => {
         },
       }),
       agent_complete: tool({
-        description: 'End the Agent loop only after the user request is fully completed and verified by concrete tool evidence.',
+        description:
+          'End the Agent loop after you have streamed your complete Markdown answer to the user and verified the request with concrete tool evidence. Keep summary brief; do not place the full answer only in summary.',
         inputSchema: z.object({
           summary: z.string().min(1).max(4_000),
           evidence: z.array(z.string().min(1).max(1_000)).min(1).max(20),
@@ -106,7 +108,8 @@ const coreAgentFactory: FeatureToolsetFactory = async (context) => {
         execute: ({ summary, evidence }) => agentResult(true, 'agent_completed', summary, { evidence }),
       }),
       agent_blocked: tool({
-        description: 'End the Agent loop only when a concrete, verified blocker prevents further progress with every available tool.',
+        description:
+          'End the Agent loop when a concrete, verified blocker prevents further progress with every available tool, after explaining the blocker and needed action in assistant text.',
         inputSchema: z.object({
           summary: z.string().min(1).max(4_000),
           blocker_code: z.string().min(1).max(120),

@@ -217,6 +217,7 @@ describe('Live2DStage lifecycle', () => {
 
     resolveModel?.(model)
     await waitFor(() => expect(model.destroy).toHaveBeenCalledTimes(1))
+    expect(model.destroy).toHaveBeenCalledWith({ children: true, texture: true, baseTexture: true })
     expect(application.destroy).toHaveBeenCalledTimes(1)
   })
 
@@ -583,7 +584,134 @@ describe('Live2DStage lifecycle', () => {
     unmount()
   })
 
-  it('locks full-bleed position:absolute geometry for .yachiyo-live2d-stage and .yachiyo-live2d-canvas-host in interactive-layout.css', () => {
+  it('performs 120Hz focal-point pinch with zero mid-gesture React rerenders, ignores stale transform props, caches natural size, and clears lostpointercapture ghosts', async () => {
+    const model = {
+      ...createModel(),
+      internalModel: {
+        originalWidth: 400,
+        originalHeight: 800,
+        coreModel: { setParameterValueById: vi.fn(), addParameterValueById: vi.fn() },
+      },
+    }
+    mocks.modelFrom.mockResolvedValueOnce(model)
+
+    const rafQueue: FrameRequestCallback[] = []
+    const origRaf = globalThis.requestAnimationFrame
+    const origCancelRaf = globalThis.cancelAnimationFrame
+    vi.stubGlobal(
+      'requestAnimationFrame',
+      vi.fn((cb: FrameRequestCallback) => {
+        rafQueue.push(cb)
+        return rafQueue.length
+      })
+    )
+    vi.stubGlobal('cancelAnimationFrame', vi.fn())
+    Object.defineProperty(HTMLElement.prototype, 'setPointerCapture', { configurable: true, value: vi.fn() })
+    Object.defineProperty(HTMLElement.prototype, 'hasPointerCapture', { configurable: true, value: vi.fn(() => true) })
+    Object.defineProperty(HTMLElement.prototype, 'releasePointerCapture', { configurable: true, value: vi.fn() })
+
+    try {
+      const ref = createRef<Live2DStageHandle>()
+      const onTransformChange = vi.fn()
+      const onLiveScaleChange = vi.fn()
+      const { container, rerender } = render(
+        <Live2DStage
+          ref={ref}
+          model={descriptor}
+          activity="active"
+          editMode
+          transform={{ offsetX: 0, offsetY: 0, scale: 1 }}
+          onTransformChange={onTransformChange}
+          onLiveScaleChange={onLiveScaleChange}
+        />
+      )
+      await waitFor(() => expect(container.querySelector('.yachiyo-live2d-stage')?.getAttribute('data-ready')).toBe('true'))
+
+      const stage = container.querySelector('.yachiyo-live2d-stage') as HTMLElement
+      const host = container.querySelector('.yachiyo-live2d-canvas-host') as HTMLElement
+      const canvas = mocks.applications[0].view
+      expect(stage.style.touchAction).toBe('none')
+      expect(host.style.touchAction).toBe('none')
+      expect(canvas.style.touchAction).toBe('none')
+
+      // Non-passive touchstart/touchmove listeners prevent Android WebView native pinch takeover (pointercancel).
+      const touchStart = new Event('touchstart', { bubbles: true, cancelable: true })
+      const touchMove = new Event('touchmove', { bubbles: true, cancelable: true })
+      stage.dispatchEvent(touchStart)
+      stage.dispatchEvent(touchMove)
+      expect(touchStart.defaultPrevented).toBe(true)
+      expect(touchMove.defaultPrevented).toBe(true)
+
+      Object.defineProperty(host, 'clientWidth', { configurable: true, value: 400 })
+      Object.defineProperty(host, 'clientHeight', { configurable: true, value: 800 })
+      mocks.resizeCallbacks[0]?.()
+      vi.spyOn(stage, 'getBoundingClientRect').mockReturnValue({
+        left: 0,
+        top: 0,
+        right: 400,
+        bottom: 800,
+        width: 400,
+        height: 800,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      })
+
+      const firePointer = (type: string, detail: Record<string, unknown>) => {
+        const evt = new Event(type, { bubbles: true, cancelable: true })
+        Object.assign(evt, detail)
+        fireEvent(stage, evt)
+      }
+
+      // Two fingers placed at y=160 (focalY = -0.3) separated by 100px: (150,160) & (250,160)
+      firePointer('pointerdown', { pointerId: 1, button: 0, isPrimary: true, clientX: 150, clientY: 160 })
+      firePointer('pointerdown', { pointerId: 2, button: 0, isPrimary: false, clientX: 250, clientY: 160 })
+
+      // Rapid pinch expansion to 200px distance across multiple pointermoves before next rAF
+      firePointer('pointermove', { pointerId: 1, clientX: 120, clientY: 160 })
+      firePointer('pointermove', { pointerId: 2, clientX: 280, clientY: 160 })
+      firePointer('pointermove', { pointerId: 1, clientX: 100, clientY: 160 })
+      firePointer('pointermove', { pointerId: 2, clientX: 300, clientY: 160 })
+
+      // Zero React onTransformChange spam during gesture; only 1 rAF queued for 4 pointermoves!
+      expect(onTransformChange).not.toHaveBeenCalled()
+      expect(rafQueue).toHaveLength(1)
+
+      // Stale parent transform prop arriving mid-gesture MUST NOT bounce transformRef back to 1.0!
+      rerender(
+        <Live2DStage
+          ref={ref}
+          model={descriptor}
+          activity="active"
+          editMode
+          transform={{ offsetX: 0, offsetY: 0, scale: 1 }}
+          onTransformChange={onTransformChange}
+          onLiveScaleChange={onLiveScaleChange}
+        />
+      )
+      expect(ref.current?.getTransform().scale).toBeCloseTo(2, 2)
+      expect(ref.current?.getTransform().offsetY).toBeCloseTo(0.3, 2)
+
+      // Flush single rAF -> updates live scale pill callback
+      rafQueue.shift()?.(16)
+      expect(onLiveScaleChange).toHaveBeenLastCalledWith(2)
+
+      // Lost pointer capture removes pointer 2 cleanly without leaving a ghost touch point
+      firePointer('lostpointercapture', { pointerId: 2 })
+      expect(onTransformChange).not.toHaveBeenCalled()
+
+      // Lifting final finger commits exact focal-anchored transform ONCE
+      firePointer('pointerup', { pointerId: 1, clientX: 100, clientY: 160 })
+      expect(onTransformChange).toHaveBeenCalledTimes(1)
+      expect(onTransformChange.mock.calls[0][0].scale).toBeCloseTo(2, 2)
+      expect(onTransformChange.mock.calls[0][0].offsetY).toBeCloseTo(0.3, 2)
+    } finally {
+      vi.stubGlobal('requestAnimationFrame', origRaf)
+      vi.stubGlobal('cancelAnimationFrame', origCancelRaf)
+    }
+  })
+
+  it('locks full-bleed position:absolute geometry, high-specificity touch-action:none, top-left PiP, and zero persistent expression HUD in interactive-layout.css', () => {
     const css = readFileSync(resolve(__dirname, 'interactive-layout.css'), 'utf8')
     const extractBlock = (selector: string): string => {
       const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -608,18 +736,29 @@ describe('Live2DStage lifecycle', () => {
     expect(hostBlock).toMatch(/bottom\s*:\s*0\b/)
     expect(hostBlock).toMatch(/left\s*:\s*0\b/)
 
-    // Guard companion interactive surfaces & spinner so shell cleanups never drop them again.
+    // Guard companion interactive surfaces, high-specificity touch-action lock, top-left PiP, and top notice toast.
     expect(css).toContain('.yachiyo-live2d-stage[data-ready="false"][data-error="false"]::after')
     expect(css).toContain('@keyframes yachiyo-live2d-loading')
+    expect(css).toContain('.yachiyo-main-tab-page .yachiyo-interactive-scene .yachiyo-live2d-stage[data-editing="true"] *')
+    expect(css).toContain('.yachiyo-main-tab-page .yachiyo-interactive-scene .yachiyo-camera-preview *')
+    expect(css).not.toContain('.yachiyo-live2d-action-hud')
     expect(extractBlock('.yachiyo-live2d-error-panel')).toMatch(/display\s*:\s*grid\b/)
-    expect(extractBlock('.yachiyo-camera-preview')).toMatch(/position\s*:\s*absolute\b/)
+    expect(extractBlock('html[data-yachiyo-appearance="moon-paper"] .yachiyo-live2d-error-panel')).toMatch(
+      /backdrop-filter\s*:\s*none\b/
+    )
+    const pipBlock = extractBlock('.yachiyo-camera-preview')
+    expect(pipBlock).toMatch(/position\s*:\s*absolute\b/)
+    expect(pipBlock).toMatch(/right\s*:\s*auto\b/)
+    const noticeBlock = extractBlock('.yachiyo-interactive-notice')
+    expect(noticeBlock).toMatch(/position\s*:\s*absolute\b/)
+    expect(noticeBlock).toMatch(/bottom\s*:\s*auto\b/)
     expect(extractBlock('.yachiyo-live-transcript')).toMatch(/position\s*:\s*absolute\b/)
-    expect(extractBlock('.yachiyo-interactive-notice')).toMatch(/position\s*:\s*absolute\b/)
     expect(extractBlock('.yachiyo-live2d-picker')).toMatch(/display\s*:\s*grid\b/)
 
-    // Cr83 & zero-!important discipline guard for interactive-layout.css.
+    // Cr83, zero-!important, and zero-hardcoded-flow-blue discipline guard for interactive-layout.css.
     expect(css).not.toContain('!important')
     expect(css).not.toMatch(/(^|[;{\s])inset\s*:/m)
     expect(css).not.toMatch(/:(?:is|where)\(/)
+    expect(css).not.toMatch(/rgba\(\s*0,\s*122,\s*255/)
   })
 })

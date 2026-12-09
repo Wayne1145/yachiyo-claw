@@ -48,29 +48,56 @@ export async function inspectCodingToolchain(): Promise<ToolchainCapabilitySnaps
   }
 }
 
-export function codingErrorMessageKey(reason: unknown): string | null {
+export interface CodingErrorMessagePayload {
+  key: string
+  params?: Record<string, string>
+}
+
+export function codingErrorMessagePayload(reason: unknown): CodingErrorMessagePayload | null {
   const code = reason instanceof Error ? reason.message : String(reason || '')
-  if (code === 'coding_sandbox_not_ready') return 'Linux 开发环境尚未就绪，请先前往开发环境设置完成安装。'
-  if (code === 'coding_android_toolchain_not_ready') return 'Android SDK 工具链尚未就绪，请先前往开发环境安装。'
-  if (code === 'coding_storage_insufficient') return '设备可用空间不足，无法创建此目标项目。'
-  if (code === 'coding_build_already_running') return '当前已有正在运行的任务，请等待完成或先停止后再试。'
-  if (code === 'coding_background_rejected') return '已取消命令执行。'
-  if (code === 'coding_background_unavailable') return '当前平台不支持后台命令执行。'
-  if (code === 'coding_project_name_required') return '请输入项目名称。'
-  if (code === 'coding_sandbox_unavailable') return '无法初始化沙箱工作区，请检查开发环境状态。'
-  if (code === 'sandbox_binary_file') return '二进制文件无法作为文本编辑。'
-  if (code === 'workspace_grant_mismatch') return '该项目的外部目录授权已失效，请重新导入目录后再写回。'
-  if (code === 'preview_process_exited') return '预览服务启动后异常退出，请查看下方日志。'
-  if (code === 'preview_timeout') return '本地预览服务启动超时，请查看下方日志后重试。'
-  if (code === 'preview_cancelled') return '已取消预览启动。'
-  if (code === 'coding_revert_conflict' || code.startsWith('coding_revert_conflict:')) {
-    return '文件在变更后已被修改，为避免覆盖手动改动已中止撤销。'
+  if (code === 'coding_sandbox_not_ready') return { key: 'Linux 开发环境尚未就绪，请先前往开发环境设置完成安装。' }
+  if (code === 'coding_android_toolchain_not_ready') return { key: 'Android SDK 工具链尚未就绪，请先前往开发环境安装。' }
+  if (code === 'coding_storage_insufficient') return { key: '设备可用空间不足，无法创建此目标项目。' }
+  if (code === 'coding_build_already_running') return { key: '当前已有正在运行的任务，请等待完成或先停止后再试。' }
+  if (code === 'coding_background_rejected') return { key: '已取消命令执行。' }
+  if (code === 'coding_background_unavailable') return { key: '当前平台不支持后台命令执行。' }
+  if (code === 'coding_project_name_required') return { key: '请输入项目名称。' }
+  if (code === 'coding_sandbox_unavailable') return { key: '无法初始化沙箱工作区，请检查开发环境状态。' }
+  if (code === 'sandbox_binary_file') return { key: '二进制文件无法作为文本编辑。' }
+  if (code === 'workspace_grant_mismatch') return { key: '该项目的外部目录授权已失效，请重新导入目录后再写回。' }
+  if (code === 'preview_process_exited') return { key: '预览服务启动后异常退出，请查看下方日志。' }
+  if (code === 'preview_timeout') return { key: '本地预览服务启动超时，请查看下方日志后重试。' }
+  if (code === 'preview_cancelled') return { key: '已取消预览启动。' }
+  if (code.startsWith('coding_revert_conflict:')) {
+    const filePath = code.slice('coding_revert_conflict:'.length).trim()
+    if (filePath) {
+      return {
+        key: '文件 {{path}} 在变更后已被修改，为避免覆盖手动改动已中止撤销。',
+        params: { path: filePath },
+      }
+    }
   }
-  if (code === 'coding_file_changed' || code.startsWith('coding_file_changed:')) {
-    return '文件在等待审批期间已发生变化，请重新检查变更集。'
+  if (code === 'coding_revert_conflict') {
+    return { key: '文件在变更后已被修改，为避免覆盖手动改动已中止撤销。' }
   }
-  if (code === 'task_session_not_found') return '开发对话会话尚未就绪，请稍后重试。'
+  if (code.startsWith('coding_file_changed:')) {
+    const filePath = code.slice('coding_file_changed:'.length).trim()
+    if (filePath) {
+      return {
+        key: '文件 {{path}} 在等待审批期间已发生变化，请重新检查变更集。',
+        params: { path: filePath },
+      }
+    }
+  }
+  if (code === 'coding_file_changed') {
+    return { key: '文件在等待审批期间已发生变化，请重新检查变更集。' }
+  }
+  if (code === 'task_session_not_found') return { key: '开发对话会话尚未就绪，请稍后重试。' }
   return null
+}
+
+export function codingErrorMessageKey(reason: unknown): string | null {
+  return codingErrorMessagePayload(reason)?.key ?? null
 }
 
 async function deleteWorkspaceIfUnshared(workspaceKey: string, excludeProjectId?: string): Promise<void> {
@@ -293,12 +320,13 @@ export async function importCodingProject(): Promise<CodingProjectRecord | null>
   const workspaceKey = picked.workspaceKey
   let createdTaskId: string | null = null
   let projectPersisted = false
-  let syncedInternalMirror = false
+  let syncAttempted = false
 
   try {
+    // Mark mirror cleanup active before syncFromExternal starts so midway failures never leave partial copies behind.
+    syncAttempted = true
     const synced = await syncCodingExternalWorkspace({ id: projectId, workspaceKey }, 'in')
     if (!synced?.success) throw new Error(synced?.error || 'coding_workspace_import_failed')
-    syncedInternalMirror = true
 
     const initialized = await platform.sandboxInit?.({ workingDirectory: workspaceKey })
     if (!initialized?.success) throw new Error(initialized?.error || 'coding_sandbox_unavailable')
@@ -346,7 +374,7 @@ export async function importCodingProject(): Promise<CodingProjectRecord | null>
     if (createdTaskId) {
       await deleteTaskSession(createdTaskId).catch(() => undefined)
     }
-    if (syncedInternalMirror) {
+    if (syncAttempted) {
       await deleteWorkspaceIfUnshared(workspaceKey, projectId)
     }
     notifyCodingProjectDataChanged(projectId)

@@ -1,5 +1,6 @@
 import { newConfigs, settings } from '@shared/defaults'
 import { ApiError } from '@shared/models/errors'
+import { resolveModel } from '@shared/providers'
 import { CHATGPT_ACCOUNT_API_HOST, chatGptAccountProvider } from '@shared/providers/definitions/chatgpt-account'
 import OpenAIResponses from '@shared/providers/definitions/models/openai-responses'
 import type { ModelDependencies } from '@shared/types/adapters'
@@ -110,17 +111,19 @@ describe('ChatGPT account model transport', () => {
     expect(catalog).toHaveLength(1)
     expect(catalog[0]).toMatchObject({ modelId: 'gpt-5.4', nickname: 'GPT Example', type: 'chat' })
     const dependencies = { chatGptAccount: { fetch: fetchChatGptAccount } } as ModelDependencies
-    const model = chatGptAccountProvider.createModel({
-      model: catalog[0],
-      settings: { stream: false },
-      globalSettings: settings(),
-      config: newConfigs(),
-      dependencies,
-      providerSetting: {},
-      formattedApiHost: CHATGPT_ACCOUNT_API_HOST,
-      formattedApiPath: '/responses',
-      effectiveApiKey: '',
-    })
+    const model = await resolveModel(
+      chatGptAccountProvider.createModel({
+        model: catalog[0],
+        settings: { stream: false },
+        globalSettings: settings(),
+        config: newConfigs(),
+        dependencies,
+        providerSetting: {},
+        formattedApiHost: CHATGPT_ACCOUNT_API_HOST,
+        formattedApiPath: '/responses',
+        effectiveApiKey: '',
+      })
+    )
     if (!(model instanceof OpenAIResponses)) throw new Error('Expected the Responses provider')
     expect(model.options.stream).toBe(true)
     expect(await model.listModels()).toEqual(catalog)
@@ -379,19 +382,21 @@ describe('ChatGPT account model transport', () => {
     await expect(listChatGptModels()).rejects.toMatchObject({ statusCode: 401 })
   })
 
-  it('enables forceReasoning in ChatGptAccountResponses for reasoning-capable Codex models', () => {
+  it('enables forceReasoning in ChatGptAccountResponses for reasoning-capable Codex models', async () => {
     const dependencies = { chatGptAccount: { fetch: fetchChatGptAccount } } as ModelDependencies
-    const model = chatGptAccountProvider.createModel({
-      model: { modelId: 'gpt-5.3-codex', capabilities: ['vision', 'tool_use', 'reasoning'], type: 'chat' },
-      settings: { stream: true },
-      globalSettings: settings(),
-      config: newConfigs(),
-      dependencies,
-      providerSetting: {},
-      formattedApiHost: CHATGPT_ACCOUNT_API_HOST,
-      formattedApiPath: '/responses',
-      effectiveApiKey: '',
-    })
+    const model = await resolveModel(
+      chatGptAccountProvider.createModel({
+        model: { modelId: 'gpt-5.3-codex', capabilities: ['vision', 'tool_use', 'reasoning'], type: 'chat' },
+        settings: { stream: true },
+        globalSettings: settings(),
+        config: newConfigs(),
+        dependencies,
+        providerSetting: {},
+        formattedApiHost: CHATGPT_ACCOUNT_API_HOST,
+        formattedApiPath: '/responses',
+        effectiveApiKey: '',
+      })
+    )
     const callSettings = (
       model as unknown as { getCallSettings: (opts: Record<string, unknown>) => Record<string, unknown> }
     ).getCallSettings({
@@ -668,5 +673,41 @@ describe('ChatGPT account model transport', () => {
     expect(parsed.input[1]).toEqual({ role: 'user', content: [{ type: 'input_text', text: '你好' }] })
     expect(parsed.input[2]).toEqual({ role: 'assistant', content: [{ type: 'output_text', text: '你好！' }] })
     expect(parsed.input[3]).toEqual({ role: 'user', content: [{ type: 'input_text', text: '继续' }] })
+  })
+
+  it('sanitizes item_reference, unpaired tool calls, orphaned reasoning, non-string tool outputs, and invalid IDs in chatgpt mode with store=false', async () => {
+    token.mockResolvedValue({ accessToken: 'mock-credential', authMode: 'chatgpt' })
+    request.mockResolvedValue(new Response('{}'))
+
+    const dirtyInput = [
+      { type: 'item_reference', id: 'rs_ref_1' },
+      { role: 'user', id: 'local-u1', content: [{ type: 'input_text', text: 'Check ubuntu' }] },
+      { type: 'reasoning', id: 'rs_orphan_step', encrypted_content: 'enc_old' },
+      { type: 'function_call', id: 'bad-id', call_id: 'orphan_call', name: 'android_observe', arguments: '{}' },
+      { type: 'function_call_output', call_id: 'missing_call', output: 'stale' },
+      { type: 'reasoning', id: 'rs_ok_step', encrypted_content: 'enc_ok' },
+      { type: 'function_call', id: 'fc_ok_1', call_id: 'call_valid', name: 'sandbox_bash', arguments: '{"command":"id"}' },
+      {
+        type: 'function_call_output',
+        id: 'bad-fco',
+        call_id: 'call_valid',
+        output: [{ type: 'text', text: 'uid=0(root)' }],
+      },
+      { type: 'reasoning', id: 'rs_trailing_orphan', encrypted_content: 'enc_trailing' },
+    ]
+
+    await fetchChatGptAccount('https://api.openai.com/v1/responses', {
+      method: 'POST',
+      body: JSON.stringify({ model: 'gpt-5.4', store: true, input: dirtyInput }),
+    })
+
+    const sent = JSON.parse(request.mock.calls[0][3] as string) as { store: boolean; input: unknown[] }
+    expect(sent.store).toBe(false)
+    expect(sent.input).toEqual([
+      { role: 'user', content: [{ type: 'input_text', text: 'Check ubuntu' }] },
+      { type: 'reasoning', id: 'rs_ok_step', encrypted_content: 'enc_ok' },
+      { type: 'function_call', id: 'fc_ok_1', call_id: 'call_valid', name: 'sandbox_bash', arguments: '{"command":"id"}' },
+      { type: 'function_call_output', call_id: 'call_valid', output: '[{"type":"text","text":"uid=0(root)"}]' },
+    ])
   })
 })

@@ -16,13 +16,11 @@ import {
 } from 'react'
 import { useTranslation } from 'react-i18next'
 import ReactMarkdown from 'react-markdown'
-import rehypeKatex from 'rehype-katex'
 import remarkBreaks from 'remark-breaks'
 import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
 import * as latex from '../packages/latex'
 import { isRenderableCodeLanguage } from './Artifact'
-import 'katex/dist/katex.min.css' // `rehype-katex` does not import the CSS for you
 import NiceModal from '@ebay/nice-modal-react'
 import { Tooltip, useComputedColorScheme } from '@mantine/core'
 import {
@@ -85,6 +83,25 @@ function loadShikiModule(): Promise<ShikiModule> {
     })
   }
   return shikiModulePromise
+}
+
+type RehypeKatexPlugin = typeof import('rehype-katex')['default']
+let cachedRehypeKatex: RehypeKatexPlugin | null = null
+let katexLoadPromise: Promise<RehypeKatexPlugin> | null = null
+
+function hasMathDelimiters(text: string): boolean {
+  return text.includes('$') || text.includes('\\(') || text.includes('\\[') || text.includes('\\begin{')
+}
+
+function loadKatexPlugin(): Promise<RehypeKatexPlugin> {
+  if (cachedRehypeKatex) return Promise.resolve(cachedRehypeKatex)
+  if (!katexLoadPromise) {
+    katexLoadPromise = Promise.all([import('rehype-katex'), import('katex/dist/katex.min.css')]).then(([mod]) => {
+      cachedRehypeKatex = mod.default
+      return mod.default
+    })
+  }
+  return katexLoadPromise
 }
 
 function shouldEnableStreamingReveal(): boolean {
@@ -229,7 +246,7 @@ function remarkAddCodeIndex() {
 
 const REMARK_PLUGINS_WITH_LATEX = [remarkGfm, remarkMath, remarkBreaks, remarkAddCodeIndex]
 const REMARK_PLUGINS_PLAIN = [remarkGfm, remarkBreaks, remarkAddCodeIndex]
-const REHYPE_PLUGINS_STATIC = [rehypeKatex, rehypeBlockSwipeOnKatexDisplay]
+const REHYPE_PLUGINS_EMPTY: never[] = []
 
 function splitStreamingGraphemes(value: string): string[] {
   if (graphemeSegmenter) {
@@ -315,10 +332,23 @@ const MarkdownChunk = memo(function MarkdownChunk(props: {
 
   const codeFences = useMemo(() => (source.match(/```/g) || []).length, [source])
   const generatingCodeIndex = useMemo(() => (codeFences % 2 === 0 ? -1 : Math.floor(codeFences / 2)), [codeFences])
-  const processedChildren = useMemo(
-    () => (enableLaTeXRendering ? latex.processLaTeX(source) : source),
-    [source, enableLaTeXRendering]
-  )
+  const containsMath = useMemo(() => enableLaTeXRendering && hasMathDelimiters(source), [enableLaTeXRendering, source])
+  const [katexPlugin, setKatexPlugin] = useState<RehypeKatexPlugin | null>(() => cachedRehypeKatex)
+  const processedChildren = useMemo(() => (containsMath ? latex.processLaTeX(source) : source), [source, containsMath])
+
+  useEffect(() => {
+    if (!containsMath || katexPlugin) return
+    let cancelled = false
+    void loadKatexPlugin()
+      .then((plugin) => {
+        if (!cancelled) setKatexPlugin(() => plugin)
+      })
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [containsMath, katexPlugin])
+
   const previousSourceRef = useRef(processedChildren)
   const canRevealStreamTokens = Boolean(generating) && shouldEnableStreamingReveal()
   const revealsAppendedText = Boolean(
@@ -331,13 +361,19 @@ const MarkdownChunk = memo(function MarkdownChunk(props: {
     () => (revealsAppendedText ? createStreamingRevealPlugin(stableSourceOffset, true) : null),
     [revealsAppendedText, stableSourceOffset]
   )
-  const rehypePlugins = useMemo(
-    () =>
-      streamingRevealPlugin
-        ? [rehypeKatex, rehypeBlockSwipeOnKatexDisplay, streamingRevealPlugin]
-        : REHYPE_PLUGINS_STATIC,
-    [streamingRevealPlugin]
-  )
+  const rehypePlugins = useMemo(() => {
+    const activeKatex = containsMath ? katexPlugin : null
+    if (activeKatex && streamingRevealPlugin) {
+      return [activeKatex, rehypeBlockSwipeOnKatexDisplay, streamingRevealPlugin]
+    }
+    if (activeKatex) {
+      return [activeKatex, rehypeBlockSwipeOnKatexDisplay]
+    }
+    if (streamingRevealPlugin) {
+      return [streamingRevealPlugin]
+    }
+    return REHYPE_PLUGINS_EMPTY
+  }, [containsMath, katexPlugin, streamingRevealPlugin])
 
   useEffect(() => {
     previousSourceRef.current = processedChildren
@@ -399,7 +435,7 @@ const MarkdownChunk = memo(function MarkdownChunk(props: {
 
   return (
     <ReactMarkdown
-      remarkPlugins={enableLaTeXRendering ? REMARK_PLUGINS_WITH_LATEX : REMARK_PLUGINS_PLAIN}
+      remarkPlugins={containsMath ? REMARK_PLUGINS_WITH_LATEX : REMARK_PLUGINS_PLAIN}
       rehypePlugins={rehypePlugins}
       className={`break-words [overflow-wrap:anywhere] ${className || ''}`}
       // react-markdown's default defaultUrlTransform will incorrectly encode query parameters in URLs (e.g. & becomes &amp;)

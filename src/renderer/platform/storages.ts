@@ -1,6 +1,6 @@
 import { CapacitorSQLite, SQLiteConnection, type SQLiteDBConnection } from '@capacitor-community/sqlite'
-import localforage from 'localforage'
 import { StorageKey } from '@/storage'
+import { createLazyLocalforageInstance } from '@/storage/lazy-localforage'
 import platform from '.'
 import type { Storage } from './interfaces'
 import {
@@ -326,7 +326,7 @@ export class MobileSQLiteStorage implements Storage {
 }
 
 export class IndexedDBStorage implements Storage {
-  private store = localforage.createInstance({ name: 'chatboxstore' })
+  private getStore = createLazyLocalforageInstance({ name: 'chatboxstore' })
 
   public getStorageType(): string {
     return 'INDEXEDDB'
@@ -336,13 +336,15 @@ export class IndexedDBStorage implements Storage {
     // 为什么序列化成 JSON？
     // 因为 IndexedDB 作为底层驱动时，可以直接存储对象，但是如果对象中包含函数或引用，将会直接报错
     try {
-      await this.store.setItem(key, JSON.stringify(value))
+      const store = await this.getStore()
+      await store.setItem(key, JSON.stringify(value))
     } catch (error) {
       throw new Error(`Failed to store value for key "${key}": ${(error as Error).message}`)
     }
   }
   public async getStoreValue(key: string) {
-    const json = await this.store.getItem<string>(key)
+    const store = await this.getStore()
+    const json = await store.getItem<string>(key)
     if (!json) return null
     try {
       return JSON.parse(json)
@@ -352,11 +354,13 @@ export class IndexedDBStorage implements Storage {
     }
   }
   public async delStoreValue(key: string) {
-    return await this.store.removeItem(key)
+    const store = await this.getStore()
+    return await store.removeItem(key)
   }
   public async getAllStoreValues(): Promise<{ [key: string]: any }> {
     const ret: { [key: string]: any } = {}
-    await this.store.iterate((json, key) => {
+    const store = await this.getStore()
+    await store.iterate((json, key) => {
       if (typeof json === 'string') {
         try {
           ret[key] = JSON.parse(json)
@@ -371,7 +375,8 @@ export class IndexedDBStorage implements Storage {
     return ret
   }
   public async getAllStoreKeys(): Promise<string[]> {
-    return this.store.keys()
+    const store = await this.getStore()
+    return store.keys()
   }
   public async setAllStoreValues(data: { [key: string]: any }): Promise<void> {
     for (const [key, value] of Object.entries(data)) {

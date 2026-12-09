@@ -164,8 +164,12 @@ export const yachiyoCodingEnglish: Record<string, string> = {
   '已取消预览启动。': 'Preview startup was cancelled.',
   '文件在变更后已被修改，为避免覆盖手动改动已中止撤销。':
     'Files were modified after applying this change set. Revert was aborted to avoid overwriting manual edits.',
+  '文件 {{path}} 在变更后已被修改，为避免覆盖手动改动已中止撤销。':
+    'File {{path}} was modified after applying this change set. Revert was aborted to avoid overwriting manual edits.',
   '文件在等待审批期间已发生变化，请重新检查变更集。':
     'Files changed while awaiting approval. Please review the change set again.',
+  '文件 {{path}} 在等待审批期间已发生变化，请重新检查变更集。':
+    'File {{path}} changed while awaiting approval. Please review the change set again.',
   '开发对话会话尚未就绪，请稍后重试。': 'The coding chat session is not ready yet. Please try again.',
 
   // Flagship IDE Header, Tabs & Banners
@@ -252,6 +256,11 @@ export const yachiyoCodingEnglish: Record<string, string> = {
   重做: 'Redo',
   '仅显示最近 {{limit}} 行（共 {{total}} 行），复制或发送给 AI 仍使用完整日志。':
     'Showing latest {{limit}} of {{total}} lines. Copy and AI fix still use the full log.',
+  '磁盘文件已更新，是否重新加载？': 'This file changed on disk. Reload the latest version?',
+  重新加载: 'Reload',
+  保留当前编辑: 'Keep edits',
+  '可用空间不足（需要至少 {{minimum}} GB，当前约 {{available}} GB）。':
+    'Low free storage (needs at least {{minimum}} GB; about {{available}} GB free).',
 
   // Unified Diff Viewer
   新增: 'Added',
@@ -461,8 +470,12 @@ export const yachiyoCodingTraditionalChinese: Record<string, string> = {
   '已取消预览启动。': '已取消預覽啟動。',
   '文件在变更后已被修改，为避免覆盖手动改动已中止撤销。':
     '檔案在套用變更後已被修改，為避免覆蓋手動改動已中止還原。',
+  '文件 {{path}} 在变更后已被修改，为避免覆盖手动改动已中止撤销。':
+    '檔案 {{path}} 在套用變更後已被修改，為避免覆蓋手動改動已中止還原。',
   '文件在等待审批期间已发生变化，请重新检查变更集。':
     '檔案在等待核准期間已發生變化，請重新檢查變更集。',
+  '文件 {{path}} 在等待审批期间已发生变化，请重新检查变更集。':
+    '檔案 {{path}} 在等待核准期間已發生變化，請重新檢查變更集。',
   '开发对话会话尚未就绪，请稍后重试。': '開發對話工作階段尚未就緒，請稍後重試。',
 
   // Flagship IDE Header, Tabs & Banners
@@ -548,6 +561,11 @@ export const yachiyoCodingTraditionalChinese: Record<string, string> = {
   重做: '重做',
   '仅显示最近 {{limit}} 行（共 {{total}} 行），复制或发送给 AI 仍使用完整日志。':
     '僅顯示最近 {{limit}} 行（共 {{total}} 行），複製或傳送給 AI 仍使用完整日誌。',
+  '磁盘文件已更新，是否重新加载？': '磁碟檔案已更新，是否重新載入？',
+  重新加载: '重新載入',
+  保留当前编辑: '保留目前編輯',
+  '可用空间不足（需要至少 {{minimum}} GB，当前约 {{available}} GB）。':
+    '可用空間不足（至少需要 {{minimum}} GB，目前約 {{available}} GB）。',
 
   // Unified Diff Viewer
   新增: '新增',

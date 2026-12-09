@@ -1,6 +1,6 @@
 import { ModelProviderEnum, ModelProviderType } from '../../types'
+import { createLazyModel, isOpenAICompatibleToolUseSupported } from '../lazy-model'
 import { defineProvider } from '../registry'
-import XAI from './models/xai'
 
 export const xaiProvider = defineProvider({
   id: ModelProviderEnum.XAI,
@@ -42,16 +42,27 @@ export const xaiProvider = defineProvider({
     ],
   },
   createModel: (config) => {
-    return new XAI(
+    return createLazyModel(
       {
-        apiKey: config.effectiveApiKey,
+        name: 'xAI',
         model: config.model,
-        temperature: config.settings.temperature,
-        topP: config.settings.topP,
-        maxOutputTokens: config.settings.maxTokens,
-        stream: config.settings.stream,
+        apiHost: 'https://api.x.ai/v1',
+        isSupportToolUse: (scope) => isOpenAICompatibleToolUseSupported(config.model, scope),
       },
-      config.dependencies
+      async () => {
+        const { default: XAI } = await import('./models/xai')
+        return new XAI(
+          {
+            apiKey: config.effectiveApiKey,
+            model: config.model,
+            temperature: config.settings.temperature,
+            topP: config.settings.topP,
+            maxOutputTokens: config.settings.maxTokens,
+            stream: config.settings.stream,
+          },
+          config.dependencies
+        )
+      }
     )
   },
   getDisplayName: (modelId, providerSettings) => {

@@ -584,21 +584,30 @@ public class YachiyoVoicePlugin extends Plugin {
         tts = created;
     }
 
+    private static boolean isTtsLanguageAvailable(int status) {
+        return status != TextToSpeech.LANG_MISSING_DATA && status != TextToSpeech.LANG_NOT_SUPPORTED;
+    }
+
     private void applyTtsLanguage(String language) {
         Locale target = resolveTtsLocale(language);
         String tag = target.toLanguageTag();
         if (tag.equals(activeTtsLanguageTag)) return;
         int status = tts.setLanguage(target);
-        if (status == TextToSpeech.LANG_MISSING_DATA || status == TextToSpeech.LANG_NOT_SUPPORTED) {
-            Locale fallback = Locale.getDefault();
-            if (fallback != null && !fallback.equals(target)) {
-                status = tts.setLanguage(fallback);
-            }
-            if (status == TextToSpeech.LANG_MISSING_DATA || status == TextToSpeech.LANG_NOT_SUPPORTED) {
-                tts.setLanguage(Locale.SIMPLIFIED_CHINESE);
+        if (isTtsLanguageAvailable(status)) {
+            activeTtsLanguageTag = tag;
+            return;
+        }
+        // Never cache a failed requested tag; record only the fallback locale that actually succeeded.
+        Locale fallback = Locale.getDefault();
+        if (fallback != null && !fallback.equals(target)) {
+            status = tts.setLanguage(fallback);
+            if (isTtsLanguageAvailable(status)) {
+                activeTtsLanguageTag = fallback.toLanguageTag();
+                return;
             }
         }
-        activeTtsLanguageTag = tag;
+        status = tts.setLanguage(Locale.SIMPLIFIED_CHINESE);
+        activeTtsLanguageTag = isTtsLanguageAvailable(status) ? Locale.SIMPLIFIED_CHINESE.toLanguageTag() : "";
     }
 
     private void speakNow(PluginCall call, String text, String language, String utteranceId) {

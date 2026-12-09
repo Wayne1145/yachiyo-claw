@@ -1,3 +1,4 @@
+import { Capacitor } from '@capacitor/core'
 import type { FeatureIcon } from '@/features/ui-contract'
 import {
   IconAdjustments,
@@ -91,15 +92,19 @@ export const CORE_SETTINGS: SettingsEntry[] = [
     order: 250,
     keywords: 'oauth sign in ChatGPT Claude Grok OpenAI 登录',
   },
-  {
-    route: '/settings/document-parser',
-    label: '文档解析',
-    detail: '文件解析与识别服务',
-    icon: IconFileText,
-    group: 'capability',
-    order: 180,
-    keywords: 'document pdf parser mineru 文档 解析',
-  },
+  ...(Capacitor.isNativePlatform()
+    ? []
+    : [
+        {
+          route: '/settings/document-parser',
+          label: '文档解析',
+          detail: '文件解析与识别服务',
+          icon: IconFileText,
+          group: 'capability',
+          order: 180,
+          keywords: 'document pdf parser mineru 文档 解析',
+        },
+      ]),
   {
     route: '/settings/downloads',
     label: '下载管理',

@@ -1,5 +1,6 @@
 import {
   ActionIcon,
+  Alert,
   Badge,
   Button,
   NumberInput,
@@ -26,6 +27,7 @@ import type { DownloadJob, ModelArtifact } from '@shared/models/model-catalog'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AdaptiveModal } from '@/components/common/AdaptiveModal'
+import { useSettingsConfirmation } from '@/components/settings/useSettingsConfirmation'
 import { router } from '@/router'
 import { add as addToast } from '@/stores/toastActions'
 import {
@@ -82,8 +84,8 @@ const kindLabelKeys: Record<string, string> = {
 const isTerminal = (status: string) => status === 'completed' || status === 'failed' || status === 'cancelled'
 
 function statusColorForTask(status: NativeDownloadTask['status']): string {
-  if (status === 'completed') return 'green'
-  if (status === 'paused') return 'yellow'
+  if (status === 'completed') return 'chatbox-success'
+  if (status === 'paused') return 'chatbox-warning'
   if (status === 'failed') return 'red'
   if (status === 'downloading' || status === 'queued') return 'chatbox-brand'
   return 'gray'
@@ -91,8 +93,29 @@ function statusColorForTask(status: NativeDownloadTask['status']): string {
 
 type DownloadedModelArtifact = ModelArtifact & { completedBytes?: number }
 
+interface SavedDownloadSettings {
+  proxy: string
+  threads: number
+  wifiOnly: boolean
+  retryCount: number
+  huggingFaceMirror: boolean
+  githubMirror: boolean
+  linuxMirror: boolean
+}
+
+const DEFAULT_SAVED_DOWNLOAD_SETTINGS: SavedDownloadSettings = {
+  proxy: '',
+  threads: 8,
+  wifiOnly: false,
+  retryCount: 3,
+  huggingFaceMirror: false,
+  githubMirror: false,
+  linuxMirror: false,
+}
+
 export function DownloadsCenter() {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const { confirm, confirmation } = useSettingsConfirmation()
   const inAndroidAppShell = useInAndroidAppShell()
   const [nativeTasks, setNativeTasks] = useState<NativeDownloadTask[]>([])
   const [modelJobs, setModelJobs] = useState(new Map<string, DownloadJob>())
@@ -100,17 +123,46 @@ export function DownloadsCenter() {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [advancedSettingsOpen, setAdvancedSettingsOpen] = useState(false)
   const [savingSettings, setSavingSettings] = useState(false)
+  const [settingsError, setSettingsError] = useState<string | null>(null)
   const [cancelTarget, setCancelTarget] = useState<NativeDownloadTask | null>(null)
   const [expandedShardsByTaskId, setExpandedShardsByTaskId] = useState<Record<string, boolean>>({})
-  const [proxy, setProxy] = useState('')
-  const [threads, setThreads] = useState(8)
-  const [wifiOnly, setWifiOnly] = useState(false)
-  const [retryCount, setRetryCount] = useState(3)
-  const [huggingFaceMirror, setHuggingFaceMirror] = useState(false)
-  const [githubMirror, setGithubMirror] = useState(false)
-  const [linuxMirror, setLinuxMirror] = useState(false)
+  const [proxy, setProxy] = useState(DEFAULT_SAVED_DOWNLOAD_SETTINGS.proxy)
+  const [threads, setThreads] = useState(DEFAULT_SAVED_DOWNLOAD_SETTINGS.threads)
+  const [wifiOnly, setWifiOnly] = useState(DEFAULT_SAVED_DOWNLOAD_SETTINGS.wifiOnly)
+  const [retryCount, setRetryCount] = useState(DEFAULT_SAVED_DOWNLOAD_SETTINGS.retryCount)
+  const [huggingFaceMirror, setHuggingFaceMirror] = useState(DEFAULT_SAVED_DOWNLOAD_SETTINGS.huggingFaceMirror)
+  const [githubMirror, setGithubMirror] = useState(DEFAULT_SAVED_DOWNLOAD_SETTINGS.githubMirror)
+  const [linuxMirror, setLinuxMirror] = useState(DEFAULT_SAVED_DOWNLOAD_SETTINGS.linuxMirror)
   const [error, setError] = useState<string | null>(null)
+  const savedSettingsRef = useRef<SavedDownloadSettings>(DEFAULT_SAVED_DOWNLOAD_SETTINGS)
   const mountedRef = useRef(true)
+
+  const formatTaskTitle = useCallback(
+    (title: string) => {
+      if (!title) return ''
+      if (i18n.exists(title, { nsSeparator: false, keySeparator: false })) {
+        return String(t(title, { nsSeparator: false, keySeparator: false }))
+      }
+      return title
+    },
+    [i18n, t]
+  )
+
+  const applySavedSettingsToForm = useCallback((saved: SavedDownloadSettings) => {
+    setProxy(saved.proxy)
+    setThreads(saved.threads)
+    setWifiOnly(saved.wifiOnly)
+    setRetryCount(saved.retryCount)
+    setHuggingFaceMirror(saved.huggingFaceMirror)
+    setGithubMirror(saved.githubMirror)
+    setLinuxMirror(saved.linuxMirror)
+  }, [])
+
+  const closeSettingsModal = useCallback(() => {
+    applySavedSettingsToForm(savedSettingsRef.current)
+    setSettingsError(null)
+    setSettingsOpen(false)
+  }, [applySavedSettingsToForm])
   const refreshInFlightRef = useRef(false)
   const pendingRefreshRef = useRef<{ clearError: boolean; silent: boolean } | null>(null)
   const lastSyncedModelsKeyRef = useRef<string | null>(null)
@@ -206,19 +258,23 @@ export function DownloadsCenter() {
       .getSettings()
       .then((value) => {
         if (!mountedRef.current) return
-        setProxy(value.proxy)
-        setThreads(value.threads)
-        setWifiOnly(value.wifiOnly)
-        setRetryCount(value.retryCount)
-        setHuggingFaceMirror(value.huggingFaceMirror)
-        setGithubMirror(value.githubMirror)
-        setLinuxMirror(value.linuxMirror)
+        const nextSaved: SavedDownloadSettings = {
+          proxy: value.proxy,
+          threads: value.threads,
+          wifiOnly: value.wifiOnly,
+          retryCount: value.retryCount,
+          huggingFaceMirror: value.huggingFaceMirror,
+          githubMirror: value.githubMirror,
+          linuxMirror: value.linuxMirror,
+        }
+        savedSettingsRef.current = nextSaved
+        applySavedSettingsToForm(nextSaved)
       })
       .catch((cause) => {
         if (!mountedRef.current) return
         setError(cause instanceof Error ? translatedDownloadError(cause.message, t) : t('下载设置读取失败'))
       })
-  }, [t])
+  }, [applySavedSettingsToForm, t])
 
   const controlModel = async (task: NativeDownloadTask, type: 'pause' | 'resume' | 'cancel') => {
     try {
@@ -274,19 +330,26 @@ export function DownloadsCenter() {
   const removeTask = async (task: NativeDownloadTask) => {
     try {
       if (!['update', 'sandbox', 'model'].includes(task.kind)) {
+        const approved = await confirm(
+          String(t('确定删除已下载的“{{title}}”文件吗？删除后需重新下载。', { title: formatTaskTitle(task.title) }))
+        )
+        if (!approved || !mountedRef.current) return
         await yachiyoDownloadsNative.removeArtifact({ id: task.id })
         await refresh(true)
         return
       }
       const result = await yachiyoDownloadsNative.remove({ id: task.id })
-      setNativeTasks(result.tasks)
+      if (mountedRef.current) setNativeTasks(result.tasks)
     } catch (cause) {
-      setError(cause instanceof Error ? translatedDownloadError(cause.message, t) : t('下载记录移除失败'))
+      if (mountedRef.current) {
+        setError(cause instanceof Error ? translatedDownloadError(cause.message, t) : t('下载记录移除失败'))
+      }
     }
   }
 
   const saveSettings = async () => {
     setSavingSettings(true)
+    setSettingsError(null)
     try {
       const value = await yachiyoDownloadsNative.saveSettings({
         proxy,
@@ -297,20 +360,27 @@ export function DownloadsCenter() {
         githubMirror,
         linuxMirror,
       })
-      setProxy(value.proxy)
-      setThreads(value.threads)
-      setWifiOnly(value.wifiOnly)
-      setRetryCount(value.retryCount)
-      setHuggingFaceMirror(value.huggingFaceMirror)
-      setGithubMirror(value.githubMirror)
-      setLinuxMirror(value.linuxMirror)
+      if (!mountedRef.current) return
+      const nextSaved: SavedDownloadSettings = {
+        proxy: value.proxy,
+        threads: value.threads,
+        wifiOnly: value.wifiOnly,
+        retryCount: value.retryCount,
+        huggingFaceMirror: value.huggingFaceMirror,
+        githubMirror: value.githubMirror,
+        linuxMirror: value.linuxMirror,
+      }
+      savedSettingsRef.current = nextSaved
+      applySavedSettingsToForm(nextSaved)
+      setSettingsError(null)
       setSettingsOpen(false)
       setError(null)
       addToast(t('下载设置已保存'))
     } catch (cause) {
-      setError(cause instanceof Error ? translatedDownloadError(cause.message, t) : t('下载设置保存失败'))
+      if (!mountedRef.current) return
+      setSettingsError(cause instanceof Error ? translatedDownloadError(cause.message, t) : t('下载设置保存失败'))
     } finally {
-      setSavingSettings(false)
+      if (mountedRef.current) setSavingSettings(false)
     }
   }
 
@@ -344,7 +414,14 @@ export function DownloadsCenter() {
             radius="xl"
             variant="default"
             aria-label={t('下载器设置')}
-            onClick={() => setSettingsOpen((value) => !value)}
+            onClick={() => {
+              if (settingsOpen) {
+                closeSettingsModal()
+              } else {
+                setSettingsError(null)
+                setSettingsOpen(true)
+              }
+            }}
           >
             <IconSettings size={20} />
           </ActionIcon>
@@ -377,7 +454,7 @@ export function DownloadsCenter() {
         </section>
       )}
 
-      <AdaptiveModal opened={settingsOpen} onClose={() => setSettingsOpen(false)} title={t('下载器设置')} centered>
+      <AdaptiveModal opened={settingsOpen} onClose={closeSettingsModal} title={t('下载器设置')} centered className="settings-surface">
         <Stack gap="md">
           <Switch
             checked={wifiOnly}
@@ -447,8 +524,15 @@ export function DownloadsCenter() {
               </Stack>
             )}
           </div>
+          {settingsError && (
+            <Alert color="red" variant="light" role="alert">
+              <Text size="sm" style={{ overflowWrap: 'anywhere' }}>
+                {settingsError}
+              </Text>
+            </Alert>
+          )}
           <AdaptiveModal.Actions>
-            <Button radius="xl" variant="subtle" color="gray" onClick={() => setSettingsOpen(false)}>
+            <Button radius="xl" variant="subtle" color="gray" onClick={closeSettingsModal}>
               {t('取消')}
             </Button>
             <Button radius="xl" loading={savingSettings} onClick={() => void saveSettings()}>
@@ -464,10 +548,11 @@ export function DownloadsCenter() {
         title={t('取消下载')}
         centered
         size="sm"
+        className="settings-surface"
       >
         <Stack gap="md">
           <Text size="sm">
-            {t('确定要取消“{{title}}”的下载吗？', { title: cancelTarget ? t(cancelTarget.title) : '' })}
+            {t('确定要取消“{{title}}”的下载吗？', { title: cancelTarget ? formatTaskTitle(cancelTarget.title) : '' })}
           </Text>
           <AdaptiveModal.Actions>
             <Button radius="xl" variant="default" onClick={() => setCancelTarget(null)}>
@@ -551,7 +636,7 @@ export function DownloadsCenter() {
               <div className="yachiyo-download-card-head">
                 <div className="yachiyo-download-card-title">
                   <Text fw={650} style={{ overflowWrap: 'anywhere' }}>
-                    {t(task.title)}
+                    {formatTaskTitle(task.title)}
                   </Text>
                   <Text size="xs" c="dimmed">
                     {t(kindLabelKeys[task.kind] || '应用下载')}
@@ -683,6 +768,7 @@ export function DownloadsCenter() {
           )
         })}
       </Stack>
+      {confirmation}
     </main>
   )
 }

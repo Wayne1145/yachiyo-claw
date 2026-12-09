@@ -37,7 +37,7 @@ import {
 const GLASS_CARD_STYLE: CSSProperties = {
   borderRadius: 'var(--yachiyo-r-control, 14px)',
   border: '1px solid var(--chatbox-border-primary)',
-  background: 'var(--flow-card-bg, var(--chatbox-background-secondary))',
+  background: 'var(--flow-group-fill, var(--chatbox-background-secondary))',
   padding: '10px 12px',
   WebkitTapHighlightColor: 'transparent',
 }
@@ -197,7 +197,7 @@ export function MobileUpdateDialog() {
                       radius="xl"
                       variant={selected ? 'light' : 'default'}
                       color={selected ? 'chatbox-brand' : undefined}
-                      style={{ minHeight: 40, WebkitTapHighlightColor: 'transparent' }}
+                      style={{ minHeight: 44, WebkitTapHighlightColor: 'transparent' }}
                       onClick={() => selectUpdateApkVariant(variant.url)}
                     >
                       {formatUpdatePackageSummary(variant, i18n.language)}
@@ -400,7 +400,7 @@ export function MobileUpdateDialog() {
                       size="compact-sm"
                       variant="default"
                       radius="xl"
-                      style={{ minHeight: 40, WebkitTapHighlightColor: 'transparent' }}
+                      style={{ minHeight: 44, WebkitTapHighlightColor: 'transparent' }}
                       onClick={() => setPendingExternalLink(null)}
                     >
                       {copy.externalLinkCancelAction}
@@ -409,7 +409,7 @@ export function MobileUpdateDialog() {
                       size="compact-sm"
                       variant="light"
                       radius="xl"
-                      style={{ minHeight: 40, WebkitTapHighlightColor: 'transparent' }}
+                      style={{ minHeight: 44, WebkitTapHighlightColor: 'transparent' }}
                       onClick={() => {
                         const targetUrl = pendingExternalLink.url
                         setPendingExternalLink(null)

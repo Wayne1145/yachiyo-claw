@@ -1,9 +1,5 @@
 import { Browser } from '@capacitor/browser'
-import {
-  auth,
-  type OAuthClientProvider,
-  type OAuthDiscoveryState,
-} from '@modelcontextprotocol/sdk/client/auth.js'
+import type { OAuthClientProvider, OAuthDiscoveryState } from '@modelcontextprotocol/sdk/client/auth.js'
 import type {
   OAuthClientInformationMixed,
   OAuthClientMetadata,
@@ -222,6 +218,7 @@ export function createSafeMcpOAuthFetch(fetchImpl: typeof fetch = fetch): typeof
 }
 
 export async function beginMcpOAuth(options: McpOAuthProviderOptions): Promise<void> {
+  const { auth } = await import('@modelcontextprotocol/sdk/client/auth.js')
   const provider = new MobileMcpOAuthProvider(options)
   try {
     await auth(provider, {
@@ -275,6 +272,7 @@ export async function consumePendingMcpOAuthCallback(input: {
 export async function finishMcpOAuth(
   options: McpOAuthProviderOptions & { authorizationCode: string }
 ): Promise<void> {
+  const { auth } = await import('@modelcontextprotocol/sdk/client/auth.js')
   const provider = new MobileMcpOAuthProvider(options)
   await auth(provider, {
     serverUrl: options.config.transport.url,

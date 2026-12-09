@@ -17,14 +17,17 @@ export interface EditorHistoryState {
   lastEditKind: 'typing' | 'immediate' | null
 }
 
+/** Defaults cursor to 0,0 so undoing an edit near the top of a large file never jumps to EOF. */
 export function createEditorHistoryState(
   value = '',
-  selectionStart = value.length,
+  selectionStart = 0,
   selectionEnd = selectionStart
 ): EditorHistoryState {
+  const clampedStart = Math.max(0, Math.min(selectionStart, value.length))
+  const clampedEnd = Math.max(clampedStart, Math.min(selectionEnd, value.length))
   return {
     past: [],
-    present: { value, selectionStart, selectionEnd },
+    present: { value, selectionStart: clampedStart, selectionEnd: clampedEnd },
     future: [],
     lastEditAt: 0,
     lastEditKind: null,
@@ -68,11 +71,12 @@ export function pushEditorHistory(
     }
   }
 
+  const prevLen = state.present.value.length
   const snapshotToSave: EditorHistorySnapshot = options?.previousSelection
     ? {
         value: state.present.value,
-        selectionStart: options.previousSelection.start,
-        selectionEnd: options.previousSelection.end,
+        selectionStart: Math.max(0, Math.min(options.previousSelection.start, prevLen)),
+        selectionEnd: Math.max(0, Math.min(options.previousSelection.end, prevLen)),
       }
     : state.present
 
@@ -87,6 +91,50 @@ export function pushEditorHistory(
     future: [],
     lastEditAt: now,
     lastEditKind: immediate ? 'immediate' : 'typing',
+  }
+}
+
+/** Updates only the live buffer during IME composition without polluting the undo stack with interim pinyin. */
+export function updateCompositionBuffer(
+  state: EditorHistoryState,
+  next: EditorHistorySnapshot
+): EditorHistoryState {
+  if (
+    next.value === state.present.value &&
+    next.selectionStart === state.present.selectionStart &&
+    next.selectionEnd === state.present.selectionEnd
+  ) {
+    return state
+  }
+  return {
+    ...state,
+    present: next,
+  }
+}
+
+/** Commits a finished IME composition as one atomic undo step from the pre-composition snapshot. */
+export function commitCompositionHistory(
+  state: EditorHistoryState,
+  preComposition: EditorHistorySnapshot,
+  committed: EditorHistorySnapshot,
+  now = Date.now()
+): EditorHistoryState {
+  if (committed.value === preComposition.value) {
+    return {
+      ...state,
+      present: committed,
+    }
+  }
+  const nextPast =
+    state.past.length >= EDITOR_HISTORY_MAX_STEPS
+      ? [...state.past.slice(state.past.length - EDITOR_HISTORY_MAX_STEPS + 1), preComposition]
+      : [...state.past, preComposition]
+  return {
+    past: nextPast,
+    present: committed,
+    future: [],
+    lastEditAt: now,
+    lastEditKind: 'immediate',
   }
 }
 
@@ -139,21 +187,83 @@ function restoreTextareaSelection(el: HTMLTextAreaElement | null, start: number,
 }
 
 export function useEditorHistory(initialValue = '') {
-  const [history, setHistory] = useState<EditorHistoryState>(() => createEditorHistoryState(initialValue))
+  const [history, setHistory] = useState<EditorHistoryState>(() => createEditorHistoryState(initialValue, 0, 0))
   const historyRef = useRef(history)
   historyRef.current = history
+  const selectionRef = useRef<{ start: number; end: number }>({ start: 0, end: 0 })
+  const composingRef = useRef(false)
+  const preCompositionRef = useRef<EditorHistorySnapshot | null>(null)
 
   const commit = useCallback((nextState: EditorHistoryState) => {
     historyRef.current = nextState
+    selectionRef.current = {
+      start: nextState.present.selectionStart,
+      end: nextState.present.selectionEnd,
+    }
     setHistory(nextState)
   }, [])
+
+  const syncSelection = useCallback((el: HTMLTextAreaElement | null) => {
+    if (!el) return
+    const start = el.selectionStart ?? selectionRef.current.start
+    const end = el.selectionEnd ?? start
+    selectionRef.current = { start, end }
+  }, [])
+
+  const beginComposition = useCallback((el: HTMLTextAreaElement | null) => {
+    composingRef.current = true
+    const currentVal = historyRef.current.present.value
+    const start = el ? (el.selectionStart ?? selectionRef.current.start) : selectionRef.current.start
+    const end = el ? (el.selectionEnd ?? selectionRef.current.end) : selectionRef.current.end
+    selectionRef.current = { start, end }
+    preCompositionRef.current = {
+      value: currentVal,
+      selectionStart: Math.max(0, Math.min(start, currentVal.length)),
+      selectionEnd: Math.max(0, Math.min(end, currentVal.length)),
+    }
+  }, [])
+
+  const endComposition = useCallback(
+    (el: HTMLTextAreaElement | null) => {
+      composingRef.current = false
+      const pre = preCompositionRef.current
+      preCompositionRef.current = null
+      const committedValue = el ? el.value : historyRef.current.present.value
+      const start = el ? (el.selectionStart ?? committedValue.length) : historyRef.current.present.selectionStart
+      const end = el ? (el.selectionEnd ?? start) : historyRef.current.present.selectionEnd
+      const committed: EditorHistorySnapshot = {
+        value: committedValue,
+        selectionStart: start,
+        selectionEnd: end,
+      }
+      if (!pre) {
+        const updated = pushEditorHistory(historyRef.current, committed, {
+          immediate: true,
+          previousSelection: selectionRef.current,
+        })
+        commit(updated)
+        return
+      }
+      const updated = commitCompositionHistory(historyRef.current, pre, committed)
+      commit(updated)
+    },
+    [commit]
+  )
 
   const recordChange = useCallback(
     (
       next: EditorHistorySnapshot,
       options?: { immediate?: boolean; previousSelection?: { start: number; end: number } }
     ) => {
-      const updated = pushEditorHistory(historyRef.current, next, options)
+      if (composingRef.current) {
+        const interim = updateCompositionBuffer(historyRef.current, next)
+        commit(interim)
+        return
+      }
+      const updated = pushEditorHistory(historyRef.current, next, {
+        ...options,
+        previousSelection: options?.previousSelection ?? selectionRef.current,
+      })
       if (updated !== historyRef.current) {
         commit(updated)
       }
@@ -164,11 +274,12 @@ export function useEditorHistory(initialValue = '') {
   const insertAtSelection = useCallback(
     (el: HTMLTextAreaElement | null, inserted: string, caretOffsetFromStart = inserted.length) => {
       const current = historyRef.current.present
-      if (el && document.activeElement !== el) {
-        el.focus()
-      }
-      const start = el ? (el.selectionStart ?? current.value.length) : current.value.length
-      const end = el ? (el.selectionEnd ?? current.value.length) : current.value.length
+      // Read selection BEFORE focusing so mobile WebView blur/refocus never resets caret to 0 or EOF.
+      const hasLiveSelection = Boolean(el && document.activeElement === el && typeof el.selectionStart === 'number')
+      const rawStart = hasLiveSelection ? (el?.selectionStart ?? selectionRef.current.start) : selectionRef.current.start
+      const rawEnd = hasLiveSelection ? (el?.selectionEnd ?? rawStart) : selectionRef.current.end
+      const start = Math.max(0, Math.min(rawStart, current.value.length))
+      const end = Math.max(start, Math.min(rawEnd, current.value.length))
       const nextValue = current.value.slice(0, start) + inserted + current.value.slice(end)
       const caret = start + caretOffsetFromStart
       const updated = pushEditorHistory(
@@ -177,6 +288,9 @@ export function useEditorHistory(initialValue = '') {
         { immediate: true, previousSelection: { start, end } }
       )
       commit(updated)
+      if (el && document.activeElement !== el) {
+        el.focus()
+      }
       restoreTextareaSelection(el, caret, caret)
     },
     [commit]
@@ -184,6 +298,8 @@ export function useEditorHistory(initialValue = '') {
 
   const undo = useCallback(
     (el: HTMLTextAreaElement | null) => {
+      composingRef.current = false
+      preCompositionRef.current = null
       const result = undoEditorHistory(historyRef.current)
       if (!result) return false
       if (el && document.activeElement !== el) el.focus()
@@ -196,6 +312,8 @@ export function useEditorHistory(initialValue = '') {
 
   const redo = useCallback(
     (el: HTMLTextAreaElement | null) => {
+      composingRef.current = false
+      preCompositionRef.current = null
       const result = redoEditorHistory(historyRef.current)
       if (!result) return false
       if (el && document.activeElement !== el) el.focus()
@@ -207,7 +325,9 @@ export function useEditorHistory(initialValue = '') {
   )
 
   const reset = useCallback(
-    (value: string, selectionStart = value.length, selectionEnd = selectionStart) => {
+    (value: string, selectionStart = 0, selectionEnd = selectionStart) => {
+      composingRef.current = false
+      preCompositionRef.current = null
       commit(createEditorHistoryState(value, selectionStart, selectionEnd))
     },
     [commit]
@@ -219,6 +339,9 @@ export function useEditorHistory(initialValue = '') {
     selectionEnd: history.present.selectionEnd,
     canUndo: history.past.length > 0,
     canRedo: history.future.length > 0,
+    syncSelection,
+    beginComposition,
+    endComposition,
     recordChange,
     insertAtSelection,
     undo,

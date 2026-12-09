@@ -1,5 +1,5 @@
 import { settings as getDefaultSettings, newConfigs } from 'src/shared/defaults'
-import { getModel } from 'src/shared/providers'
+import { getModel, getModelAsync, resolveModel } from 'src/shared/providers'
 import OpenAI from 'src/shared/providers/definitions/models/openai'
 import OpenAIResponses from 'src/shared/providers/definitions/models/openai-responses'
 import { ModelProviderEnum, type SessionSettings, type Settings } from 'src/shared/types'
@@ -35,7 +35,7 @@ const mockDependencies: ModelDependencies = {
 }
 
 describe('getModel', () => {
-  it('returns OpenAIResponses when provider is OpenAIResponses', () => {
+  it('returns OpenAIResponses when provider is OpenAIResponses', async () => {
     const sessionSettings: SessionSettings = {
       provider: ModelProviderEnum.OpenAIResponses,
       modelId: 'gpt-5-pro',
@@ -59,11 +59,12 @@ describe('getModel', () => {
     }
 
     const model = getModel(sessionSettings, globalSettings, newConfigs(), mockDependencies)
+    const resolved = await resolveModel(model)
 
-    expect(model).toBeInstanceOf(OpenAIResponses)
+    expect(resolved).toBeInstanceOf(OpenAIResponses)
   })
 
-  it('returns OpenAIResponses when OpenAI uses OAuth mode', () => {
+  it('returns OpenAIResponses when OpenAI uses OAuth mode', async () => {
     const sessionSettings: SessionSettings = {
       provider: ModelProviderEnum.OpenAI,
       modelId: 'gpt-5',
@@ -88,12 +89,12 @@ describe('getModel', () => {
       },
     }
 
-    const model = getModel(sessionSettings, globalSettings, newConfigs(), mockDependencies)
+    const model = await getModelAsync(sessionSettings, globalSettings, newConfigs(), mockDependencies)
 
     expect(model).toBeInstanceOf(OpenAIResponses)
   })
 
-  it('returns OpenAIResponses when openai-responses enables OAuth with shared OpenAI credentials', () => {
+  it('returns OpenAIResponses when openai-responses enables OAuth with shared OpenAI credentials', async () => {
     const sessionSettings: SessionSettings = {
       provider: ModelProviderEnum.OpenAIResponses,
       modelId: 'gpt-5-pro',
@@ -120,7 +121,7 @@ describe('getModel', () => {
       },
     }
 
-    const model = getModel(sessionSettings, globalSettings, newConfigs(), mockDependencies)
+    const model = await getModelAsync(sessionSettings, globalSettings, newConfigs(), mockDependencies)
 
     expect(model).toBeInstanceOf(OpenAIResponses)
   })
@@ -132,7 +133,7 @@ describe('getModel', () => {
     [ModelProviderEnum.MiniMaxCN, 'MiniMax-M2.5', 'https://api.minimaxi.com/v1'],
     [ModelProviderEnum.Moonshot, 'kimi-k2.5', 'https://api.moonshot.ai/v1'],
     [ModelProviderEnum.MoonshotCN, 'kimi-k2.5', 'https://api.moonshot.cn/v1'],
-  ])('returns OpenAI-compatible model instances for %s', (provider, modelId, apiHost) => {
+  ])('returns OpenAI-compatible model instances for %s', async (provider, modelId, apiHost) => {
     const sessionSettings: SessionSettings = {
       provider,
       modelId,
@@ -155,7 +156,7 @@ describe('getModel', () => {
       },
     }
 
-    const model = getModel(sessionSettings, globalSettings, newConfigs(), mockDependencies)
+    const model = await getModelAsync(sessionSettings, globalSettings, newConfigs(), mockDependencies)
 
     expect(model).toBeInstanceOf(OpenAI)
   })

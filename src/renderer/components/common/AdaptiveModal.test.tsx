@@ -8,6 +8,8 @@ import { AdaptiveModal } from './AdaptiveModal'
 
 const adaptiveModalTestState = vi.hoisted(() => ({
   isSmallScreen: false,
+  lastDrawerRootProps: null as Record<string, unknown> | null,
+  lastDrawerContentProps: null as Record<string, unknown> | null,
 }))
 
 vi.mock('@/hooks/useScreenChange', () => ({
@@ -20,11 +22,17 @@ vi.mock('vaul', async () => {
 
   return {
     Drawer: {
-      Content: PassThrough,
+      Content: ({ children, ...rest }: { children?: ReactNode; [key: string]: unknown }) => {
+        adaptiveModalTestState.lastDrawerContentProps = rest
+        return createElement(Fragment, null, children)
+      },
       Handle: () => null,
       Overlay: () => null,
       Portal: PassThrough,
-      Root: PassThrough,
+      Root: ({ children, ...rest }: { children?: ReactNode; [key: string]: unknown }) => {
+        adaptiveModalTestState.lastDrawerRootProps = rest
+        return createElement(Fragment, null, children)
+      },
     },
   }
 })
@@ -51,6 +59,8 @@ describe('AdaptiveModal.Actions', () => {
   beforeEach(() => {
     resizeCallbacks.clear()
     adaptiveModalTestState.isSmallScreen = false
+    adaptiveModalTestState.lastDrawerRootProps = null
+    adaptiveModalTestState.lastDrawerContentProps = null
     vi.stubGlobal('ResizeObserver', ResizeObserverMock)
     vi.stubGlobal(
       'matchMedia',
@@ -146,7 +156,7 @@ describe('AdaptiveModal.Actions', () => {
     await waitFor(() => expect(actions?.dataset.density).toBe('overflow'))
 
     modalClientWidth = 400
-    await act(async () => {
+    act(() => {
       for (const callback of resizeCallbacks) callback([], {} as ResizeObserver)
     })
     await waitFor(() => expect(actions?.dataset.density).toBe('comfortable'))
@@ -186,5 +196,40 @@ describe('AdaptiveModal.Actions', () => {
     expect(modalRoot).toBeTruthy()
     expect(modalRoot?.classList.contains('yachiyo-adaptive-surface')).toBe(false)
     expect(modalBody?.classList.contains('yachiyo-adaptive-scroll')).toBe(true)
+  })
+
+  it('forwards closeOnClickOutside=false to Vaul dismissible and blocks outside/Escape dismissal on mobile', () => {
+    adaptiveModalTestState.isSmallScreen = true
+    render(
+      <MantineProvider>
+        <AdaptiveModal opened={true} onClose={vi.fn()} closeOnClickOutside={false} title="Blocking Sheet">
+          <div>Important confirmation</div>
+        </AdaptiveModal>
+      </MantineProvider>
+    )
+
+    expect(adaptiveModalTestState.lastDrawerRootProps?.dismissible).toBe(false)
+
+    const outsideEvent = { target: document.body, preventDefault: vi.fn() }
+    const onPointerDownOutside = adaptiveModalTestState.lastDrawerContentProps?.onPointerDownOutside as (
+      e: typeof outsideEvent
+    ) => void
+    const onInteractOutside = adaptiveModalTestState.lastDrawerContentProps?.onInteractOutside as (
+      e: typeof outsideEvent
+    ) => void
+    const onEscapeKeyDown = adaptiveModalTestState.lastDrawerContentProps?.onEscapeKeyDown as (e: {
+      preventDefault: () => void
+    }) => void
+
+    onPointerDownOutside(outsideEvent)
+    expect(outsideEvent.preventDefault).toHaveBeenCalledTimes(1)
+
+    const interactEvent = { target: document.body, preventDefault: vi.fn() }
+    onInteractOutside(interactEvent)
+    expect(interactEvent.preventDefault).toHaveBeenCalledTimes(1)
+
+    const escapeEvent = { preventDefault: vi.fn() }
+    onEscapeKeyDown(escapeEvent)
+    expect(escapeEvent.preventDefault).toHaveBeenCalledTimes(1)
   })
 })

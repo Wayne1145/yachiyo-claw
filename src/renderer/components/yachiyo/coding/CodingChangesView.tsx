@@ -36,7 +36,11 @@ function OperationDiffBlock({
   defaultCollapsed: boolean
   project: CodingProjectRecord | null | undefined
   busy: string
-  onRun: (key: string, action: () => Promise<unknown>) => Promise<void>
+  onRun: (
+    key: string,
+    action: () => Promise<unknown>,
+    options?: { successText?: string; mutatesWorkspace?: boolean }
+  ) => Promise<void>
 }) {
   const { t } = useTranslation()
   const [collapsed, setCollapsed] = useState(defaultCollapsed)
@@ -90,7 +94,11 @@ function OperationDiffBlock({
                 className="coding-diff-action-btn coding-diff-action-apply"
                 disabled={Boolean(busy)}
                 onClick={() =>
-                  void onRun(applyKey, () => applyCodingChangeSet(project, change, project.taskId, [operation.path]))
+                  void onRun(
+                    applyKey,
+                    () => applyCodingChangeSet(project, change, project.taskId, [operation.path]),
+                    { mutatesWorkspace: true }
+                  )
                 }
               >
                 {busy === applyKey ? <Loader size={12} /> : null}
@@ -140,20 +148,33 @@ function OperationDiffBlock({
   )
 }
 
-export function CodingChangesView({ projectId }: { projectId: string }) {
+export function CodingChangesView({
+  projectId,
+  onWorkspaceFilesChanged,
+}: {
+  projectId: string
+  onWorkspaceFilesChanged?: () => void
+}) {
   const { t } = useTranslation()
   const { data: project } = useCodingProject(projectId)
   const { data: changes = EMPTY_CHANGES, refetch } = useCodingChangeSets(projectId)
   const [busy, setBusy] = useState('')
   const [feedback, setFeedback] = useState<{ kind: 'error' | 'ok'; text: string } | null>(null)
 
-  const run = async (key: string, action: () => Promise<unknown>, successText?: string) => {
+  const run = async (
+    key: string,
+    action: () => Promise<unknown>,
+    options?: { successText?: string; mutatesWorkspace?: boolean }
+  ) => {
     setBusy(key)
     setFeedback(null)
     try {
       await action()
       await refetch()
-      if (successText) setFeedback({ kind: 'ok', text: successText })
+      if (options?.mutatesWorkspace) {
+        onWorkspaceFilesChanged?.()
+      }
+      if (options?.successText) setFeedback({ kind: 'ok', text: options.successText })
     } catch (reason) {
       setFeedback({
         kind: 'error',
@@ -266,7 +287,11 @@ export function CodingChangesView({ projectId }: { projectId: string }) {
                       leftSection={<IconCheck size={14} />}
                       loading={busy === `apply:${change.id}`}
                       disabled={Boolean(busy) && busy !== `apply:${change.id}`}
-                      onClick={() => void run(`apply:${change.id}`, () => applyCodingChangeSet(project, change))}
+                      onClick={() =>
+                        void run(`apply:${change.id}`, () => applyCodingChangeSet(project, change), {
+                          mutatesWorkspace: true,
+                        })
+                      }
                     >
                       {t('应用全部')}
                     </Button>
@@ -281,13 +306,12 @@ export function CodingChangesView({ projectId }: { projectId: string }) {
                     leftSection={<IconArrowBackUp size={14} />}
                     loading={busy === `revert:${change.id}`}
                     disabled={Boolean(busy) && busy !== `revert:${change.id}`}
-                    onClick={() =>
-                      void run(
-                        `revert:${change.id}`,
-                        () => revertCodingChangeSet(project, change),
-                        String(t('已撤销该变更集。'))
-                      )
-                    }
+                      onClick={() =>
+                        void run(`revert:${change.id}`, () => revertCodingChangeSet(project, change), {
+                          successText: String(t('已撤销该变更集。')),
+                          mutatesWorkspace: true,
+                        })
+                      }
                   >
                     {t('撤销改动')}
                   </Button>

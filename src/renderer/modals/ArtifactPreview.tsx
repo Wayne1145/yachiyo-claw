@@ -1,11 +1,11 @@
 import NiceModal, { useModal } from '@ebay/nice-modal-react'
 import { ActionIcon, Button, Flex, Stack, Text } from '@mantine/core'
-import { IconReload } from '@tabler/icons-react'
+import { IconReload, IconX } from '@tabler/icons-react'
 import clsx from 'clsx'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Artifact } from '@/components/Artifact'
-import { Modal } from '@/components/layout/Overlay'
+import { AdaptiveModal } from '@/components/common/AdaptiveModal'
 import { useIsSmallScreen } from '@/hooks/useScreenChange'
 
 export interface ArtifactPreviewProps {
@@ -26,52 +26,66 @@ const ArtifactPreview = NiceModal.create(({ htmlCode }: ArtifactPreviewProps) =>
   const isSmallScreen = useIsSmallScreen()
 
   return (
-    <Modal
+    <AdaptiveModal
       opened={modal.visible}
       onClose={onClose}
+      className={clsx('settings-surface', isSmallScreen && 'h-[92vh] h-[92dvh] !max-h-none')}
       title={
-        <Flex align="center" gap="xxs" py="xs">
+        <Flex align="center" justify="space-between" gap="xs" py={2} w="100%">
           <Text fw={600} size="md">
             {t('Preview')}
           </Text>
           {isSmallScreen && (
-            <ActionIcon
-              variant="transparent"
-              size={40}
-              onClick={onReload}
-              aria-label={t('Refresh')}
-              title={t('Refresh')}
-            >
-              <IconReload size={18} />
-            </ActionIcon>
+            <Flex align="center" gap="xs">
+              <ActionIcon
+                variant="subtle"
+                color="gray"
+                size={44}
+                onClick={onReload}
+                aria-label={String(t('Refresh'))}
+                title={String(t('Refresh'))}
+              >
+                <IconReload size={18} />
+              </ActionIcon>
+              <ActionIcon
+                variant="subtle"
+                color="gray"
+                size={44}
+                onClick={onClose}
+                aria-label={String(t('Close'))}
+                title={String(t('Close'))}
+              >
+                <IconX size={18} />
+              </ActionIcon>
+            </Flex>
           )}
         </Flex>
       }
       size="100%"
       classNames={{
-        content: clsx('flex flex-col', isSmallScreen ? '!h-[100dvh] !max-h-[auto]' : 'max-w-5xl h-4/5'),
-        header: 'flex-0 pt-[var(--mobile-safe-area-inset-top)] !pb-0',
-        body: clsx('flex-1', isSmallScreen ? '!p-0 pb-[var(--mobile-safe-area-inset-bottom)]' : ''),
+        content: clsx('flex flex-col', isSmallScreen ? 'h-[100vh] h-[100dvh] !max-h-none' : 'max-w-5xl h-4/5'),
+        header: 'flex-0 pt-[var(--mobile-safe-area-inset-top,0px)] !pb-0',
+        body: clsx('flex-1 min-h-0', isSmallScreen ? 'pt-0 px-0 pb-[var(--mobile-safe-area-inset-bottom,0px)]' : ''),
       }}
       fullScreen={isSmallScreen}
       centered
       radius={0}
       transitionProps={{ transition: 'slide-up', duration: 200 }}
     >
-      <Stack h="100%" gap="md">
-        <Artifact htmlCode={htmlCode} reloadSign={reloadSign} className="flex-1" />
+      <Stack className={clsx('min-h-0 flex-1', isSmallScreen ? 'h-[78vh] h-[78dvh]' : 'h-full')} gap="md">
+        <Artifact htmlCode={htmlCode} reloadSign={reloadSign} className="flex-1 min-h-0" />
         {!isSmallScreen && (
-          <Flex justify="flex-end" align="center" gap="md">
-            <Button variant="transparent" onClick={onReload}>
+          <AdaptiveModal.Actions>
+            <Button variant="subtle" onClick={onReload}>
               {t('Refresh')}
             </Button>
-            <Button variant="transparent" onClick={onClose}>
+            <Button variant="default" onClick={onClose}>
               {t('Close')}
             </Button>
-          </Flex>
+          </AdaptiveModal.Actions>
         )}
       </Stack>
-    </Modal>
+    </AdaptiveModal>
   )
 })
 

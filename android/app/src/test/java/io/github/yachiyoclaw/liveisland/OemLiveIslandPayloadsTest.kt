@@ -24,6 +24,24 @@ class OemLiveIslandPayloadsTest {
 
         tracker.clear()
         assertEquals(LiveIslandOperation.INSERT, tracker.nextOperation("download:2", ongoing = true))
+        assertTrue(tracker.isActive("download:2"))
+        assertTrue(tracker.removeIfActive("download:2"))
+        assertFalse(tracker.isActive("download:2"))
+        assertFalse(tracker.removeIfActive("download:2"))
+    }
+
+    @Test
+    fun identifiesStatefulOemProtocolsRequiringEndFrameOnDisable() {
+        assertTrue(LiveIslandNotificationEnhancer.requiresOemEndFrameOnDisable(LiveIslandProtocol.VIVO_ATOMIC_ISLAND))
+        assertTrue(LiveIslandNotificationEnhancer.requiresOemEndFrameOnDisable(LiveIslandProtocol.HUAWEI_LIVE_VIEW))
+        assertTrue(LiveIslandNotificationEnhancer.requiresOemEndFrameOnDisable(LiveIslandProtocol.MEIZU_FLYME_LIVE))
+
+        assertFalse(LiveIslandNotificationEnhancer.requiresOemEndFrameOnDisable(LiveIslandProtocol.XIAOMI_HYPER_ISLAND))
+        assertFalse(LiveIslandNotificationEnhancer.requiresOemEndFrameOnDisable(LiveIslandProtocol.ANDROID_LIVE_UPDATES))
+        assertFalse(LiveIslandNotificationEnhancer.requiresOemEndFrameOnDisable(LiveIslandProtocol.OPPO_FLUID_CLOUD))
+        assertFalse(LiveIslandNotificationEnhancer.requiresOemEndFrameOnDisable(LiveIslandProtocol.HONOR_MAGIC_CAPSULE))
+        assertFalse(LiveIslandNotificationEnhancer.requiresOemEndFrameOnDisable(LiveIslandProtocol.SAMSUNG_NOW_BAR))
+        assertFalse(LiveIslandNotificationEnhancer.requiresOemEndFrameOnDisable(LiveIslandProtocol.STANDARD_ONGOING))
     }
 
     @Test

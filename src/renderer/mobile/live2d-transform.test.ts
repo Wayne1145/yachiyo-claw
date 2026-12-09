@@ -4,12 +4,14 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import {
   clampLive2DTransformToStage,
   clearLive2DTransform,
+  computeLive2DGestureTransform,
   DEFAULT_LIVE2D_TRANSFORM,
   formatLive2DScalePercent,
   getLive2DFramingPreset,
   loadLive2DTransform,
   matchLive2DFramingPreset,
   normalizeLive2DTransform,
+  PINCH_MIN_SPAN_PX,
   saveLive2DTransform,
 } from './live2d-transform'
 
@@ -91,5 +93,58 @@ describe('Live2D transform persistence', () => {
       offsetY: 0.2,
       scale: 1.5,
     })
+  })
+
+  it('anchors 2-finger pinch zoom around an off-center focal point without flying off screen', () => {
+    const stageRect = { left: 0, top: 0, width: 400, height: 800 }
+    // Focal point near top face: y = 160 => focalY = 160 / 800 - 0.5 = -0.3
+    const zoomed = computeLive2DGestureTransform({
+      startTransform: { offsetX: 0, offsetY: 0, scale: 1 },
+      startCenterX: 200,
+      startCenterY: 160,
+      currentCenterX: 200,
+      currentCenterY: 160,
+      startDistance: 100,
+      currentDistance: 200,
+      pinching: true,
+      stageRect,
+    })
+    expect(zoomed.scale).toBeCloseTo(2, 5)
+    expect(zoomed.offsetX).toBeCloseTo(0, 5)
+    expect(zoomed.offsetY).toBeCloseTo(0.3, 5)
+    // Verify screen position of that model anchor point stays glued at focalY = -0.3:
+    expect(zoomed.offsetY + zoomed.scale * -0.3).toBeCloseTo(-0.3, 5)
+  })
+
+  it('guards close-finger pinch jitter via PINCH_MIN_SPAN_PX and freezes offset drift at 4x clamp', () => {
+    const stageRect = { left: 10, top: 20, width: 400, height: 800 }
+    const closeFingers = computeLive2DGestureTransform({
+      startTransform: { offsetX: 0, offsetY: 0, scale: 1 },
+      startCenterX: 210,
+      startCenterY: 180,
+      currentCenterX: 210,
+      currentCenterY: 180,
+      startDistance: 10,
+      currentDistance: PINCH_MIN_SPAN_PX - 2,
+      pinching: true,
+      stageRect,
+    })
+    expect(closeFingers.scale).toBe(1)
+
+    const clampedAtMax = computeLive2DGestureTransform({
+      startTransform: { offsetX: 0, offsetY: 0, scale: 3 },
+      startCenterX: 210,
+      startCenterY: 180,
+      currentCenterX: 210,
+      currentCenterY: 180,
+      startDistance: 100,
+      currentDistance: 300,
+      pinching: true,
+      stageRect,
+    })
+    expect(clampedAtMax.scale).toBe(4)
+    // scaleRatio uses clamped 4 / 3, NOT raw 3x, so offset stays anchored at 400%:
+    const focalY = (180 - 20) / 800 - 0.5 // -0.3
+    expect(clampedAtMax.offsetY).toBeCloseTo(focalY - (4 / 3) * focalY, 5)
   })
 })

@@ -407,10 +407,16 @@ std::string format_gemma4_chat_template(
     }
     for (size_t index = 0; index < roles.size(); ++index) {
         if (roles[index] == "system") continue;
-        const char * mapped_role = (roles[index] == "assistant" || roles[index] == "model") ? "model" : "user";
+        const bool is_model = (roles[index] == "assistant" || roles[index] == "model");
+        const char * mapped_role = is_model ? "model" : "user";
         result += "<|turn>";
         result += mapped_role;
         result += "\n";
+        // Match the empty thought channel header emitted at generation time when thinking is
+        // disabled so multi-turn prompts stay 100% prefix-aligned with g_cached_tokens.
+        if (is_model && !enable_thinking && contents[index].find("<|channel>") == std::string::npos) {
+            result += "<|channel>thought\n<channel|>";
+        }
         result += contents[index];
         result += "<turn|>\n";
     }
@@ -455,7 +461,23 @@ bool is_allowed_control_piece(const std::string & piece) {
         || piece == "</escape>";
 }
 
-bool prompt_ends_with_open_think(const std::string & prompt) {
+std::string trim_ascii_ws(const std::string & value) {
+    size_t start = 0;
+    while (start < value.size()) {
+        const char ch = value[start];
+        if (ch == ' ' || ch == '\n' || ch == '\r' || ch == '\t') ++start;
+        else break;
+    }
+    size_t end = value.size();
+    while (end > start) {
+        const char ch = value[end - 1];
+        if (ch == ' ' || ch == '\n' || ch == '\r' || ch == '\t') --end;
+        else break;
+    }
+    return value.substr(start, end - start);
+}
+
+std::string prompt_pre_opened_think_tag(const std::string & prompt) {
     size_t trimmed_end = prompt.size();
     while (trimmed_end > 0) {
         const char ch = prompt[trimmed_end - 1];
@@ -470,23 +492,19 @@ bool prompt_ends_with_open_think(const std::string & prompt) {
         return trimmed_end >= suffix_len
             && prompt.compare(trimmed_end - suffix_len, suffix_len, suffix) == 0;
     };
-    return ends_with("<think>")
-        || ends_with("<|channel>thought")
-        || ends_with("<|thought>")
-        || ends_with("<|thought|>");
+    if (ends_with("<think>")) return "<think>";
+    if (ends_with("<|channel>thought")) return "<|channel>thought\n";
+    if (ends_with("<|thought>")) return "<|thought>";
+    if (ends_with("<|thought|>")) return "<|thought|>";
+    return std::string();
 }
 
-std::string apply_chat_template(
+std::string format_with_llama_template(
+    const char * raw_template,
+    const std::string & architecture,
     const std::vector<std::string> & roles,
-    const std::vector<std::string> & contents,
-    bool enable_thinking
+    const std::vector<std::string> & contents
 ) {
-    const char * raw_template = llama_model_chat_template(g_model, nullptr);
-    const std::string architecture = model_metadata("general.architecture");
-    if (is_gemma4_template(architecture, raw_template)) {
-        return format_gemma4_chat_template(roles, contents, enable_thinking);
-    }
-
     std::vector<llama_chat_message> messages;
     messages.reserve(roles.size());
     for (size_t index = 0; index < roles.size(); ++index) {
@@ -502,33 +520,48 @@ std::string apply_chat_template(
         chat_template = architecture.find("gemma") != std::string::npos ? "gemma" : "chatml";
         required = llama_chat_apply_template(chat_template, messages.data(), messages.size(), true, nullptr, 0);
     }
-    std::string result;
     if (required <= 0) {
+        std::string fallback;
         for (size_t index = 0; index < roles.size(); ++index) {
-            result += roles[index];
-            result += ": ";
-            result += contents[index];
-            result += "\n";
+            fallback += roles[index];
+            fallback += ": ";
+            fallback += contents[index];
+            fallback += "\n";
         }
-        result += "assistant: ";
-    } else {
-        std::vector<char> formatted(static_cast<size_t>(required) + 1);
-        int32_t written = llama_chat_apply_template(
-            chat_template,
-            messages.data(),
-            messages.size(),
-            true,
-            formatted.data(),
-            static_cast<int32_t>(formatted.size())
-        );
-        if (written < 0 || written > static_cast<int32_t>(formatted.size())) {
-            throw std::runtime_error("local_model_chat_template_failed");
-        }
-        result.assign(formatted.data(), static_cast<size_t>(written));
+        fallback += "assistant: ";
+        return fallback;
+    }
+    std::vector<char> formatted(static_cast<size_t>(required) + 1);
+    int32_t written = llama_chat_apply_template(
+        chat_template,
+        messages.data(),
+        messages.size(),
+        true,
+        formatted.data(),
+        static_cast<int32_t>(formatted.size())
+    );
+    if (written < 0 || written > static_cast<int32_t>(formatted.size())) {
+        throw std::runtime_error("local_model_chat_template_failed");
+    }
+    return std::string(formatted.data(), static_cast<size_t>(written));
+}
+
+std::string apply_chat_template(
+    const std::vector<std::string> & roles,
+    const std::vector<std::string> & contents,
+    bool enable_thinking
+) {
+    const char * raw_template = llama_model_chat_template(g_model, nullptr);
+    const std::string architecture = model_metadata("general.architecture");
+    if (is_gemma4_template(architecture, raw_template)) {
+        return format_gemma4_chat_template(roles, contents, enable_thinking);
     }
 
+    std::string result = format_with_llama_template(raw_template, architecture, roles, contents);
+
     // Suppress hidden <think> reasoning loops for Qwen3/Qwen3.5/DeepSeek thinking GGUFs when
-    // enable_thinking is false so TTFT and token budgets go directly into the visible answer.
+    // enable_thinking is false so TTFT and token budgets go directly into the visible answer,
+    // while keeping prior assistant turns prefix-aligned with g_cached_tokens for 100% KV reuse.
     if (!enable_thinking && raw_template != nullptr) {
         const bool template_uses_think = std::strstr(raw_template, "enable_thinking") != nullptr
             || std::strstr(raw_template, "<think>") != nullptr;
@@ -548,12 +581,30 @@ std::string apply_chat_template(
                 && result.compare(trimmed_end - close_marker.size(), close_marker.size(), close_marker) == 0;
             const bool ends_with_open = trimmed_end >= open_marker.size()
                 && result.compare(trimmed_end - open_marker.size(), open_marker.size(), open_marker) == 0;
-            if (ends_with_close) {
-                // Already closed by template; leave prompt untouched.
-            } else if (ends_with_open) {
-                result += (!result.empty() && result.back() == '\n') ? "</think>\n\n" : "\n</think>\n\n";
-            } else {
-                result += "<think>\n\n</think>\n\n";
+            if (!ends_with_close) {
+                const std::string history_prefix = ends_with_open ? "<think>\n</think>\n\n" : "<think>\n\n</think>\n\n";
+                bool has_unprefixed_history_assistant = false;
+                std::vector<std::string> aligned_contents = contents;
+                for (size_t index = 0; index < roles.size(); ++index) {
+                    if ((roles[index] == "assistant" || roles[index] == "model")
+                        && contents[index].find("<think>") == std::string::npos
+                        && contents[index].find("</think>") == std::string::npos) {
+                        aligned_contents[index] = history_prefix + contents[index];
+                        has_unprefixed_history_assistant = true;
+                    }
+                }
+                if (has_unprefixed_history_assistant) {
+                    std::string aligned = format_with_llama_template(raw_template, architecture, roles, aligned_contents);
+                    if (aligned.find("<think><think>") == std::string::npos
+                        && aligned.find("<think>\n<think>") == std::string::npos) {
+                        result = std::move(aligned);
+                    }
+                }
+                if (ends_with_open) {
+                    result += (!result.empty() && result.back() == '\n') ? "</think>\n\n" : "\n</think>\n\n";
+                } else {
+                    result += "<think>\n\n</think>\n\n";
+                }
             }
         }
     }
@@ -702,7 +753,8 @@ std::string generate(
 
     const llama_vocab * vocab = llama_model_get_vocab(g_model);
     const std::string formatted_prompt = apply_chat_template(roles, contents, enable_thinking);
-    const bool prompt_pre_opened_think = prompt_ends_with_open_think(formatted_prompt);
+    const std::string pre_opened_think_tag = prompt_pre_opened_think_tag(formatted_prompt);
+    const bool prompt_pre_opened_think = !pre_opened_think_tag.empty();
     std::vector<llama_token> prompt_tokens = tokenize(vocab, formatted_prompt);
     if (prompt_tokens.empty()) throw std::runtime_error("local_model_prompt_empty");
 
@@ -858,6 +910,7 @@ std::string generate(
         g_first_text_ms = 0.0;
         bool in_thinking_block = prompt_pre_opened_think;
         bool saw_any_think_tag = prompt_pre_opened_think;
+        bool emitted_pre_opened_tag = false;
         bool awaiting_channel_name = false;
         bool in_non_thought_channel = false;
         std::string channel_name_buf;
@@ -872,6 +925,13 @@ std::string generate(
                 env->DeleteLocalRef(jpiece);
             }
         };
+        const auto has_visible_chars = [](const std::string & s, size_t from) -> bool {
+            for (size_t idx = from; idx < s.size(); ++idx) {
+                if (static_cast<unsigned char>(s[idx]) > 0x20U) return true;
+            }
+            return false;
+        };
+        const std::string trimmed_pre_opened_tag = trim_ascii_ws(pre_opened_think_tag);
         for (int32_t generated = 0; generated < effective_max_tokens; ++generated) {
             if (g_cancelled.load(std::memory_order_relaxed)) throw std::runtime_error("local_inference_cancelled");
             llama_token token = llama_sampler_sample(sampler.get(), g_context, -1);
@@ -883,20 +943,45 @@ std::string generate(
             const int64_t now_us = llama_time_us();
             const double elapsed_ms = static_cast<double>(now_us) / 1000.0 - inference_started_ms;
             if (g_first_token_ms == 0.0) g_first_token_ms = elapsed_ms;
-            if (piece == "<|channel>") {
+            const std::string trimmed_piece = trim_ascii_ws(piece);
+            // If the chat template pre-opened <think> (e.g. DeepSeek-R1 / QwQ), emit the opening tag
+            // before the first generated piece so streaming ThinkingStreamSplitter immediately routes
+            // reasoning into KIND_REASONING with zero visible leakage or reset flicker.
+            if (prompt_pre_opened_think && !emitted_pre_opened_tag && !piece.empty()) {
+                emitted_pre_opened_tag = true;
+                if (trimmed_pre_opened_tag.empty() || trimmed_piece.rfind(trimmed_pre_opened_tag, 0) != 0) {
+                    response += pre_opened_think_tag;
+                    if (on_token_method != nullptr) {
+                        emit_callback_utf8(pre_opened_think_tag.data(), pre_opened_think_tag.size());
+                    } else if (stream.is_open()) {
+                        stream.write(pre_opened_think_tag.data(), static_cast<std::streamsize>(pre_opened_think_tag.size()));
+                        stream.flush();
+                    }
+                }
+            }
+            const bool starts_open_think = trimmed_piece.rfind("<think>", 0) == 0
+                || trimmed_piece.rfind("<|channel>thought", 0) == 0
+                || trimmed_piece.rfind("<|thought>", 0) == 0
+                || trimmed_piece.rfind("<|thought|>", 0) == 0;
+            const bool starts_close_think = trimmed_piece.rfind("</think>", 0) == 0
+                || trimmed_piece.rfind("<channel|>", 0) == 0
+                || trimmed_piece.rfind("<thought|>", 0) == 0
+                || trimmed_piece.rfind("</|thought|>", 0) == 0;
+            if (trimmed_piece == "<|channel>") {
                 awaiting_channel_name = true;
                 in_non_thought_channel = false;
                 channel_name_buf.clear();
-            } else if (piece == "<think>" || piece == "<|channel>thought" || piece == "<|thought>" || piece == "<|thought|>") {
+            } else if (starts_open_think) {
                 awaiting_channel_name = false;
                 in_non_thought_channel = false;
                 channel_name_buf.clear();
                 in_thinking_block = true;
                 saw_any_think_tag = true;
-            } else if (piece == "</think>" || piece == "<channel|>" || piece == "<thought|>" || piece == "</|thought|>") {
+            } else if (starts_close_think) {
                 awaiting_channel_name = false;
                 channel_name_buf.clear();
-                if (piece == "<channel|>" && in_non_thought_channel) {
+                const bool is_channel_close = trimmed_piece.rfind("<channel|>", 0) == 0;
+                if (is_channel_close && in_non_thought_channel) {
                     in_non_thought_channel = false;
                 } else {
                     if (!saw_any_think_tag) {
@@ -905,6 +990,14 @@ std::string generate(
                     }
                     saw_any_think_tag = true;
                     in_thinking_block = false;
+                }
+                if (!in_thinking_block && g_first_text_ms == 0.0) {
+                    size_t close_tag_len = 8;
+                    if (trimmed_piece.rfind("</|thought|>", 0) == 0) close_tag_len = 12;
+                    else if (trimmed_piece.rfind("<channel|>", 0) == 0 || trimmed_piece.rfind("<thought|>", 0) == 0) close_tag_len = 10;
+                    if (has_visible_chars(trimmed_piece, close_tag_len)) {
+                        g_first_text_ms = elapsed_ms;
+                    }
                 }
             } else if (awaiting_channel_name) {
                 if (!piece.empty()) {
@@ -932,11 +1025,8 @@ std::string generate(
                     }
                 }
             } else if (!in_thinking_block && g_first_text_ms == 0.0 && !piece.empty()) {
-                for (unsigned char ch : piece) {
-                    if (ch > 0x20U) {
-                        g_first_text_ms = elapsed_ms;
-                        break;
-                    }
+                if (has_visible_chars(piece, 0)) {
+                    g_first_text_ms = elapsed_ms;
                 }
             }
             ++g_last_output_tokens;

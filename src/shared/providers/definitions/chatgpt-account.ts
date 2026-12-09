@@ -1,9 +1,7 @@
 import { enrichModelFromRegistry } from '../../model-registry/enrich'
-import type { CallChatCompletionOptions } from '../../models/types'
 import { ModelProviderEnum, ModelProviderType, type ProviderModelInfo } from '../../types'
-import type { ModelDependencies } from '../../types/adapters'
+import { createLazyModel } from '../lazy-model'
 import { defineProvider } from '../registry'
-import OpenAIResponses from './models/openai-responses'
 
 export const CHATGPT_ACCOUNT_API_HOST = 'https://api.openai.com/v1'
 
@@ -131,37 +129,6 @@ export async function listChatGptAccountModels(fetch: typeof globalThis.fetch): 
   return models
 }
 
-class ChatGptAccountResponses extends OpenAIResponses {
-  constructor(
-    options: Omit<ConstructorParameters<typeof OpenAIResponses>[0], 'customFetch'>,
-    dependencies: ModelDependencies,
-    private readonly transport: typeof globalThis.fetch
-  ) {
-    super({ ...options, customFetch: transport }, dependencies)
-  }
-
-  protected override getCallSettings(options: CallChatCompletionOptions) {
-    const base = super.getCallSettings(options)
-    if (!this.isSupportReasoning()) return base
-    return {
-      ...base,
-      providerOptions: {
-        ...base.providerOptions,
-        openai: {
-          ...base.providerOptions?.openai,
-          // Newer Codex / GPT-5 slugs may not be in @ai-sdk/openai's static allowlist yet;
-          // forceReasoning ensures reasoning effort/summary & encrypted_content are preserved.
-          forceReasoning: true,
-        },
-      },
-    }
-  }
-
-  public override listModels() {
-    return listChatGptAccountModels(this.transport)
-  }
-}
-
 export const chatGptAccountProvider = defineProvider({
   id: ModelProviderEnum.ChatGPTAccount,
   name: 'ChatGPT',
@@ -171,17 +138,23 @@ export const chatGptAccountProvider = defineProvider({
   createModel: ({ model, dependencies }) => {
     const transport = dependencies.chatGptAccount
     if (!transport) throw new Error('chatgpt_account_unavailable')
-    return new ChatGptAccountResponses(
-      {
-        apiKey: 'native-chatgpt-account',
-        apiHost: CHATGPT_ACCOUNT_API_HOST,
-        apiPath: '/responses',
-        model,
-        stream: true,
-        forceStatelessResponses: true,
-      },
-      dependencies,
-      transport.fetch
+    return createLazyModel(
+      { name: 'OpenAI Responses', model, apiHost: CHATGPT_ACCOUNT_API_HOST },
+      async () => {
+        const { default: ChatGptAccountResponses } = await import('./models/chatgpt-account')
+        return new ChatGptAccountResponses(
+          {
+            apiKey: 'native-chatgpt-account',
+            apiHost: CHATGPT_ACCOUNT_API_HOST,
+            apiPath: '/responses',
+            model,
+            stream: true,
+            forceStatelessResponses: true,
+          },
+          dependencies,
+          transport.fetch
+        )
+      }
     )
   },
 })

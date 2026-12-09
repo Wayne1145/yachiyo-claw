@@ -142,6 +142,8 @@ export const yachiyoInteractiveEnglish: Record<string, string> = {
     'Models could not be fetched. Refresh them in Yachiyo API settings; your API Key has been saved.',
   '密钥由 Android Keystore 加密，仅保存在此设备。':
     'Your key is encrypted with Android Keystore and stored only on this device.',
+  '密钥仅保存在当前设备本地，不会上传至第三方服务器。':
+    'Your key is stored locally on this device and never uploaded to third-party servers.',
   '使用其他 API 服务': 'Use another API service',
   关闭摄像头: 'Turn off camera',
   恢复默认背景: 'Restore default background',
@@ -214,4 +216,6 @@ export const yachiyoInteractiveTraditionalChinese: Record<string, string> = {
   实时通话中: '即時通話中',
   正在说话: '正在說話',
   正在思考: '正在思考',
+  '密钥仅保存在当前设备本地，不会上传至第三方服务器。':
+    '金鑰僅儲存在目前裝置本機，不會上傳至第三方伺服器。',
 }

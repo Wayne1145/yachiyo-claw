@@ -1,7 +1,16 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PluginGrant } from '@shared/plugins/grants'
 
-const mocks = vi.hoisted(() => ({ stores: [] as Array<Map<string, unknown>> }))
+const mocks = vi.hoisted(() => ({ stores: new Map<string, Map<string, unknown>>() }))
+
+function getMockStore(storeName: string): Map<string, unknown> {
+  let values = mocks.stores.get(storeName)
+  if (!values) {
+    values = new Map<string, unknown>()
+    mocks.stores.set(storeName, values)
+  }
+  return values
+}
 
 vi.mock('@capacitor/core', () => ({ Capacitor: { isNativePlatform: () => true } }))
 vi.mock('@capacitor/filesystem', () => ({ Directory: { Data: 'DATA' }, Filesystem: {} }))
@@ -19,9 +28,8 @@ vi.mock('@/platform/native/yachiyo_secure_storage', () => ({
 }))
 vi.mock('localforage', () => ({
   default: {
-    createInstance: () => {
-      const values = new Map<string, unknown>()
-      mocks.stores.push(values)
+    createInstance: (options?: { storeName?: string }) => {
+      const values = getMockStore(options?.storeName ?? 'default')
       return {
         getItem: async (key: string) => values.get(key) ?? null,
         setItem: async (key: string, value: unknown) => {
@@ -53,28 +61,30 @@ describe('Android plugin grant persistence', () => {
 
   it('persists only a Keystore envelope and reads the validated grant back', async () => {
     await pluginGrantStore.put(grant)
-    const raw = mocks.stores[1].get('demo:storage')
+    const raw = getMockStore('plugin-grants').get('demo:storage')
     expect(raw).toBe(`secure:v2:plugin-grant%2Fv2%2Fdemo%2Fstorage:${JSON.stringify(grant)}`)
     await expect(pluginGrantStore.get('demo', 'storage')).resolves.toEqual(grant)
   })
 
   it('migrates a valid legacy record and fails closed for corrupt data', async () => {
-    mocks.stores[1].set('demo:storage', grant)
+    const grantStore = getMockStore('plugin-grants')
+    grantStore.set('demo:storage', grant)
     await expect(pluginGrantStore.get('demo', 'storage')).resolves.toEqual(grant)
-    expect(mocks.stores[1].get('demo:storage')).toBe(
+    expect(grantStore.get('demo:storage')).toBe(
       `secure:v2:plugin-grant%2Fv2%2Fdemo%2Fstorage:${JSON.stringify(grant)}`
     )
-    mocks.stores[1].set('demo:storage', 'plaintext-corrupt')
+    grantStore.set('demo:storage', 'plaintext-corrupt')
     await expect(pluginGrantStore.get('demo', 'storage')).resolves.toBeNull()
-    expect(mocks.stores[1].has('demo:storage')).toBe(false)
+    expect(grantStore.has('demo:storage')).toBe(false)
   })
 
   it('rejects an encrypted grant moved to another plugin or capability key', async () => {
+    const grantStore = getMockStore('plugin-grants')
     await pluginGrantStore.put(grant)
-    const envelope = mocks.stores[1].get('demo:storage')
-    mocks.stores[1].set('other:storage', envelope)
+    const envelope = grantStore.get('demo:storage')
+    grantStore.set('other:storage', envelope)
     await expect(pluginGrantStore.get('other', 'storage')).resolves.toBeNull()
-    expect(mocks.stores[1].has('other:storage')).toBe(false)
+    expect(grantStore.has('other:storage')).toBe(false)
   })
 })
 
@@ -82,8 +92,9 @@ describe('Android plugin data persistence', () => {
   beforeEach(() => mocks.stores.forEach((store) => store.clear()))
 
   it('encrypts plugin values and accounts quota bytes from plaintext', async () => {
+    const dataStore = getMockStore('plugin-data')
     await pluginDataStore.set('plugin:demo:token', 'secret-token')
-    expect(mocks.stores[2].get('plugin:demo:token')).toEqual({
+    expect(dataStore.get('plugin:demo:token')).toEqual({
       schemaVersion: 2,
       envelope: 'secure:v2:plugin-data%2Fv2%2Fplugin%253Ademo%253Atoken:secret-token',
     })
@@ -94,19 +105,21 @@ describe('Android plugin data persistence', () => {
   })
 
   it('migrates legacy plaintext data into a protected envelope', async () => {
-    mocks.stores[2].set('plugin:demo:value', 'legacy')
+    const dataStore = getMockStore('plugin-data')
+    dataStore.set('plugin:demo:value', 'legacy')
     await expect(pluginDataStore.get('plugin:demo:value')).resolves.toBe('legacy')
-    expect(mocks.stores[2].get('plugin:demo:value')).toEqual({
+    expect(dataStore.get('plugin:demo:value')).toEqual({
       schemaVersion: 2,
       envelope: 'secure:v2:plugin-data%2Fv2%2Fplugin%253Ademo%253Avalue:legacy',
     })
   })
 
   it('rejects a protected value copied to another plugin storage key', async () => {
+    const dataStore = getMockStore('plugin-data')
     await pluginDataStore.set('plugin:demo:token', 'secret-token')
-    mocks.stores[2].set('plugin:other:token', mocks.stores[2].get('plugin:demo:token'))
+    dataStore.set('plugin:other:token', dataStore.get('plugin:demo:token'))
 
     await expect(pluginDataStore.get('plugin:other:token')).resolves.toBeNull()
-    expect(mocks.stores[2].has('plugin:other:token')).toBe(false)
+    expect(dataStore.has('plugin:other:token')).toBe(false)
   })
 })

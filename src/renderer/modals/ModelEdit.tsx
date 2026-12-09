@@ -1,5 +1,5 @@
 import NiceModal, { useModal } from '@ebay/nice-modal-react'
-import { ActionIcon, Button, Checkbox, Flex, NumberInput, Stack, Text, TextInput, Tooltip } from '@mantine/core'
+import { Button, Checkbox, Flex, NumberInput, Stack, Text, TextInput } from '@mantine/core'
 import { ModelProviderEnum, type ProviderModelInfo } from '@shared/types'
 import { IconAlertCircle } from '@tabler/icons-react'
 import { useEffect, useState } from 'react'
@@ -47,14 +47,15 @@ const ModelEdit = NiceModal.create((props: { model?: ProviderModelInfo; provider
   }, [props])
 
   const handleTestModel = async () => {
-    if (!modelId || !props.providerId) return
+    const trimmedModelId = modelId.trim()
+    if (!trimmedModelId || !props.providerId) return
 
     const configs = await platform.getConfig()
     const dependencies = await createModelDependencies()
 
     await testModelCapabilities({
       providerId: props.providerId,
-      modelId,
+      modelId: trimmedModelId,
       settings,
       configs,
       dependencies,
@@ -78,11 +79,13 @@ const ModelEdit = NiceModal.create((props: { model?: ProviderModelInfo; provider
   }
 
   const handleSave = () => {
+    const trimmedModelId = modelId.trim()
+    if (!trimmedModelId) return
     modal.resolve({
-      modelId,
+      modelId: trimmedModelId,
       type,
       apiStyle: props.providerId === ModelProviderEnum.Yachiyo ? apiStyle : props.model?.apiStyle,
-      nickname: nickname || undefined,
+      nickname: nickname.trim() || undefined,
       capabilities,
       contextWindow,
       maxOutput,
@@ -236,34 +239,37 @@ const ModelEdit = NiceModal.create((props: { model?: ProviderModelInfo; provider
 
         {testState.basicTest?.status === 'success' ? (
           <div className="settings-callout" data-tone="success">
-            <Text size="sm" c="chatbox-success">
-              {t('Test successful')}
-            </Text>
+            <Stack gap={4}>
+              <Text size="sm" c="chatbox-success" fw={580}>
+                {t('Test successful')}
+              </Text>
+              {testState.visionTest?.status === 'error' && testState.visionTest.error && (
+                <Text size="xs" c="chatbox-error" style={{ overflowWrap: 'anywhere' }}>
+                  {t('Vision')}: {testState.visionTest.error}
+                </Text>
+              )}
+              {testState.toolTest?.status === 'error' && testState.toolTest.error && (
+                <Text size="xs" c="chatbox-error" style={{ overflowWrap: 'anywhere' }}>
+                  {t('Tool use')}: {testState.toolTest.error}
+                </Text>
+              )}
+            </Stack>
           </div>
         ) : testState.basicTest?.status === 'error' ? (
-          <div className="settings-callout" data-tone="error">
-            <Flex align="center" gap="xs" justify="space-between">
-              <Text size="sm" c="chatbox-error" style={{ overflowWrap: 'anywhere' }}>
-                {t('Test failed')}
-              </Text>
+          <div className="settings-callout" data-tone="error" role="alert">
+            <Stack gap={4}>
+              <Flex align="center" gap="xs">
+                <IconAlertCircle size={16} className="shrink-0 text-chatbox-tint-error" aria-hidden="true" />
+                <Text size="sm" fw={580} c="chatbox-error">
+                  {t('Test failed')}
+                </Text>
+              </Flex>
               {testState.basicTest.error && (
-                <Tooltip
-                  label={testState.basicTest.error}
-                  multiline
-                  maw={300}
-                  events={{ hover: true, focus: true, touch: true }}
-                >
-                  <ActionIcon
-                    variant="subtle"
-                    color="red"
-                    size="sm"
-                    aria-label={String(testState.basicTest.error)}
-                  >
-                    <IconAlertCircle size={16} />
-                  </ActionIcon>
-                </Tooltip>
+                <Text size="xs" c="chatbox-error" style={{ overflowWrap: 'anywhere' }}>
+                  {testState.basicTest.error}
+                </Text>
               )}
-            </Flex>
+            </Stack>
           </div>
         ) : null}
 
@@ -272,12 +278,14 @@ const ModelEdit = NiceModal.create((props: { model?: ProviderModelInfo; provider
           <Button
             variant="light"
             loading={testState.testing}
-            disabled={testState.testing || !modelId || !props.providerId}
+            disabled={testState.testing || !modelId.trim() || !props.providerId}
             onClick={handleTestModel}
           >
             {t('Test Model')}
           </Button>
-          <Button onClick={handleSave}>{t('Save')}</Button>
+          <Button onClick={handleSave} disabled={!modelId.trim()}>
+            {t('Save')}
+          </Button>
         </AdaptiveModal.Actions>
       </Stack>
     </AdaptiveModal>

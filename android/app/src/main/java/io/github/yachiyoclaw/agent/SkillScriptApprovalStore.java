@@ -1,21 +1,44 @@
 package io.github.yachiyoclaw.agent;
 
+import android.os.SystemClock;
 import java.security.SecureRandom;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
-/** Process-local, single-use grants bind native execution to one approved parameter set. */
+/**
+ * Process-local, single-use grants bind native execution to one approved parameter set.
+ *
+ * <p>TTL enforcement strictly uses a monotonic clock ({@link SystemClock#elapsedRealtime()} on
+ * Android, falling back to {@link System#nanoTime()} on pure JVM) so NTP adjustments or manual
+ * wall-clock changes cannot prematurely expire or extend native approval grants.
+ */
 final class SkillScriptApprovalStore {
-    private static final long TTL_MS = 30_000L;
+    static final long TTL_MS = 30_000L;
     private static final int MAX_GRANTS = 64;
     private static final SecureRandom RANDOM = new SecureRandom();
     private static final Map<String, Grant> GRANTS = new LinkedHashMap<>();
 
+    @FunctionalInterface
+    interface MonotonicClock {
+        long elapsedRealtimeMs();
+    }
+
+    private static final MonotonicClock DEFAULT_CLOCK = () -> {
+        try {
+            return SystemClock.elapsedRealtime();
+        } catch (RuntimeException | LinkageError notAndroidJvm) {
+            return System.nanoTime() / 1_000_000L;
+        }
+    };
+
+    private static MonotonicClock clock = DEFAULT_CLOCK;
+
     private SkillScriptApprovalStore() {}
 
     static synchronized Approval issue(String parameterDigest) {
-        pruneExpired();
+        long nowElapsed = clock.elapsedRealtimeMs();
+        pruneExpired(nowElapsed);
         while (GRANTS.size() >= MAX_GRANTS) {
             Iterator<String> iterator = GRANTS.keySet().iterator();
             if (!iterator.hasNext()) break;
@@ -27,25 +50,31 @@ final class SkillScriptApprovalStore {
         StringBuilder tokenBuilder = new StringBuilder(64);
         for (byte value : tokenBytes) tokenBuilder.append(String.format(java.util.Locale.ROOT, "%02x", value & 0xff));
         String token = tokenBuilder.toString();
-        long expiresAt = System.currentTimeMillis() + TTL_MS;
-        GRANTS.put(token, new Grant(parameterDigest, expiresAt));
-        return new Approval(token, expiresAt);
+        long expiresAtElapsed = nowElapsed + TTL_MS;
+        long expiresAtWallClockHint = System.currentTimeMillis() + TTL_MS;
+        GRANTS.put(token, new Grant(parameterDigest, expiresAtElapsed));
+        return new Approval(token, expiresAtWallClockHint);
     }
 
     static synchronized boolean consume(String token, String parameterDigest) {
-        pruneExpired();
+        long nowElapsed = clock.elapsedRealtimeMs();
+        pruneExpired(nowElapsed);
         if (token == null || token.isEmpty()) return false;
         Grant grant = GRANTS.remove(token);
-        return grant != null && grant.expiresAt >= System.currentTimeMillis() && grant.parameterDigest.equals(parameterDigest);
+        return grant != null && grant.expiresAtElapsedMs >= nowElapsed && grant.parameterDigest.equals(parameterDigest);
+    }
+
+    static synchronized void setClockForTests(MonotonicClock testClock) {
+        clock = testClock == null ? DEFAULT_CLOCK : testClock;
     }
 
     static synchronized void clearForTests() {
         GRANTS.clear();
+        clock = DEFAULT_CLOCK;
     }
 
-    private static void pruneExpired() {
-        long now = System.currentTimeMillis();
-        GRANTS.values().removeIf(grant -> grant.expiresAt < now);
+    private static void pruneExpired(long nowElapsed) {
+        GRANTS.values().removeIf(grant -> grant.expiresAtElapsedMs < nowElapsed);
     }
 
     static final class Approval {
@@ -60,11 +89,11 @@ final class SkillScriptApprovalStore {
 
     private static final class Grant {
         final String parameterDigest;
-        final long expiresAt;
+        final long expiresAtElapsedMs;
 
-        Grant(String parameterDigest, long expiresAt) {
+        Grant(String parameterDigest, long expiresAtElapsedMs) {
             this.parameterDigest = parameterDigest;
-            this.expiresAt = expiresAt;
+            this.expiresAtElapsedMs = expiresAtElapsedMs;
         }
     }
 }

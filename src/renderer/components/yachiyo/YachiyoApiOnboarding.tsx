@@ -120,7 +120,11 @@ export function YachiyoApiOnboarding({
 
           <div className="yachiyo-local-security-note">
             <IconLock size={18} aria-hidden="true" />
-            <Text size="sm">{t('密钥由 Android Keystore 加密，仅保存在此设备。')}</Text>
+            <Text size="sm">
+              {platform.type === 'mobile'
+                ? t('密钥由 Android Keystore 加密，仅保存在此设备。')
+                : t('密钥仅保存在当前设备本地，不会上传至第三方服务器。')}
+            </Text>
           </div>
 
           <Button variant="subtle" color="gray" mih={44} radius="xl" onClick={onOpenProviders}>

@@ -91,7 +91,7 @@
 }
 
 .yachiyo-mobile-model-tab:active {
-  transform: scale(0.98);
+  transform: scale(var(--yachiyo-press-scale, 0.98));
 }
 
 .yachiyo-mobile-model-tab[data-active='true'] {
@@ -203,7 +203,7 @@
 }
 
 .yachiyo-model-recent-chip:active {
-  transform: scale(0.97);
+  transform: scale(var(--yachiyo-press-scale, 0.98));
 }
 
 .yachiyo-model-recent-chip + .yachiyo-model-recent-chip {
@@ -423,6 +423,15 @@ html[data-yachiyo-appearance='flow-glass'] .yachiyo-mobile-model-tab-pill {
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35);
 }
 
+html[data-yachiyo-appearance='flow-glass'][data-theme='dark'] .yachiyo-model-recent-chip[data-selected='true'],
+html[data-yachiyo-appearance='flow-glass'][data-theme='dark'] .yachiyo-mobile-model-tab[data-active='true'] {
+  color: var(--flow-nav-active-label, #5cb0ff);
+}
+
+html[data-yachiyo-appearance='flow-glass'][data-theme='dark'] .yachiyo-mobile-model-tab-pill {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+
 html[data-yachiyo-appearance='flow-glass'] .yachiyo-mobile-model-search .mantine-Input-input {
   border-color: var(--flow-divider);
   border-radius: var(--flow-r-content);
@@ -452,7 +461,7 @@ html[data-yachiyo-appearance='flow-glass'] .yachiyo-mobile-model-surface .yachiy
 }
 
 html[data-yachiyo-appearance='flow-glass'] .yachiyo-mobile-model-surface .yachiyo-mobile-model-item:active {
-  transform: scale(0.985);
+  transform: scale(var(--yachiyo-press-scale, 0.98));
 }
 
 html[data-yachiyo-appearance='flow-glass'] .yachiyo-mobile-model-surface .yachiyo-mobile-model-item:active,

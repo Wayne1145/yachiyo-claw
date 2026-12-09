@@ -128,6 +128,16 @@ public class DownloadTaskStoreTest {
         assertFalse(DownloadTaskStore.shouldRetrySystemStop("completed", true, DownloadTaskStore.STOP_REASON_LEGACY_UNKNOWN));
         assertFalse(DownloadTaskStore.shouldRetrySystemStop("failed", true, DownloadTaskStore.STOP_REASON_LEGACY_UNKNOWN));
 
+        // Android 11 ExistingWorkPolicy.REPLACE: once a successor worker claims the task, the
+        // superseded worker is treated as replaced instead of retrying or reverting status to queued.
+        assertTrue(DownloadTaskStore.isSupersededWorkerId("worker-b", "worker-a"));
+        assertFalse(DownloadTaskStore.isSupersededWorkerId("worker-a", "worker-a"));
+        assertFalse(DownloadTaskStore.isSupersededWorkerId("", "worker-a"));
+        assertFalse(DownloadTaskStore.shouldRetrySystemStop("downloading", true, DownloadTaskStore.STOP_REASON_LEGACY_UNKNOWN, true));
+        assertTrue(DownloadTaskStore.shouldIgnoreReplacedWorker("downloading", true, DownloadTaskStore.STOP_REASON_LEGACY_UNKNOWN, true));
+        assertTrue(DownloadTaskStore.shouldRetrySystemStop("downloading", true, DownloadTaskStore.STOP_REASON_LEGACY_UNKNOWN, false));
+        assertFalse(DownloadTaskStore.shouldIgnoreReplacedWorker("downloading", true, DownloadTaskStore.STOP_REASON_LEGACY_UNKNOWN, false));
+
         // Unknown sentinel (-512) and STOP_REASON_USER (13): neither auto-retry nor swallowed as replaced.
         assertFalse(DownloadTaskStore.shouldRetrySystemStop("downloading", true, DownloadTaskStore.STOP_REASON_UNKNOWN));
         assertFalse(DownloadTaskStore.shouldIgnoreReplacedWorker("downloading", true, DownloadTaskStore.STOP_REASON_UNKNOWN));

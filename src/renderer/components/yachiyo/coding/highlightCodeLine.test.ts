@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { highlightCodeLine } from './highlightCodeLine'
+import { highlightCodeLine, highlightCodeLines } from './highlightCodeLine'
 
 describe('highlightCodeLine zero-dependency tokenizer', () => {
   it('tokenizes TypeScript keywords, types, functions, strings, numbers, and comments', () => {
@@ -40,5 +40,32 @@ describe('highlightCodeLine zero-dependency tokenizer', () => {
     const longLine = 'const x = 1; '.repeat(100)
     const tokens = highlightCodeLine(longLine, 'JS')
     expect(tokens).toEqual([{ kind: 'plain', text: longLine }])
+  })
+
+  it('does not misclassify CSS pseudo-class selectors as CSS properties', () => {
+    const selectorLine = highlightCodeLine('button:hover, a::before {', 'CSS')
+    expect(selectorLine.some((tok) => tok.kind === 'attr')).toBe(false)
+    expect(selectorLine.map((tok) => tok.text).join('')).toBe('button:hover, a::before {')
+
+    const propLine = highlightCodeLine('  color: #fff;', 'CSS')
+    expect(propLine.some((tok) => tok.kind === 'attr' && tok.text === 'color')).toBe(true)
+    expect(propLine.some((tok) => tok.kind === 'number' && tok.text === '#fff')).toBe(true)
+  })
+
+  it('tracks multi-line C-style and HTML block comments across lines', () => {
+    const tsLines = highlightCodeLines(
+      ['/* start comment', '   still comment with const x = 1', '   end */ const y = 2'],
+      'TS'
+    )
+    expect(tsLines[0]).toEqual([{ kind: 'comment', text: '/* start comment' }])
+    expect(tsLines[1]).toEqual([{ kind: 'comment', text: '   still comment with const x = 1' }])
+    expect(tsLines[2][0]).toEqual({ kind: 'comment', text: '   end */' })
+    expect(tsLines[2].some((tok) => tok.kind === 'keyword' && tok.text === 'const')).toBe(true)
+
+    const htmlLines = highlightCodeLines(['<!-- header', '  <div class="ignored"></div>', '--> <span>ok</span>'], 'HTML')
+    expect(htmlLines[0]).toEqual([{ kind: 'comment', text: '<!-- header' }])
+    expect(htmlLines[1]).toEqual([{ kind: 'comment', text: '  <div class="ignored"></div>' }])
+    expect(htmlLines[2][0]).toEqual({ kind: 'comment', text: '-->' })
+    expect(htmlLines[2].some((tok) => tok.kind === 'tag' && tok.text === '<span>')).toBe(true)
   })
 })

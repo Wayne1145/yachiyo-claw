@@ -78,7 +78,15 @@ export function cloneMessage(message: Message): Message {
 }
 
 export function isEmptyMessage(message: Message): boolean {
-  return getMessageText(message, true, true).length === 0 && !message.files?.length && !message.links?.length
+  const hasCompletedToolCall = Boolean(
+    message.contentParts?.some((part) => part.type === 'tool-call' && part.state !== 'call')
+  )
+  return (
+    getMessageText(message, true, true).length === 0 &&
+    !message.files?.length &&
+    !message.links?.length &&
+    !hasCompletedToolCall
+  )
 }
 
 export function countMessageWords(message: Message): number {

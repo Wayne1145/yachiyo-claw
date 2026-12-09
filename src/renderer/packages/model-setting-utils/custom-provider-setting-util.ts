@@ -1,7 +1,3 @@
-import CustomClaude from '@shared/providers/definitions/models/custom-claude'
-import CustomGemini from '@shared/providers/definitions/models/custom-gemini'
-import CustomOpenAI from '@shared/providers/definitions/models/custom-openai'
-import CustomOpenAIResponses from '@shared/providers/definitions/models/custom-openai-responses'
 import {
   type ModelProvider,
   ModelProviderType,
@@ -72,6 +68,7 @@ export default class CustomProviderSettingUtil extends BaseConfig implements Mod
 
     switch (this.customProviderType) {
       case ModelProviderType.Claude: {
+        const { default: CustomClaude } = await import('@shared/providers/definitions/models/custom-claude')
         const customClaude = new CustomClaude(
           {
             apiHost: settings.apiHost!,
@@ -84,6 +81,7 @@ export default class CustomProviderSettingUtil extends BaseConfig implements Mod
         return customClaude.listModels()
       }
       case ModelProviderType.Gemini: {
+        const { default: CustomGemini } = await import('@shared/providers/definitions/models/custom-gemini')
         const customGemini = new CustomGemini(
           {
             apiHost: settings.apiHost!,
@@ -96,6 +94,9 @@ export default class CustomProviderSettingUtil extends BaseConfig implements Mod
         return customGemini.listModels()
       }
       case ModelProviderType.OpenAIResponses: {
+        const { default: CustomOpenAIResponses } = await import(
+          '@shared/providers/definitions/models/custom-openai-responses'
+        )
         const customOpenAIResponses = new CustomOpenAIResponses(
           {
             apiHost: settings.apiHost || '',
@@ -111,6 +112,7 @@ export default class CustomProviderSettingUtil extends BaseConfig implements Mod
       }
       case ModelProviderType.OpenAI:
       default: {
+        const { default: CustomOpenAI } = await import('@shared/providers/definitions/models/custom-openai')
         const customOpenAI = new CustomOpenAI(
           {
             apiHost: settings.apiHost!,

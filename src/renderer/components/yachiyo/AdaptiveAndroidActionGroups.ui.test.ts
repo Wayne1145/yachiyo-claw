@@ -7,7 +7,7 @@ const read = (file: string) => fs.readFileSync(path.join(__dirname, file), 'utf8
 const approvalSource = read('AgentApprovalDialog.tsx')
 const agentConfigurationSource = read('AgentConfigurationPanel.tsx')
 const agentSessionSource = read('AgentSessionControls.tsx')
-const interactiveSource = read('AndroidInteractive.tsx')
+const interactiveSource = `${read('AndroidInteractive.tsx')}\n${read('interactive/InteractiveSettingsSheet.tsx')}`
 const permissionSource = read('AndroidPermissionWizard.tsx')
 const scheduledSource = read('AndroidScheduledTasks.tsx')
 const localModelSource = read('LocalModelCenter.tsx')

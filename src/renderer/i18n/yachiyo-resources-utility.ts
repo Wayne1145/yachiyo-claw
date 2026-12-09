@@ -327,6 +327,26 @@ export const yachiyoUtilityEnglish: Record<string, string> = {
   '将自动使用此模型构建搜索关键词。': 'This model will automatically be used to construct search queries.',
   '使用此模型识别图片文字，并发送给不支持视觉的模型。':
     'Uses this model to OCR images and send the text to models without vision support.',
+  '确定删除本地模型“{{name}}”吗？删除后需重新下载。':
+    'Delete local model "{{name}}"? You will need to download it again to use it.',
+  '确定退出当前账号吗？退出后将清除本机登录会话，可随时重新授权。':
+    'Sign out of the current account? This clears the local session on this device; you can sign in again anytime.',
+  '确定移除此账号记录吗？移除后需重新授权才能再次使用。':
+    'Remove this saved account entry? You will need to authorize again to use it.',
+  '确定删除已下载的“{{title}}”文件吗？删除后需重新下载。':
+    'Delete downloaded file "{{title}}"? You will need to download it again.',
+  '备份文件过大，最大支持 50 MB。': 'Backup file is too large (max 50 MB).',
+  'API 密钥': 'API Keys',
+  自定义助手预设: 'Custom Assistants',
+  '附加请求头必须是有效的 JSON 对象': 'Extra headers must be a valid JSON object.',
+  '切换协议将用新协议的默认地址、模型和音色覆盖当前自定义配置，是否继续？':
+    'Switching protocol will replace your custom endpoint, model, and voice with the new protocol defaults. Continue?',
+  '模型名可按上游实际 ID 修改。模板不是可用性保证；需上游同时支持该协议、音频与图像。':
+    'You can adjust the model ID to match your upstream provider. Presets are templates only; your upstream must support the protocol, audio, and vision.',
+  '确定清空当前 API Key 吗？': 'Clear the current API Key?',
+  '确定移除模型“{{model}}”吗？': 'Remove model "{{model}}"?',
+  中止: 'Abort',
+  '仅展示最近 12 条任务（共 {{count}} 条）': 'Showing the 12 most recent jobs ({{count}} total).',
 }
 
 export const yachiyoUtilityTraditionalChinese: Record<string, string> = {
@@ -636,4 +656,24 @@ export const yachiyoUtilityTraditionalChinese: Record<string, string> = {
   '将自动使用此模型构建搜索关键词。': '將自動使用此模型建立搜尋關鍵字。',
   '使用此模型识别图片文字，并发送给不支持视觉的模型。':
     '使用此模型辨識圖片文字，並傳送給不支援視覺的模型。',
+  '确定删除本地模型“{{name}}”吗？删除后需重新下载。':
+    '確定刪除本機模型「{{name}}」嗎？刪除後需重新下載。',
+  '确定退出当前账号吗？退出后将清除本机登录会话，可随时重新授权。':
+    '確定登出目前帳號嗎？登出後將清除本機登入工作階段，可隨時重新授權。',
+  '确定移除此账号记录吗？移除后需重新授权才能再次使用。':
+    '確定移除此帳號紀錄嗎？移除後需重新授權才能再次使用。',
+  '确定删除已下载的“{{title}}”文件吗？删除后需重新下载。':
+    '確定刪除已下載的「{{title}}」檔案嗎？刪除後需重新下載。',
+  '备份文件过大，最大支持 50 MB。': '備份檔案過大，最大支援 50 MB。',
+  'API 密钥': 'API 金鑰',
+  自定义助手预设: '自訂助手預設',
+  '附加请求头必须是有效的 JSON 对象': '附加請求標頭必須是有效的 JSON 物件',
+  '切换协议将用新协议的默认地址、模型和音色覆盖当前自定义配置，是否继续？':
+    '切換協定將以新協定的預設位址、模型與音色覆寫目前的自訂設定，是否繼續？',
+  '模型名可按上游实际 ID 修改。模板不是可用性保证；需上游同时支持该协议、音频与图像。':
+    '模型名稱可依上游實際 ID 修改。範本不代表可用性保證；需上游同時支援該協定、音訊與影像。',
+  '确定清空当前 API Key 吗？': '確定清空目前的 API Key 嗎？',
+  '确定移除模型“{{model}}”吗？': '確定移除模型「{{model}}」嗎？',
+  中止: '中止',
+  '仅展示最近 12 条任务（共 {{count}} 条）': '僅顯示最近 12 筆任務（共 {{count}} 筆）',
 }

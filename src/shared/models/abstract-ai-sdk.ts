@@ -112,6 +112,58 @@ function applyAgentCallLimits(callSettings: CallSettings, options: { maxOutputTo
   }
 }
 
+function isValidAssistantReasoningFollower(part: unknown): boolean {
+  if (!part || typeof part !== 'object') return false
+  const record = part as { type?: unknown; text?: unknown }
+  if (record.type === 'reasoning') return false
+  if (record.type === 'text') {
+    return typeof record.text === 'string' && record.text.length > 0
+  }
+  return record.type === 'tool-call' || record.type === 'file' || record.type === 'tool-result'
+}
+
+/**
+ * Strips orphaned `reasoning` parts left behind after `pruneMessages` drops older
+ * `android_observe` tool calls (OpenAI Responses rejects orphaned `rs_*` items
+ * without a required following tool-call/output item with HTTP 400).
+ */
+export function pruneOrphanedReasoningMessages(messages: ModelMessage[]): ModelMessage[] {
+  const result: ModelMessage[] = []
+  for (const message of messages) {
+    if (message.role !== 'assistant' || !Array.isArray(message.content)) {
+      result.push(message)
+      continue
+    }
+    const keptReversed: typeof message.content = []
+    let nextSignificant: unknown
+    for (let i = message.content.length - 1; i >= 0; i--) {
+      const part = message.content[i]
+      if (part && typeof part === 'object' && (part as { type?: unknown }).type === 'text') {
+        const text = (part as { text?: unknown }).text
+        if (typeof text === 'string' && text.length === 0) {
+          continue
+        }
+      }
+      if (part && typeof part === 'object' && (part as { type?: unknown }).type === 'reasoning') {
+        if (!isValidAssistantReasoningFollower(nextSignificant)) {
+          continue
+        }
+      }
+      keptReversed.push(part)
+      nextSignificant = part
+    }
+    if (keptReversed.length === 0) {
+      continue
+    }
+    keptReversed.reverse()
+    result.push({
+      ...message,
+      content: keptReversed,
+    })
+  }
+  return result
+}
+
 function createAgentStepHook(options: {
   agentMode?: boolean
   onAgentRequest?: (stepNumber: number) => void | Promise<void>
@@ -121,10 +173,12 @@ function createAgentStepHook(options: {
 }) {
   if (!options.agentMode) return undefined
   return async ({ stepNumber, messages }: { stepNumber: number; messages: ModelMessage[] }) => {
-    const prunedMessages = pruneMessages({
-      messages,
-      toolCalls: [{ type: 'before-last-2-messages', tools: [...ANDROID_PRUNABLE_TOOL_RESULTS] }],
-    })
+    const prunedMessages = pruneOrphanedReasoningMessages(
+      pruneMessages({
+        messages,
+        toolCalls: [{ type: 'before-last-2-messages', tools: [...ANDROID_PRUNABLE_TOOL_RESULTS] }],
+      })
+    )
     // `undefined` means every registered tool is initially visible. Route from
     // the real tool names instead of manufacturing Android tools that may not
     // exist when phone control is disabled.

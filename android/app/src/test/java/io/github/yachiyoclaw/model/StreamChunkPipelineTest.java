@@ -1,6 +1,8 @@
 package io.github.yachiyoclaw.model;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -101,6 +103,26 @@ public final class StreamChunkPipelineTest {
                 writer.write("retry ok".getBytes(StandardCharsets.UTF_8));
             }
             assertEquals("retry ok", tailer.drainFinal(streamFile));
+            assertTrue(tailer.consumeTruncated());
+            assertFalse(tailer.consumeTruncated());
+        } finally {
+            streamFile.delete();
+        }
+    }
+
+    @Test
+    public void streamChunkWriterResetTruncatesFileAndSignalsTailer() throws Exception {
+        File streamFile = File.createTempFile("yachiyo-chunk-reset", ".stream");
+        try (StreamChunkWriter writer = new StreamChunkWriter(streamFile);
+             Utf8StreamTailer tailer = new Utf8StreamTailer()) {
+            writer.append("premature thought leak", 10L);
+            assertEquals("premature thought leak", tailer.readAvailable(streamFile));
+            assertFalse(tailer.consumeTruncated());
+
+            writer.reset();
+            writer.append("clean reply", 20L);
+            assertEquals("clean reply", tailer.readAvailable(streamFile));
+            assertTrue(tailer.consumeTruncated());
         } finally {
             streamFile.delete();
         }

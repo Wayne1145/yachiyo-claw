@@ -1,9 +1,8 @@
-import { createTheme, type ThemeOptions } from '@mui/material/styles'
-import { useLayoutEffect, useMemo } from 'react'
+import { useLayoutEffect } from 'react'
 import { setAndroidThemePreference } from '@/platform/native/yachiyo_appearance'
-import { settingsStore, useLanguage, useSettingsStore } from '@/stores/settingsStore'
+import { settingsStore, useSettingsStore } from '@/stores/settingsStore'
 import { uiStore, useUIStore } from '@/stores/uiStore'
-import { type Language, Theme } from '../../shared/types'
+import { Theme } from '../../shared/types'
 import platform from '../platform'
 
 export const switchTheme = async (theme: Theme) => {
@@ -28,17 +27,16 @@ export const switchTheme = async (theme: Theme) => {
 export default function useAppTheme(forceLight = false) {
   const theme = useSettingsStore((state) => state.theme)
   const realTheme = useUIStore((state) => state.realTheme)
-  const language = useLanguage()
 
   useLayoutEffect(() => {
     switchTheme(forceLight ? Theme.Light : theme)
   }, [forceLight, theme])
 
   useLayoutEffect(() => {
-    platform.onSystemThemeChange(() => {
+    return platform.onSystemThemeChange(() => {
       if (forceLight) return
-      const theme = settingsStore.getState().theme
-      switchTheme(theme)
+      const currentTheme = settingsStore.getState().theme
+      switchTheme(currentTheme)
     })
   }, [forceLight])
 
@@ -55,10 +53,8 @@ export default function useAppTheme(forceLight = false) {
       root.dataset.themeSwitch = 'swap'
     }
 
-    // update material-ui theme
     root.setAttribute('data-theme', realTheme)
     root.setAttribute('data-mantine-color-scheme', realTheme)
-    // update tailwindcss theme
     if (realTheme === 'dark') {
       root.classList.add('dark')
     } else {
@@ -82,72 +78,5 @@ export default function useAppTheme(forceLight = false) {
     }
   }, [realTheme])
 
-  const themeObj = useMemo(() => createTheme(getThemeDesign(realTheme, language)), [realTheme, language])
-  return themeObj
-}
-
-export function getThemeDesign(realTheme: 'light' | 'dark', language: Language): ThemeOptions {
-  return {
-    shape: {
-      borderRadius: 14,
-    },
-    palette: {
-      mode: realTheme,
-      ...(realTheme === 'light'
-        ? {}
-        : {
-            // MUI 内部无法处理 css 变量，需要使用具体颜色值
-            background: {
-              default: '#181d24',
-              paper: '#181d24',
-            },
-          }),
-    },
-    components: {
-      MuiButton: {
-        styleOverrides: {
-          root: {
-            borderRadius: 'var(--yachiyo-r-control)',
-            textTransform: 'none',
-            transition: 'transform 160ms ease, box-shadow 160ms ease, background-color 160ms ease',
-          },
-        },
-      },
-      MuiPaper: {
-        styleOverrides: {
-          rounded: {
-            borderRadius: 'var(--yachiyo-r-surface)',
-          },
-        },
-      },
-      MuiSnackbarContent: {
-        styleOverrides: {
-          root: {
-            backgroundColor: realTheme === 'dark' ? '#333333' : undefined,
-            color: realTheme === 'dark' ? '#ffffff' : undefined,
-          },
-        },
-      },
-    },
-    typography: {
-      // In Chinese and Japanese the characters are usually larger,
-      // so a smaller fontsize may be appropriate.
-      ...(language === 'ar'
-        ? {
-            fontFamily: 'Cairo, Arial, sans-serif',
-          }
-        : {}),
-      fontSize: 14,
-    },
-    direction: language === 'ar' ? 'rtl' : 'ltr',
-    breakpoints: {
-      values: {
-        xs: 0,
-        sm: 640, // 修改sm的值与tailwindcss保持一致
-        md: 900,
-        lg: 1200,
-        xl: 1536,
-      },
-    },
-  }
+  return realTheme
 }

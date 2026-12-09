@@ -144,6 +144,7 @@ export type InputBoxRef = {
 
 export type InputBoxProps = {
   sessionId?: string
+  taskId?: string
   sessionType?: SessionType
   generating?: boolean
   model?: {
@@ -235,6 +236,7 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
   (
     {
       sessionId,
+      taskId,
       generating = false,
       model,
       fullWidth = false,
@@ -1334,7 +1336,7 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
         {!isSmallScreen && <input className="hidden" {...getInputProps()} />}
         {autoSpeak && !isNewSession && <AutoSpeakSubscriber sessionId={currentSessionId} enabled={autoSpeak} />}
         <Stack className={cn(widthFull ? 'w-full' : 'max-w-4xl mx-auto')} gap="xs">
-          {currentSessionId && <CompactionStatus sessionId={currentSessionId} />}
+          {(taskId || currentSessionId) && <CompactionStatus sessionId={taskId || currentSessionId || ''} />}
           <Stack
             className={cn(
               'yachiyo-chat-composer-surface rounded-md border border-solid border-chatbox-border-primary bg-chatbox-background-secondary justify-between px-3 py-2',
@@ -1360,7 +1362,10 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
                   variant="subtle"
                   aria-label={t('更多工具')}
                   aria-expanded={mobileToolsOpened}
-                  onClick={() => setMobileToolsOpened(true)}
+                  onClick={() => {
+                    if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
+                    setMobileToolsOpened(true)
+                  }}
                 >
                   <IconPlus size={24} stroke={1.8} />
                 </ActionIcon>
@@ -1662,6 +1667,7 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
 
             <ComposerContextUsageBar
               sessionId={currentSessionId}
+              taskId={taskId}
               isNewSession={isNewSession}
               generating={generating}
               settings={currentSessionMergedSettings || {}}
@@ -1790,6 +1796,7 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
                   {platform.type === 'mobile' && <CharacterSelector sessionId={sessionId} />}
                   <DesktopTokenCountPanel
                     sessionId={currentSessionId}
+                    taskId={taskId}
                     isNewSession={isNewSession}
                     generating={generating}
                     settings={currentSessionMergedSettings || {}}
@@ -1992,7 +1999,9 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
               {mobileToolsOpened && (
                 <MobileToolsTokenUsagePanel
                   sessionId={currentSessionId}
+                  taskId={taskId}
                   isNewSession={isNewSession}
+                  generating={generating}
                   settings={currentSessionMergedSettings || {}}
                   model={model}
                   modelSupportToolUseForFile={modelSupportToolUseForFile}

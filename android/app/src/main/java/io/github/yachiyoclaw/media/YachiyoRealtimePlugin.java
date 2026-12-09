@@ -2,6 +2,7 @@ package io.github.yachiyoclaw.media;
 
 import android.Manifest;
 import android.media.AudioAttributes;
+import android.media.AudioDeviceCallback;
 import android.media.AudioDeviceInfo;
 import android.media.AudioFocusRequest;
 import android.media.AudioFormat;
@@ -38,7 +39,6 @@ import org.json.JSONObject;
 /** Authenticated WSS + native PCM. Long-lived keys are never put in a URL or WebView subprotocol. */
 @CapacitorPlugin(name = "YachiyoRealtime", permissions = @Permission(alias = "microphone", strings = { Manifest.permission.RECORD_AUDIO }))
 public final class YachiyoRealtimePlugin extends Plugin {
-    private static final int MUTED_SILENCE_TAIL_PACKETS = 50; // ~1s tail at 20ms/packet so server VAD finishes turn cleanly.
     private static final int MAX_RMS_QUEUE_SIZE = 128;
     private static final long RMS_POLL_INTERVAL_MS = 33L;
 
@@ -65,20 +65,22 @@ public final class YachiyoRealtimePlugin extends Plugin {
     private volatile boolean listening;
     private volatile boolean muted;
     private volatile boolean microphoneMuted;
+    private volatile boolean focusInterrupted;
     private volatile int generation;
     private volatile int playbackGeneration;
     private volatile String connectionId = "";
     private PluginCall pendingConnect;
     private int inputRate = 24000;
     private int outputRate = 24000;
-    private volatile long framesWritten;
-    private volatile boolean playbackSpeaking;
-    private volatile boolean rmsPolling;
+    private long framesWritten;
+    private boolean playbackSpeaking;
+    private boolean rmsPolling;
     private volatile String audioItem = "";
     private volatile long itemStartFrames;
-    private AcousticEchoCanceler echo;
+    private volatile AcousticEchoCanceler echo;
     private AudioManager audioManager;
     private AudioFocusRequest audioFocusRequest;
+    private AudioDeviceCallback audioDeviceCallback;
     private int previousAudioMode;
     private boolean previousSpeakerphone;
 
@@ -140,7 +142,9 @@ public final class YachiyoRealtimePlugin extends Plugin {
                         AudioTrack output = track;
                         if (output != null && !audioItem.isEmpty()) {
                             long heard = Integer.toUnsignedLong(output.getPlaybackHeadPosition());
-                            if (heard < framesWritten) ws.send(new JSONObject().put("type", "conversation.item.truncate").put("item_id", audioItem).put("content_index", 0).put("audio_end_ms", Math.max(0, heard - itemStartFrames) * 1000 / outputRate).toString());
+                            long totalWritten;
+                            synchronized (rmsQueue) { totalWritten = framesWritten; }
+                            if (heard < totalWritten) ws.send(new JSONObject().put("type", "conversation.item.truncate").put("item_id", audioItem).put("content_index", 0).put("audio_end_ms", Math.max(0, heard - itemStartFrames) * 1000 / outputRate).toString());
                         }
                         interruptPlayback();
                     }
@@ -169,15 +173,61 @@ public final class YachiyoRealtimePlugin extends Plugin {
         });
     }
 
+    private static boolean isExternalCommunicationOutput(int type) {
+        return type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+            type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+            type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+            type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+            type == AudioDeviceInfo.TYPE_USB_HEADSET ||
+            type == AudioDeviceInfo.TYPE_USB_DEVICE ||
+            type == AudioDeviceInfo.TYPE_HEARING_AID ||
+            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                (type == AudioDeviceInfo.TYPE_BLE_HEADSET || type == AudioDeviceInfo.TYPE_BLE_SPEAKER));
+    }
+
+    private void applyCommunicationRoute(AudioManager manager) {
+        if (manager == null) return;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            AudioDeviceInfo preferredExternal = null;
+            AudioDeviceInfo builtinSpeaker = null;
+            for (AudioDeviceInfo device : manager.getAvailableCommunicationDevices()) {
+                int type = device.getType();
+                if (isExternalCommunicationOutput(type) && preferredExternal == null) {
+                    preferredExternal = device;
+                } else if (type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER && builtinSpeaker == null) {
+                    builtinSpeaker = device;
+                }
+            }
+            AudioDeviceInfo target = preferredExternal != null ? preferredExternal : builtinSpeaker;
+            if (target != null) {
+                try { manager.setCommunicationDevice(target); } catch (RuntimeException ignored) {}
+            }
+            return;
+        }
+        boolean externalOutput = false;
+        for (AudioDeviceInfo device : manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
+            if (isExternalCommunicationOutput(device.getType())) {
+                externalOutput = true;
+                break;
+            }
+        }
+        manager.setSpeakerphoneOn(!externalOutput);
+    }
+
     @PluginMethod public synchronized void startMicrophone(PluginCall call) {
         if (!matches(call) || socket == null) { call.reject("realtime_not_connected"); return; }
         if (listening) { call.resolve(); return; }
         if (getPermissionState("microphone") != PermissionState.GRANTED) { call.reject("realtime_microphone_permission_denied"); return; }
+        AudioRecord createdRecorder = null;
+        AcousticEchoCanceler createdEcho = null;
+        boolean micThreadStarted = false;
         try {
             int minimum = AudioRecord.getMinBufferSize(inputRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
             if (minimum <= 0) throw new IllegalStateException();
-            recorder = new AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION, inputRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, Math.max(minimum * 2, inputRate / 5));
-            if (recorder.getState() != AudioRecord.STATE_INITIALIZED) throw new IllegalStateException();
+            createdRecorder = new AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION, inputRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, Math.max(minimum * 2, inputRate / 5));
+            if (createdRecorder.getState() != AudioRecord.STATE_INITIALIZED) throw new IllegalStateException();
+            recorder = createdRecorder;
+            focusInterrupted = false;
             audioManager = (AudioManager) getContext().getSystemService(android.content.Context.AUDIO_SERVICE);
             if (audioManager != null) {
                 previousAudioMode = audioManager.getMode();
@@ -186,57 +236,65 @@ public final class YachiyoRealtimePlugin extends Plugin {
                     .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                     .build();
+                final int focusGeneration = generation;
+                AudioManager.OnAudioFocusChangeListener focusListener = focusChange -> {
+                    if (focusGeneration != generation) return;
+                    if (focusChange == AudioManager.AUDIOFOCUS_LOSS) {
+                        focusInterrupted = true;
+                        emitState("disconnected", "realtime_audio_focus_lost");
+                        disconnectInternal(false);
+                    } else if (focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT || focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK) {
+                        focusInterrupted = true;
+                        interruptPlayback();
+                    } else if (focusChange == AudioManager.AUDIOFOCUS_GAIN) {
+                        focusInterrupted = false;
+                        applyCommunicationRoute(audioManager);
+                    }
+                };
                 audioFocusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
                     .setAudioAttributes(focusAttrs)
+                    .setOnAudioFocusChangeListener(focusListener, main)
                     .setWillPauseWhenDucked(false)
                     .build();
                 audioManager.requestAudioFocus(audioFocusRequest);
                 audioManager.setMode(AudioManager.MODE_IN_COMMUNICATION);
-                boolean externalOutput = false;
-                for (AudioDeviceInfo device : audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
-                    int type = device.getType();
-                    if (
-                        type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
-                        type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
-                        type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
-                        type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
-                        type == AudioDeviceInfo.TYPE_USB_HEADSET ||
-                        type == AudioDeviceInfo.TYPE_USB_DEVICE ||
-                        type == AudioDeviceInfo.TYPE_HEARING_AID ||
-                        (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                            (type == AudioDeviceInfo.TYPE_BLE_HEADSET || type == AudioDeviceInfo.TYPE_BLE_SPEAKER))
-                    ) {
-                        externalOutput = true;
-                        break;
+                applyCommunicationRoute(audioManager);
+                audioDeviceCallback = new AudioDeviceCallback() {
+                    @Override public void onAudioDevicesAdded(AudioDeviceInfo[] addedDevices) {
+                        if (focusGeneration == generation) applyCommunicationRoute(audioManager);
                     }
-                }
-                if (!externalOutput) audioManager.setSpeakerphoneOn(true);
+                    @Override public void onAudioDevicesRemoved(AudioDeviceInfo[] removedDevices) {
+                        if (focusGeneration == generation) applyCommunicationRoute(audioManager);
+                    }
+                };
+                audioManager.registerAudioDeviceCallback(audioDeviceCallback, main);
             }
-            if (AcousticEchoCanceler.isAvailable()) { echo = AcousticEchoCanceler.create(recorder.getAudioSessionId()); if (echo != null) echo.setEnabled(true); }
-            recorder.startRecording();
+            if (AcousticEchoCanceler.isAvailable()) {
+                createdEcho = AcousticEchoCanceler.create(createdRecorder.getAudioSessionId());
+                if (createdEcho != null) {
+                    createdEcho.setEnabled(true);
+                    echo = createdEcho;
+                }
+            }
+            createdRecorder.startRecording();
             listening = true;
-            int active = generation;
-            AudioRecord owned = recorder;
-            new Thread(() -> {
+            final int active = generation;
+            final AudioRecord owned = createdRecorder;
+            final AcousticEchoCanceler ownedEcho = createdEcho;
+            Thread micThread = new Thread(() -> {
                 byte[] buffer = new byte[inputRate / 25]; // 20 ms mono PCM16.
                 long lastLevelAt = 0;
-                int mutedSilentPackets = 0;
                 try {
                     while (listening && active == generation) {
                         int n = owned.read(buffer, 0, buffer.length);
-                        if (n <= 0) throw new IllegalStateException();
-                        if (microphoneMuted) {
-                            // Never upload captured samples while muted; send only a brief ~1s silence tail then stop uploading.
-                            if (mutedSilentPackets < MUTED_SILENCE_TAIL_PACKETS) {
-                                Arrays.fill(buffer, 0, n, (byte) 0);
-                                mutedSilentPackets++;
-                                WebSocket ws = socket;
-                                if (ws == null || ws.queueSize() > 1024 * 1024) throw new IllegalStateException();
-                                ws.send(new JSONObject().put("type", "input_audio_buffer.append").put("audio", Base64.encodeToString(Arrays.copyOf(buffer, n), Base64.NO_WRAP)).toString());
-                            }
+                        if (n <= 0) {
+                            if (!listening || active != generation) break;
+                            throw new IllegalStateException();
+                        }
+                        // Muting or transient audio-focus interruption drops captured audio without uploading zero PCM16.
+                        if (microphoneMuted || focusInterrupted) {
                             continue;
                         }
-                        mutedSilentPackets = 0;
                         long now = android.os.SystemClock.elapsedRealtime();
                         if (now - lastLevelAt >= 100) {
                             double squares = 0;
@@ -254,11 +312,39 @@ public final class YachiyoRealtimePlugin extends Plugin {
                         ws.send(new JSONObject().put("type", "input_audio_buffer.append").put("audio", Base64.encodeToString(Arrays.copyOf(buffer, n), Base64.NO_WRAP)).toString());
                     }
                 } catch (Exception error) {
-                    if (active == generation) { emitState("error", "realtime_audio_input_failed"); disconnectInternal(); }
+                    if (listening && active == generation) {
+                        emitState("error", "realtime_audio_input_failed");
+                        disconnectInternal(false);
+                    }
+                } finally {
+                    // Release AudioRecord & AEC exclusively from the reader thread after read() exits to avoid HAL crashes.
+                    try { owned.stop(); } catch (RuntimeException ignored) {}
+                    try { owned.release(); } catch (RuntimeException ignored) {}
+                    if (ownedEcho != null) {
+                        try { ownedEcho.release(); } catch (RuntimeException ignored) {}
+                    }
+                    if (recorder == owned) recorder = null;
+                    if (echo == ownedEcho) echo = null;
                 }
-            }, "yachiyo-realtime-mic").start();
+            }, "yachiyo-realtime-mic");
+            micThread.start();
+            micThreadStarted = true;
             call.resolve();
-        } catch (RuntimeException error) { disconnectInternal(); call.reject("realtime_microphone_unavailable"); }
+        } catch (RuntimeException error) {
+            if (!micThreadStarted) {
+                if (createdRecorder != null) {
+                    try { createdRecorder.stop(); } catch (RuntimeException ignored) {}
+                    try { createdRecorder.release(); } catch (RuntimeException ignored) {}
+                    if (recorder == createdRecorder) recorder = null;
+                }
+                if (createdEcho != null) {
+                    try { createdEcho.release(); } catch (RuntimeException ignored) {}
+                    if (echo == createdEcho) echo = null;
+                }
+            }
+            disconnectInternal(false);
+            call.reject("realtime_microphone_unavailable");
+        }
     }
 
     @PluginMethod public void sendEvent(PluginCall call) {
@@ -285,25 +371,27 @@ public final class YachiyoRealtimePlugin extends Plugin {
     private boolean matches(PluginCall call) { return connectionId.equals(call.getString("connectionId", "")); }
 
     private void playAudio(String encoded, String item, int active) {
-        if (muted || encoded.isEmpty()) return;
+        if (muted || focusInterrupted || encoded.isEmpty()) return;
         byte[] pcm = Base64.decode(encoded, Base64.DEFAULT);
         if (pcm.length % 2 != 0) { emitState("error", "realtime_audio_format_invalid"); return; }
         if (queuedAudio.addAndGet(pcm.length) > 1024 * 1024) { queuedAudio.addAndGet(-pcm.length); emitState("error", "realtime_audio_buffer_full"); disconnectInternal(); return; }
         int epoch = playbackGeneration;
         playback.execute(() -> {
             try {
-                if (muted || active != generation || epoch != playbackGeneration) return;
+                if (muted || focusInterrupted || active != generation || epoch != playbackGeneration) return;
                 if (track == null) {
                     int size = Math.max(AudioTrack.getMinBufferSize(outputRate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT), outputRate / 2);
                     track = new AudioTrack.Builder().setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()).setAudioFormat(new AudioFormat.Builder().setSampleRate(outputRate).setEncoding(AudioFormat.ENCODING_PCM_16BIT).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build()).setBufferSizeInBytes(size).setTransferMode(AudioTrack.MODE_STREAM).build();
-                    framesWritten = 0;
-                    synchronized (rmsQueue) { rmsQueue.clear(); }
+                    synchronized (rmsQueue) {
+                        framesWritten = 0;
+                        rmsQueue.clear();
+                    }
                     track.play();
                 }
                 // Record item start offset on the playback thread so conversation.item.truncate audio_end_ms stays exact.
                 if (item != null && !item.isEmpty() && !item.equals(audioItem)) {
                     audioItem = item;
-                    itemStartFrames = framesWritten;
+                    synchronized (rmsQueue) { itemStartFrames = framesWritten; }
                 }
                 int chunkLimit = Math.max(960, (outputRate * 2) / 25); // ~40 ms mono PCM16 per RMS frame.
                 int offset = 0;
@@ -313,40 +401,49 @@ public final class YachiyoRealtimePlugin extends Plugin {
                     if ((toWrite & 1) != 0 && toWrite > 1) toWrite -= 1;
                     int written = track.write(pcm, offset, toWrite, AudioTrack.WRITE_BLOCKING);
                     if (written <= 0) throw new IllegalStateException();
-                    long chunkStart = framesWritten;
-                    long chunkEnd = chunkStart + (written / 2);
                     double chunkLevel = computePcm16Level(pcm, offset, written);
+                    boolean becameSpeaking = false;
+                    boolean shouldSchedulePoller = false;
                     synchronized (rmsQueue) {
+                        long chunkStart = framesWritten;
+                        long chunkEnd = chunkStart + (written / 2);
+                        framesWritten = chunkEnd;
                         while (rmsQueue.size() >= MAX_RMS_QUEUE_SIZE) rmsQueue.pollFirst();
                         rmsQueue.addLast(new RmsFrame(chunkStart, chunkEnd, chunkLevel));
+                        if (!playbackSpeaking) {
+                            playbackSpeaking = true;
+                            becameSpeaking = true;
+                        }
+                        if (!rmsPolling) {
+                            rmsPolling = true;
+                            shouldSchedulePoller = true;
+                        }
                     }
                     offset += written;
-                    framesWritten = chunkEnd;
-                    if (!playbackSpeaking) { playbackSpeaking = true; emitState("speaking", ""); }
-                    startPlaybackPoller(active, epoch);
+                    if (becameSpeaking) emitState("speaking", "");
+                    if (shouldSchedulePoller) main.post(() -> pollPlaybackHead(active, epoch));
                 }
             } catch (RuntimeException error) { if (active == generation) emitState("error", "realtime_audio_output_failed"); }
             finally { queuedAudio.addAndGet(-pcm.length); }
         });
     }
 
-    private void startPlaybackPoller(int active, int epoch) {
-        if (rmsPolling) return;
-        rmsPolling = true;
-        main.post(() -> pollPlaybackHead(active, epoch));
-    }
-
     private void pollPlaybackHead(int active, int epoch) {
         AudioTrack current = track;
         if (active != generation || epoch != playbackGeneration || current == null) {
-            rmsPolling = false;
+            synchronized (rmsQueue) { rmsPolling = false; }
             return;
         }
         try {
             long head = Integer.toUnsignedLong(current.getPlaybackHeadPosition());
-            long target = framesWritten;
+            boolean playStopped = current.getPlayState() != AudioTrack.PLAYSTATE_PLAYING;
             double level = 0;
+            boolean finished = false;
             synchronized (rmsQueue) {
+                if (active != generation || epoch != playbackGeneration) {
+                    rmsPolling = false;
+                    return;
+                }
                 while (!rmsQueue.isEmpty() && rmsQueue.peekFirst().endFrame <= head) {
                     rmsQueue.pollFirst();
                 }
@@ -356,11 +453,14 @@ public final class YachiyoRealtimePlugin extends Plugin {
                 } else if (front != null && head == 0 && front.startFrame == 0) {
                     level = front.level;
                 }
+                if (playStopped || (queuedAudio.get() <= 0 && head >= framesWritten)) {
+                    rmsPolling = false;
+                    playbackSpeaking = false;
+                    rmsQueue.clear();
+                    finished = true;
+                }
             }
-            if (current.getPlayState() != AudioTrack.PLAYSTATE_PLAYING || (queuedAudio.get() <= 0 && head >= target)) {
-                rmsPolling = false;
-                playbackSpeaking = false;
-                synchronized (rmsQueue) { rmsQueue.clear(); }
+            if (finished) {
                 emitOutputLevel(connectionId, 0);
                 emitState("silent", "");
                 return;
@@ -368,24 +468,29 @@ public final class YachiyoRealtimePlugin extends Plugin {
             emitOutputLevel(connectionId, level);
             main.postDelayed(() -> pollPlaybackHead(active, epoch), RMS_POLL_INTERVAL_MS);
         } catch (RuntimeException ignored) {
-            rmsPolling = false;
+            synchronized (rmsQueue) { rmsPolling = false; }
         }
     }
 
     private void interruptPlayback() {
         playbackGeneration++;
-        rmsPolling = false;
-        synchronized (rmsQueue) { rmsQueue.clear(); }
+        synchronized (rmsQueue) {
+            rmsPolling = false;
+            playbackSpeaking = false;
+            rmsQueue.clear();
+        }
         String interruptedConnection = connectionId;
         playback.execute(() -> {
             AudioTrack previous = track;
             track = null;
             if (previous != null) { try { previous.pause(); previous.flush(); previous.release(); } catch (RuntimeException ignored) {} }
-            playbackSpeaking = false;
-            framesWritten = 0;
+            synchronized (rmsQueue) {
+                playbackSpeaking = false;
+                framesWritten = 0;
+                rmsQueue.clear();
+            }
             audioItem = "";
             itemStartFrames = 0;
-            synchronized (rmsQueue) { rmsQueue.clear(); }
             emitOutputLevel(interruptedConnection, 0);
             notifyListeners("realtimeState", new JSObject().put("connectionId", interruptedConnection).put("state", "silent"));
         });
@@ -432,18 +537,28 @@ public final class YachiyoRealtimePlugin extends Plugin {
             }
         }
         AudioRecord mic = recorder;
-        recorder = null;
-        if (mic != null) { try { mic.stop(); mic.release(); } catch (RuntimeException ignored) {} }
-        if (echo != null) { echo.release(); echo = null; }
+        if (mic != null) {
+            // Only stop() here to unblock owned.read(); the mic thread's finally block owns release().
+            try { mic.stop(); } catch (RuntimeException ignored) {}
+        }
         if (audioManager != null) {
+            if (audioDeviceCallback != null) {
+                try { audioManager.unregisterAudioDeviceCallback(audioDeviceCallback); } catch (RuntimeException ignored) {}
+                audioDeviceCallback = null;
+            }
             if (audioFocusRequest != null) {
                 try { audioManager.abandonAudioFocusRequest(audioFocusRequest); } catch (RuntimeException ignored) {}
                 audioFocusRequest = null;
             }
-            audioManager.setSpeakerphoneOn(previousSpeakerphone);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                try { audioManager.clearCommunicationDevice(); } catch (RuntimeException ignored) {}
+            } else {
+                audioManager.setSpeakerphoneOn(previousSpeakerphone);
+            }
             audioManager.setMode(previousAudioMode);
             audioManager = null;
         }
+        focusInterrupted = false;
         interruptPlayback();
     }
 

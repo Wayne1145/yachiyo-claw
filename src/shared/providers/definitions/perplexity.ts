@@ -1,6 +1,6 @@
 import { ModelProviderEnum, ModelProviderType } from '../../types'
+import { createLazyModel } from '../lazy-model'
 import { defineProvider } from '../registry'
-import Perplexity from './models/perplexity'
 
 export const perplexityProvider = defineProvider({
   id: ModelProviderEnum.Perplexity,
@@ -19,17 +19,20 @@ export const perplexityProvider = defineProvider({
     ],
   },
   createModel: (config) => {
-    return new Perplexity(
-      {
-        perplexityApiKey: config.effectiveApiKey,
-        model: config.model,
-        temperature: config.settings.temperature,
-        topP: config.settings.topP,
-        maxOutputTokens: config.settings.maxTokens,
-        stream: config.settings.stream,
-      },
-      config.dependencies
-    )
+    return createLazyModel({ name: 'Perplexity API', model: config.model }, async () => {
+      const { default: Perplexity } = await import('./models/perplexity')
+      return new Perplexity(
+        {
+          perplexityApiKey: config.effectiveApiKey,
+          model: config.model,
+          temperature: config.settings.temperature,
+          topP: config.settings.topP,
+          maxOutputTokens: config.settings.maxTokens,
+          stream: config.settings.stream,
+        },
+        config.dependencies
+      )
+    })
   },
   getDisplayName: (modelId, providerSettings) => {
     return `Perplexity API (${providerSettings?.models?.find((m) => m.modelId === modelId)?.nickname || modelId})`

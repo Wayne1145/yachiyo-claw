@@ -31,6 +31,7 @@ import './definitions/chatglm'
 import './definitions/github-copilot'
 import './definitions/bedrock'
 import './definitions/vercel-ai-gateway'
+import { isLazyModel, resolveModel, type LazyModelInterface, type ResolvableModel } from './lazy-model'
 import {
   clearProviderRegistry,
   defineProvider,
@@ -49,8 +50,10 @@ export {
   getProviderDefinition,
   getSystemProviders,
   hasProvider,
+  isLazyModel,
+  resolveModel,
 }
-export type { CreateModelConfig, ProviderDefinition, ProviderDefinitionInput }
+export type { CreateModelConfig, LazyModelInterface, ProviderDefinition, ProviderDefinitionInput, ResolvableModel }
 
 export function isBuiltinProviderId(providerId: string): boolean {
   return !!getProviderDefinition(providerId)
@@ -191,4 +194,13 @@ export function getModel(
   }
 
   throw new Error(`Cannot find model with provider: ${settings.provider}`)
+}
+
+export async function getModelAsync(
+  settings: SessionSettings,
+  globalSettings: Settings,
+  config: Config,
+  dependencies: ModelDependencies
+): Promise<ResolvableModel> {
+  return resolveModel(getModel(settings, globalSettings, config, dependencies))
 }

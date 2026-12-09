@@ -1,7 +1,8 @@
-import type { TaskSession } from '@shared/types'
+import type { Session, TaskSession } from '@shared/types'
 import { router } from '@/router'
 import * as chatStore from '@/stores/chatStore'
 import { switchCurrentSession } from '@/stores/sessionActions'
+import { cancelTaskGeneration, isTaskGenerating } from '@/stores/taskSessionActions'
 import {
   createTaskSession,
   getTaskSession,
@@ -11,7 +12,22 @@ import {
 } from '@/stores/taskSessionStore'
 import { getAgentWorkingDirectory } from './agent-broker'
 import { copyAgentSessionConfig, getAgentSessionConfig, saveAgentSessionConfig } from './agent-session-config'
-import { createChatSessionFromTask, syncTaskSessionToChat } from './conversation-sync'
+import { createChatSessionFromTask, sanitizeBridgedMessage, syncTaskSessionToChat } from './conversation-sync'
+
+function cancelActiveChatSessionGenerations(chat: Session): void {
+  for (const message of chat.messages) {
+    if (message.cancel || message.generating) {
+      message.cancel?.()
+    }
+  }
+  for (const thread of chat.threads ?? []) {
+    for (const message of thread.messages) {
+      if (message.cancel || message.generating) {
+        message.cancel?.()
+      }
+    }
+  }
+}
 
 export async function findTaskForChatSession(sessionId: string): Promise<TaskSession | null> {
   const tasks = await listAllTaskSessions()
@@ -22,22 +38,34 @@ export async function ensureAgentTaskForChat(sessionId: string): Promise<TaskSes
   const chat = await chatStore.getSession(sessionId)
   if (!chat) throw new Error('chat_session_not_found')
 
-  const taskMessages = chat.messages.filter((message) => message.role !== 'system')
+  // Stop any in-flight Chat stream before copying messages into Agent mode so
+  // half-streamed `generating: true` drafts or dual streams never race.
+  cancelActiveChatSessionGenerations(chat)
+
+  // Mirror the initiator (Chat) as the single source of truth in its exact array order.
+  // Never re-sort by `timestamp`: editing an older message in Chat updates its timestamp
+  // to `Date.now()`, which previously teleported edited messages to the end, dropped edits,
+  // and resurrected deleted messages from stale task history.
+  const mirroredMessages = chat.messages
+    .filter((message) => message.role !== 'system')
+    .map((message) => sanitizeBridgedMessage(message))
   const workingDirectory = getAgentSessionConfig(sessionId).workingDirectory || getAgentWorkingDirectory()
   const existing = await findTaskForChatSession(sessionId)
   if (existing) {
-    const existingIds = new Set(existing.messages.map((message) => message.id))
-    const mergedMessages = [
-      ...existing.messages,
-      ...taskMessages.filter((message) => !existingIds.has(message.id)),
-    ].sort((left, right) => (left.timestamp ?? 0) - (right.timestamp ?? 0))
+    if (isTaskGenerating()) {
+      await cancelTaskGeneration(existing.id)
+    }
     return (
-      (await updateTaskSession(existing.id, {
-        name: chat.name,
-        messages: mergedMessages,
-        settings: chat.settings,
-        workingDirectory,
-      })) || existing
+      (await updateTaskSession(
+        existing.id,
+        {
+          name: chat.name,
+          messages: mirroredMessages,
+          settings: chat.settings,
+          workingDirectory,
+        },
+        { skipLinkedChatSync: true }
+      )) || existing
     )
   }
 
@@ -45,25 +73,30 @@ export async function ensureAgentTaskForChat(sessionId: string): Promise<TaskSes
     linkedSessionId: chat.id,
     name: chat.name,
     workingDirectory,
-    messages: taskMessages,
+    messages: mirroredMessages,
     settings: chat.settings,
   })
 }
 
 export async function ensureChatSessionForTask(taskId: string): Promise<string> {
+  // Actively stop any in-flight Agent loop before mirroring Task -> Chat so
+  // background steps cannot keep running or overwrite Chat after switching.
+  await cancelTaskGeneration(taskId)
+
   const task = await getTaskSession(taskId)
   if (!task) throw new Error('task_session_not_found')
 
   if (task.linkedSessionId) {
     const linked = await chatStore.getSession(task.linkedSessionId)
     if (linked) {
+      cancelActiveChatSessionGenerations(linked)
       await syncTaskSessionToChat(task)
       return linked.id
     }
   }
 
   const chat = await createChatSessionFromTask(task)
-  await updateTaskSession(task.id, { linkedSessionId: chat.id })
+  await updateTaskSession(task.id, { linkedSessionId: chat.id }, { skipLinkedChatSync: true })
   return chat.id
 }
 
@@ -76,6 +109,9 @@ export async function openChatSessionAsAgent(sessionId: string): Promise<void> {
 }
 
 export async function openTaskSessionAsChat(taskId: string): Promise<void> {
+  if (taskSessionStore.getState().currentTaskId === taskId) {
+    taskSessionStore.getState().setCurrentTaskId(null)
+  }
   const sessionId = await ensureChatSessionForTask(taskId)
   copyAgentSessionConfig(taskId, sessionId)
   saveAgentSessionConfig(sessionId, { enabled: false, allowDangerousForConversation: false })

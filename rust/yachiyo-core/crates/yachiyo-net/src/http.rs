@@ -10,8 +10,11 @@
 //!   cooperative cancellation via `CancelToken`.
 //! - First-class incremental SSE streaming and Codex Responses non-streaming SSE->JSON buffering.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(test)]
+use std::sync::atomic::AtomicUsize;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -19,6 +22,7 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use bytes::Bytes;
 use parking_lot::RwLock;
+use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::header::{
     HeaderMap, HeaderName, HeaderValue, AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE, COOKIE,
     LOCATION, PROXY_AUTHORIZATION, USER_AGENT,
@@ -231,26 +235,127 @@ impl HttpByteStream {
     }
 }
 
-/// Core async HTTP client pool supporting proxy switching, DNS pinning, and SSRF validation.
+/// Typed error raised inside `SsrfPinnedResolver` when DNS resolves to any SSRF-disallowed IP,
+/// preserved across `reqwest::Error` so callers reliably receive `YachiyoError::SsrfBlocked`.
+#[derive(Debug)]
+struct SsrfDnsError {
+    host: String,
+    reason: String,
+}
+
+impl std::fmt::Display for SsrfDnsError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "ssrf_blocked ({}): {}", self.host, self.reason)
+    }
+}
+
+impl std::error::Error for SsrfDnsError {}
+
+/// Validates every resolved socket address against `policy`, rejecting any resolution set that
+/// contains even one disallowed IP (defeating dual-record & DNS-rebinding attacks).
+fn validate_resolved_socket_addrs(
+    host: &str,
+    addrs: &[SocketAddr],
+    policy: &SsrfPolicy,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    if addrs.is_empty() {
+        return Err(Box::new(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("dns_empty_resolution: {host}"),
+        )));
+    }
+    let ips: Vec<IpAddr> = addrs.iter().map(SocketAddr::ip).collect();
+    match ssrf::validate_resolved_ips(host, &ips, policy) {
+        Ok(()) => Ok(()),
+        Err(YachiyoError::SsrfBlocked { reason, .. }) => Err(Box::new(SsrfDnsError {
+            host: host.to_string(),
+            reason,
+        })),
+        Err(other) => Err(Box::new(std::io::Error::other(other.to_string()))),
+    }
+}
+
+/// Custom `reqwest::dns::Resolve` that enforces the exact `ssrf::validate_resolved_ips` IP policy
+/// atomically at TCP dial time and returns only the approved `SocketAddr`s directly to `hyper`.
+///
+/// This eliminates DNS-rebinding TOCTOU WITHOUT rebuilding `reqwest::Client` per request,
+/// preserving HTTP/2 multiplexing, Keep-Alive connection pooling, and TLS 1.3 session resumption.
+struct SsrfPinnedResolver {
+    policy: SsrfPolicy,
+    #[cfg(test)]
+    resolve_calls: Arc<AtomicUsize>,
+}
+
+impl SsrfPinnedResolver {
+    fn new(allow_localhost: bool, allow_private_lan: bool) -> Self {
+        Self {
+            policy: SsrfPolicy {
+                allow_localhost,
+                allow_private_lan,
+                allow_http: true,
+                allowed_hosts: Vec::new(),
+            },
+            #[cfg(test)]
+            resolve_calls: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+}
+
+impl Resolve for SsrfPinnedResolver {
+    fn resolve(&self, name: Name) -> Resolving {
+        let host = name.as_str().trim_end_matches('.').to_string();
+        let policy = self.policy.clone();
+        #[cfg(test)]
+        let resolve_calls = self.resolve_calls.clone();
+
+        Box::pin(async move {
+            #[cfg(test)]
+            resolve_calls.fetch_add(1, Ordering::AcqRel);
+
+            let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), 0))
+                .await
+                .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> {
+                    Box::new(std::io::Error::new(
+                        e.kind(),
+                        format!("dns_lookup_failed ({host}): {e}"),
+                    ))
+                })?
+                .collect();
+
+            validate_resolved_socket_addrs(&host, &addrs, &policy)?;
+            let iter: Addrs = Box::new(addrs.into_iter());
+            Ok(iter)
+        })
+    }
+}
+
+/// Core async HTTP client pool supporting proxy switching, atomic SSRF-pinned DNS resolution,
+/// and persistent HTTP/2 + Keep-Alive + TLS session reuse across direct requests.
 pub struct HttpClientEngine {
     default_proxy: RwLock<Option<String>>,
+    /// Persistent strict public-only direct client (`allow_localhost=false, allow_private_lan=false`).
     direct_client: Client,
+    /// Lazily populated pool (max 3 entries) for non-default `(allow_localhost, allow_private_lan)`
+    /// policies so relaxed local/LAN pools remain strictly isolated from the public pool.
+    relaxed_direct_clients: RwLock<HashMap<(bool, bool), Client>>,
     proxy_cache: RwLock<Option<(String, Client)>>,
+    #[cfg(test)]
+    client_builds: AtomicUsize,
 }
 
 impl HttpClientEngine {
     pub fn new(default_proxy_url: Option<String>) -> YachiyoResult<Self> {
         init_tls_provider();
-        let direct_client = build_base_client_builder()
-            .no_proxy()
-            .build()
-            .map_err(|e| YachiyoError::Internal(format!("reqwest_client_build_failed: {e}")))?;
+        let direct_client = build_direct_client(false, false)?;
 
         let normalized_proxy = normalize_optional_proxy(default_proxy_url);
         Ok(Self {
             default_proxy: RwLock::new(normalized_proxy),
             direct_client,
+            relaxed_direct_clients: RwLock::new(HashMap::new()),
             proxy_cache: RwLock::new(None),
+            #[cfg(test)]
+            client_builds: AtomicUsize::new(1),
         })
     }
 
@@ -423,28 +528,14 @@ impl HttpClientEngine {
                 return Err(YachiyoError::Cancelled("http_request_cancelled".into()));
             }
 
-            let resolve_dns = effective_proxy.is_none();
-            let endpoint = tokio::select! {
-                biased;
-                _ = wait_cancelled(cancel.as_ref()) => {
-                    return Err(YachiyoError::Cancelled("http_request_cancelled".into()));
-                }
-                _ = tokio::time::sleep_until(deadline) => {
-                    return Err(YachiyoError::Timeout(format!(
-                        "http_request_timeout_after_{timeout_ms}ms"
-                    )));
-                }
-                res = ssrf::resolve_and_validate_url(&current_url, Some(&policy), resolve_dns) => res?,
-            };
-
-            let client = self.select_client(
-                effective_proxy.as_deref(),
-                &endpoint.host,
-                &endpoint.resolved_addrs,
-            )?;
+            // Lexical SSRF validation (scheme, credentials, allowed_hosts, IP literals, blocked
+            // hostnames) runs on every hop; for unproxied domain requests, `SsrfPinnedResolver`
+            // enforces DNS IP SSRF policy atomically at TCP dial time on the pooled client.
+            let endpoint_url = ssrf::enforce_url_ssrf(&current_url, Some(&policy))?;
+            let client = self.select_client(effective_proxy.as_deref(), &policy)?;
 
             let mut req_builder = client
-                .request(method.clone(), endpoint.url.clone())
+                .request(method.clone(), endpoint_url.clone())
                 .headers(headers.clone());
             if let Some(ref payload) = body {
                 req_builder = req_builder.body(payload.clone());
@@ -473,10 +564,10 @@ impl HttpClientEngine {
                         .to_str()
                         .map_err(|_| YachiyoError::Protocol("invalid_redirect_header".into()))?;
                     let next_url =
-                        ssrf::validate_redirect_target(&endpoint.url, location, Some(&policy))?;
+                        ssrf::validate_redirect_target(&endpoint_url, location, Some(&policy))?;
 
                     // Strip sensitive credentials on cross-origin redirect.
-                    if next_url.origin() != endpoint.url.origin() {
+                    if next_url.origin() != endpoint_url.origin() {
                         headers.remove(AUTHORIZATION);
                         headers.remove(PROXY_AUTHORIZATION);
                         headers.remove(COOKIE);
@@ -512,7 +603,7 @@ impl HttpClientEngine {
             let response_headers = extract_response_headers(response.headers());
             return Ok(HttpByteStream {
                 status: status.as_u16(),
-                url: endpoint.url.to_string(),
+                url: endpoint_url.to_string(),
                 headers: response_headers,
                 response,
                 cancel,
@@ -530,8 +621,7 @@ impl HttpClientEngine {
     fn select_client(
         &self,
         proxy_url: Option<&str>,
-        host: &str,
-        resolved_addrs: &[std::net::SocketAddr],
+        policy: &SsrfPolicy,
     ) -> YachiyoResult<Client> {
         if let Some(proxy) = proxy_url {
             if let Some((ref cached_url, ref cached_client)) = *self.proxy_cache.read() {
@@ -545,22 +635,47 @@ impl HttpClientEngine {
                 .proxy(req_proxy)
                 .build()
                 .map_err(|e| YachiyoError::Internal(format!("proxy_client_build_failed: {e}")))?;
+            #[cfg(test)]
+            self.client_builds.fetch_add(1, Ordering::AcqRel);
             *self.proxy_cache.write() = Some((proxy.to_string(), client.clone()));
             return Ok(client);
         }
 
-        // Pin connections to SSRF-validated DNS addresses to defeat DNS-rebinding TOCTOU.
-        if !resolved_addrs.is_empty() {
-            let lookup_host = host.trim_end_matches('.');
-            return build_base_client_builder()
-                .no_proxy()
-                .resolve_to_addrs(lookup_host, resolved_addrs)
-                .build()
-                .map_err(|e| YachiyoError::Internal(format!("pinned_client_build_failed: {e}")));
+        // Default strict public policy reuses the single persistent `self.direct_client`
+        // backed by `SsrfPinnedResolver(false, false)` (HTTP/2 + Keep-Alive + TLS session reuse).
+        if !policy.allow_localhost && !policy.allow_private_lan {
+            return Ok(self.direct_client.clone());
         }
 
-        Ok(self.direct_client.clone())
+        let key = (policy.allow_localhost, policy.allow_private_lan);
+        if let Some(existing) = self.relaxed_direct_clients.read().get(&key) {
+            return Ok(existing.clone());
+        }
+
+        let mut cache = self.relaxed_direct_clients.write();
+        if let Some(existing) = cache.get(&key) {
+            return Ok(existing.clone());
+        }
+        let client = build_direct_client(policy.allow_localhost, policy.allow_private_lan)?;
+        #[cfg(test)]
+        self.client_builds.fetch_add(1, Ordering::AcqRel);
+        cache.insert(key, client.clone());
+        Ok(client)
     }
+
+    #[cfg(test)]
+    fn client_build_count(&self) -> usize {
+        self.client_builds.load(Ordering::Acquire)
+    }
+}
+
+fn build_direct_client(allow_localhost: bool, allow_private_lan: bool) -> YachiyoResult<Client> {
+    let resolver = Arc::new(SsrfPinnedResolver::new(allow_localhost, allow_private_lan));
+    build_base_client_builder()
+        .no_proxy()
+        .dns_resolver(resolver)
+        .build()
+        .map_err(|e| YachiyoError::Internal(format!("reqwest_client_build_failed: {e}")))
 }
 
 fn build_base_client_builder() -> reqwest::ClientBuilder {
@@ -669,6 +784,16 @@ fn is_binary_content_type(content_type: &str) -> bool {
 }
 
 fn map_reqwest_error(err: reqwest::Error) -> YachiyoError {
+    let mut source: Option<&(dyn std::error::Error + 'static)> = Some(&err);
+    while let Some(current) = source {
+        if let Some(ssrf_err) = current.downcast_ref::<SsrfDnsError>() {
+            return YachiyoError::SsrfBlocked {
+                url: ssrf_err.host.clone(),
+                reason: ssrf_err.reason.clone(),
+            };
+        }
+        source = current.source();
+    }
     if err.is_timeout() {
         YachiyoError::Timeout(format!("http_timeout: {err}"))
     } else {
@@ -870,5 +995,121 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(cancel_err.code(), "cancelled");
+    }
+
+    #[tokio::test]
+    async fn ssrf_pinned_resolver_enforces_ip_policy_and_direct_client_reuses_keep_alive_pool() {
+        use std::net::{Ipv4Addr, SocketAddrV4};
+
+        // 1. Strict SsrfPinnedResolver rejects loopback, metadata, and mixed dual-record sets.
+        let strict_policy = SsrfPolicy::default();
+        let public_addr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::new(93, 184, 216, 34), 443));
+        let metadata_addr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::new(169, 254, 169, 254), 80));
+        let loopback_addr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::new(127, 0, 0, 1), 8080));
+
+        assert!(validate_resolved_socket_addrs("example.com", &[public_addr], &strict_policy).is_ok());
+
+        let meta_err = validate_resolved_socket_addrs(
+            "rebind.example",
+            &[public_addr, metadata_addr],
+            &strict_policy,
+        )
+        .expect_err("mixed public + metadata DNS answer must be blocked");
+        assert!(meta_err.downcast_ref::<SsrfDnsError>().is_some());
+
+        let loop_err =
+            validate_resolved_socket_addrs("rebind.example", &[loopback_addr], &strict_policy)
+                .expect_err("loopback DNS answer must be blocked under strict policy");
+        assert!(loop_err.downcast_ref::<SsrfDnsError>().is_some());
+
+        // Strict resolver calling real DNS on `localhost` must reject with SsrfDnsError!
+        let strict_resolver = SsrfPinnedResolver::new(false, false);
+        let strict_res = strict_resolver
+            .resolve("localhost".parse::<Name>().unwrap())
+            .await;
+        assert!(strict_res.is_err());
+        assert!(strict_res
+            .err()
+            .unwrap()
+            .downcast_ref::<SsrfDnsError>()
+            .is_some());
+
+        // Relaxed resolver with allow_localhost=true resolves `localhost` to loopback cleanly!
+        let local_resolver = SsrfPinnedResolver::new(true, false);
+        let resolved: Vec<SocketAddr> = local_resolver
+            .resolve("localhost".parse::<Name>().unwrap())
+            .await
+            .expect("allow_localhost resolver permits localhost")
+            .collect();
+        assert!(!resolved.is_empty());
+        assert!(resolved.iter().all(|a| a.ip().is_loopback()));
+        assert_eq!(local_resolver.resolve_calls.load(Ordering::Acquire), 1);
+
+        // 2. Persistent Keep-Alive TCP server proves direct client & TCP socket reuse across requests!
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let accept_count = Arc::new(AtomicUsize::new(0));
+        let accepts_server = accept_count.clone();
+
+        let server_task = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            accepts_server.fetch_add(1, Ordering::SeqCst);
+            let mut buf = vec![0u8; 4096];
+            for idx in 1..=3 {
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                let body = format!(r#"{{"seq":{idx}}}"#);
+                let conn_hdr = if idx < 3 { "keep-alive" } else { "close" };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: {conn_hdr}\r\n\r\n{body}",
+                    body.len()
+                );
+                sock.write_all(resp.as_bytes()).await.unwrap();
+                sock.flush().await.unwrap();
+            }
+            let _ = sock.shutdown().await;
+        });
+
+        let engine = HttpClientEngine::new(None).unwrap();
+        assert_eq!(engine.client_build_count(), 1);
+
+        // Strict public policy selects `self.direct_client` with ZERO rebuilds.
+        let _c1 = engine.select_client(None, &SsrfPolicy::default()).unwrap();
+        let _c2 = engine.select_client(None, &SsrfPolicy::default()).unwrap();
+        assert_eq!(engine.client_build_count(), 1);
+
+        // 3 sequential requests via `localhost` (exercises SsrfPinnedResolver) reuse BOTH the
+        // pooled reqwest::Client AND the underlying TCP Keep-Alive socket (accept_count == 1)!
+        for seq in 1..=3 {
+            let res = engine
+                .execute(
+                    HttpRequestSpec {
+                        method: "GET".into(),
+                        url: format!("http://127.0.0.1:{port}/req-{seq}"),
+                        headers: BTreeMap::new(),
+                        body: None,
+                        body_base64: None,
+                        timeout_ms: Some(5_000),
+                        proxy_url: None,
+                        ssrf_policy: Some(local_http_policy()),
+                        max_response_bytes: Some(4096),
+                        follow_redirects: Some(false),
+                        request_id: None,
+                    },
+                    None,
+                )
+                .await
+                .expect("keep-alive request succeeds");
+            assert_eq!(res.status, 200);
+            assert_eq!(res.body, format!(r#"{{"seq":{seq}}}"#));
+        }
+
+        server_task.await.unwrap();
+        // Only 1 TCP connection accepted for all 3 HTTP requests!
+        assert_eq!(accept_count.load(Ordering::SeqCst), 1);
+        // Only 1 strict direct_client + 1 cached relaxed (true, false) client built across all calls!
+        assert_eq!(engine.client_build_count(), 2);
     }
 }

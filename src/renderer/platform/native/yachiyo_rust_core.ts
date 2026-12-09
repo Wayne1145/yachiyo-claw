@@ -588,8 +588,20 @@ export const UNAVAILABLE_RUST_CORE_STATUS: RustCoreStatus = {
   localInferenceHostAttached: false,
 }
 
+/**
+ * Unready status states (plugin still warming up, Direct Boot locked keystore, or transient
+ * bridge error) are cached for at most 3 s so the UI self-heals automatically once unlocked
+ * without spamming JNI on rapid back-to-back probes.
+ */
+export const UNREADY_RUST_CORE_STATUS_TTL_MS = 3_000
+
 let cachedStatus: RustCoreStatus | null = null
+let cachedStatusExpiresAt: number | null = null
 let pendingStatusPromise: Promise<RustCoreStatus> | null = null
+
+function isFullyReadyStatus(status: RustCoreStatus): boolean {
+  return status.loaded && status.available && status.initialized && status.keystoreHostAttached
+}
 
 function normalizeRustCoreStatus(raw: Partial<RustCoreStatus> | null | undefined): RustCoreStatus {
   if (!raw || typeof raw !== 'object') return UNAVAILABLE_RUST_CORE_STATUS
@@ -620,6 +632,7 @@ function normalizeRustCoreStatus(raw: Partial<RustCoreStatus> | null | undefined
 
 export function resetRustCoreStatusCache(): void {
   cachedStatus = null
+  cachedStatusExpiresAt = null
   pendingStatusPromise = null
 }
 
@@ -628,7 +641,9 @@ export async function getRustCoreStatus(options: { forceRefresh?: boolean } = {}
     return UNAVAILABLE_RUST_CORE_STATUS
   }
   if (!options.forceRefresh && cachedStatus) {
-    return cachedStatus
+    if (cachedStatusExpiresAt === null || Date.now() < cachedStatusExpiresAt) {
+      return cachedStatus
+    }
   }
   if (!options.forceRefresh && pendingStatusPromise) {
     return pendingStatusPromise
@@ -639,9 +654,13 @@ export async function getRustCoreStatus(options: { forceRefresh?: boolean } = {}
       const raw = await yachiyoRustCoreNative.status()
       const normalized = normalizeRustCoreStatus(raw)
       cachedStatus = normalized
+      cachedStatusExpiresAt = isFullyReadyStatus(normalized)
+        ? null
+        : Date.now() + UNREADY_RUST_CORE_STATUS_TTL_MS
       return normalized
     } catch {
       cachedStatus = UNAVAILABLE_RUST_CORE_STATUS
+      cachedStatusExpiresAt = Date.now() + UNREADY_RUST_CORE_STATUS_TTL_MS
       return UNAVAILABLE_RUST_CORE_STATUS
     } finally {
       if (pendingStatusPromise === probe) {

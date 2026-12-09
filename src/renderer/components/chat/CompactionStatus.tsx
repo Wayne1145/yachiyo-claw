@@ -76,26 +76,33 @@ export const CompactionStatus = memo(function CompactionStatus({ sessionId }: Co
     return (
       <Box className="rounded-xl border border-solid border-chatbox-border-error bg-chatbox-background-error-secondary shadow-sm p-3">
         <Flex align="flex-start" justify="space-between" gap="xs">
-          <Flex
-            align="flex-start"
-            gap="xs"
-            className="flex-1 min-w-0 cursor-pointer"
-            onClick={() => isTruncated && setExpanded(!expanded)}
-          >
-            <ScalableIcon icon={IconAlertCircle} size={16} className="text-chatbox-tint-error flex-shrink-0 mt-0.5" />
-            {isTruncated ? (
-              <ActionIcon variant="transparent" size="xs" c="chatbox-error" p={0} className="mt-0.5">
-                {expanded ? <IconChevronUp size={14} /> : <IconChevronDown size={14} />}
-              </ActionIcon>
-            ) : null}
-            <Text
-              size="sm"
-              c="chatbox-error"
-              className={`min-w-0 ${isTruncated && !expanded ? 'truncate' : 'whitespace-pre-wrap break-all'}`}
+          {isTruncated ? (
+            <button
+              type="button"
+              aria-expanded={expanded}
+              className="flex flex-1 min-w-0 items-start gap-2 border-0 bg-transparent p-0 text-left cursor-pointer outline-none"
+              onClick={() => setExpanded(!expanded)}
             >
-              {isTruncated && !expanded ? getTruncatedText(errorText) : errorText}
-            </Text>
-          </Flex>
+              <ScalableIcon icon={IconAlertCircle} size={16} className="text-chatbox-tint-error flex-shrink-0 mt-0.5" />
+              <span aria-hidden="true" className="mt-0.5 inline-flex shrink-0 text-chatbox-tint-error">
+                {expanded ? <IconChevronUp size={14} /> : <IconChevronDown size={14} />}
+              </span>
+              <Text
+                size="sm"
+                c="chatbox-error"
+                className={`min-w-0 ${!expanded ? 'truncate' : 'whitespace-pre-wrap break-all'}`}
+              >
+                {!expanded ? getTruncatedText(errorText) : errorText}
+              </Text>
+            </button>
+          ) : (
+            <Flex align="flex-start" gap="xs" className="flex-1 min-w-0">
+              <ScalableIcon icon={IconAlertCircle} size={16} className="text-chatbox-tint-error flex-shrink-0 mt-0.5" />
+              <Text size="sm" c="chatbox-error" className="min-w-0 whitespace-pre-wrap break-all">
+                {errorText}
+              </Text>
+            </Flex>
+          )}
           <Flex align="center" gap="xs" className="flex-shrink-0">
             <Button
               size={isSmallScreen ? 'sm' : 'xs'}
@@ -144,7 +151,7 @@ export const CompactionStatus = memo(function CompactionStatus({ sessionId }: Co
   return (
     <Box className="rounded-xl bg-chatbox-background-tertiary border border-chatbox-border-primary shadow-sm p-3">
       <Flex align="center" gap="xs" justify="center">
-        <ScalableIcon icon={IconLoader2} size={16} className="animate-spin text-chatbox-tertiary" />
+        <ScalableIcon icon={IconLoader2} size={16} className="animate-spin text-chatbox-tint-tertiary" />
         <Text size="sm" c="chatbox-tertiary">
           {t('Compacting conversation...')}
         </Text>

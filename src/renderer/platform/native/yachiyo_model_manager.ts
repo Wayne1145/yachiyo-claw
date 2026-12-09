@@ -195,23 +195,57 @@ const MAX_TOOL_MARKUP_OPENER_LENGTH = Math.max(...TOOL_MARKUP_OPENERS.map((opene
 /** Conservative default token cap for ephemeral utility calls so native runtimes preserve main KV cache. */
 const DEFAULT_EPHEMERAL_MAX_TOKENS = 384
 
+/** 1:1 UTF-16 index-preserving ASCII lowercasing so opener offsets map identically to raw text. */
+function toAsciiLower(value: string): string {
+  let out = ''
+  let changed = false
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i)
+    if (code >= 65 && code <= 90) {
+      if (!changed) {
+        out = value.slice(0, i)
+        changed = true
+      }
+      out += String.fromCharCode(code + 32)
+    } else if (changed) {
+      out += value[i]
+    }
+  }
+  return changed ? out : value
+}
+
+function findFirstToolOpenerIndex(text: string, scanFrom: number): number {
+  const startOffset = Math.max(0, scanFrom)
+  const sliceLower = toAsciiLower(text.slice(startOffset))
+  let found = -1
+  for (const opener of TOOL_MARKUP_OPENERS) {
+    const idx = sliceLower.indexOf(opener)
+    if (idx >= 0) {
+      const absolute = startOffset + idx
+      found = found < 0 ? absolute : Math.min(found, absolute)
+    }
+  }
+  return found
+}
+
 /**
  * Length of the prefix of `text` that is safe to show immediately: everything
- * before the first complete markup opener, and before any trailing substring
- * that could still grow into one. `scanFrom` keeps streaming checks O(1) amortized.
+ * before the first complete markup opener (case-insensitive), and before any
+ * trailing substring that could still grow into one. `scanFrom` keeps streaming checks O(1) amortized.
  */
 function streamSafeLength(text: string, scanFrom = 0): number {
   const startOffset = Math.max(0, scanFrom)
+  const sliceLower = toAsciiLower(text.slice(startOffset))
   let safe = text.length
   for (const opener of TOOL_MARKUP_OPENERS) {
-    const complete = text.indexOf(opener, startOffset)
-    if (complete >= 0) safe = Math.min(safe, complete)
+    const complete = sliceLower.indexOf(opener)
+    if (complete >= 0) safe = Math.min(safe, startOffset + complete)
     // Only a suffix that is a strict prefix of an opener can still grow into
     // markup; hold back from its first possible start character.
-    const earliest = Math.max(startOffset, text.length - opener.length + 1)
-    for (let start = earliest; start < text.length; start++) {
-      if (text[start] === '<' && opener.startsWith(text.slice(start))) {
-        safe = Math.min(safe, start)
+    const earliestLocal = Math.max(0, sliceLower.length - opener.length + 1)
+    for (let localStart = earliestLocal; localStart < sliceLower.length; localStart++) {
+      if (sliceLower[localStart] === '<' && opener.startsWith(sliceLower.slice(localStart))) {
+        safe = Math.min(safe, startOffset + localStart)
         break
       }
     }
@@ -503,17 +537,13 @@ export class NativeLocalInferenceAdapter implements LocalInferenceAdapter {
 
     const flushSafeText = (): { type: 'text'; text: string } | undefined => {
       if (pendingText.length <= streamedTextLength || markupDetectedAt >= 0) return undefined
-      const safe = hasTools
-        ? streamSafeLength(pendingText, Math.max(0, streamedTextLength - MAX_TOOL_MARKUP_OPENER_LENGTH + 1))
-        : pendingText.length
+      const scanFrom = Math.max(0, streamedTextLength - MAX_TOOL_MARKUP_OPENER_LENGTH + 1)
+      const safe = hasTools ? streamSafeLength(pendingText, scanFrom) : pendingText.length
       if (hasTools && safe < pendingText.length) {
-        // Lock out further live text once a complete tool opener has appeared.
-        for (const opener of TOOL_MARKUP_OPENERS) {
-          const openerIdx = pendingText.indexOf(opener, Math.max(0, streamedTextLength - opener.length + 1))
-          if (openerIdx >= 0) {
-            markupDetectedAt = openerIdx
-            break
-          }
+        // Lock out further live text once a complete tool opener has appeared (case-insensitive).
+        const openerIdx = findFirstToolOpenerIndex(pendingText, scanFrom)
+        if (openerIdx >= 0) {
+          markupDetectedAt = openerIdx
         }
       }
       if (safe <= streamedTextLength) return undefined

@@ -35,8 +35,50 @@ import {
 } from '@/platform/native/yachiyo_scheduler'
 
 const STORAGE_KEY = 'yachiyo-scheduled-agent-tasks-v1'
+const MANUAL_RUN_OVERLAY_KEY = 'yachiyo-scheduled-manual-runs-v1'
 const CHANGE_EVENT = 'yachiyo-scheduled-agent-tasks-change'
 const NATIVE_MIGRATION_KEY = 'yachiyo-scheduled-agent-tasks-native-migrated-v1'
+
+interface ManualRunOverlay {
+  lastRunAt: number
+  lastSessionId?: string
+  lastError?: string
+  status?: ScheduledTaskStatus
+}
+
+function readManualRunOverlays(): Record<string, ManualRunOverlay> {
+  if (typeof localStorage === 'undefined') return {}
+  try {
+    const parsed: unknown = JSON.parse(localStorage.getItem(MANUAL_RUN_OVERLAY_KEY) || '{}')
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+    return parsed as Record<string, ManualRunOverlay>
+  } catch {
+    return {}
+  }
+}
+
+function writeManualRunOverlays(map: Record<string, ManualRunOverlay>): void {
+  if (typeof localStorage === 'undefined') return
+  try {
+    localStorage.setItem(MANUAL_RUN_OVERLAY_KEY, JSON.stringify(map))
+  } catch {
+    // Best-effort persistence when storage quota is tight.
+  }
+}
+
+function saveManualRunOverlay(id: string, entry: ManualRunOverlay): void {
+  const map = readManualRunOverlays()
+  map[id] = entry
+  writeManualRunOverlays(map)
+}
+
+function deleteManualRunOverlay(id: string): void {
+  const map = readManualRunOverlays()
+  if (id in map) {
+    delete map[id]
+    writeManualRunOverlays(map)
+  }
+}
 
 export type ScheduledTaskRepeat = 'once' | 'daily' | 'weekly'
 export type ScheduledTaskStatus = 'scheduled' | 'running' | 'completed' | 'failed'
@@ -165,8 +207,11 @@ export function parseNativeScheduleResultMeta(raw?: string): NativeScheduleResul
   }
 }
 
-export function projectNativeSchedule(record: ScheduleRecord): ScheduledAgentTask {
-  const previous = cachedTasks.find((task) => task.id === record.id)
+export function projectNativeSchedule(
+  record: ScheduleRecord,
+  previousOverride?: ScheduledAgentTask
+): ScheduledAgentTask {
+  const previous = previousOverride ?? cachedTasks.find((task) => task.id === record.id)
   const interrupted = record.status === 'running' && !isTaskGenerating()
   const meta = parseNativeScheduleResultMeta(record.lastResult)
   const hasTerminalOrPausedRun =
@@ -178,6 +223,31 @@ export function projectNativeSchedule(record: ScheduleRecord): ScheduledAgentTas
     hasTerminalOrPausedRun && typeof record.updatedAt === 'number' && Number.isFinite(record.updatedAt) && record.updatedAt > 0
       ? record.updatedAt
       : undefined
+  const nativeLastRunAt = meta.completedAt ?? meta.runAt ?? fallbackUpdatedAt
+  const manual = readManualRunOverlays()[record.id]
+  const manualIsNewer =
+    Boolean(manual && Number.isFinite(manual.lastRunAt)) &&
+    (nativeLastRunAt === undefined || manual.lastRunAt > nativeLastRunAt)
+  if (manual && !manualIsNewer && nativeLastRunAt !== undefined) {
+    deleteManualRunOverlay(record.id)
+  }
+
+  // Native latest metadata always overrides stale in-memory previous fields; a succeeded run clears prior errors.
+  const resolvedLastRunAt = manualIsNewer
+    ? manual.lastRunAt
+    : (nativeLastRunAt ?? previous?.lastRunAt)
+  const resolvedLastSessionId = manualIsNewer
+    ? (manual.lastSessionId || meta.sessionId || previous?.lastSessionId)
+    : (meta.sessionId || previous?.lastSessionId)
+  const resolvedLastError = manualIsNewer
+    ? manual.lastError
+    : record.status === 'succeeded'
+      ? undefined
+      : (record.lastError ||
+        (interrupted ? '上次前台执行未完成，已停止自动重放；请检查对应会话后手动继续。' : undefined))
+  const resolvedStatus =
+    manualIsNewer && manual.status && record.status !== 'running' ? manual.status : statusFromNative(record.status)
+
   return {
     id: record.id,
     title: record.title,
@@ -185,14 +255,12 @@ export function projectNativeSchedule(record: ScheduleRecord): ScheduledAgentTas
     runAt: record.nextRunAt,
     repeat: record.repeat,
     enabled: record.enabled,
-    status: statusFromNative(record.status),
+    status: resolvedStatus,
     createdAt: record.createdAt,
-    lastRunAt: previous?.lastRunAt ?? meta.completedAt ?? meta.runAt ?? fallbackUpdatedAt,
-    lastSessionId: previous?.lastSessionId || meta.sessionId,
+    lastRunAt: resolvedLastRunAt,
+    lastSessionId: resolvedLastSessionId,
     lastResult: record.lastResult,
-    lastError:
-      record.lastError || previous?.lastError ||
-      (interrupted ? '上次前台执行未完成，已停止自动重放；请检查对应会话后手动继续。' : undefined),
+    lastError: resolvedLastError,
     nativeStatus: record.status,
     currentExecutionId: record.currentExecutionId,
     needsForeground:
@@ -202,7 +270,7 @@ export function projectNativeSchedule(record: ScheduleRecord): ScheduledAgentTas
 
 async function refreshNativeSchedules(): Promise<void> {
   const result = await listNativeSchedules()
-  publish(result.schedules.map(projectNativeSchedule))
+  publish(result.schedules.map((record) => projectNativeSchedule(record)))
 }
 
 export function subscribeScheduledAgentTasks(listener: () => void): () => void {
@@ -367,6 +435,7 @@ export function updateScheduledAgentTask(
 export function deleteScheduledAgentTask(id: string): void {
   const previous = getScheduledAgentTasks()
   const removed = previous.find((task) => task.id === id)
+  deleteManualRunOverlay(id)
   publish(previous.filter((task) => task.id !== id))
   if (usesNativeScheduler() && removed) {
     void deleteNativeSchedule(id).catch(() => {
@@ -632,10 +701,14 @@ export async function executeScheduledAgentTask(
     if (lastMessage?.error) throw new Error(String(lastMessage.error).slice(0, 1_024))
     const consumeSchedule = options.consumeSchedule ?? false
     const repeating = task.repeat !== 'once'
+    const nextStatus: ScheduledTaskStatus = consumeSchedule && !repeating ? 'completed' : 'scheduled'
+    if (usesNativeScheduler()) {
+      saveManualRunOverlay(id, { lastRunAt: startedAt, lastSessionId: sessionId, lastError: undefined, status: nextStatus })
+    }
     updateScheduledAgentTask(
       id,
       {
-        status: consumeSchedule && !repeating ? 'completed' : 'scheduled',
+        status: nextStatus,
         enabled: consumeSchedule && !repeating ? false : task.enabled,
         runAt:
           consumeSchedule && repeating
@@ -650,6 +723,10 @@ export async function executeScheduledAgentTask(
   } catch (error) {
     const consumeSchedule = options.consumeSchedule ?? false
     const repeating = task.repeat !== 'once'
+    const errorMessage = error instanceof Error ? error.message : String(error)
+    if (usesNativeScheduler()) {
+      saveManualRunOverlay(id, { lastRunAt: startedAt, lastError: errorMessage, status: 'failed' })
+    }
     updateScheduledAgentTask(
       id,
       {
@@ -660,7 +737,7 @@ export async function executeScheduledAgentTask(
             ? calculateNextScheduledRunAt(task.repeat, task.runAt, Date.now())
             : task.runAt,
         lastRunAt: startedAt,
-        lastError: error instanceof Error ? error.message : String(error),
+        lastError: errorMessage,
       },
       { persistNative: false }
     )
@@ -691,6 +768,31 @@ export async function runDueScheduledAgentTasks(now = Date.now()): Promise<void>
   }
 }
 
+function getHeadlessRuntimeFingerprint(): string {
+  const settings = settingsStore.getState()
+  const selected = settings.defaultChatModel ?? {
+    provider: ModelProviderEnum.Yachiyo,
+    model: YACHIYO_DEFAULT_MODEL,
+  }
+  const provider = settings.providers?.[selected.provider]
+  return [
+    selected.provider,
+    selected.model,
+    provider?.apiKey || '',
+    provider?.oauth?.accessToken || '',
+    provider?.apiHost || '',
+    provider?.apiPath || '',
+    settings.reasoningStrength || '',
+  ].join('|')
+}
+
+export async function resyncNativeScheduleRuntimes(): Promise<void> {
+  if (!usesNativeScheduler()) return
+  const enabledTasks = cachedTasks.filter((task) => task.enabled)
+  if (enabledTasks.length === 0) return
+  await Promise.all(enabledTasks.map((task) => upsertNativeSchedule(nativeScheduleInput(task)).catch(() => undefined)))
+}
+
 export function installScheduledAgentTaskRunner(): () => void {
   const check = () => void runDueScheduledAgentTasks()
   const native = usesNativeScheduler()
@@ -699,9 +801,23 @@ export function installScheduledAgentTaskRunner(): () => void {
   let removeAppStateListener: (() => Promise<void>) | undefined
   let removeNativeStatusListener: (() => Promise<void>) | undefined
   let removeNativeOutboxListener: (() => Promise<void>) | undefined
+  let unsubscribeSettings: (() => void) | undefined
+  let resyncTimer: number | undefined
 
   if (native) {
     void initializeNativeScheduler().catch(() => undefined)
+    let lastRuntimeFingerprint = getHeadlessRuntimeFingerprint()
+    unsubscribeSettings = settingsStore.subscribe(() => {
+      if (disposed) return
+      const nextFingerprint = getHeadlessRuntimeFingerprint()
+      if (nextFingerprint === lastRuntimeFingerprint) return
+      lastRuntimeFingerprint = nextFingerprint
+      if (resyncTimer !== undefined) window.clearTimeout(resyncTimer)
+      resyncTimer = window.setTimeout(() => {
+        resyncTimer = undefined
+        if (!disposed) void resyncNativeScheduleRuntimes()
+      }, 300)
+    })
     void subscribeNativeScheduleStatus((record) => {
       const projected = projectNativeSchedule(record)
       publish([...cachedTasks.filter((task) => task.id !== projected.id), projected])
@@ -732,6 +848,8 @@ export function installScheduledAgentTaskRunner(): () => void {
   return () => {
     disposed = true
     if (timer !== undefined) window.clearInterval(timer)
+    if (resyncTimer !== undefined) window.clearTimeout(resyncTimer)
+    unsubscribeSettings?.()
     if (removeAppStateListener) void removeAppStateListener()
     if (removeNativeStatusListener) void removeNativeStatusListener()
     if (removeNativeOutboxListener) void removeNativeOutboxListener()

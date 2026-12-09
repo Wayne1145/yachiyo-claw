@@ -7,6 +7,7 @@ import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
+import java.util.concurrent.atomic.AtomicLong;
 import org.junit.After;
 import org.junit.Test;
 
@@ -126,5 +127,48 @@ public final class ShizukuCommandPolicyTest {
         assertEquals("shizuku-call_1234", ShizukuCommandPolicy.resolveExecutionId(" shizuku-call_1234 "));
         assertThrows(IllegalArgumentException.class, () -> ShizukuCommandPolicy.resolveExecutionId("short"));
         assertThrows(IllegalArgumentException.class, () -> ShizukuCommandPolicy.resolveExecutionId("../bad/id"));
+    }
+
+    @Test
+    public void boundsCancelledExecutionIdsWithLruEviction() {
+        ShizukuCommandPolicy.BoundedCancellationSet tracker = new ShizukuCommandPolicy.BoundedCancellationSet(3);
+        tracker.add("exec-0001");
+        tracker.add("exec-0002");
+        tracker.add("exec-0003");
+        assertEquals(3, tracker.size());
+        // Touch exec-0001 via add/contains so exec-0002 becomes least-recently-used.
+        assertTrue(tracker.contains("exec-0001"));
+        tracker.add("exec-0004");
+        assertEquals(3, tracker.size());
+        assertTrue(tracker.contains("exec-0001"));
+        assertFalse(tracker.contains("exec-0002"));
+        assertTrue(tracker.contains("exec-0003"));
+        assertTrue(tracker.contains("exec-0004"));
+
+        tracker.remove("exec-0003");
+        assertEquals(2, tracker.size());
+        assertFalse(tracker.contains("exec-0003"));
+
+        tracker.clear();
+        assertEquals(0, tracker.size());
+    }
+
+    @Test
+    public void enforcesApprovalTtlStrictlyOnMonotonicClock() {
+        AtomicLong monotonicNow = new AtomicLong(1_000_000L);
+        SkillScriptApprovalStore.setClockForTests(monotonicNow::get);
+
+        String digest = ShizukuCommandPolicy.approvalBindingDigest("dumpsys battery");
+        SkillScriptApprovalStore.Approval validAtBoundary = SkillScriptApprovalStore.issue(digest);
+        assertTrue(validAtBoundary.expiresAt > 0L);
+
+        // Exactly at TTL_MS boundary -> still valid.
+        monotonicNow.addAndGet(SkillScriptApprovalStore.TTL_MS);
+        assertTrue(SkillScriptApprovalStore.consume(validAtBoundary.nonce, digest));
+
+        // 1ms past TTL_MS -> expired regardless of wall clock.
+        SkillScriptApprovalStore.Approval expiredGrant = SkillScriptApprovalStore.issue(digest);
+        monotonicNow.addAndGet(SkillScriptApprovalStore.TTL_MS + 1L);
+        assertFalse(SkillScriptApprovalStore.consume(expiredGrant.nonce, digest));
     }
 }

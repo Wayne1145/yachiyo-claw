@@ -1,4 +1,5 @@
 import { SettingsPage, SettingsSection } from '@/components/settings/SettingsPage'
+import { useSettingsConfirmation } from '@/components/settings/useSettingsConfirmation'
 import NiceModal from '@ebay/nice-modal-react'
 import {
   ActionIcon,
@@ -13,7 +14,6 @@ import {
   Switch,
   Text,
   TextInput,
-  Tooltip,
 } from '@mantine/core'
 import { SystemProviders } from '@shared/defaults'
 import { type OAuthProviderInfo, toOAuthProviderId, toOAuthSettingsProviderId } from '@shared/oauth'
@@ -204,6 +204,7 @@ function ProviderSettings({ providerId }: { providerId: string }) {
 
   const navigate = useNavigate()
   const { t } = useTranslation()
+  const { confirm, confirmation } = useSettingsConfirmation()
   const setSettings = useSettingsStore((state) => state.setSettings)
   const customProviders = useSettingsStore((state) => state.customProviders)
   const defaultChatModel = useSettingsStore((state) => state.defaultChatModel)
@@ -374,9 +375,13 @@ function ProviderSettings({ providerId }: { providerId: string }) {
   }
 
   const handleClearApiKey = () => {
-    setProviderSettings({
-      apiKey: '',
-    })
+    void (async () => {
+      const approved = await confirm(String(t('确定清空当前 API Key 吗？')))
+      if (!approved || !mountedRef.current) return
+      setProviderSettings({
+        apiKey: '',
+      })
+    })()
   }
 
   const handleSetDefaultModel = (model: ProviderModelInfo) => {
@@ -443,9 +448,13 @@ function ProviderSettings({ providerId }: { providerId: string }) {
   }
 
   const deleteModel = (modelId: string) => {
-    setProviderSettings({
-      models: displayModels.filter((m) => m.modelId !== modelId),
-    })
+    void (async () => {
+      const approved = await confirm(String(t('确定移除模型“{{model}}”吗？', { model: modelId })))
+      if (!approved || !mountedRef.current) return
+      setProviderSettings({
+        models: displayModels.filter((m) => m.modelId !== modelId),
+      })
+    })()
   }
 
   const resetModels = () => {
@@ -837,7 +846,7 @@ function ProviderSettings({ providerId }: { providerId: string }) {
                     </Text>
                   ) : (
                     providerSettings?.apiKey?.trim() && (
-                      <Badge size="xs" radius="xl" variant="light" color="teal">
+                      <Badge size="xs" radius="xl" variant="light" color="chatbox-success">
                         {t('已配置')}
                       </Badge>
                     )
@@ -848,7 +857,7 @@ function ProviderSettings({ providerId }: { providerId: string }) {
                     <ActionIcon
                       size="sm"
                       variant="subtle"
-                      color={copiedApiKey ? 'teal' : 'gray'}
+                      color={copiedApiKey ? 'chatbox-success' : 'gray'}
                       aria-label={String(t('Copy'))}
                       onClick={handleCopyApiKey}
                     >
@@ -906,7 +915,7 @@ function ProviderSettings({ providerId }: { providerId: string }) {
               </Text>
             </Flex>
             <TextInput
-              value={isFixedYachiyoHost ? YACHIYO_API_HOST : providerSettings?.apiHost}
+              value={isFixedYachiyoHost ? YACHIYO_API_HOST : providerSettings?.apiHost || ''}
               placeholder={baseInfo.defaultSettings?.apiHost}
               onChange={isFixedYachiyoHost ? undefined : handleApiHostChange}
               readOnly={isFixedYachiyoHost}
@@ -927,7 +936,7 @@ function ProviderSettings({ providerId }: { providerId: string }) {
                     {t('API Host')}
                   </Text>
                   <TextInput
-                    value={providerSettings?.apiHost}
+                    value={providerSettings?.apiHost || ''}
                     placeholder={baseInfo.defaultSettings?.apiHost}
                     onChange={handleApiHostChange}
                   />
@@ -938,7 +947,7 @@ function ProviderSettings({ providerId }: { providerId: string }) {
                     {t('API Path')}
                   </Text>
                   <TextInput
-                    value={providerSettings?.apiPath}
+                    value={providerSettings?.apiPath || ''}
                     onChange={handleApiPathChange}
                     placeholder={normalizeAPIHost(providerSettings, baseInfo.type).apiPath}
                   />
@@ -985,7 +994,7 @@ function ProviderSettings({ providerId }: { providerId: string }) {
               <Flex gap="xs" align="center">
                 <TextInput
                   flex={1}
-                  value={providerSettings?.endpoint}
+                  value={providerSettings?.endpoint || ''}
                   placeholder="https://<resource_name>.openai.azure.com/"
                   onChange={(e) =>
                     setProviderSettings({
@@ -1011,7 +1020,7 @@ function ProviderSettings({ providerId }: { providerId: string }) {
               <Flex gap="xs" align="center">
                 <TextInput
                   flex={1}
-                  value={providerSettings?.apiVersion}
+                  value={providerSettings?.apiVersion || ''}
                   placeholder="2024-05-01-preview"
                   onChange={(e) =>
                     setProviderSettings({
@@ -1221,7 +1230,13 @@ function ProviderSettings({ providerId }: { providerId: string }) {
                 leftSection={<ScalableIcon icon={IconSearch} size={16} />}
               />
             )}
-            <Stack gap="xs" style={{ maxHeight: '55vh', overflowY: 'auto' }}>
+            <Stack
+              gap="xs"
+              style={{
+                maxHeight: typeof CSS !== 'undefined' && CSS.supports?.('height', '1dvh') ? '55dvh' : '55vh',
+                overflowY: 'auto',
+              }}
+            >
               {filteredTestModels.length > 0 ? (
                 filteredTestModels.map((model) => (
                   <Button
@@ -1372,25 +1387,19 @@ function ProviderSettings({ providerId }: { providerId: string }) {
                         {modelTestResult.visionTest?.status === 'success' ? (
                           <ScalableIcon icon={IconCircleCheck} color="var(--chatbox-tint-success)" />
                         ) : modelTestResult.visionTest?.status === 'error' ? (
-                          <Flex align="center" gap="xs" wrap="wrap">
-                            <Tooltip
-                              label={modelTestResult.visionTest.error}
-                              multiline
-                              events={{ hover: true, focus: true, touch: true }}
-                            >
-                              <ActionIcon
-                                variant="subtle"
-                                color="red"
-                                size="sm"
-                                aria-label={String(modelTestResult.visionTest.error || t('This model does not support vision'))}
-                              >
-                                <ScalableIcon icon={IconX} size={16} />
-                              </ActionIcon>
-                            </Tooltip>
-                            <Text size="sm" c="chatbox-secondary">
-                              {t('This model does not support vision')}
-                            </Text>
-                          </Flex>
+                          <Stack gap={2} align="flex-end" style={{ maxWidth: '65%', minWidth: 0 }}>
+                            <Flex align="center" gap={6} wrap="wrap" justify="flex-end">
+                              <ScalableIcon icon={IconX} size={16} color="var(--chatbox-tint-error)" />
+                              <Text size="sm" c="chatbox-secondary">
+                                {t('This model does not support vision')}
+                              </Text>
+                            </Flex>
+                            {modelTestResult.visionTest.error && (
+                              <Text size="xs" c="chatbox-error" ta="right" style={{ overflowWrap: 'anywhere' }}>
+                                {modelTestResult.visionTest.error}
+                              </Text>
+                            )}
+                          </Stack>
                         ) : (
                           <Flex align="center" gap="xs">
                             <Loader size="xs" />
@@ -1409,25 +1418,19 @@ function ProviderSettings({ providerId }: { providerId: string }) {
                         {modelTestResult.toolTest?.status === 'success' ? (
                           <ScalableIcon icon={IconCircleCheck} color="var(--chatbox-tint-success)" />
                         ) : modelTestResult.toolTest?.status === 'error' ? (
-                          <Flex align="center" gap="xs" wrap="wrap">
-                            <Tooltip
-                              label={modelTestResult.toolTest.error}
-                              multiline
-                              events={{ hover: true, focus: true, touch: true }}
-                            >
-                              <ActionIcon
-                                variant="subtle"
-                                color="red"
-                                size="sm"
-                                aria-label={String(modelTestResult.toolTest.error || t('This model does not support tool use'))}
-                              >
-                                <ScalableIcon icon={IconX} size={16} />
-                              </ActionIcon>
-                            </Tooltip>
-                            <Text size="sm" c="chatbox-secondary">
-                              {t('This model does not support tool use')}
-                            </Text>
-                          </Flex>
+                          <Stack gap={2} align="flex-end" style={{ maxWidth: '65%', minWidth: 0 }}>
+                            <Flex align="center" gap={6} wrap="wrap" justify="flex-end">
+                              <ScalableIcon icon={IconX} size={16} color="var(--chatbox-tint-error)" />
+                              <Text size="sm" c="chatbox-secondary">
+                                {t('This model does not support tool use')}
+                              </Text>
+                            </Flex>
+                            {modelTestResult.toolTest.error && (
+                              <Text size="xs" c="chatbox-error" ta="right" style={{ overflowWrap: 'anywhere' }}>
+                                {modelTestResult.toolTest.error}
+                              </Text>
+                            )}
+                          </Stack>
                         ) : modelTestResult.visionTest?.status === 'pending' ? (
                           <Text c="chatbox-tertiary" size="sm">
                             {t('等待中')}
@@ -1474,6 +1477,7 @@ function ProviderSettings({ providerId }: { providerId: string }) {
           </AdaptiveModal.Actions>
         </AdaptiveModal>
       </SettingsSection>
+      {confirmation}
     </SettingsPage>
   )
 }

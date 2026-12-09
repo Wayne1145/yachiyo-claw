@@ -41,9 +41,20 @@ export function AdaptiveModal({
   useAndroidPagerGestureLock(opened)
 
   if (isSmallScreen) {
+    const allowOutsideDismiss = props.closeOnClickOutside !== false
+    const allowEscapeDismiss = props.closeOnEscape !== undefined ? props.closeOnEscape : allowOutsideDismiss
+    const handleOutsideEvent = (event: { target: EventTarget | null; preventDefault: () => void }) => {
+      if (!allowOutsideDismiss) {
+        event.preventDefault()
+        return
+      }
+      shouldPreserveSheetOnOutsideEvent(event)
+    }
+
     return (
       <Drawer.Root
         open={opened}
+        dismissible={allowOutsideDismiss}
         onOpenChange={(open) => !open && onClose()}
         noBodyStyles
         repositionInputs={false}
@@ -54,8 +65,13 @@ export function AdaptiveModal({
             className={`yachiyo-adaptive-surface yachiyo-adaptive-sheet flex flex-col h-fit fixed bottom-0 left-0 right-0 outline-none bg-chatbox-background-primary ${className ?? ''}`.trim()}
             data-glass="sheet"
             data-yachiyo-tab-swipe="block"
-            onPointerDownOutside={shouldPreserveSheetOnOutsideEvent}
-            onInteractOutside={shouldPreserveSheetOnOutsideEvent}
+            onPointerDownOutside={handleOutsideEvent}
+            onInteractOutside={handleOutsideEvent}
+            onEscapeKeyDown={(event) => {
+              if (!allowEscapeDismiss) {
+                event.preventDefault()
+              }
+            }}
           >
             <Drawer.Handle className="yachiyo-adaptive-handle" />
             <Stack gap="md" className="yachiyo-adaptive-scroll overflow-y-auto">

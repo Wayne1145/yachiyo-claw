@@ -1,6 +1,6 @@
 import { ModelProviderEnum, ModelProviderType } from '../../types'
+import { createLazyModel } from '../lazy-model'
 import { defineProvider } from '../registry'
-import VercelAIGateway from './models/vercel-ai-gateway'
 
 export const vercelAIGatewayProvider = defineProvider({
   id: ModelProviderEnum.VercelAIGateway,
@@ -129,19 +129,23 @@ export const vercelAIGatewayProvider = defineProvider({
     ],
   },
   createModel: (config) => {
-    return new VercelAIGateway(
-      {
-        apiKey: config.effectiveApiKey,
-        apiHost: config.formattedApiHost ? config.formattedApiHost.replace(/\/$/, '') : undefined,
-        model: config.model,
-        temperature: config.settings.temperature,
-        topP: config.settings.topP,
-        maxOutputTokens: config.settings.maxTokens,
-        useProxy: config.providerSetting.useProxy,
-        stream: config.settings.stream,
-      },
-      config.dependencies
-    )
+    const apiHost = config.formattedApiHost ? config.formattedApiHost.replace(/\/$/, '') : undefined
+    return createLazyModel({ name: 'Vercel AI Gateway', model: config.model, apiHost }, async () => {
+      const { default: VercelAIGateway } = await import('./models/vercel-ai-gateway')
+      return new VercelAIGateway(
+        {
+          apiKey: config.effectiveApiKey,
+          apiHost,
+          model: config.model,
+          temperature: config.settings.temperature,
+          topP: config.settings.topP,
+          maxOutputTokens: config.settings.maxTokens,
+          useProxy: config.providerSetting.useProxy,
+          stream: config.settings.stream,
+        },
+        config.dependencies
+      )
+    })
   },
   getDisplayName: (modelId, providerSettings) => {
     return `Vercel AI Gateway (${providerSettings?.models?.find((m) => m.modelId === modelId)?.nickname || modelId})`

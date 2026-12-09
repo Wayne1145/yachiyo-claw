@@ -11,7 +11,6 @@ import type {
   SkillScriptEntrypoint,
 } from '@shared/types/skills'
 import { SkillExecutableManifestSchema } from '@shared/types/skills'
-import JSZip from 'jszip'
 import platform from '@/platform'
 import {
   readCompletedDownload,
@@ -397,6 +396,7 @@ async function decodeSkillHubPackage(
       scriptFiles: {} as Record<string, { entrypoint: SkillScriptEntrypoint; scriptBase64: string }>,
     }
   }
+  const { default: JSZip } = await import('jszip')
   const zip = await JSZip.loadAsync(bytes)
   const entries: Array<{ path: string; size: number; type?: 'file' | 'directory' | 'symlink' }> = []
   const files: SkillFileManifest[] = []

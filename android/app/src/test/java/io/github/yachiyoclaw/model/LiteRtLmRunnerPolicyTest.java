@@ -4,6 +4,8 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
+import java.util.List;
+import java.util.Set;
 import org.junit.Test;
 
 public final class LiteRtLmRunnerPolicyTest {
@@ -54,5 +56,30 @@ public final class LiteRtLmRunnerPolicyTest {
         LiteRtLmRunner.finishRequest("req-flood-0");
         assertTrue(LiteRtLmRunner.beginRequest("req-flood-39"));
         LiteRtLmRunner.finishRequest("req-flood-39");
+    }
+
+    @Test
+    public void boundsMultimodalMediaToRecentTwoUserTurnsAndTwelveMibBudget() {
+        List<String> roles = List.of(
+            "system",    // 0
+            "user",      // 1 (3rd most recent user turn -> degrades to [image])
+            "assistant", // 2
+            "user",      // 3 (2nd most recent user turn -> eligible)
+            "assistant", // 4
+            "user"       // 5 (most recent user turn -> eligible)
+        );
+        Set<Integer> eligible = LiteRtLmRunner.computeRecentMediaEligibleMessageIndices(roles, 2);
+        assertFalse(eligible.contains(0));
+        assertFalse(eligible.contains(1));
+        assertFalse(eligible.contains(2));
+        assertTrue(eligible.contains(3));
+        assertTrue(eligible.contains(4));
+        assertTrue(eligible.contains(5));
+
+        int twelveMib = 12 * 1024 * 1024;
+        assertTrue(LiteRtLmRunner.fitsMediaBudget(8 * 1024 * 1024, twelveMib));
+        assertFalse(LiteRtLmRunner.fitsMediaBudget(17 * 1024 * 1024, twelveMib));
+        assertFalse(LiteRtLmRunner.fitsMediaBudget(4 * 1024 * 1024, 2 * 1024 * 1024));
+        assertFalse(LiteRtLmRunner.fitsMediaBudget(0, twelveMib));
     }
 }

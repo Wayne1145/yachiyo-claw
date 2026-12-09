@@ -134,4 +134,42 @@ public final class LocalToolProtocolTest {
         String repeated = "<|call>call:device_info{}<call|>".repeat(6);
         assertEquals(4, LocalToolProtocol.findKnownGemma4Calls(repeated, Set.of("device_info")).size());
     }
+
+    @Test
+    public void recoversUnclosedTrailingGemma4CallsAndSupportsXmlEscapeCloser() {
+        // Missing trailing <call|> after complete {...} (e.g., EOS/maxTokens) recovers cleanly.
+        String unclosedEos = "Checking.<|call>call:get_weather{city:<|\"|>Tokyo<|\"|>,days:2}";
+        List<LocalToolProtocol.ProtocolMatch> eosMatches =
+            LocalToolProtocol.findKnownGemma4Calls(unclosedEos, Set.of("get_weather"));
+        assertEquals(1, eosMatches.size());
+        assertEquals("get_weather", eosMatches.get(0).name);
+        assertEquals("{\"city\":\"Tokyo\",\"days\":2}", eosMatches.get(0).payload);
+        assertEquals(unclosedEos.length(), eosMatches.get(0).end);
+
+        // Truncated mid-closer (<ca) recovers cleanly and strips partial tag.
+        String midCloser = "<|call>call:get_weather{city:<|\"|>Osaka<|\"|>}<ca";
+        List<LocalToolProtocol.ProtocolMatch> midMatches =
+            LocalToolProtocol.findKnownGemma4Calls(midCloser, Set.of("get_weather"));
+        assertEquals(1, midMatches.size());
+        assertEquals("{\"city\":\"Osaka\"}", midMatches.get(0).payload);
+        assertEquals(midCloser.length(), midMatches.get(0).end);
+
+        // Back-to-back unclosed call followed immediately by another <|call> recovers both.
+        String backToBack = "<|call>call:a{x:1}<|call>call:b{y:<|\"|>ok<|\"|>}<call|>";
+        List<LocalToolProtocol.ProtocolMatch> multi =
+            LocalToolProtocol.findKnownGemma4Calls(backToBack, Set.of("a", "b"));
+        assertEquals(2, multi.size());
+        assertEquals("a", multi.get(0).name);
+        assertEquals("b", multi.get(1).name);
+
+        // Unclosed call followed by arbitrary prose is NOT misclassified.
+        String prose = "<|call>call:device_info{} some trailing prose";
+        assertEquals(0, LocalToolProtocol.findKnownGemma4Calls(prose, Set.of("device_info")).size());
+
+        // FunctionGemma XML-style </escape> closer works identically to symmetric <escape>.
+        assertEquals(
+            "{\"city\":\"Tokyo, {JP}\",\"note\":\"ok\"}",
+            LocalToolProtocol.convertGemma4ObjectToJson("{city:<escape>Tokyo, {JP}</escape>,note:<escape>ok<escape>}")
+        );
+    }
 }

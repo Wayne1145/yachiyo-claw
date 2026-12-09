@@ -1,6 +1,6 @@
 import { ModelProviderEnum, ModelProviderType } from '../../types'
+import { createLazyModel, isGeminiSystemMessageSupported } from '../lazy-model'
 import { defineProvider } from '../registry'
-import Gemini from './models/gemini'
 
 export const geminiProvider = defineProvider({
   id: ModelProviderEnum.Gemini,
@@ -82,17 +82,28 @@ export const geminiProvider = defineProvider({
     ],
   },
   createModel: (config) => {
-    return new Gemini(
+    return createLazyModel(
       {
-        geminiAPIKey: config.effectiveApiKey,
-        geminiAPIHost: config.formattedApiHost,
+        name: 'Google Gemini',
         model: config.model,
-        temperature: config.settings.temperature,
-        topP: config.settings.topP,
-        maxOutputTokens: config.settings.maxTokens,
-        stream: config.settings.stream,
+        apiHost: config.formattedApiHost,
+        isSupportSystemMessage: () => isGeminiSystemMessageSupported(config.model.modelId),
       },
-      config.dependencies
+      async () => {
+        const { default: Gemini } = await import('./models/gemini')
+        return new Gemini(
+          {
+            geminiAPIKey: config.effectiveApiKey,
+            geminiAPIHost: config.formattedApiHost,
+            model: config.model,
+            temperature: config.settings.temperature,
+            topP: config.settings.topP,
+            maxOutputTokens: config.settings.maxTokens,
+            stream: config.settings.stream,
+          },
+          config.dependencies
+        )
+      }
     )
   },
   getDisplayName: (modelId, providerSettings) => {

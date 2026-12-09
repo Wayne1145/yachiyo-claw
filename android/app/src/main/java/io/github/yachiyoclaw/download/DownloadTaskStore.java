@@ -8,6 +8,7 @@ import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.IntSupplier;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -26,6 +27,8 @@ public final class DownloadTaskStore {
     static final int MAX_TERMINAL = 40;
     /** Target row ceiling; active/recoverable payloads may temporarily exceed it. */
     static final int MAX_TASKS = 120;
+    /** Tracks the latest active WorkManager UUID per task so replaced Android 11 workers never clobber successors. */
+    private static final ConcurrentHashMap<String, String> ACTIVE_WORKER_IDS = new ConcurrentHashMap<>();
 
     private DownloadTaskStore() {}
 
@@ -209,6 +212,58 @@ public final class DownloadTaskStore {
         }
     }
 
+    /** Records the latest WorkManager worker UUID owning task {@code id}. */
+    public static synchronized void claimActiveWorker(Context context, String id, String workerId) {
+        if (id == null || id.isEmpty() || workerId == null || workerId.isEmpty()) return;
+        ACTIVE_WORKER_IDS.put(id, workerId);
+        if (context == null) return;
+        Context app = context.getApplicationContext();
+        try {
+            JSONObject root = new JSONObject(prefs(app).getString(KEY, "{}"));
+            JSONObject task = root.optJSONObject(id);
+            if (task != null) {
+                task.put("activeWorkerId", workerId);
+                root.put(id, task);
+                prefs(app).edit().putString(KEY, root.toString()).commit();
+            }
+        } catch (Exception ignored) {}
+    }
+
+    /** Returns true when a newer worker UUID has already superseded {@code workerId} for task {@code id}. */
+    public static synchronized boolean isSupersededWorker(Context context, String id, String workerId) {
+        if (id == null || id.isEmpty() || workerId == null || workerId.isEmpty()) return false;
+        String current = ACTIVE_WORKER_IDS.get(id);
+        if ((current == null || current.isEmpty()) && context != null) {
+            JSONObject task = get(context, id);
+            if (task != null) current = task.optString("activeWorkerId", "");
+        }
+        return isSupersededWorkerId(current, workerId);
+    }
+
+    /** Clears active worker ownership only if {@code workerId} is still the recorded owner. */
+    public static synchronized void releaseActiveWorker(Context context, String id, String workerId) {
+        if (id == null || id.isEmpty() || workerId == null || workerId.isEmpty()) return;
+        ACTIVE_WORKER_IDS.remove(id, workerId);
+        if (context == null) return;
+        Context app = context.getApplicationContext();
+        try {
+            JSONObject root = new JSONObject(prefs(app).getString(KEY, "{}"));
+            JSONObject task = root.optJSONObject(id);
+            if (task != null && workerId.equals(task.optString("activeWorkerId", ""))) {
+                task.remove("activeWorkerId");
+                root.put(id, task);
+                prefs(app).edit().putString(KEY, root.toString()).commit();
+            }
+        } catch (Exception ignored) {}
+    }
+
+    /** Pure-JVM helper determining whether {@code workerId} was replaced by a different active worker UUID. */
+    static boolean isSupersededWorkerId(String currentActiveWorkerId, String workerId) {
+        if (workerId == null || workerId.isEmpty()) return false;
+        if (currentActiveWorkerId == null || currentActiveWorkerId.isEmpty()) return false;
+        return !currentActiveWorkerId.equals(workerId);
+    }
+
     /**
      * Pure-JVM policy identifying OS-initiated recoverable stops (timeout, quota, network/constraint
      * changes, system preemption, Android 15+ FGS timeout, and Android 11 legacy unknown OS stops)
@@ -216,7 +271,21 @@ public final class DownloadTaskStore {
      * explicit user pause/cancel.
      */
     public static boolean shouldRetrySystemStop(String storedStatus, boolean workerStopped, int stopReason) {
-        if (!workerStopped) return false;
+        return shouldRetrySystemStop(storedStatus, workerStopped, stopReason, false);
+    }
+
+    /**
+     * Overload that also guards against Android 11 (API 30) {@code ExistingWorkPolicy.REPLACE}
+     * overlap: once a successor worker has claimed the task, the superseded worker must NOT retry
+     * or revert the task back to {@code queued}.
+     */
+    public static boolean shouldRetrySystemStop(
+        String storedStatus,
+        boolean workerStopped,
+        int stopReason,
+        boolean supersededByNewerWorker
+    ) {
+        if (!workerStopped || supersededByNewerWorker) return false;
         if ("paused".equals(storedStatus)
             || "cancelled".equals(storedStatus)
             || "completed".equals(storedStatus)
@@ -242,9 +311,22 @@ public final class DownloadTaskStore {
      * OS stops (including Android 11 legacy stops) MUST NOT be swallowed here.
      */
     public static boolean shouldIgnoreReplacedWorker(String storedStatus, boolean workerStopped, int stopReason) {
+        return shouldIgnoreReplacedWorker(storedStatus, workerStopped, stopReason, false);
+    }
+
+    /**
+     * Overload that treats a worker superseded by a newer claimed worker UUID as replaced even on
+     * Android 11 where {@code stopReason} is {@link #STOP_REASON_LEGACY_UNKNOWN}.
+     */
+    public static boolean shouldIgnoreReplacedWorker(
+        String storedStatus,
+        boolean workerStopped,
+        int stopReason,
+        boolean supersededByNewerWorker
+    ) {
         if (!workerStopped) return false;
         if ("paused".equals(storedStatus) || "cancelled".equals(storedStatus)) return false;
-        return stopReason == STOP_REASON_CANCELLED_BY_APP;
+        return supersededByNewerWorker || stopReason == STOP_REASON_CANCELLED_BY_APP;
     }
 
     /** A replaced Worker must not overwrite the queued/downloading state owned by its successor. */

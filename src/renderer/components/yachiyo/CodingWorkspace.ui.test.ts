@@ -3,7 +3,7 @@ import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { yachiyoResources } from '@/i18n/yachiyo-resources'
 import { yachiyoCodingEnglish, yachiyoCodingTraditionalChinese } from '@/i18n/yachiyo-resources-coding'
-import { codingErrorMessageKey } from '@/mobile/coding-projects'
+import { codingErrorMessageKey, codingErrorMessagePayload } from '@/mobile/coding-projects'
 import { CODING_TEMPLATE_GALLERY } from '@/mobile/coding-templates'
 
 const barrelSource = fs.readFileSync(path.join(__dirname, 'CodingWorkspace.tsx'), 'utf8')
@@ -32,6 +32,7 @@ const previewCardStyles = fs.readFileSync(path.join(__dirname, 'project-preview-
 const projectsSource = fs.readFileSync(path.resolve(__dirname, '../../mobile/coding-projects.ts'), 'utf8')
 const buildsSource = fs.readFileSync(path.resolve(__dirname, '../../mobile/coding-builds.ts'), 'utf8')
 const changesSource = fs.readFileSync(path.resolve(__dirname, '../../mobile/coding-changes.ts'), 'utf8')
+const projectStoreSource = fs.readFileSync(path.resolve(__dirname, '../../stores/codingProjectStore.ts'), 'utf8')
 const mobilePlatformSource = fs.readFileSync(path.resolve(__dirname, '../../platform/mobile_platform.ts'), 'utf8')
 const workspaceNativeSource = fs.readFileSync(
   path.resolve(__dirname, '../../platform/native/yachiyo_workspace.ts'),
@@ -157,8 +158,8 @@ describe('Coding IDE clean-room flagship layout, modular architecture & Liquid G
     expect(allCodingUiSource).not.toMatch(/execCommand\(\s*['"](?:undo|redo|insertText)['"]/)
     expect(styles).toMatch(/\.coding-code-readonly\s*\{[^}]*flex:\s*1;[^}]*min-height:\s*0;[^}]*overflow:\s*auto;[^}]*font-size:\s*13\.5px;/s)
     expect(styles).toMatch(/\.coding-code-textarea\s*\{[^}]*font-size:\s*14\.5px;[^}]*line-height:\s*22px;/s)
-    expect(styles).toMatch(/\.coding-code-gutter\s*\{[^}]*line-height:\s*22px;/s)
-    expect(styles).toMatch(/\.coding-code-line\s*\{[^}]*grid-template-columns:\s*34px\s+minmax\(0,\s*1fr\);/s)
+    expect(styles).toMatch(/\.coding-code-gutter\s*\{[^}]*width:\s*42px;[^}]*line-height:\s*22px;/s)
+    expect(styles).toMatch(/\.coding-code-line\s*\{[^}]*grid-template-columns:\s*42px\s+minmax\(0,\s*1fr\);/s)
     expect(styles).toMatch(/\.coding-symbol-bar\s*\{[^}]*height:\s*48px;/s)
     expect(styles).toMatch(/\.coding-symbol-btn\s*\{[^}]*min-width:\s*44px;[^}]*min-height:\s*44px;/s)
 
@@ -169,19 +170,21 @@ describe('Coding IDE clean-room flagship layout, modular architecture & Liquid G
     )
     expect(styles).not.toMatch(/^\.yachiyo-mobile-shell\s+\.coding-workspace\[data-shell-header='true'\]\[data-editing='true'\]/m)
 
-    // Dirty guard covers triggerPrimaryRun & onShowRuns, syncs ref, avoids double back prompt
-    expect(workspaceSource).toMatch(/triggerPrimaryRun\s*=\s*useCallback\(\(\)\s*=>\s*\{\s*guardedNavigate\(/s)
-    expect(workspaceSource).toContain("onShowRuns={() => guardedNavigate(() => selectTab('run'))}")
+    // Round-5 P1-2: In-workspace Run / ShowRuns keep unsaved drafts alive via Keep-Alive instead of prompting discard
+    expect(workspaceSource).toMatch(/triggerPrimaryRun\s*=\s*useCallback\(\(\)\s*=>\s*\{\s*selectTab\('run'\)/s)
+    expect(workspaceSource).toContain("onShowRuns={() => selectTab('run')}")
     expect(workspaceSource).toContain('hasUnsavedRef.current = false')
     expect(workspaceSource).toContain("onBack: () => void navigate({ to: '/develop' })")
 
-    // Touch targets >= 44px for Diff Reject/Apply & SAF write-back
+    // Touch targets >= 44px for Diff Reject/Apply, SAF write-back, and AI retry buttons
     expect(changesViewSource).toContain('coding-diff-action-btn coding-diff-action-reject')
     expect(changesViewSource).toContain('coding-diff-action-btn coding-diff-action-apply')
     expect(workspaceSource).toContain('className="coding-sync-back-btn"')
+    expect(codingModules['CodingConversationView.tsx']).toContain('className="coding-chat-retry-btn"')
     expect(styles).toMatch(/\.coding-diff-action-btn\s*\{[^}]*min-height:\s*44px;/s)
     expect(styles).toMatch(/\.coding-sync-back-btn\s*\{[^}]*min-height:\s*44px;/s)
-    expect(styles).toMatch(/\.coding-diff-line\s*\{[^}]*grid-template-columns:\s*34px\s+minmax\(0,\s*1fr\);/s)
+    expect(styles).toMatch(/\.coding-chat-retry-btn\s*\{[^}]*min-height:\s*44px;/s)
+    expect(styles).toMatch(/\.coding-diff-line\s*\{[^}]*grid-template-columns:\s*42px\s+minmax\(0,\s*1fr\);/s)
     expect(styles).toMatch(/\.coding-diff-code\s*\{[^}]*white-space:\s*pre;/s)
 
     // Round-4 P0-1 & P1 Run tab: AdaptiveSelect (no raw <select>), 3000-line log cap, startSeqRef + AbortController, no data-glass="chrome" on FAB
@@ -231,12 +234,61 @@ describe('Coding IDE clean-room flagship layout, modular architecture & Liquid G
     expect(mobilePlatformSource).toContain('public async sandboxRead(params: { filePath: string; workingDirectory?: string })')
     expect(mobilePlatformSource).toContain('public async sandboxWrite(params: { filePath: string; content: string; workingDirectory?: string })')
 
-    // Android Java plugins: bounded executors, UUID atomic temp files, UTF-8 boundary readSlice, preview pruning, SAF sync manifest
+    // Round-5 P0/P1/P2 contracts: preview cancel busy-clear + error surfacing + EADDRINUSE retry,
+    // Keep-Alive workspaceRevision sync, IME/selection editor hardening, store polling throttle, and Java concurrency/SAF safety
+    const runSource = codingModules['CodingRunView.tsx']
+    const codeSource = codingModules['CodingCodeView.tsx']
+    const workspaceSource = codingModules['CodingProjectWorkspace.tsx']
+    const changesViewSource = codingModules['CodingChangesView.tsx']
+    const editorHistorySource = codingModules['useEditorHistory.ts']
+    const modalSource = codingModules['CreateProjectModal.tsx']
+
+    expect(runSource).toContain('useCodingBuildRuns(projectId, { active: isActive })')
+    expect(runSource).toMatch(/cancelPreviewStartup[\s\S]{0,360}setBusy\(\(prev\)\s*=>\s*\(prev === 'preview' \? '' : prev\)\)/)
+    expect(runSource).toContain('isPortInUseError(rawOutput)')
+    expect(runSource).toMatch(/if\s*\(kind === 'preview'\)\s*\{\s*setPreviewError\(message\)/)
+
+    expect(workspaceSource).toContain('workspaceRevision={workspaceRevision}')
+    expect(workspaceSource).toContain('onWorkspaceFilesChanged={bumpWorkspaceRevision}')
+    expect(changesViewSource).toContain('mutatesWorkspace: true')
+    expect(codeSource).toContain('coding-disk-conflict-bar')
+    expect(codeSource).toContain('if (editing) return []')
+    expect(codeSource).toContain('invalidateCodingProject(project.id)')
+    expect(codeSource).toContain('wideExplorerHost.offsetParent !== null')
+    expect(codeSource).toContain('onCompositionStart')
+    expect(codeSource).toContain('onCompositionEnd')
+
+    expect(editorHistorySource).toContain('selectionStart = 0')
+    expect(editorHistorySource).toContain('syncSelection')
+    expect(editorHistorySource).toContain('beginComposition')
+    expect(editorHistorySource).toContain('endComposition')
+    expect(modalSource).toContain('nameTouchedRef')
+    expect(modalSource).toContain('storageLow')
+
+    expect(projectStoreSource).toContain("run.kind !== 'preview'")
+    expect(projectStoreSource).toContain('pollPreview ? 15_000 : false')
+
+    expect(codingErrorMessagePayload(new Error('coding_revert_conflict:src/app.ts'))).toEqual({
+      key: '文件 {{path}} 在变更后已被修改，为避免覆盖手动改动已中止撤销。',
+      params: { path: 'src/app.ts' },
+    })
+    expect(codingErrorMessagePayload(new Error('coding_file_changed:src/main.ts'))).toEqual({
+      key: '文件 {{path}} 在等待审批期间已发生变化，请重新检查变更集。',
+      params: { path: 'src/main.ts' },
+    })
+    expect(projectsSource).toMatch(/syncAttempted = true\s+const synced = await syncCodingExternalWorkspace/)
+
+    // Android Java plugins: bounded executors, striped path locks, non-blocking fast-path init/jobs, binary-safe grep,
+    // UUID atomic temp files, UTF-8 boundary readSlice, preview pruning, bidirectional SAF mirror pruning & tracked dir delete
     expect(sandboxJava).toContain('resolveCallWorkspace(PluginCall call, boolean createIfMissing)')
     expect(sandboxJava).toContain('requested.startsWith("content://")')
     expect(sandboxJava).toContain('walkFiles(File workspaceRoot, File directory, boolean apkScan')
     expect(sandboxJava).toContain('createBoundedFileExecutor()')
     expect(sandboxJava).toContain('fileExecutor.execute(')
+    expect(sandboxJava).toContain('PATH_LOCKS')
+    expect(sandboxJava).toContain('synchronized (lockForPath(target))')
+    expect(sandboxJava).toContain('installer.isInstalled()')
+    expect(sandboxJava).toContain('grepFileContent(')
     expect(sandboxJava).toContain('writeAtomically(File target, byte[] bytes)')
     expect(sandboxJava).toContain('UUID.randomUUID() + ".yachiyo.tmp"')
     expect(sandboxJava).toContain('utf8SafeLength(byte[] bytes, int total)')
@@ -246,6 +298,8 @@ describe('Coding IDE clean-room flagship layout, modular architecture & Liquid G
     expect(workspaceJava).not.toContain('newCachedThreadPool')
     expect(workspaceJava).toContain('collectExpiredPreviewRemovals(')
     expect(workspaceJava).toContain('previouslySynced.contains(relPath)')
+    expect(workspaceJava).toContain('pruneMirrorEntries(')
+    expect(workspaceJava).toContain('deleteTrackedSubtree(')
     expect(workspaceJava).toContain('.saf-manifest')
     expect(workspaceJava).not.toContain('createFile("application/octet-stream"')
   })
@@ -322,6 +376,27 @@ describe('Coding IDE clean-room flagship layout, modular architecture & Liquid G
     expect(reducedAndPreferences).toContain('backdrop-filter: none;')
     expect(reducedAndPreferences).toContain('transform: none;')
     expect(forcedColors).toContain('background: Canvas;')
+
+    // Round-5 P0-1: Portal roots inherit all --coding-* tokens across light/dark & Flow Glass/Moon Paper
+    for (const portalRoot of ['.coding-create-modal', '.coding-file-sheet', '.coding-glass-menu']) {
+      expect(styles).toContain(portalRoot)
+      expect(styles).toContain(`html[data-theme='dark'] ${portalRoot}`)
+      expect(styles).toContain(`html[data-yachiyo-appearance='moon-paper'] ${portalRoot}`)
+      expect(styles).toContain(`html[data-yachiyo-appearance='moon-paper'][data-theme='dark'] ${portalRoot}`)
+    }
+    expect(styles).toMatch(
+      /\.yachiyo-mobile-shell\[data-shell-layout='wide'\]\s+\.coding-file-breadcrumb\s*\{[^}]*pointer-events:\s*none;/s
+    )
+
+    // Round-5 P0-1b: Zero flex+gap declarations in coding-workspace.css for Android 11 Chromium 83 compatibility
+    const strippedCodingCss = styles.replace(/\/\*[\s\S]*?\*\//g, '')
+    const flexGapSelectors = [...strippedCodingCss.matchAll(/([^{}]+)\{([^{}]+)\}/g)]
+      .filter(
+        (match) =>
+          /display:\s*(?:inline-)?flex\b/.test(match[2]) && /(?:^|[;\s])(?:row-|column-)?gap\s*:/.test(match[2])
+      )
+      .map((match) => match[1].trim())
+    expect(flexGapSelectors).toEqual([])
 
     // Chromium 83 selector & property hygiene across coding stylesheets
     for (const [label, css] of [

@@ -395,10 +395,29 @@ class YachiyoLiveIslandPlugin : Plugin() {
         }
     }
 
+    private fun emitEndFrameBeforeCancel(context: Context, id: String, notificationId: Int) {
+        try {
+            val builder = Notification.Builder(context, CHANNEL_ID)
+                .setSmallIcon(XiaomiHyperIslandPayload.resolveStatusBarSmallIconRes(context))
+                .setContentTitle("Yachiyo Claw")
+                .setOnlyAlertOnce(true)
+                .setOngoing(false)
+            LiveIslandNotificationEnhancer.emitOemEndFrameIfNeeded(
+                context = context,
+                notificationId = notificationId,
+                baseBuilder = builder,
+                spec = LiveIslandSpec(id = id, ongoing = false),
+            )
+        } catch (_: Throwable) {
+            // Best-effort OEM capsule teardown prior to notification cancel.
+        }
+    }
+
     private fun dismissNotificationById(context: Context, id: String) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
-        LiveIslandNotificationEnhancer.markDismissed(id)
         val notificationId = activeNotificationIds.remove(id) ?: allocateNotificationId(id)
+        emitEndFrameBeforeCancel(context, id, notificationId)
+        LiveIslandNotificationEnhancer.markDismissed(id)
         try {
             manager.cancel(notificationId)
         } catch (_: RuntimeException) {
@@ -408,11 +427,15 @@ class YachiyoLiveIslandPlugin : Plugin() {
 
     private fun dismissAllNotifications(context: Context) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
-        LiveIslandNotificationEnhancer.clearActiveOperations()
-        val ids = HashSet<Int>(activeNotificationIds.values)
+        val snapshot = HashMap<String, Int>(activeNotificationIds)
+        val ids = HashSet<Int>(snapshot.values)
         ids.add(allocateNotificationId(DEFAULT_ACTIVITY_ID))
         ids.add(allocateNotificationId(TEST_ACTIVITY_ID))
         activeNotificationIds.clear()
+        for ((activityId, notificationId) in snapshot) {
+            emitEndFrameBeforeCancel(context, activityId, notificationId)
+        }
+        LiveIslandNotificationEnhancer.clearActiveOperations()
         for (notificationId in ids) {
             try {
                 manager.cancel(notificationId)

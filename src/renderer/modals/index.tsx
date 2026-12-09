@@ -12,7 +12,6 @@ export function registerLazyModal<P extends NiceModalHocProps>(
   NiceModal.register(id, LazyRegisteredModal)
 }
 
-registerLazyModal('welcome', () => import('./Welcome'))
 registerLazyModal('file-parse-error', () => import('./FileParseError'))
 registerLazyModal('content-viewer', () => import('./ContentViewer'))
 registerLazyModal('session-settings', () => import('./SessionSettings'))

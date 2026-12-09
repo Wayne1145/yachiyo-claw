@@ -356,6 +356,8 @@ export const SkillsSection: FC = () => {
         }))
         toast.success(t('已安装 {{name}}', { name: result.skillName }))
         await fetchSkills()
+      } catch (error) {
+        toastError(error instanceof Error ? error.message : t('Skill 安装失败'))
       } finally {
         setInstallingMarketplaceSkill(null)
       }

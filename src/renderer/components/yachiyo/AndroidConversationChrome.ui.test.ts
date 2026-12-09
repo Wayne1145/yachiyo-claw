@@ -10,6 +10,9 @@ const pagerHeaderSource = fs.readFileSync(path.join(__dirname, 'AndroidPagerHead
 const historySource = fs.readFileSync(path.join(__dirname, 'AndroidConversationHistory.tsx'), 'utf8')
 const appearanceSource = fs.readFileSync(path.join(__dirname, '../settings/AppearanceSettings.tsx'), 'utf8')
 const settingsStackSource = fs.readFileSync(path.join(__dirname, 'AndroidSettingsStackSurface.tsx'), 'utf8')
+const workspaceHomeSource = fs.readFileSync(path.join(__dirname, 'AndroidWorkspaceHome.tsx'), 'utf8')
+const aboutRouteSource = fs.readFileSync(path.join(__dirname, '../../routes/about.tsx'), 'utf8')
+const updateDialogSource = fs.readFileSync(path.join(__dirname, 'MobileUpdateDialog.tsx'), 'utf8')
 const shellStyles = fs.readFileSync(path.join(__dirname, 'android-app-shell.css'), 'utf8')
 const flowStyles = fs.readFileSync(path.join(__dirname, 'flow-glass.css'), 'utf8')
 const landscapeStyles = fs.readFileSync(path.join(__dirname, 'landscape-workspace.css'), 'utf8')
@@ -110,7 +113,31 @@ describe('Android conversation chrome UI contract', () => {
     expect(shellStyles).not.toContain('.yachiyo-connection-status')
     expect(shellStyles).not.toContain('rgba(0, 122, 255, 0.14)')
     expect(shellStyles).not.toContain('scale(0.975)')
+    expect(shellStyles).not.toContain('scale(0.94)')
+    expect(shellStyles).not.toContain('scale(0.96)')
+    expect(shellStyles).not.toContain('scale(0.985)')
+    expect(shellStyles).not.toContain('.settings-appearance-pill')
     expect(shellStyles).toContain('transform: scale(var(--yachiyo-press-scale, 0.98));')
+    expect(shellStyles).toMatch(
+      /@media \(orientation: landscape\) and \(max-height: 700px\)[\s\S]*?\.yachiyo-agent-header-controls > \* \+ \*\s*\{[^}]*margin-top:\s*0;[^}]*margin-left:\s*6px;/s
+    )
+    expect(shellStyles).toMatch(
+      /@media \(orientation: landscape\) and \(max-height: 700px\)[\s\S]*?\[dir='rtl'\] \.yachiyo-agent-header-controls > \* \+ \*\s*\{[^}]*margin-left:\s*0;[^}]*margin-right:\s*6px;/s
+    )
+    expect(shellStyles).toMatch(
+      /\.yachiyo-main-tab-page \.yachiyo-live2d-stage\[data-editing='true'\][\s\S]*?touch-action:\s*none;/
+    )
+
+    expect(workspaceHomeSource).toContain('useUpdateStore')
+    expect(workspaceHomeSource).toContain('reopenUpdateDialog')
+    expect(workspaceHomeSource).toContain('checkForUpdates')
+    expect(workspaceHomeSource).not.toContain('>AI chat and device agent<')
+    expect(aboutRouteSource).not.toContain('gap-2.5')
+    expect(aboutRouteSource).not.toContain('<Flex')
+    expect(aboutRouteSource).toContain('mih={buttonMinHeight}')
+    expect(updateDialogSource).not.toContain('--flow-card-bg')
+    expect(updateDialogSource).toContain('var(--flow-group-fill, var(--chatbox-background-secondary))')
+    expect(updateDialogSource).not.toContain('minHeight: 40')
 
     expect(settingsStackSource).toContain('<AnimatePresence initial={false} custom={direction}>')
     expect(settingsStackSource).toContain('getSettingsDepth(normalizedPath) < getSettingsDepth(previousEntry.pathname)')

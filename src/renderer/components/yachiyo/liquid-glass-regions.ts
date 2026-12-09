@@ -47,7 +47,6 @@ export interface NativeLiquidGlassRegionTracker {
 }
 
 const NATIVE_GLASS_REGIONS_ATTR = 'yachiyoNativeGlassRegions'
-const NATIVE_GLASS_THERMAL_ATTR = 'yachiyoLiquidGlassThermal'
 const DEFAULT_VIEWPORT_SETTLE_MS = 300
 const DEFAULT_SCROLL_SETTLE_MS = 140
 const MAX_UNSCALED_VIEWPORT_SCALE = 1.01
@@ -104,7 +103,6 @@ const TRACKED_CHROME_SELECTOR = [
   '.yachiyo-live2d-action-toggle',
   '.yachiyo-live2d-action-tray',
   '.yachiyo-live2d-move-panel',
-  '.yachiyo-interactive-response',
   '.yachiyo-live-transcript',
   '.yachiyo-interactive-notice',
   '.yachiyo-chat-composer-surface',
@@ -119,7 +117,6 @@ const TRACKED_CHROME_SELECTOR = [
   '.coding-preview-toolbar',
   '.coding-composer-shell',
   '.coding-stream-status',
-  '.coding-ai-fix-fab',
   '.yachiyo-shared-standard-chrome',
 ].join(',')
 
@@ -302,9 +299,9 @@ function createMeasureFrameCache(windowRef: Window | undefined): MeasureFrameCac
   const scrollableFlowCache = new Map<Element, boolean>()
 
   const getStyle = (element: Element): CSSStyleDeclaration | undefined => {
-    if (!canReadStyle) return undefined
+    if (!canReadStyle || !windowRef) return undefined
     if (styleCache.has(element)) return styleCache.get(element)
-    const computed = windowRef!.getComputedStyle(element)
+    const computed = windowRef.getComputedStyle(element)
     styleCache.set(element, computed)
     return computed
   }
@@ -657,9 +654,11 @@ export function measureNativeLiquidGlassChrome(options?: {
     })
   }
 
-  const isInsideAcceptedRegion = (element: Element): boolean => {
-    for (const parent of acceptedElements) {
-      if (parent === element || parent.contains(element)) return true
+  const hasAcceptedHierarchyOverlap = (element: Element): boolean => {
+    for (const accepted of acceptedElements) {
+      if (accepted === element || accepted.contains(element) || element.contains(accepted)) {
+        return true
+      }
     }
     return false
   }
@@ -679,7 +678,7 @@ export function measureNativeLiquidGlassChrome(options?: {
   ): boolean => {
     trackElement(element)
     if (regions.length >= MAX_NATIVE_LIQUID_GLASS_REGIONS || usedIds.has(id)) return false
-    if (isInsideAcceptedRegion(element)) return false
+    if (hasAcceptedHierarchyOverlap(element)) return false
 
     const autoScrollCoupled =
       optionsArg?.scrollCoupled ?? frameCache.isInScrollableFlow(element)
@@ -867,9 +866,11 @@ export function measureNativeLiquidGlassChrome(options?: {
     }
   }
 
-  // 4. Declarative clean-room surfaces ([data-yachiyo-glass-surface] & semantic [data-glass="chrome"|"card"]).
+  // 4. Declarative clean-room floating controls ([data-yachiyo-glass-surface] & semantic [data-glass="chrome"]).
+  // Per iOS 26 HIG, content cards (`[data-glass="card"]`) render via CSS translucent surfaces only and
+  // never receive a native AGSL specular rim overlay (eliminating harsh white boxes & scroll pop-in).
   const declarativeNodes = Array.from(
-    root.querySelectorAll('[data-yachiyo-glass-surface], [data-glass="chrome"], [data-glass="card"]')
+    root.querySelectorAll('[data-yachiyo-glass-surface], [data-glass="chrome"]')
   )
   const pushDeclarativeTier = (targetPriority: 1 | 2 | 3) => {
     let idx = 0
@@ -879,13 +880,11 @@ export function measureNativeLiquidGlassChrome(options?: {
       const role =
         explicitSurface !== null
           ? parseDeclarativeRole(explicitSurface)
-          : semanticGlass === 'card'
-            ? 'card'
-            : semanticGlass === 'chrome'
-              ? node.tagName.toLowerCase() === 'header' || node.closest('.yachiyo-mobile-header-drawer')
-                ? 'header'
-                : 'control'
-              : null
+          : semanticGlass === 'chrome'
+            ? node.tagName.toLowerCase() === 'header' || node.closest('.yachiyo-mobile-header-drawer')
+              ? 'header'
+              : 'control'
+            : null
       if (!role) continue
       const rawPriority = Number.parseInt(node.getAttribute('data-yachiyo-glass-priority') ?? '', 10)
       const resolvedPriority: 1 | 2 | 3 =
@@ -1025,13 +1024,6 @@ export function measureNativeLiquidGlassChrome(options?: {
     })
   }
 
-  const interactiveResponse = root.querySelector('.yachiyo-interactive-response')
-  if (interactiveResponse) {
-    pushRegion(interactiveResponse, 'interactive-response', 'card', 'rounded-rect', 20, {
-      scrollCoupled: false,
-    })
-  }
-
   const liveTranscript = root.querySelector('.yachiyo-live-transcript')
   if (liveTranscript) {
     pushRegion(liveTranscript, 'interactive-transcript', 'popover', 'capsule', undefined, {
@@ -1090,36 +1082,18 @@ export function measureNativeLiquidGlassChrome(options?: {
     pushRegion(codingStreamStatus, 'coding-stream-status', 'control', 'capsule')
   }
 
-  const codingAiFixFab = root.querySelector('.coding-ai-fix-fab')
-  if (codingAiFixFab) {
-    pushRegion(codingAiFixFab, 'coding-ai-fix', 'control', 'capsule')
-  }
-
-  // 5d. Tasks page segmented filter capsules & primary action button.
+  // 5d. Tasks page segmented filter capsule (solid theme primary CTA buttons excluded from glass rims).
   const taskFilter = root.querySelector('.yachiyo-schedule-workspace .mantine-SegmentedControl-root')
   if (taskFilter) {
     pushRegion(taskFilter, 'tasks-filter', 'control', 'capsule')
   }
 
-  const taskPrimaryButtons = Array.from(
-    root.querySelectorAll(
-      '.yachiyo-schedule-workspace .yachiyo-primary-button, .yachiyo-workspace .yachiyo-primary-button'
-    )
-  )
-  let taskActionIdx = 0
-  for (const btn of taskPrimaryButtons) {
-    if (taskActionIdx >= 2) break
-    if (pushRegion(btn, `tasks-action-${taskActionIdx}`, 'control', 'capsule')) {
-      taskActionIdx += 1
-    }
-  }
-
   pushDeclarativeTier(2)
 
-  // 6. Priority 3 — At-rest scroll-coupled focus capsules & key page cards.
+  // 6. Priority 3 — At-rest scroll-coupled interactive control pills only (no content cards).
   // Automatically omitted during active scroll and strictly clipped away from stationary top/bottom chrome.
   if (!scrolling) {
-    // 6a. Chat welcome / onboarding focus pills.
+    // 6a. Chat welcome prompt & model status pills (content cards like .yachiyo-onboarding-panel stay CSS-only).
     const landingStatus = root.querySelector('.yachiyo-chat-landing .yachiyo-model-status')
     if (landingStatus) {
       pushRegion(landingStatus, 'chat-landing-status', 'control', 'capsule', undefined, {
@@ -1140,14 +1114,7 @@ export function measureNativeLiquidGlassChrome(options?: {
       }
     }
 
-    const onboardingPanel = root.querySelector('.yachiyo-onboarding-panel')
-    if (onboardingPanel) {
-      pushRegion(onboardingPanel, 'chat-onboarding', 'card', 'rounded-rect', 22, {
-        scrollCoupled: true,
-      })
-    }
-
-    // 6b. Settings active search capsule & focus cards.
+    // 6b. Settings interactive search & segmented glass-quality capsules (content cards stay CSS-only).
     const settingsSearch = root.querySelector('.settings-search')
     if (settingsSearch) {
       pushRegion(settingsSearch, 'settings-search', 'composer', 'capsule', 22, {
@@ -1162,45 +1129,7 @@ export function measureNativeLiquidGlassChrome(options?: {
       })
     }
 
-    const glassLiveStage = root.querySelector('.yachiyo-glass-live-stage')
-    if (glassLiveStage) {
-      pushRegion(glassLiveStage, 'settings-glass-stage', 'card', 'rounded-rect', 16, {
-        scrollCoupled: true,
-      })
-    }
-
-    const activeThemeCard = root.querySelector(
-      '.yachiyo-theme-card[data-active="true"], .yachiyo-theme-card[data-previewing="true"]'
-    )
-    if (activeThemeCard) {
-      pushRegion(activeThemeCard, 'settings-active-theme', 'card', 'rounded-rect', 20, {
-        scrollCoupled: true,
-      })
-    }
-
-    const settingsFocusCards = Array.from(
-      root.querySelectorAll('.settings-nav-group, .yachiyo-settings-panel, .yachiyo-about-brand')
-    )
-    let settingsCardIdx = 0
-    for (const card of settingsFocusCards) {
-      if (scrollCoupledCount >= MAX_SCROLL_COUPLED_FOCUS_REGIONS) break
-      if (
-        pushRegion(card, `settings-card-${settingsCardIdx}`, 'card', 'rounded-rect', 20, {
-          scrollCoupled: true,
-        })
-      ) {
-        settingsCardIdx += 1
-      }
-    }
-
-    // 6c. Develop landing filter capsules, glass secondary CTA & top visible project cards.
-    const codingFilterPills = root.querySelector('.coding-filter-pills')
-    if (codingFilterPills) {
-      pushRegion(codingFilterPills, 'coding-filter-pills', 'control', 'capsule', undefined, {
-        scrollCoupled: true,
-      })
-    }
-
+    // 6c. Develop landing glass secondary CTA (solid FABs, content cards & horizontal scroll filters excluded).
     const codingHomeActions = Array.from(root.querySelectorAll('.coding-home-action-secondary'))
     let codingActionIdx = 0
     for (const action of codingHomeActions) {
@@ -1211,37 +1140,6 @@ export function measureNativeLiquidGlassChrome(options?: {
         })
       ) {
         codingActionIdx += 1
-      }
-    }
-
-    const codingProjectItems = Array.from(root.querySelectorAll('.coding-project-item'))
-    let codingProjectIdx = 0
-    for (const item of codingProjectItems) {
-      if (scrollCoupledCount >= MAX_SCROLL_COUPLED_FOCUS_REGIONS) break
-      if (
-        pushRegion(item, `coding-project-${codingProjectIdx}`, 'card', 'rounded-rect', 18, {
-          scrollCoupled: true,
-        })
-      ) {
-        codingProjectIdx += 1
-      }
-    }
-
-    // 6d. Tasks page focus panels.
-    const taskFocusCards = Array.from(
-      root.querySelectorAll(
-        '.schedule-detail, .schedule-empty, .yachiyo-status-panel, .yachiyo-agent-access-panel, .yachiyo-agent-launch-panel'
-      )
-    )
-    let taskCardIdx = 0
-    for (const card of taskFocusCards) {
-      if (scrollCoupledCount >= MAX_SCROLL_COUPLED_FOCUS_REGIONS) break
-      if (
-        pushRegion(card, `tasks-card-${taskCardIdx}`, 'card', 'rounded-rect', 20, {
-          scrollCoupled: true,
-        })
-      ) {
-        taskCardIdx += 1
       }
     }
 
@@ -1300,18 +1198,6 @@ export function setNativeLiquidGlassRegionsActiveAttribute(doc: Document | undef
     }
   } else if (rootEl.dataset[NATIVE_GLASS_REGIONS_ATTR] !== undefined) {
     delete rootEl.dataset[NATIVE_GLASS_REGIONS_ATTR]
-  }
-}
-
-export function setNativeLiquidGlassThermalAttribute(doc: Document | undefined, throttled: boolean): void {
-  const rootEl = doc?.documentElement
-  if (!rootEl) return
-  if (throttled) {
-    if (rootEl.dataset[NATIVE_GLASS_THERMAL_ATTR] !== 'throttled') {
-      rootEl.dataset[NATIVE_GLASS_THERMAL_ATTR] = 'throttled'
-    }
-  } else if (rootEl.dataset[NATIVE_GLASS_THERMAL_ATTR] !== undefined) {
-    delete rootEl.dataset[NATIVE_GLASS_THERMAL_ATTR]
   }
 }
 
@@ -1503,13 +1389,9 @@ export function createNativeLiquidGlassRegionTracker(
             hasScrollCoupledRegions = false
             lastSignature = ''
             setNativeLiquidGlassRegionsActiveAttribute(doc, false)
-            if (outcome.activeTier === 'SURFACE_FALLBACK') {
-              setNativeLiquidGlassThermalAttribute(doc, true)
-            }
             return
           }
         }
-        setNativeLiquidGlassThermalAttribute(doc, false)
         setNativeLiquidGlassRegionsActiveAttribute(doc, true)
       })
       .catch(() => {
@@ -1630,7 +1512,9 @@ export function createNativeLiquidGlassRegionTracker(
   }
 
   // Native thermal / power-saver downgrade hides the Android overlay immediately on the OS side;
-  // restore CSS glass rims synchronously so surfaces never become permanently borderless.
+  // clear `data-yachiyo-native-glass-regions` synchronously so CSS rims never stay suppressed.
+  // Note: `data-yachiyo-liquid-glass-thermal` is owned exclusively by `liquid-glass-quality.ts`
+  // so tracker mount/unmount cycles (`stop()`) never race or erase the global fallback attribute.
   const handleNativeStateChanged = (event: NativeLiquidGlassStateEvent) => {
     if (disposed) return
     const isDegraded =
@@ -1639,8 +1523,6 @@ export function createNativeLiquidGlassRegionTracker(
       event.powerSaveMode ||
       event.effectiveQuality === 'reduced' ||
       event.activeTier === 'SURFACE_FALLBACK'
-
-    setNativeLiquidGlassThermalAttribute(doc, event.thermalThrottled || event.powerSaveMode || isDegraded)
 
     if (isDegraded) {
       nativeDegraded = true
@@ -1782,7 +1664,6 @@ export function createNativeLiquidGlassRegionTracker(
         void stateListenerHandle.remove().catch(() => undefined)
         stateListenerHandle = undefined
       }
-      setNativeLiquidGlassThermalAttribute(doc, false)
       clearIfNeeded(true)
     },
   }

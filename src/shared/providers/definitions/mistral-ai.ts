@@ -1,6 +1,6 @@
 import { ModelProviderEnum, ModelProviderType } from '../../types'
+import { createLazyModel } from '../lazy-model'
 import { defineProvider } from '../registry'
-import MistralAI from './models/mistral-ai'
 
 export const mistralAIProvider = defineProvider({
   id: ModelProviderEnum.MistralAI,
@@ -56,17 +56,20 @@ export const mistralAIProvider = defineProvider({
     ],
   },
   createModel: (config) => {
-    return new MistralAI(
-      {
-        apiKey: config.effectiveApiKey,
-        model: config.model,
-        temperature: config.settings.temperature,
-        topP: config.settings.topP,
-        maxOutputTokens: config.settings.maxTokens,
-        stream: config.settings.stream,
-      },
-      config.dependencies
-    )
+    return createLazyModel({ name: 'MistralAI', model: config.model }, async () => {
+      const { default: MistralAI } = await import('./models/mistral-ai')
+      return new MistralAI(
+        {
+          apiKey: config.effectiveApiKey,
+          model: config.model,
+          temperature: config.settings.temperature,
+          topP: config.settings.topP,
+          maxOutputTokens: config.settings.maxTokens,
+          stream: config.settings.stream,
+        },
+        config.dependencies
+      )
+    })
   },
   getDisplayName: (modelId, providerSettings) => {
     return `MistralAI (${providerSettings?.models?.find((m) => m.modelId === modelId)?.nickname || modelId})`

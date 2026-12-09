@@ -205,7 +205,7 @@ export default function MessageErrTips(props: { msg: Message; onRetry?: () => vo
           OpenSettingButton: (
             <button
               type="button"
-              className="inline-flex min-h-[44px] sm:min-h-0 cursor-pointer items-center border-0 bg-transparent px-1 py-0 italic underline text-current"
+              className="inline cursor-pointer border-0 bg-transparent px-1 py-0.5 align-baseline italic underline text-current"
               onClick={() => {
                 navigateToSettings('/default-models')
               }}
@@ -225,7 +225,7 @@ export default function MessageErrTips(props: { msg: Message; onRetry?: () => vo
         {t(explanation)}{' '}
         <button
           type="button"
-          className="inline-flex min-h-[44px] sm:min-h-0 cursor-pointer items-center border-0 bg-transparent px-1 py-0 font-bold underline text-current"
+          className="inline cursor-pointer border-0 bg-transparent px-1 py-0.5 align-baseline font-bold underline text-current"
           onClick={() => navigateToSettings(msg.aiProvider ? `/provider/${msg.aiProvider}` : '/provider')}
         >
           {t('检查提供商设置')}
@@ -258,7 +258,7 @@ export default function MessageErrTips(props: { msg: Message; onRetry?: () => vo
           <button
             key="link"
             type="button"
-            className="inline-flex min-h-[44px] sm:min-h-0 cursor-pointer items-center border-0 bg-transparent px-1 py-0 font-bold underline text-current"
+            className="inline cursor-pointer border-0 bg-transparent px-1 py-0.5 align-baseline font-bold underline text-current"
             onClick={() => {
               navigateToSettings()
             }}
@@ -303,55 +303,57 @@ export default function MessageErrTips(props: { msg: Message; onRetry?: () => vo
       )}
       <div className="mt-2.5">
         {isTruncated ? (
-          <div
-            className="text-sm rounded-xl border-0 bg-black/[0.04] dark:bg-white/[0.06] px-3 py-2 cursor-pointer overflow-hidden"
-            onClick={() => setExpanded(!expanded)}
-          >
-            <Flex align="flex-start" gap="xs" className="min-w-0 min-h-[36px]">
-              <ActionIcon
-                variant="transparent"
-                size={isSmallScreen ? 32 : 'xs'}
-                color="chatbox-error"
-                p={0}
-                aria-label={String(expanded ? t('Collapse') : t('Expand'))}
-                className="flex-shrink-0"
+          <div className="text-sm rounded-xl border-0 bg-black/[0.04] dark:bg-white/[0.06] px-3 py-2 overflow-hidden">
+            <button
+              type="button"
+              aria-expanded={expanded}
+              className="flex w-full min-h-[44px] items-start gap-2 border-0 bg-transparent p-0 text-left text-inherit cursor-pointer outline-none"
+              onClick={() => setExpanded(!expanded)}
+            >
+              <span
+                aria-hidden="true"
+                className="mt-0.5 inline-flex shrink-0 items-center justify-center text-chatbox-tint-error"
               >
                 {expanded ? <IconChevronUp size={16} /> : <IconChevronDown size={16} />}
-              </ActionIcon>
-              <div className="flex-1 min-w-0 whitespace-pre-wrap break-all">
+              </span>
+              <span className="flex-1 min-w-0 whitespace-pre-wrap break-all">
                 {expanded ? displayedErrorMessage : getTruncatedText(displayedErrorMessage)}
-              </div>
-            </Flex>
+              </span>
+            </button>
             <ErrorActionButtons
               showTranslateButton={showTranslateButton}
               translatedText={translatedText}
               isTranslating={isTranslating}
               copied={copied}
               isSmallScreen={isSmallScreen}
-              onTranslate={(e) => {
-                e.stopPropagation()
+              onTranslate={() => {
                 if (!expanded) setExpanded(true)
                 void handleTranslate()
               }}
-              onCopy={(e) => {
-                e.stopPropagation()
-                copy()
-              }}
+              onCopy={() => copy()}
               t={t}
             />
           </div>
         ) : (
-          <div className="flex items-start justify-between text-sm rounded-xl border-0 bg-black/[0.04] dark:bg-white/[0.06] px-3 py-2 overflow-hidden">
-            <div className="min-w-0 flex-1 pr-2 py-1 whitespace-pre-wrap break-all">{displayedErrorMessage}</div>
+          <div
+            className={
+              isSmallScreen
+                ? 'flex flex-col text-sm rounded-xl border-0 bg-black/[0.04] dark:bg-white/[0.06] px-3 py-2 overflow-hidden'
+                : 'flex items-start justify-between text-sm rounded-xl border-0 bg-black/[0.04] dark:bg-white/[0.06] px-3 py-2 overflow-hidden'
+            }
+          >
+            <div className={isSmallScreen ? 'min-w-0 py-1 whitespace-pre-wrap break-all' : 'min-w-0 flex-1 pr-2 py-1 whitespace-pre-wrap break-all'}>
+              {displayedErrorMessage}
+            </div>
             <ErrorActionButtons
               showTranslateButton={showTranslateButton}
               translatedText={translatedText}
               isTranslating={isTranslating}
               copied={copied}
               isSmallScreen={isSmallScreen}
-              inline
+              inline={!isSmallScreen}
               onTranslate={() => void handleTranslate()}
-              onCopy={copy}
+              onCopy={() => copy()}
               t={t}
             />
           </div>

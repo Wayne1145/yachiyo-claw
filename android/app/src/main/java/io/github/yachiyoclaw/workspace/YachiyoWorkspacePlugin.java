@@ -634,6 +634,33 @@ public final class YachiyoWorkspacePlugin extends Plugin {
         return stats;
     }
 
+    /** Removes stale mirrored entries deleted externally so subsequent syncToExternal never resurrects them. */
+    static void pruneMirrorEntries(File destination, Set<String> presentNames) {
+        File[] localEntries = destination.listFiles();
+        if (localEntries == null) return;
+        for (File local : localEntries) {
+            String name = local.getName();
+            if (presentNames.contains(name) || name.endsWith(".yachiyo.tmp")) continue;
+            if (local.isDirectory() && SYNC_PRUNED_DIRS.contains(name)) continue;
+            deleteLocalTree(local);
+        }
+    }
+
+    private static void deleteLocalTree(File node) {
+        if (node == null || !node.exists()) return;
+        if (!Files.isSymbolicLink(node.toPath()) && node.isDirectory()) {
+            File[] children = node.listFiles();
+            if (children != null) {
+                for (File child : children) deleteLocalTree(child);
+            }
+        }
+        try {
+            Files.deleteIfExists(node.toPath());
+        } catch (IOException ignored) {
+            // Best-effort cleanup of stale mirror entry.
+        }
+    }
+
     private void copyFromTreeRecursive(
         DocumentFile source,
         File destination,
@@ -642,10 +669,12 @@ public final class YachiyoWorkspacePlugin extends Plugin {
         Set<String> syncedPaths
     ) throws IOException {
         if (!destination.isDirectory() && !destination.mkdirs()) throw new IOException("workspace_directory_create_failed");
+        Set<String> presentNames = new HashSet<>();
         for (DocumentFile child : source.listFiles()) {
             String name = child.getName();
             if (!isSafeName(name)) throw new IOException("workspace_entry_invalid");
             if (child.isDirectory() && SYNC_PRUNED_DIRS.contains(name)) continue;
+            presentNames.add(name);
             String relPath = relPrefix.isEmpty() ? name : relPrefix + "/" + name;
             File target = WorkspacePathPolicy.resolve(destination, name);
             stats.reserve(child.isFile() ? Math.max(0, child.length()) : 0);
@@ -670,6 +699,7 @@ public final class YachiyoWorkspacePlugin extends Plugin {
                 syncedPaths.add(relPath);
             }
         }
+        pruneMirrorEntries(destination, presentNames);
     }
 
     private CopyStats copyToTree(
@@ -681,6 +711,66 @@ public final class YachiyoWorkspacePlugin extends Plugin {
         CopyStats stats = new CopyStats();
         copyToTreeRecursive(source, destination, "", stats, previouslySynced, nextSynced);
         return stats;
+    }
+
+    /**
+     * Deletes only tracked files inside a removed directory and removes the directory itself only when empty,
+     * ensuring untracked/hidden/pruned external files are never collateral damage.
+     */
+    interface SyncDeleteNode {
+        String name();
+        boolean isDirectory();
+        List<SyncDeleteNode> children();
+        boolean delete();
+    }
+
+    static boolean deleteTrackedSubtree(SyncDeleteNode node, String relPath, Set<String> previouslySynced) {
+        if (node == null) return false;
+        String name = node.name();
+        if (!isSafeName(name)) return false;
+        if (node.isDirectory()) {
+            if (SYNC_PRUNED_DIRS.contains(name)) return false;
+            boolean hasRemaining = false;
+            for (SyncDeleteNode child : node.children()) {
+                String childName = child.name();
+                if (!isSafeName(childName)) {
+                    hasRemaining = true;
+                    continue;
+                }
+                String childRel = relPath + "/" + childName;
+                if (child.isDirectory()) {
+                    if (SYNC_PRUNED_DIRS.contains(childName) || !deleteTrackedSubtree(child, childRel, previouslySynced)) {
+                        hasRemaining = true;
+                    }
+                } else if (previouslySynced.contains(childRel)) {
+                    if (!child.delete()) hasRemaining = true;
+                } else {
+                    hasRemaining = true;
+                }
+            }
+            if (!hasRemaining && previouslySynced.contains(relPath) && node.children().isEmpty()) {
+                return node.delete();
+            }
+            return false;
+        }
+        if (previouslySynced.contains(relPath)) {
+            return node.delete();
+        }
+        return false;
+    }
+
+    private static SyncDeleteNode asSyncDeleteNode(DocumentFile doc) {
+        return new SyncDeleteNode() {
+            @Override public String name() { return doc.getName(); }
+            @Override public boolean isDirectory() { return doc.isDirectory(); }
+            @Override public List<SyncDeleteNode> children() {
+                DocumentFile[] raw = doc.listFiles();
+                List<SyncDeleteNode> result = new ArrayList<>(raw.length);
+                for (DocumentFile item : raw) result.add(asSyncDeleteNode(item));
+                return result;
+            }
+            @Override public boolean delete() { return doc.delete(); }
+        };
     }
 
     private void copyToTreeRecursive(
@@ -729,8 +819,8 @@ public final class YachiyoWorkspacePlugin extends Plugin {
                 nextSynced.add(relPath);
             }
         }
-        // Only remove external entries that were previously synced into the sandbox mirror,
-        // protecting untracked hidden/special external files and pruned directories (.git, node_modules, etc.).
+        // Only remove external entries tracked in previouslySynced; for removed directories,
+        // recurse and delete tracked files first so untracked/hidden/pruned external files survive.
         for (Map.Entry<String, DocumentFile> entry : existing.entrySet()) {
             String existingName = entry.getKey();
             DocumentFile doc = entry.getValue();
@@ -738,7 +828,7 @@ public final class YachiyoWorkspacePlugin extends Plugin {
             if (doc.isDirectory() && SYNC_PRUNED_DIRS.contains(existingName)) continue;
             String relPath = relPrefix.isEmpty() ? existingName : relPrefix + "/" + existingName;
             if (!previouslySynced.contains(relPath)) continue;
-            doc.delete();
+            deleteTrackedSubtree(asSyncDeleteNode(doc), relPath, previouslySynced);
         }
     }
 

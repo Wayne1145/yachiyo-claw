@@ -10,7 +10,10 @@ import { Route as SpeechSettingsRoute } from '@/routes/settings/speech'
 const SpeechSettingsPage = SpeechSettingsRoute.options.component as ComponentType
 
 const mocks = vi.hoisted(() => ({ read: vi.fn(), saveCredentials: vi.fn(), saveSettings: vi.fn() }))
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({ t: (key: string) => key }),
+  initReactI18next: { type: '3rdParty', init: () => undefined },
+}))
 vi.mock('@/mobile/speech-credentials', () => ({
   getSpeechCredentials: mocks.read,
   saveSpeechCredentials: mocks.saveCredentials,

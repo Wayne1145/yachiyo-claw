@@ -1,6 +1,6 @@
 import { ModelProviderEnum, ModelProviderType } from '../../types'
+import { createLazyModel } from '../lazy-model'
 import { defineProvider } from '../registry'
-import Bedrock from './models/bedrock'
 
 export const bedrockProvider = defineProvider({
   id: ModelProviderEnum.Bedrock,
@@ -48,19 +48,22 @@ export const bedrockProvider = defineProvider({
     ],
   },
   createModel: (config) => {
-    return new Bedrock(
-      {
-        accessKey: config.providerSetting.accessKey || '',
-        secretKey: config.providerSetting.secretKey || '',
-        sessionToken: config.providerSetting.sessionToken,
-        region: config.providerSetting.region || 'us-east-1',
-        model: config.model,
-        temperature: config.settings.temperature,
-        topP: config.settings.topP,
-        maxOutputTokens: config.settings.maxTokens,
-      },
-      config.dependencies
-    )
+    return createLazyModel({ name: 'AWS Bedrock', model: config.model }, async () => {
+      const { default: Bedrock } = await import('./models/bedrock')
+      return new Bedrock(
+        {
+          accessKey: config.providerSetting.accessKey || '',
+          secretKey: config.providerSetting.secretKey || '',
+          sessionToken: config.providerSetting.sessionToken,
+          region: config.providerSetting.region || 'us-east-1',
+          model: config.model,
+          temperature: config.settings.temperature,
+          topP: config.settings.topP,
+          maxOutputTokens: config.settings.maxTokens,
+        },
+        config.dependencies
+      )
+    })
   },
   getDisplayName: (modelId, providerSettings) => {
     return `AWS Bedrock (${providerSettings?.models?.find((m) => m.modelId === modelId)?.nickname || modelId})`

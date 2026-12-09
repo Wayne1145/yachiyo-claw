@@ -4,7 +4,6 @@ import {
   Button,
   Container,
   Divider,
-  Flex,
   Image,
   Progress,
   Stack,
@@ -53,11 +52,8 @@ function RouteComponent() {
         }}
       >
         <Stack gap={isSmallScreen ? 'lg' : 'xxl'} px={isSmallScreen ? 'sm' : 'md'} py={isSmallScreen ? 'md' : 'md'}>
-          <Flex
-            gap={isSmallScreen ? 'md' : 'xl'}
-            p="md"
-            align="center"
-            className="bg-chatbox-background-secondary"
+          <div
+            className={`flex items-center p-4 bg-chatbox-background-secondary ${isSmallScreen ? 'space-x-4' : 'space-x-6'}`}
             style={{
               borderRadius: 'var(--yachiyo-r-surface, 18px)',
               border: '1px solid var(--chatbox-border-primary)',
@@ -72,19 +68,27 @@ function RouteComponent() {
               alt="Yachiyo Claw"
             />
             <Stack flex={1} gap={4} style={{ minWidth: 0 }}>
-              <Flex justify="space-between" align="center" wrap="wrap" gap={isSmallScreen ? 'xs' : 'sm'} rowGap="xs">
-                <Title order={5} lh={1.4} lineClamp={1} title={`Yachiyo Claw v${version.version}`}>
+              <div className="flex flex-wrap items-center justify-between -mx-1 -my-1">
+                <Title
+                  order={5}
+                  lh={1.4}
+                  lineClamp={1}
+                  title={`Yachiyo Claw v${version.version}`}
+                  className="mx-1 my-1"
+                >
                   Yachiyo Claw {/\d/.test(version.version) ? `(v${version.version})` : ''}
                 </Title>
 
-                <UpdateSection needCheckUpdate={version.needCheckUpdate} />
-              </Flex>
+                <div className="mx-1 my-1">
+                  <UpdateSection needCheckUpdate={version.needCheckUpdate} />
+                </div>
+              </div>
               <Text size="sm">{t('Android-first AI chat and local device agent')}</Text>
               <Text size="xs" c="chatbox-tertiary">
                 NewDreamStudio · GPL-3.0
               </Text>
             </Stack>
-          </Flex>
+          </div>
 
           <List>
             <ListItem
@@ -121,11 +125,14 @@ function UpdateSection({ needCheckUpdate }: { needCheckUpdate: boolean }) {
 
 function MobileUpdateHint({ needCheckUpdate }: { needCheckUpdate: boolean }) {
   const { t } = useTranslation()
+  const isSmallScreen = useIsSmallScreen()
+  const buttonMinHeight = platform.type === 'mobile' || isSmallScreen ? 44 : undefined
 
   if (needCheckUpdate) {
     return (
       <Button
         size="xs"
+        mih={buttonMinHeight}
         variant="light"
         color="chatbox-brand"
         radius="xl"
@@ -140,6 +147,7 @@ function MobileUpdateHint({ needCheckUpdate }: { needCheckUpdate: boolean }) {
   return (
     <Button
       size="xs"
+      mih={buttonMinHeight}
       variant="default"
       radius="xl"
       className="flex-shrink-0"
@@ -152,25 +160,31 @@ function MobileUpdateHint({ needCheckUpdate }: { needCheckUpdate: boolean }) {
 
 function DesktopUpdateSection() {
   const { t } = useTranslation()
+  const isSmallScreen = useIsSmallScreen()
+  const isMobile = platform.type === 'mobile'
+  const buttonMinHeight = isMobile || isSmallScreen ? 44 : undefined
   const status = useUpdateStore((s) => s.status)
   const progress = useUpdateStore((s) => s.progress)
   const updateVersion = useUpdateStore((s) => s.version)
 
-  const handleCheck = checkForUpdates
+  const handleCheck = () => {
+    useUpdateStore.setState({ dismissedVersion: null })
+    return checkForUpdates()
+  }
   const handleInstall = requestInstallUpdate
 
   switch (status) {
     case 'checking':
       return (
-        <Button size="xs" variant="default" radius="xl" className="flex-shrink-0" loading>
+        <Button size="xs" mih={buttonMinHeight} variant="default" radius="xl" className="flex-shrink-0" loading>
           {t('Checking...')}
         </Button>
       )
 
     case 'available':
-      if (platform.type === 'mobile') {
+      if (isMobile) {
         return (
-          <Button size="xs" variant="light" radius="xl" onClick={reopenUpdateDialog}>
+          <Button size="xs" mih={buttonMinHeight} variant="light" radius="xl" onClick={reopenUpdateDialog}>
             {t('Download Update')} {updateVersion ? `(v${updateVersion})` : ''}
           </Button>
         )
@@ -185,11 +199,9 @@ function DesktopUpdateSection() {
       return (
         <Stack gap={4} flex={1} maw={200}>
           <Text size="xs" c="chatbox-brand" ta="right">
-            {status === 'downloading'
-              ? `${t('Downloading...')} ${progress}%`
-              : `${t('New version available')}${updateVersion ? ` v${updateVersion}` : ''}`}
+            {`${t('Downloading...')} ${progress}%`}
           </Text>
-          {status === 'downloading' && <Progress value={progress} size="xs" color="chatbox-brand" animated />}
+          <Progress value={progress} size="xs" color="chatbox-brand" animated />
         </Stack>
       )
 
@@ -197,6 +209,7 @@ function DesktopUpdateSection() {
       return (
         <Button
           size="xs"
+          mih={buttonMinHeight}
           variant="filled"
           color="chatbox-brand"
           radius="xl"
@@ -204,14 +217,20 @@ function DesktopUpdateSection() {
           leftSection={<ScalableIcon icon={IconRefresh} size={14} />}
           onClick={() => void handleInstall()}
         >
-          {platform.type === 'mobile' ? t('Install Update') : t('Restart & Update')}
+          {isMobile ? t('Install Update') : t('Restart & Update')}
           {updateVersion ? ` (v${updateVersion})` : ''}
         </Button>
       )
 
     case 'permission-required':
       return (
-        <Button size="xs" variant="light" radius="xl" onClick={() => void openUpdateInstallPermissionSettings()}>
+        <Button
+          size="xs"
+          mih={buttonMinHeight}
+          variant="light"
+          radius="xl"
+          onClick={() => void openUpdateInstallPermissionSettings()}
+        >
           {t('Open Settings')}
         </Button>
       )
@@ -219,14 +238,14 @@ function DesktopUpdateSection() {
     case 'error':
       return (
         <Stack gap={2} align="flex-end" className="flex-shrink-0">
-          <Flex gap="xs" align="center">
+          <div className="flex items-center space-x-2">
             <Text size="xs" c="chatbox-error">
               {t('Update failed')}
             </Text>
-            <Button size="xs" variant="default" radius="xl" onClick={() => void handleCheck()}>
+            <Button size="xs" mih={buttonMinHeight} variant="default" radius="xl" onClick={() => void handleCheck()}>
               {t('Retry')}
             </Button>
-          </Flex>
+          </div>
           <Anchor
             size="xs"
             c="chatbox-tertiary"
@@ -246,7 +265,14 @@ function DesktopUpdateSection() {
 
     default:
       return (
-        <Button size="xs" variant="default" radius="xl" className="flex-shrink-0" onClick={() => void handleCheck()}>
+        <Button
+          size="xs"
+          mih={buttonMinHeight}
+          variant="default"
+          radius="xl"
+          className="flex-shrink-0"
+          onClick={() => void handleCheck()}
+        >
           {t('Check Update')}
         </Button>
       )
@@ -314,7 +340,7 @@ function ListItem({
     return (
       <button
         type="button"
-        className="flex w-full items-center gap-2.5 border-0 bg-transparent px-4 py-3 text-left text-chatbox-tint-tertiary cursor-pointer active:bg-chatbox-background-tertiary/40 transition-colors"
+        className="flex w-full items-center space-x-2.5 border-0 bg-transparent px-4 py-3 text-left text-chatbox-tint-tertiary cursor-pointer active:bg-chatbox-background-tertiary/40 transition-colors"
         style={{ minHeight: 52 }}
         onClick={() => platform.openLink(link)}
       >
@@ -324,8 +350,11 @@ function ListItem({
   }
 
   return (
-    <Flex px="md" py="sm" gap="xs" align="center" style={{ minHeight: 52 }} c="chatbox-tertiary">
+    <div
+      className="flex w-full items-center space-x-2.5 px-4 py-3 text-chatbox-tint-tertiary"
+      style={{ minHeight: 52 }}
+    >
       {content}
-    </Flex>
+    </div>
   )
 }

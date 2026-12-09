@@ -92,6 +92,7 @@ public final class LocalInferenceService extends Service {
     private volatile String activeIslandShortText = "推理中";
     private volatile Integer activeIslandProgress = null;
     private volatile boolean activeIslandIndeterminate = true;
+    private final AtomicBoolean serviceStopped = new AtomicBoolean(false);
     private BroadcastReceiver liveIslandPrefsReceiver = null;
 
     @Override public void onCreate() {
@@ -123,6 +124,7 @@ public final class LocalInferenceService extends Service {
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
+        serviceStopped.set(false);
         latestStartId = startId;
         // Never extinguish an active Super Island when a secondary startForegroundService (e.g.
         // op="status" or queued request) arrives mid-loading/inference; only demote to idle when
@@ -205,8 +207,14 @@ public final class LocalInferenceService extends Service {
                     mainHandler.post(() -> {
                         if (!activeRuntime.isEmpty() || !pendingRequests.isEmpty() || !loadedModelPath.isEmpty()) return;
                         if (startIdSnapshot > 0) {
-                            if (stopSelfResult(startIdSnapshot)) stopForeground(STOP_FOREGROUND_REMOVE);
+                            if (stopSelfResult(startIdSnapshot)) {
+                                serviceStopped.set(true);
+                                activeIslandNotificationSnapshot = null;
+                                stopForeground(STOP_FOREGROUND_REMOVE);
+                            }
                         } else {
+                            serviceStopped.set(true);
+                            activeIslandNotificationSnapshot = null;
                             stopForeground(STOP_FOREGROUND_REMOVE);
                             stopSelf();
                         }
@@ -259,17 +267,32 @@ public final class LocalInferenceService extends Service {
                 if (intent == null || !LiveIslandNotificationEnhancer.ACTION_PREFERENCES_CHANGED.equals(intent.getAction())) {
                     return;
                 }
-                if (!LiveIslandNotificationEnhancer.isEnabled(LocalInferenceService.this)) {
-                    LiveIslandNotificationEnhancer.markDismissed(LIVE_ISLAND_ID);
+                if (serviceStopped.get() || activeIslandNotificationSnapshot == null || activeRuntime.isEmpty()) {
+                    if (!LiveIslandNotificationEnhancer.isEnabled(LocalInferenceService.this)) {
+                        LiveIslandNotificationEnhancer.markDismissed(LIVE_ISLAND_ID);
+                    }
+                    return;
                 }
-                if (activeIslandNotificationSnapshot == null) return;
-                try {
-                    Notification updated = activeIslandNotification(
-                        activeIslandText,
-                        activeIslandShortText,
-                        activeIslandProgress,
-                        activeIslandIndeterminate
+                String safeText = activeIslandText == null ? "" : activeIslandText;
+                String safeShort = activeIslandShortText == null || activeIslandShortText.isBlank() ? "推理中" : activeIslandShortText;
+                Integer progress = activeIslandProgress;
+                boolean indeterminate = activeIslandIndeterminate;
+                if (!LiveIslandNotificationEnhancer.isEnabled(LocalInferenceService.this)) {
+                    LiveIslandNotificationEnhancer.emitOemEndFrameIfNeeded(
+                        LocalInferenceService.this,
+                        NOTIFICATION_ID,
+                        baseActiveNotificationBuilder(safeText, progress, indeterminate),
+                        localModelLiveIslandSpec(safeText, safeShort, progress, indeterminate)
                     );
+                }
+                if (serviceStopped.get() || activeIslandNotificationSnapshot == null || activeRuntime.isEmpty()) {
+                    return;
+                }
+                try {
+                    Notification updated = activeIslandNotification(safeText, safeShort, progress, indeterminate);
+                    if (serviceStopped.get() || activeIslandNotificationSnapshot == null || activeRuntime.isEmpty()) {
+                        return;
+                    }
                     activeIslandNotificationSnapshot = updated;
                     NotificationManager manager = getSystemService(NotificationManager.class);
                     if (manager != null) manager.notify(NOTIFICATION_ID, updated);
@@ -389,14 +412,35 @@ public final class LocalInferenceService extends Service {
         // Serialize notification removal with onStartCommand and keep newer starts in foreground.
         mainHandler.post(() -> {
             if (stopSelfResult(startId)) {
+                serviceStopped.set(true);
+                activeIslandNotificationSnapshot = null;
                 LiveIslandNotificationEnhancer.markDismissed(LIVE_ISLAND_ID);
                 stopForeground(STOP_FOREGROUND_REMOVE);
             }
         });
     }
 
+    @Override public void onTimeout(int startId, int fgsType) {
+        // Android 15+ FGS timeout contract: cooperatively cancel native decode, clear notification,
+        // and stop cleanly instead of crashing with RemoteServiceException.
+        serviceStopped.set(true);
+        activeIslandNotificationSnapshot = null;
+        LiveIslandNotificationEnhancer.markDismissed(LIVE_ISLAND_ID);
+        if ("litert-lm".equals(activeRuntime)) {
+            LiteRtLmRunner.cancel("");
+        } else if ("llama.cpp".equals(activeRuntime)) {
+            GgufRunner.cancel("");
+        }
+        try {
+            stopForeground(STOP_FOREGROUND_REMOVE);
+        } catch (RuntimeException ignored) {}
+        stopSelf(startId);
+    }
+
     @Override public IBinder onBind(Intent intent) { return null; }
     @Override public void onDestroy() {
+        serviceStopped.set(true);
+        activeIslandNotificationSnapshot = null;
         unregisterLiveIslandPreferencesReceiver();
         LiveIslandNotificationEnhancer.markDismissed(LIVE_ISLAND_ID);
         pendingRequests.clear();
@@ -407,29 +451,47 @@ public final class LocalInferenceService extends Service {
         super.onDestroy();
     }
 
-    private Notification activeIslandNotification(String text, String shortText, Integer progress, boolean indeterminate) {
-        PendingIntent pending = launchPendingIntent();
-        String safeText = text == null ? "" : text;
-        String safeShort = shortText == null || shortText.isBlank() ? "推理中" : shortText;
+    private Notification.Builder baseActiveNotificationBuilder(String safeText, Integer progress, boolean indeterminate) {
         Notification.Builder builder = new Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_launcher_monochrome)
             .setContentTitle("Yachiyo Claw 本地模型")
             .setContentText(safeText)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .setContentIntent(pending);
+            .setCategory(Notification.CATEGORY_PROGRESS)
+            .setContentIntent(launchPendingIntent());
+        android.graphics.drawable.Icon largeIcon = io.github.yachiyoclaw.liveisland.XiaomiHyperIslandPayload.resolveLargeAppIcon(this);
+        if (largeIcon != null) {
+            builder.setLargeIcon(largeIcon);
+        }
+        if (progress != null) {
+            builder.setProgress(100, Math.max(0, Math.min(100, progress)), indeterminate);
+        } else if (indeterminate) {
+            builder.setProgress(0, 0, true);
+        }
+        return builder;
+    }
+
+    private LiveIslandSpec localModelLiveIslandSpec(String safeText, String safeShort, Integer progress, boolean indeterminate) {
+        return LiveIslandSpec.forLocalModel(
+            LIVE_ISLAND_ID,
+            "Yachiyo Claw 本地模型",
+            safeText,
+            safeShort,
+            progress,
+            indeterminate,
+            true
+        );
+    }
+
+    private Notification activeIslandNotification(String text, String shortText, Integer progress, boolean indeterminate) {
+        String safeText = text == null ? "" : text;
+        String safeShort = shortText == null || shortText.isBlank() ? "推理中" : shortText;
+        Notification.Builder builder = baseActiveNotificationBuilder(safeText, progress, indeterminate);
         LiveIslandNotificationEnhancer.enhance(
             this,
             builder,
-            LiveIslandSpec.forLocalModel(
-                LIVE_ISLAND_ID,
-                "Yachiyo Claw 本地模型",
-                safeText,
-                safeShort,
-                progress,
-                indeterminate,
-                true
-            )
+            localModelLiveIslandSpec(safeText, safeShort, progress, indeterminate)
         );
         return LiveIslandNotificationEnhancer.buildAndVerify(builder);
     }

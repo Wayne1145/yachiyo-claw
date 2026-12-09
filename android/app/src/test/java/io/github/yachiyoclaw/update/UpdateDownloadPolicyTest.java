@@ -117,11 +117,57 @@ public class UpdateDownloadPolicyTest {
         assertTrue(UpdateDownloadPolicy.isPrivateOrNonGlobalAddress(InetAddress.getByName("192.168.1.1")));
         assertTrue(UpdateDownloadPolicy.isPrivateOrNonGlobalAddress(InetAddress.getByName("169.254.169.254")));
         assertTrue(UpdateDownloadPolicy.isPrivateOrNonGlobalAddress(InetAddress.getByName("100.64.0.1")));
+        assertTrue(UpdateDownloadPolicy.isPrivateOrNonGlobalAddress(InetAddress.getByName("192.0.2.1")));
+        assertTrue(UpdateDownloadPolicy.isPrivateOrNonGlobalAddress(InetAddress.getByName("198.51.100.1")));
+        assertTrue(UpdateDownloadPolicy.isPrivateOrNonGlobalAddress(InetAddress.getByName("203.0.113.1")));
         assertTrue(UpdateDownloadPolicy.isPrivateOrNonGlobalAddress(InetAddress.getByName("::1")));
         assertTrue(UpdateDownloadPolicy.isPrivateOrNonGlobalAddress(InetAddress.getByName("fc00::1")));
         assertTrue(UpdateDownloadPolicy.isPrivateOrNonGlobalAddress(InetAddress.getByName("fe80::1")));
+        assertTrue(UpdateDownloadPolicy.isPrivateOrNonGlobalAddress(InetAddress.getByName("64:ff9b::127.0.0.1")));
+        assertTrue(UpdateDownloadPolicy.isPrivateOrNonGlobalAddress(InetAddress.getByName("64:ff9b::10.0.0.1")));
+        assertTrue(UpdateDownloadPolicy.isPrivateOrNonGlobalAddress(InetAddress.getByName("64:ff9b:1::1")));
+        assertTrue(UpdateDownloadPolicy.isPrivateOrNonGlobalAddress(InetAddress.getByName("2001:db8::1")));
+        assertTrue(UpdateDownloadPolicy.isPrivateOrNonGlobalAddress(InetAddress.getByName("100::1")));
+        assertTrue(UpdateDownloadPolicy.isPrivateOrNonGlobalAddress(InetAddress.getByName("2002:0a00:0001::1")));
         assertFalse(UpdateDownloadPolicy.isPrivateOrNonGlobalAddress(InetAddress.getByName("8.8.8.8")));
         assertFalse(UpdateDownloadPolicy.isPrivateOrNonGlobalAddress(InetAddress.getByName("2606:4700:4700::1111")));
+    }
+
+    @Test
+    public void rejectsMultiTenantCloudSuffixesOnManifestRedirectsWhileAllowingGithubAndMirrorDomains() throws Exception {
+        UpdateDownloadPolicy.requireAllowedManifestRedirect(
+            new URL("https://github.com/Wayne1145/yachiyo-claw/releases/latest/download/update-manifest.json")
+        );
+        UpdateDownloadPolicy.requireAllowedManifestRedirect(
+            new URL("https://release-assets.githubusercontent.com/github-production-release-asset/update-manifest.json")
+        );
+        UpdateDownloadPolicy.requireAllowedManifestRedirect(
+            new URL("https://ghfast.top/https://github.com/Wayne1145/yachiyo-claw/releases/latest/download/update-manifest.json")
+        );
+        UpdateDownloadPolicy.requireAllowedManifestRedirect(
+            new URL("https://edge1.ghfast.top/cache/update-manifest.json")
+        );
+
+        String[] forbiddenManifestCloudUrls = new String[] {
+            "https://attacker.r2.cloudflarestorage.com/update-manifest.json",
+            "https://attacker.aliyuncs.com/update-manifest.json",
+            "https://attacker.myqcloud.com/update-manifest.json",
+            "https://attacker.fastly.net/update-manifest.json",
+            "https://attacker.akamaized.net/update-manifest.json",
+            "https://attacker.byteimg.com/update-manifest.json",
+            "https://example.com/update-manifest.json"
+        };
+        for (String forbidden : forbiddenManifestCloudUrls) {
+            assertThrows(IllegalArgumentException.class, () -> UpdateDownloadPolicy.requireAllowedManifestRedirect(new URL(forbidden)));
+        }
+    }
+
+    @Test
+    public void accountsForSingleSegmentMergePeakEvenWhenRemainingBytesIsZero() {
+        long headroom = 64L * 1024L * 1024L;
+        assertEquals(10_000_000L + headroom, YachiyoUpdateWorker.requiredFreeBytes(0L, 80_000_000L, 8));
+        assertEquals(30_000_000L + 10_000_000L + headroom, YachiyoUpdateWorker.requiredFreeBytes(30_000_000L, 80_000_000L, 8));
+        assertEquals(headroom, YachiyoUpdateWorker.requiredFreeBytes(0L, 80_000_000L, 1));
     }
 
     @Test
@@ -132,7 +178,7 @@ public class UpdateDownloadPolicyTest {
         assertTrue(mirrorManifests.get(0).toString().endsWith("/releases/latest/download/update-manifest.json"));
         assertEquals("github.com", mirrorManifests.get(mirrorManifests.size() - 1).getHost());
         for (URL candidate : mirrorManifests) {
-            UpdateDownloadPolicy.requireAllowedRedirect(candidate);
+            UpdateDownloadPolicy.requireAllowedManifestRedirect(candidate);
         }
 
         assertTrue(UpdateDownloadPolicy.manifestCandidateUrls(false).isEmpty());

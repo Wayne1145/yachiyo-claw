@@ -8,7 +8,6 @@ import {
   FileButton,
   Group,
   List,
-  Menu,
   Stack,
   Switch,
   Text,
@@ -29,13 +28,14 @@ import {
   IconUpload,
   IconX,
 } from '@tabler/icons-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { isPluginCompatible, type PluginHealth } from '@shared/plugins/lifecycle'
 import type { PluginMarketplaceEntry } from '@shared/plugins/marketplace'
 import { isPluginCapabilityImplemented, isTrustedUbuntuPlugin } from '@shared/plugins/device-policy'
 import { PLUGIN_PACKAGE_LIMITS } from '@shared/plugins/package'
 import { AdaptiveModal } from '@/components/common/AdaptiveModal'
+import { useSettingsConfirmation } from '@/components/settings/useSettingsConfirmation'
 import { readAgentAudit } from '@/mobile/agent-broker'
 import platform from '@/platform'
 import { router } from '@/router'
@@ -218,9 +218,18 @@ function activityDetail(t: Translate, entry: PluginActivityEntry): string {
 }
 
 /** Per-plugin detail: grant panel with immediate revoke, health status, bounded activity log. */
-function PluginDetail({ record, onChanged }: { record: InstalledPluginRecord; onChanged: () => Promise<void> }) {
+function PluginDetail({
+  record,
+  onChanged,
+  onError,
+}: {
+  record: InstalledPluginRecord
+  onChanged: () => Promise<void>
+  onError: (message: string) => void
+}) {
   const { t: i18nT, i18n } = useTranslation()
   const t = i18nT as Translate
+  const { confirm, confirmation } = useSettingsConfirmation()
   const [grants, setGrants] = useState<Array<{ capability: string; state: string; domains?: string[] }>>([])
   const [health, setHealth] = useState<PluginHealth | null>(null)
   const [audit, setAudit] = useState<PluginActivityEntry[]>([])
@@ -228,20 +237,44 @@ function PluginDetail({ record, onChanged }: { record: InstalledPluginRecord; on
   const [deviceWarningOpen, setDeviceWarningOpen] = useState(false)
   const [deviceRiskAccepted, setDeviceRiskAccepted] = useState(false)
   const rollback = usePluginStore((state) => state.rollback)
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   const reload = async () => {
-    setGrants(await getPluginGrants(record))
-    setHealth(await pluginHealthStore.get(record.manifest.id))
+    const nextGrants = await getPluginGrants(record)
+    const nextHealth = await pluginHealthStore.get(record.manifest.id)
     const entries = [
       ...readPluginAudit(record.manifest.id, 100),
       ...readAgentAudit({ pluginId: record.manifest.id, limit: 100 }),
     ] as PluginActivityEntry[]
+    if (!mountedRef.current) return
+    setGrants(nextGrants)
+    setHealth(nextHealth)
     setAudit(entries.sort((left, right) => (right.at ?? 0) - (left.at ?? 0)).slice(0, 100))
   }
   useEffect(() => {
-    void reload()
+    void reload().catch(() => undefined)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [record.manifest.id])
+
+  const runDetailAction = (task: () => Promise<void>) => {
+    void task()
+      .then(async () => {
+        await onChanged()
+        if (mountedRef.current) await reload()
+      })
+      .catch((cause) => {
+        if (mountedRef.current) {
+          onError(pluginCenterErrorMessage(t, cause, t('插件安装失败，请检查插件包后重试。')))
+        }
+      })
+  }
 
   return (
     <Stack gap="sm" mt="sm">
@@ -252,7 +285,7 @@ function PluginDetail({ record, onChanged }: { record: InstalledPluginRecord; on
                 {health.disabledReason}
                 {health.lastError ? t(' · 最近错误: {{error}}', { error: health.lastError }) : ''}
               </Text>
-              <Button size="compact-sm" onClick={() => void reenableDisabledPlugin(record.manifest.id).then(onChanged).then(reload)}>
+              <Button size="compact-sm" onClick={() => runDetailAction(() => reenableDisabledPlugin(record.manifest.id))}>
                 {t('重新启用')}
               </Button>
             </Group>
@@ -316,7 +349,7 @@ function PluginDetail({ record, onChanged }: { record: InstalledPluginRecord; on
                     setDeviceWarningOpen(true)
                     return
                   }
-                  void setPluginGrant(record, grant.capability, checked).then(onChanged).then(reload)
+                  runDetailAction(() => setPluginGrant(record, grant.capability, checked))
                 }}
               />
             </Group>
@@ -360,10 +393,17 @@ function PluginDetail({ record, onChanged }: { record: InstalledPluginRecord; on
               color="red"
               disabled={!deviceRiskAccepted || !record.deviceGrantAllowed}
               onClick={() =>
-                void setPluginGrant(record, 'device', true).then(async () => {
-                  setDeviceWarningOpen(false)
-                  await reload()
-                })
+                void setPluginGrant(record, 'device', true)
+                  .then(async () => {
+                    if (mountedRef.current) setDeviceWarningOpen(false)
+                    await onChanged()
+                    if (mountedRef.current) await reload()
+                  })
+                  .catch((cause) => {
+                    if (mountedRef.current) {
+                      onError(pluginCenterErrorMessage(t, cause, t('插件安装失败，请检查插件包后重试。')))
+                    }
+                  })
               }
             >
               {t('授予设备控制')}
@@ -418,7 +458,13 @@ function PluginDetail({ record, onChanged }: { record: InstalledPluginRecord; on
                 size="xs"
                 variant="default"
                 leftSection={<IconArrowBackUp size={13} />}
-                onClick={() => void rollback(record.manifest.id, version.manifest.version).then(onChanged)}
+                onClick={() => {
+                  void (async () => {
+                    const approved = await confirm(String(t('回退后所有能力会撤销，需要重新逐项授权。')))
+                    if (!approved || !mountedRef.current) return
+                    runDetailAction(() => rollback(record.manifest.id, version.manifest.version))
+                  })()
+                }}
               >
                 {t('回退')}
               </Button>
@@ -429,6 +475,7 @@ function PluginDetail({ record, onChanged }: { record: InstalledPluginRecord; on
           </Text>
         </Stack>
       )}
+      {confirmation}
     </Stack>
   )
 }
@@ -466,6 +513,30 @@ export function PluginCenter({ focusPluginId }: { focusPluginId?: string } = {})
   const [pluginStats, setPluginStats] = useState<Record<string, { dataBytes: number; health: PluginHealth | null }>>({})
   const [appVersion, setAppVersion] = useState<string | null>(null)
   const [uninstallTarget, setUninstallTarget] = useState<InstalledPluginRecord | null>(null)
+  const mountedRef = useRef(true)
+  const updatePackageInputRef = useRef<HTMLInputElement | null>(null)
+  const updatePackageKeyRef = useRef<string | null>(null)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  const openUpdatePackagePicker = (key: string) => {
+    if (busy) return
+    updatePackageKeyRef.current = key
+    updatePackageInputRef.current?.click()
+  }
+
+  const togglePluginEnabled = (pluginId: string, nextEnabled: boolean) => {
+    void setEnabled(pluginId, nextEnabled).catch((cause) => {
+      if (mountedRef.current) {
+        setError(pluginCenterErrorMessage(t, cause, t('插件安装失败，请检查插件包后重试。')))
+      }
+    })
+  }
 
   const busy = busyAction !== null
   const marketLoading = marketAction !== null
@@ -872,7 +943,7 @@ export function PluginCenter({ focusPluginId }: { focusPluginId?: string } = {})
             ? { label: t('连续失败已禁用'), color: 'red' }
             : record.enabled === false
               ? { label: t('已停用'), color: 'gray' }
-              : { label: t('正常'), color: 'teal' }
+              : { label: t('正常'), color: 'chatbox-success' }
         const signerLabel = record.signerKeyId?.split(':')[0]?.slice(0, 24)
         const available = availableUpdates.get(record.manifest.id)
         const detailLabel = String(detailId === record.manifest.id ? t('收起') : t('权限与活动'))
@@ -891,7 +962,7 @@ export function PluginCenter({ focusPluginId }: { focusPluginId?: string } = {})
                 size="sm"
                 label={enabled ? t('已启用') : t('已停用')}
                 checked={enabled}
-                onChange={(event) => void setEnabled(record.manifest.id, event.currentTarget.checked)}
+                onChange={(event) => togglePluginEnabled(record.manifest.id, event.currentTarget.checked)}
               />
             ),
           },
@@ -941,53 +1012,32 @@ export function PluginCenter({ focusPluginId }: { focusPluginId?: string } = {})
             priority: 40,
             collapseStrategy: 'icon-then-overflow',
             disabled: busy,
-            renderControl: ({ presentation }) => (
-              <FileButton
-                accept=".zip,application/zip"
-                onChange={(file) => void installFromFile(file, updatePackageKey)}
-              >
-                {(props) =>
-                  presentation === 'labelled' ? (
-                    <Button
-                      variant="default"
-                      leftSection={<IconUpload size={14} />}
-                      loading={updatingThisPackage}
-                      disabled={busy && !updatingThisPackage}
-                      {...props}
-                    >
-                      {t('更新包')}
-                    </Button>
-                  ) : (
-                    <ActionIcon
-                      size={44}
-                      variant="default"
-                      loading={updatingThisPackage}
-                      disabled={busy && !updatingThisPackage}
-                      aria-label={t('更新包')}
-                      {...props}
-                    >
-                      <IconUpload size={18} />
-                    </ActionIcon>
-                  )
-                }
-              </FileButton>
-            ),
-            menuAction: {
-              render: ({ closeMenu }) => (
-                <FileButton
-                  accept=".zip,application/zip"
-                  onChange={(file) => {
-                    closeMenu()
-                    void installFromFile(file, updatePackageKey)
-                  }}
+            renderControl: ({ presentation }) =>
+              presentation === 'labelled' ? (
+                <Button
+                  variant="default"
+                  leftSection={<IconUpload size={14} />}
+                  loading={updatingThisPackage}
+                  disabled={busy && !updatingThisPackage}
+                  onClick={() => openUpdatePackagePicker(updatePackageKey)}
                 >
-                  {(props) => (
-                    <Menu.Item leftSection={<IconUpload size={18} />} disabled={busy} {...props}>
-                      {t('更新包')}
-                    </Menu.Item>
-                  )}
-                </FileButton>
+                  {t('更新包')}
+                </Button>
+              ) : (
+                <ActionIcon
+                  size={44}
+                  variant="default"
+                  loading={updatingThisPackage}
+                  disabled={busy && !updatingThisPackage}
+                  aria-label={t('更新包')}
+                  onClick={() => openUpdatePackagePicker(updatePackageKey)}
+                >
+                  <IconUpload size={18} />
+                </ActionIcon>
               ),
+            menuAction: {
+              disabled: busy,
+              onSelect: () => openUpdatePackagePicker(updatePackageKey),
             },
           },
           {
@@ -1084,7 +1134,7 @@ export function PluginCenter({ focusPluginId }: { focusPluginId?: string } = {})
                   <Badge color={status.color} variant="light" size="sm">
                     {status.label}
                   </Badge>
-                  <Badge color={record.signatureVerified ? 'teal' : 'orange'} variant="light" size="sm">
+                  <Badge color={record.signatureVerified ? 'chatbox-success' : 'chatbox-warning'} variant="light" size="sm">
                     {record.signatureVerified ? t('已验签') : t('未签名')}
                   </Badge>
                 </Group>
@@ -1101,7 +1151,7 @@ export function PluginCenter({ focusPluginId }: { focusPluginId?: string } = {})
                     size="sm"
                     label={enabled ? t('已启用') : t('已停用')}
                     checked={enabled}
-                    onChange={(event) => void setEnabled(record.manifest.id, event.currentTarget.checked)}
+                    onChange={(event) => togglePluginEnabled(record.manifest.id, event.currentTarget.checked)}
                   />
                   {(record.updateSource || record.source === 'marketplace') && (
                     <Button
@@ -1160,7 +1210,9 @@ export function PluginCenter({ focusPluginId }: { focusPluginId?: string } = {})
                 </Group>
               )}
             </Stack>
-            {detailId === record.manifest.id && <PluginDetail record={record} onChanged={refresh} />}
+            {detailId === record.manifest.id && (
+              <PluginDetail record={record} onChanged={refresh} onError={(msg) => setError(msg)} />
+            )}
           </section>
         )
       })}
@@ -1350,7 +1402,18 @@ export function PluginCenter({ focusPluginId }: { focusPluginId?: string } = {})
               </Button>
               <Button
                 variant="default"
-                onClick={() => void setEnabled(uninstallTarget.manifest.id, false).then(() => setUninstallTarget(null))}
+                onClick={() => {
+                  const targetId = uninstallTarget.manifest.id
+                  void setEnabled(targetId, false)
+                    .then(() => {
+                      if (mountedRef.current) setUninstallTarget(null)
+                    })
+                    .catch((cause) => {
+                      if (mountedRef.current) {
+                        setError(pluginCenterErrorMessage(t, cause, t('插件安装失败，请检查插件包后重试。')))
+                      }
+                    })
+                }}
               >
                 {t('仅停用并保留数据')}
               </Button>
@@ -1424,7 +1487,7 @@ export function PluginCenter({ focusPluginId }: { focusPluginId?: string } = {})
               </Alert>
             )}
             {!pendingConsent?.verified.signatureVerified && (
-              <Alert color="orange" variant="light" title={t('无法验证发布者')}>
+              <Alert color="chatbox-warning" variant="light" title={t('无法验证发布者')}>
                 {pendingConsent?.verified.source === 'sideload'
                   ? t(
                       '无法验证这个插件来自它声称的作者，也无法确认它在传递过程中没有被替换。请只安装你能独立核对来源的文件。'
@@ -1509,6 +1572,20 @@ export function PluginCenter({ focusPluginId }: { focusPluginId?: string } = {})
           </Stack>
         )}
       </AdaptiveModal>
+      <input
+        ref={updatePackageInputRef}
+        type="file"
+        accept=".zip,application/zip"
+        style={{ display: 'none' }}
+        aria-hidden="true"
+        tabIndex={-1}
+        onChange={(event) => {
+          const file = event.currentTarget.files?.[0] ?? null
+          event.currentTarget.value = ''
+          const key = updatePackageKeyRef.current
+          if (file && key) void installFromFile(file, key)
+        }}
+      />
     </main>
   )
 }

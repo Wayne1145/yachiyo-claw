@@ -20,7 +20,7 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: mocks.translate }),
+  useTranslation: () => ({ t: mocks.translate, i18n: { exists: () => false } }),
   initReactI18next: { type: '3rdParty', init: () => {} },
 }))
 
@@ -263,6 +263,24 @@ describe('Markdown streaming performance & Shiki guards', () => {
     expect(img?.getAttribute('decoding')).toBe('async')
     expect(img?.getAttribute('loading')).toBe('lazy')
     expect(container.querySelector('.yachiyo-md-table-scroll table')).not.toBeNull()
+  })
+
+  it('lazy-loads rehype-katex and katex CSS only when math delimiters are present (#504 ROI #2)', async () => {
+    const markdownSource = fs.readFileSync(path.join(__dirname, 'Markdown.tsx'), 'utf8')
+    expect(markdownSource).not.toMatch(/^import\s+rehypeKatex\s+from\s+['"]rehype-katex['"]/m)
+    expect(markdownSource).not.toMatch(/^import\s+['"]katex\/dist\/katex\.min\.css['"]/m)
+    expect(markdownSource).toContain("import('rehype-katex')")
+    expect(markdownSource).toContain("import('katex/dist/katex.min.css')")
+
+    // Plain prose without math delimiters renders immediately without KaTeX DOM
+    const { container, rerender } = render(wrap(<Markdown generating={false}>{'Plain prose without formulas.'}</Markdown>))
+    expect(container.textContent).toContain('Plain prose without formulas.')
+    expect(container.querySelector('.katex')).toBeNull()
+
+    // Display math triggers dynamic KaTeX import and marks .katex-display with tab-swipe block
+    rerender(wrap(<Markdown generating={false}>{'$$\nE = mc^2\n$$'}</Markdown>))
+    await waitFor(() => expect(container.querySelector('.katex-display')).not.toBeNull())
+    expect(container.querySelector('.katex-display')?.getAttribute('data-yachiyo-tab-swipe')).toBe('block')
   })
 
   it('keeps Block.css and shiki-code.css 100% Android 11 Chromium 83 safe, sticky-safe, and touch-safe', () => {

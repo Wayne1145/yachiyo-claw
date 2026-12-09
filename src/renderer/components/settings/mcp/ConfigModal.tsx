@@ -62,6 +62,7 @@ const ConfigForm: FC<{
   const formRef = useRef<HTMLFormElement>(null)
   const [testing, setTesting] = useState(false)
   const [authorizing, setAuthorizing] = useState(false)
+  const [confirmingDelete, setConfirmingDelete] = useState(false)
   const [testingResult, setTestingResult] = useState<ConnectionTestingResult | null>()
   const testingAbortController = useRef<AbortController | null>(null)
   const testingRunIdRef = useRef(0)
@@ -174,7 +175,7 @@ const ConfigForm: FC<{
   return (
     <form ref={formRef} onSubmit={form.onSubmit(handleSubmit)}>
       <Stack gap="md">
-        <TextInput label={t('Name')} data-autofocus required {...form.getInputProps('name')} />
+        <TextInput label={t('Name')} required {...form.getInputProps('name')} />
         {(!isNative || form.values.transport.type === 'stdio') && (
           <Radio.Group
             required
@@ -215,15 +216,13 @@ const ConfigForm: FC<{
               placeholder="https://..."
               {...form.getInputProps('transport.url')}
             />
-            {!isNative && (
-              <Textarea
-                label={t('HTTP Header')}
-                placeholder="NAME=VALUE"
-                autosize
-                minRows={3}
-                {...form.getInputProps('transport.headers')}
-              />
-            )}
+            <Textarea
+              label={t('HTTP Header')}
+              placeholder="NAME=VALUE"
+              autosize
+              minRows={3}
+              {...form.getInputProps('transport.headers')}
+            />
             {isNative && (
               <>
                 <Switch
@@ -253,29 +252,53 @@ const ConfigForm: FC<{
             )}
           </>
         )}
-        <AdaptiveModal.Actions>
-          {props.mode === 'edit' && (
-            <Button variant="subtle" color="red" onClick={() => props.onDelete(props.config.id)}>
-              {t('Delete')}
+        {confirmingDelete ? (
+          <div className="settings-callout" data-tone="error" role="alert">
+            <Stack gap="sm">
+              <Text size="sm" fw={580}>
+                {t('Are you sure you want to delete this server?')}
+              </Text>
+              <AdaptiveModal.Actions>
+                <Button variant="default" onClick={() => setConfirmingDelete(false)}>
+                  {t('Cancel')}
+                </Button>
+                <Button
+                  color="red"
+                  onClick={() => {
+                    setConfirmingDelete(false)
+                    props.onDelete(props.config.id)
+                  }}
+                >
+                  {t('Delete')}
+                </Button>
+              </AdaptiveModal.Actions>
+            </Stack>
+          </div>
+        ) : (
+          <AdaptiveModal.Actions>
+            {props.mode === 'edit' && (
+              <Button variant="subtle" color="red" onClick={() => setConfirmingDelete(true)}>
+                {t('Delete')}
+              </Button>
+            )}
+            {isNative && form.values.transport.type === 'http' && form.values.transport.oauthEnabled && (
+              <Button variant="light" onClick={startOAuth} loading={authorizing} disabled={testing}>
+                {t('Login with OAuth')}
+              </Button>
+            )}
+            {testing && (
+              <Button variant="subtle" color="red" onClick={cancelTesting}>
+                {t('Cancel')}
+              </Button>
+            )}
+            <Button variant="default" onClick={testConnection} loading={testing} disabled={testing || !canSave}>
+              {t('Test')}
             </Button>
-          )}
-          {isNative && form.values.transport.type === 'http' && form.values.transport.oauthEnabled && (
-            <Button variant="light" onClick={startOAuth} loading={authorizing} disabled={testing}>
-              {t('Login with OAuth')}
+            <Button type="submit" disabled={!canSave}>
+              {t('Save')}
             </Button>
-          )}
-          {testing && (
-            <Button variant="subtle" color="red" onClick={cancelTesting}>
-              {t('Cancel')}
-            </Button>
-          )}
-          <Button variant="default" onClick={testConnection} loading={testing} disabled={testing || !canSave}>
-            {t('Test')}
-          </Button>
-          <Button type="submit" disabled={!canSave}>
-            {t('Save')}
-          </Button>
-        </AdaptiveModal.Actions>
+          </AdaptiveModal.Actions>
+        )}
         {testingResult && <TestingResult result={testingResult} />}
       </Stack>
     </form>

@@ -44,6 +44,9 @@ public final class GenericDownloadWorker extends Worker {
             .setConstraints(YachiyoDownloadSettingsPlugin.constraints(context))
             .addTag("yachiyo-generic-download")
             .build();
+        if (policy == ExistingWorkPolicy.REPLACE) {
+            DownloadTaskStore.claimActiveWorker(context, id, request.getId().toString());
+        }
         WorkManager.getInstance(context).enqueueUniqueWork(workName(id), policy, request);
     }
 
@@ -85,15 +88,25 @@ public final class GenericDownloadWorker extends Worker {
         long total = request.optLong("expectedSize", 0);
         String digest = request.optString("expectedSha256", "");
         File target = artifact(getApplicationContext(), id);
+        String workerId = getId().toString();
         try {
             if (total <= 0 || total > MAX_BYTES) throw new IllegalArgumentException("download_size_invalid");
-            if (DownloadTaskStore.shouldStop(getApplicationContext(), id)) return Result.success();
+            // 1. Confirm task is still active and not superseded BEFORE updating state or promoting FGS.
+            if (isStopped() || DownloadTaskStore.shouldStop(getApplicationContext(), id)) return Result.success();
+            if (DownloadTaskStore.isSupersededWorker(getApplicationContext(), id, workerId)) return Result.success();
             File parent = target.getParentFile();
             if (parent != null && !parent.isDirectory() && !parent.mkdirs()) throw new IllegalStateException("download_storage_unavailable");
-            DownloadTransfer.reconcileStalePart(target, total, digest);
+            DownloadTaskStore.claimActiveWorker(getApplicationContext(), id, workerId);
             long existing = DownloadTransfer.resumableBytes(target, total);
             DownloadTaskStore.updateGeneric(getApplicationContext(), id, kind, title, "downloading", existing, total, 0, null);
+            // 2. Promote FGS before potentially slow SHA-256 stale-part verification.
             DownloadNotifications.promoteForeground(this, getApplicationContext(), id, title, existing, total);
+            // 3. Reconcile stale .part abortably before starting network transfer.
+            DownloadTransfer.StopSignal stopSignal = () -> isStopped() || DownloadTaskStore.shouldStop(getApplicationContext(), id);
+            if (DownloadTransfer.reconcileStalePart(target, total, digest, stopSignal)) {
+                DownloadTaskStore.updateGeneric(getApplicationContext(), id, kind, title, "downloading", total, total, 0, null);
+            }
+            if (stopSignal.stopped()) throw new InterruptedException("download_paused");
             try {
                 transfer(id, kind, title, target, total, digest, requirePublicHttps(request.getString("url")));
             } catch (Exception primaryError) {
@@ -104,21 +117,25 @@ public final class GenericDownloadWorker extends Worker {
                 transfer(id, kind, title, target, total, digest, requirePublicHttps(fallback));
             }
             DownloadTaskStore.updateGeneric(getApplicationContext(), id, kind, title, "completed", total, total, 0, null);
+            DownloadTaskStore.releaseActiveWorker(getApplicationContext(), id, workerId);
             DownloadNotifications.complete(getApplicationContext(), id, title);
             io.github.yachiyoclaw.sandbox.UbuntuInstallWorker.onDownloadCompleted(getApplicationContext(), id);
             return Result.success();
         } catch (Exception error) {
+            boolean superseded = DownloadTaskStore.isSupersededWorker(getApplicationContext(), id, workerId);
             String stored = DownloadTaskStore.status(getApplicationContext(), id);
             int stopReason = DownloadTaskStore.stopReasonOf(this);
             // Check recoverable OS stops (timeout/quota/network constraint) BEFORE replaced-worker
-            // suppression so Android 15 timeouts and network changes actually retry.
-            if (DownloadTaskStore.shouldRetrySystemStop(stored, isStopped(), stopReason)) {
+            // suppression, while respecting workerId replacement on Android 11.
+            if (DownloadTaskStore.shouldRetrySystemStop(stored, isStopped(), stopReason, superseded)) {
                 long bytes = DownloadTransfer.resumableBytes(target, total);
                 DownloadTaskStore.updateGeneric(getApplicationContext(), id, kind, title, "queued", bytes, total, 0, null);
+                DownloadTaskStore.releaseActiveWorker(getApplicationContext(), id, workerId);
                 DownloadNotifications.cancel(getApplicationContext(), id);
                 return Result.retry();
             }
-            if (DownloadTaskStore.shouldIgnoreReplacedWorker(stored, isStopped(), stopReason)) return Result.success();
+            if (DownloadTaskStore.shouldIgnoreReplacedWorker(stored, isStopped(), stopReason, superseded)) return Result.success();
+            if (superseded) return Result.success();
             String status = "paused".equals(stored) || "cancelled".equals(stored) ? stored : (isStopped() ? "paused" : "failed");
             long bytes = DownloadTransfer.resumableBytes(target, total);
             if ("cancelled".equals(status)) {
@@ -127,6 +144,7 @@ public final class GenericDownloadWorker extends Worker {
                 bytes = 0;
             }
             DownloadTaskStore.updateGeneric(getApplicationContext(), id, kind, title, status, bytes, total, 0, safe(error));
+            DownloadTaskStore.releaseActiveWorker(getApplicationContext(), id, workerId);
             if ("cancelled".equals(status)) DownloadTaskStore.releaseGenericPayload(getApplicationContext(), id);
             if ("failed".equals(status)) DownloadNotifications.failed(getApplicationContext(), id, title);
             else DownloadNotifications.cancel(getApplicationContext(), id);

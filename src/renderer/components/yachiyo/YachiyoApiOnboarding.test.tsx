@@ -2,8 +2,8 @@
  * @vitest-environment jsdom
  */
 import { MantineProvider } from '@mantine/core'
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import i18n from '@/i18n'
 import { yachiyoInteractiveEnglish } from '@/i18n/yachiyo-resources-interactive'
 import platform from '@/platform'
@@ -31,6 +31,8 @@ beforeAll(() => {
 beforeEach(async () => {
   await i18n.changeLanguage('zh-Hans')
 })
+
+afterEach(cleanup)
 
 function renderOnboarding(onSubmit = vi.fn(), onOpenProviders = vi.fn()) {
   render(
@@ -131,5 +133,26 @@ describe('YachiyoApiOnboarding', () => {
     expect(toggle?.style.height).toBe('44px')
     expect(toggle?.style.minWidth).toBe('44px')
     expect(toggle?.style.minHeight).toBe('44px')
+  })
+
+  it('uses platform-appropriate local storage copy instead of claiming Android Keystore on desktop/web', () => {
+    const originalType = platform.type
+    try {
+      ;(platform as { type: string }).type = 'desktop'
+      renderOnboarding()
+      expect(screen.getByText('密钥仅保存在当前设备本地，不会上传至第三方服务器。')).toBeTruthy()
+      expect(screen.queryByText(/Android Keystore/)).toBeNull()
+    } finally {
+      cleanup()
+      ;(platform as { type: string }).type = originalType
+    }
+
+    try {
+      ;(platform as { type: string }).type = 'mobile'
+      renderOnboarding()
+      expect(screen.getByText('密钥由 Android Keystore 加密，仅保存在此设备。')).toBeTruthy()
+    } finally {
+      ;(platform as { type: string }).type = originalType
+    }
   })
 })

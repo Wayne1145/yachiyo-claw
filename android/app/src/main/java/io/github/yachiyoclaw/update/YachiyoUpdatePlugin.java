@@ -78,6 +78,7 @@ public final class YachiyoUpdatePlugin extends Plugin {
     private static final int MANIFEST_CONNECT_TIMEOUT_MS = 5_000;
     private static final int MANIFEST_READ_TIMEOUT_MS = 6_000;
     private static final long MANIFEST_TOTAL_WAIT_MS = 9_000L;
+    private static final long MANIFEST_NEWER_GRACE_MS = 700L;
 
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private final ExecutorService metadataExecutor = Executors.newCachedThreadPool(runnable -> {
@@ -202,25 +203,48 @@ public final class YachiyoUpdatePlugin extends Plugin {
                         ? UpdateDownloadPolicy.SOURCE_MODE_MIRROR
                         : UpdateDownloadPolicy.SOURCE_MODE_DIRECT;
 
+                    ReleaseFetchOutcome staleMirrorFallback = null;
                     if (preferMirror) {
                         List<URL> manifestUrls = UpdateDownloadPolicy.manifestCandidateUrls(true);
-                        ReleaseFetchOutcome manifestOutcome = tryFetchLatestManifestJson(manifestUrls, proxy);
+                        ReleaseFetchOutcome manifestOutcome = tryFetchLatestManifestJson(manifestUrls, currentVersion, proxy);
                         if (manifestOutcome != null && !manifestOutcome.notFound) {
-                            JSObject response = buildManifestReleaseCheckResponse(
-                                manifestOutcome.body,
-                                currentVersion,
-                                installedVersionCode,
-                                primaryAbi,
-                                mode,
-                                manifestOutcome.host
-                            );
-                            call.resolve(response);
-                            return;
+                            if (!manifestOutcome.needsOfficialCrossCheck) {
+                                JSObject response = buildManifestReleaseCheckResponse(
+                                    manifestOutcome.body,
+                                    currentVersion,
+                                    installedVersionCode,
+                                    primaryAbi,
+                                    mode,
+                                    manifestOutcome.host
+                                );
+                                call.resolve(response);
+                                return;
+                            }
+                            // All responding third-party mirrors claimed no newer version; cross-check official
+                            // api.github.com once so a stale or hijacked mirror CDN can never freeze updates.
+                            staleMirrorFallback = manifestOutcome;
                         }
                     }
 
                     List<URL> endpoints = UpdateDownloadPolicy.releaseApiCandidateUrls(preferMirror);
-                    ReleaseFetchOutcome outcome = fetchLatestReleaseJson(endpoints, proxy);
+                    ReleaseFetchOutcome outcome;
+                    try {
+                        outcome = fetchLatestReleaseJson(endpoints, proxy);
+                    } catch (Exception officialError) {
+                        if (staleMirrorFallback != null) {
+                            JSObject response = buildManifestReleaseCheckResponse(
+                                staleMirrorFallback.body,
+                                currentVersion,
+                                installedVersionCode,
+                                primaryAbi,
+                                mode,
+                                staleMirrorFallback.host
+                            );
+                            call.resolve(response);
+                            return;
+                        }
+                        throw officialError;
+                    }
                     if (outcome.notFound) {
                         JSObject upToDate = new JSObject();
                         upToDate.put("available", false)
@@ -275,15 +299,40 @@ public final class YachiyoUpdatePlugin extends Plugin {
         return "arm64-v8a";
     }
 
-    private static final class ReleaseFetchOutcome {
+    interface ManifestFetcher {
+        ReleaseFetchOutcome fetch(URL endpoint) throws Exception;
+    }
+
+    static final class ReleaseFetchOutcome {
         final boolean notFound;
         final String body;
         final String host;
+        final String tagName;
+        final boolean officialSource;
+        final boolean needsOfficialCrossCheck;
 
         ReleaseFetchOutcome(boolean notFound, String body, String host) {
+            this(notFound, body, host, "", UpdateDownloadPolicy.GITHUB_HOST.equals(host), false);
+        }
+
+        ReleaseFetchOutcome(
+            boolean notFound,
+            String body,
+            String host,
+            String tagName,
+            boolean officialSource,
+            boolean needsOfficialCrossCheck
+        ) {
             this.notFound = notFound;
             this.body = body;
             this.host = host;
+            this.tagName = tagName == null ? "" : tagName;
+            this.officialSource = officialSource;
+            this.needsOfficialCrossCheck = needsOfficialCrossCheck;
+        }
+
+        ReleaseFetchOutcome withCrossCheckRequired() {
+            return new ReleaseFetchOutcome(notFound, body, host, tagName, officialSource, true);
         }
     }
 
@@ -328,7 +377,30 @@ public final class YachiyoUpdatePlugin extends Plugin {
         }
     }
 
-    private ReleaseFetchOutcome tryFetchLatestManifestJson(List<URL> endpoints, Proxy proxy) {
+    private ReleaseFetchOutcome tryFetchLatestManifestJson(List<URL> endpoints, String currentVersion, Proxy proxy) {
+        return raceManifestEndpoints(
+            endpoints,
+            currentVersion,
+            MANIFEST_TOTAL_WAIT_MS,
+            MANIFEST_NEWER_GRACE_MS,
+            endpoint -> fetchSingleManifestEndpoint(endpoint, proxy)
+        );
+    }
+
+    /**
+     * Races static manifest endpoints without allowing a stale third-party CDN mirror to prematurely
+     * terminate the race and freeze updates. Collects the highest valid semver during a short grace
+     * window once a newer version is observed; if only stale/non-newer third-party mirrors reply,
+     * flags the result for an authoritative official {@code api.github.com} cross-check.
+     * Pure-JVM testable.
+     */
+    static ReleaseFetchOutcome raceManifestEndpoints(
+        List<URL> endpoints,
+        String currentVersion,
+        long totalWaitMs,
+        long newerGraceMs,
+        ManifestFetcher fetcher
+    ) {
         if (endpoints == null || endpoints.isEmpty()) return null;
         ExecutorService racePool = Executors.newFixedThreadPool(Math.min(endpoints.size(), 6), runnable -> {
             Thread thread = new Thread(runnable, "yachiyo-update-manifest-race");
@@ -339,22 +411,43 @@ public final class YachiyoUpdatePlugin extends Plugin {
         List<Future<ReleaseFetchOutcome>> futures = new ArrayList<>();
         try {
             for (URL endpoint : endpoints) {
-                futures.add(completion.submit(() -> fetchSingleManifestEndpoint(endpoint, proxy)));
+                futures.add(completion.submit(() -> fetcher.fetch(endpoint)));
             }
-            long deadline = System.currentTimeMillis() + MANIFEST_TOTAL_WAIT_MS;
+            long hardDeadline = System.currentTimeMillis() + Math.max(1L, totalWaitMs);
+            long firstNewerAt = -1L;
+            ReleaseFetchOutcome bestNewer = null;
+            ReleaseFetchOutcome bestAny = null;
             int completed = 0;
             while (completed < futures.size()) {
-                long remaining = deadline - System.currentTimeMillis();
+                long now = System.currentTimeMillis();
+                long remaining = hardDeadline - now;
+                if (bestNewer != null) {
+                    if (bestNewer.officialSource) break;
+                    if (firstNewerAt > 0) {
+                        remaining = Math.min(remaining, (firstNewerAt + Math.max(0L, newerGraceMs)) - now);
+                    }
+                }
                 if (remaining <= 0) break;
                 Future<ReleaseFetchOutcome> ready = completion.poll(remaining, TimeUnit.MILLISECONDS);
                 if (ready == null) break;
                 completed++;
                 try {
                     ReleaseFetchOutcome outcome = ready.get();
-                    if (outcome != null && !outcome.notFound) {
+                    if (outcome == null || outcome.notFound) continue;
+                    bestAny = pickFresherOutcome(bestAny, outcome);
+                    if (UpdateDownloadPolicy.isNewerVersion(currentVersion, outcome.tagName)) {
+                        if (firstNewerAt < 0) firstNewerAt = System.currentTimeMillis();
+                        bestNewer = pickFresherOutcome(bestNewer, outcome);
+                        if (bestNewer.officialSource) break;
+                    } else if (outcome.officialSource && bestNewer == null) {
+                        // Official GitHub manifest itself confirms no newer release is published.
                         return outcome;
                     }
                 } catch (Exception ignored) {}
+            }
+            if (bestNewer != null) return bestNewer;
+            if (bestAny != null) {
+                return bestAny.officialSource ? bestAny : bestAny.withCrossCheckRequired();
             }
             return null;
         } catch (InterruptedException interrupted) {
@@ -366,10 +459,18 @@ public final class YachiyoUpdatePlugin extends Plugin {
         }
     }
 
+    private static ReleaseFetchOutcome pickFresherOutcome(ReleaseFetchOutcome currentBest, ReleaseFetchOutcome candidate) {
+        if (currentBest == null) return candidate;
+        int cmp = UpdateDownloadPolicy.compareVersions(candidate.tagName, currentBest.tagName);
+        if (cmp > 0) return candidate;
+        if (cmp == 0 && candidate.officialSource && !currentBest.officialSource) return candidate;
+        return currentBest;
+    }
+
     private static ReleaseFetchOutcome fetchSingleManifestEndpoint(URL initial, Proxy proxy) throws Exception {
         URL current = initial;
         for (int redirects = 0; redirects <= UpdateDownloadPolicy.MAX_REDIRECTS; redirects++) {
-            UpdateDownloadPolicy.requireAllowedRedirect(current);
+            UpdateDownloadPolicy.requireAllowedManifestRedirect(current);
             if (proxy == Proxy.NO_PROXY) UpdateDownloadPolicy.requirePublicHost(current);
             HttpURLConnection connection = (HttpURLConnection) current.openConnection(proxy);
             connection.setInstanceFollowRedirects(false);
@@ -427,7 +528,15 @@ public final class YachiyoUpdatePlugin extends Plugin {
                     if (!hasTagBoundAsset) {
                         throw new IllegalStateException("update_manifest_invalid");
                     }
-                    return new ReleaseFetchOutcome(false, body, UpdateDownloadPolicy.sourceHostForUrl(initial));
+                    String sourceHost = UpdateDownloadPolicy.sourceHostForUrl(initial);
+                    return new ReleaseFetchOutcome(
+                        false,
+                        body,
+                        sourceHost,
+                        manifestTag,
+                        UpdateDownloadPolicy.GITHUB_HOST.equals(sourceHost),
+                        false
+                    );
                 }
             } finally {
                 connection.disconnect();
@@ -949,8 +1058,8 @@ public final class YachiyoUpdatePlugin extends Plugin {
         try {
             executor.submit(() -> {
                 try {
+                    // loadAndVerifyPersistedFile() verifies path containment, SHA-256, signing lineage, and versionCode.
                     File apk = loadAndVerifyPersistedFile();
-                    UpdatePackageVerifier.requireTrusted(getContext(), apk);
                     Uri uri = FileProvider.getUriForFile(getContext(), getContext().getPackageName() + ".fileprovider", apk);
                     Intent install = new Intent(Intent.ACTION_VIEW);
                     install.setDataAndType(uri, APK_MIME);

@@ -18,7 +18,7 @@ class LiquidGlassAgslShadersTest {
         assertTrue(src.contains("sdRoundRect("))
         assertTrue(src.contains("(2.0 - x) * x"))
         assertTrue(src.contains("dir.x + dir.y"))
-        assertTrue(src.contains("1.38 * uDensity"))
+        assertTrue(src.contains("0.90 * uDensity"))
         assertTrue(src.contains("uDispersionCool"))
         assertTrue(src.contains("uDispersionWarm"))
         assertTrue(src.contains("uContourColor"))
@@ -48,11 +48,11 @@ class LiquidGlassAgslShadersTest {
         assertEquals(1.000f, light.rimR, 1e-4f)
         assertEquals(1.000f, light.rimG, 1e-4f)
         assertEquals(1.000f, light.rimB, 1e-4f)
-        assertEquals(0.88f, light.rimShine, 1e-4f)
+        assertEquals(0.68f, light.rimShine, 1e-4f)
         assertEquals(0.28f, light.topSheen, 1e-4f)
         assertEquals(0.22f, light.caustic, 1e-4f)
         assertEquals(0.18f, light.dispersion, 1e-4f)
-        assertEquals(0.26f, light.outlineAlpha, 1e-4f)
+        assertEquals(0.20f, light.outlineAlpha, 1e-4f)
         assertEquals(0.24f, light.bevelRatio, 1e-4f)
         assertTrue(light.contourB > light.contourR)
 
@@ -60,18 +60,21 @@ class LiquidGlassAgslShadersTest {
         assertEquals(0.910f, dark.rimR, 1e-4f)
         assertEquals(0.955f, dark.rimG, 1e-4f)
         assertEquals(1.000f, dark.rimB, 1e-4f)
-        assertEquals(0.68f, dark.rimShine, 1e-4f)
-        assertEquals(0.22f, dark.topSheen, 1e-4f)
-        assertEquals(0.20f, dark.caustic, 1e-4f)
-        assertEquals(0.17f, dark.dispersion, 1e-4f)
-        assertEquals(0.46f, dark.outlineAlpha, 1e-4f)
+        assertEquals(0.34f, dark.rimShine, 1e-4f)
+        assertEquals(0.12f, dark.topSheen, 1e-4f)
+        assertEquals(0.11f, dark.caustic, 1e-4f)
+        assertEquals(0.10f, dark.dispersion, 1e-4f)
+        assertEquals(0.20f, dark.outlineAlpha, 1e-4f)
 
         val lightSheet = LiquidGlassAgslShaders.presetFor(LiquidGlassScheme.LIGHT, LiquidGlassRegionRole.SHEET)
         assertTrue(lightSheet.rimShine < light.rimShine)
         assertTrue(lightSheet.topSheen < light.topSheen)
 
         val lightCard = LiquidGlassAgslShaders.presetFor(LiquidGlassScheme.LIGHT, LiquidGlassRegionRole.CARD)
-        assertTrue(lightCard.rimShine < light.rimShine)
+        assertEquals(light.rimShine * 0.45f, lightCard.rimShine, 1e-4f)
+        assertEquals(light.topSheen * 0.45f, lightCard.topSheen, 1e-4f)
+        assertEquals(light.caustic * 0.45f, lightCard.caustic, 1e-4f)
+        assertEquals(light.outlineAlpha * 0.45f, lightCard.outlineAlpha, 1e-4f)
         assertTrue(lightCard.dispersion < light.dispersion)
 
         val lightHeader = LiquidGlassAgslShaders.presetFor(LiquidGlassScheme.LIGHT, LiquidGlassRegionRole.HEADER)
@@ -174,5 +177,72 @@ class LiquidGlassAgslShadersTest {
         assertEquals(0, pool.allocatedCount)
         assertNotEquals(lastSlot, pool.getOrCreate(0, compile))
         assertEquals(10, compilations)
+    }
+
+    @Test
+    fun shaderSlotPoolBatchesColdWarmupWithinFrameBudgetAndStabilizesToZeroCompiles() {
+        val pool = LiquidGlassShaderSlotPool<String>(
+            capacity = LiquidGlassRegionValidator.MAX_REGIONS,
+            maxCompilesPerFrame = 4,
+        )
+        var compilations = 0
+        val compile = {
+            compilations += 1
+            "shader-$compilations"
+        }
+
+        // Frame 1 (12 concurrent glass regions): compiles at most 4 slots; remaining 8 fall back to Canvas.
+        pool.beginFrame()
+        val frame1 = (0 until 12).map { slot -> pool.getOrCreateWithinBudget(slot, compile) }
+        assertEquals(4, compilations)
+        assertEquals(4, pool.allocatedCount)
+        assertTrue(pool.hasDeferredWarmup)
+        assertEquals(4, frame1.count { it != null })
+        assertEquals(8, frame1.count { it == null })
+
+        // Frame 2: reuses slots 0..3 and compiles slots 4..7 (total 8); slots 8..11 still deferred.
+        pool.beginFrame()
+        val frame2 = (0 until 12).map { slot -> pool.getOrCreateWithinBudget(slot, compile) }
+        assertEquals(8, compilations)
+        assertEquals(8, pool.allocatedCount)
+        assertTrue(pool.hasDeferredWarmup)
+        assertEquals(frame1.subList(0, 4), frame2.subList(0, 4))
+        assertEquals(8, frame2.count { it != null })
+
+        // Frame 3: compiles final slots 8..11 (total 12); warmup completes with hasDeferredWarmup == false.
+        pool.beginFrame()
+        val frame3 = (0 until 12).map { slot -> pool.getOrCreateWithinBudget(slot, compile) }
+        assertEquals(12, compilations)
+        assertEquals(12, pool.allocatedCount)
+        assertTrue(!pool.hasDeferredWarmup)
+        assertEquals(12, frame3.count { it != null })
+
+        // Frame 4+: zero recompilations and zero deferred invalidations across all 12 slots.
+        pool.beginFrame()
+        val frame4 = (0 until 12).map { slot -> pool.getOrCreateWithinBudget(slot, compile) }
+        assertEquals(12, compilations)
+        assertTrue(!pool.hasDeferredWarmup)
+        assertEquals(frame3, frame4)
+    }
+
+    @Test
+    fun quantizedRimGradientKeyBucketsResizeJitterAndIgnoresTranslation() {
+        val base = QuantizedRimGradientKey.of(366f, 64f, 0x11, 0x22, 0x33, 0x44)
+        // Small resize delta within the same 8px quantization bucket shares the exact same key.
+        val slightResize = QuantizedRimGradientKey.of(368.5f, 65.2f, 0x11, 0x22, 0x33, 0x44)
+        // Crossing into the next 8px bucket generates a distinct key.
+        val largerResize = QuantizedRimGradientKey.of(380f, 64f, 0x11, 0x22, 0x33, 0x44)
+        val recolored = QuantizedRimGradientKey.of(366f, 64f, 0x99, 0x22, 0x33, 0x44)
+
+        assertEquals(368, base.widthBucketPx)
+        assertEquals(64, base.heightBucketPx)
+        assertEquals(base, slightResize)
+        assertNotEquals(base, largerResize)
+        assertNotEquals(base, recolored)
+
+        // Malformed non-finite or non-positive sizes safely clamp to one positive bucket.
+        val malformed = QuantizedRimGradientKey.of(Float.NaN, -12f, 0x11, 0x22, 0x33, 0x44)
+        assertEquals(QuantizedRimGradientKey.SIZE_BUCKET_PX, malformed.widthBucketPx)
+        assertEquals(QuantizedRimGradientKey.SIZE_BUCKET_PX, malformed.heightBucketPx)
     }
 }

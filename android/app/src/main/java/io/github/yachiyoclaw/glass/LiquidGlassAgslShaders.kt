@@ -140,8 +140,8 @@ object LiquidGlassAgslShaders {
     const val MAX_OUTLINE_ALPHA = 0.80f
     const val MIN_BEVEL_PX = 4.5f
 
-    // Light preset: crisp cool-sapphire optical outer edge + vivid 135-deg white crystal catchlight,
-    // luminous top crown, sky-crystal bottom caustic, and refined cyan/warm-amber edge dispersion.
+    // Light preset: crisp cool-sapphire optical outer edge + refined 135-deg crystal catchlight,
+    // luminous top crown, sky-crystal bottom caustic, and subtle cyan/warm-amber edge dispersion.
     val LIGHT_PRESET = LiquidGlassPreset(
         rimR = 1.000f,
         rimG = 1.000f,
@@ -149,10 +149,10 @@ object LiquidGlassAgslShaders {
         causticR = 0.940f,
         causticG = 0.975f,
         causticB = 1.000f,
-        rimShine = 0.88f,
+        rimShine = 0.68f,
         topSheen = 0.28f,
         caustic = 0.22f,
-        outlineAlpha = 0.26f,
+        outlineAlpha = 0.20f,
         bevelRatio = DEFAULT_BEVEL_RATIO,
         contourR = 0.085f,
         contourG = 0.165f,
@@ -166,8 +166,8 @@ object LiquidGlassAgslShaders {
         dispersion = 0.18f,
     )
 
-    // Dark preset: lifted cool ice-crystal specular rim over smoked obsidian glass with azure caustic
-    // and subtle cyan/violet prismatic bevel dispersion so glass depth reads cleanly on dark surfaces.
+    // Dark preset: restrained smoked-obsidian optical rim with delicate ice-crystal catchlight
+    // and subtle azure/violet bevel dispersion (no chalky bright white border on dark surfaces).
     val DARK_PRESET = LiquidGlassPreset(
         rimR = 0.910f,
         rimG = 0.955f,
@@ -175,10 +175,10 @@ object LiquidGlassAgslShaders {
         causticR = 0.480f,
         causticG = 0.770f,
         causticB = 1.000f,
-        rimShine = 0.68f,
-        topSheen = 0.22f,
-        caustic = 0.20f,
-        outlineAlpha = 0.46f,
+        rimShine = 0.34f,
+        topSheen = 0.12f,
+        caustic = 0.11f,
+        outlineAlpha = 0.20f,
         bevelRatio = DEFAULT_BEVEL_RATIO,
         contourR = 0.010f,
         contourG = 0.025f,
@@ -189,7 +189,7 @@ object LiquidGlassAgslShaders {
         dispersionWarmR = 0.760f,
         dispersionWarmG = 0.660f,
         dispersionWarmB = 1.000f,
-        dispersion = 0.17f,
+        dispersion = 0.10f,
     )
 
     /**
@@ -246,7 +246,7 @@ object LiquidGlassAgslShaders {
             float bevelPx = clamp(uBezelPx, 1.0, minHalf);
             float contourWidth = max(0.85, 0.72 * uDensity);
             // Max possible rimWidthPx occurs at toLight = sqrt(2): sqrt(sqrt(2)) < 1.20.
-            float maxRimWidthPx = max(1.15, 1.38 * uDensity) * 1.20;
+            float maxRimWidthPx = max(0.85, 0.90 * uDensity) * 1.20;
             float activeBandPx = max(bezelPx, max(maxRimWidthPx, contourWidth)) + 1.0;
             // Early-return for flat transparent interior pixels (~70% fragment ALU savings).
             if (dist < -activeBandPx) {
@@ -282,7 +282,7 @@ object LiquidGlassAgslShaders {
             float diag = dir.x + dir.y;
             float toLight = abs(diag);
             float echoScale = mix(1.0, 0.82, smoothstep(-0.15, 0.15, diag));
-            float rimWidthPx = max(1.15, 1.38 * uDensity) * sqrt(max(1.0, toLight));
+            float rimWidthPx = max(0.85, 0.90 * uDensity) * sqrt(max(1.0, toLight));
             float along = clamp(-dist / rimWidthPx, 0.0, 1.0);
             float baseRimAlpha = clamp(uRimShine, 0.0, 1.0)
                 * echoScale
@@ -343,11 +343,11 @@ object LiquidGlassAgslShaders {
                 dispersion = base.dispersion * 0.75f,
             )
             LiquidGlassRegionRole.CARD -> base.copy(
-                rimShine = base.rimShine * 0.78f,
-                topSheen = base.topSheen * 0.76f,
-                caustic = base.caustic * 0.72f,
-                dispersion = base.dispersion * 0.65f,
-                outlineAlpha = base.outlineAlpha * 0.86f,
+                rimShine = base.rimShine * 0.45f,
+                topSheen = base.topSheen * 0.45f,
+                caustic = base.caustic * 0.45f,
+                dispersion = base.dispersion * 0.45f,
+                outlineAlpha = base.outlineAlpha * 0.45f,
             )
             LiquidGlassRegionRole.CONTROL -> base.copy(
                 rimShine = (base.rimShine * 1.08f).coerceAtMost(MAX_RIM_SHINE),

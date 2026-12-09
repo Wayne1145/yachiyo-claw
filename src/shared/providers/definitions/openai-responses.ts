@@ -1,7 +1,7 @@
 import { ModelProviderEnum, ModelProviderType } from '../../types'
 import { createOAuthCredentialManager, createOpenAIOAuthFetch } from '../../oauth'
+import { createLazyModel } from '../lazy-model'
 import { defineProvider } from '../registry'
-import OpenAIResponses from './models/openai-responses'
 
 export const openaiResponsesProvider = defineProvider({
   id: ModelProviderEnum.OpenAIResponses,
@@ -63,29 +63,35 @@ export const openaiResponsesProvider = defineProvider({
       config.providerSetting,
       config.dependencies
     )
-    return new OpenAIResponses(
-      {
-        apiKey: isOAuth ? 'oauth-placeholder' : config.effectiveApiKey,
-        apiHost: config.formattedApiHost,
-        apiPath:
-          config.providerSetting.apiPath ||
-          config.globalSettings.providers?.[config.settings.provider!]?.apiPath ||
-          '/responses',
-        model: config.model,
-        temperature: config.settings.temperature,
-        topP: config.settings.topP,
-        maxOutputTokens: config.settings.maxTokens,
-        stream: config.settings.stream,
-        useProxy: config.providerSetting.useProxy,
-        customFetch:
-          isOAuth && credentialManager ? createOpenAIOAuthFetch(config.dependencies, credentialManager) : undefined,
-        listModelsFallback: isOAuth
-          ? config.providerSetting.models || openaiResponsesProvider.defaultSettings?.models
-          : undefined,
-        skipRemoteModelList: isOAuth,
-        forceStatelessResponses: isOAuth,
-      },
-      config.dependencies
+    return createLazyModel(
+      { name: 'OpenAI Responses', model: config.model, apiHost: config.formattedApiHost },
+      async () => {
+        const { default: OpenAIResponses } = await import('./models/openai-responses')
+        return new OpenAIResponses(
+          {
+            apiKey: isOAuth ? 'oauth-placeholder' : config.effectiveApiKey,
+            apiHost: config.formattedApiHost,
+            apiPath:
+              config.providerSetting.apiPath ||
+              config.globalSettings.providers?.[config.settings.provider!]?.apiPath ||
+              '/responses',
+            model: config.model,
+            temperature: config.settings.temperature,
+            topP: config.settings.topP,
+            maxOutputTokens: config.settings.maxTokens,
+            stream: config.settings.stream,
+            useProxy: config.providerSetting.useProxy,
+            customFetch:
+              isOAuth && credentialManager ? createOpenAIOAuthFetch(config.dependencies, credentialManager) : undefined,
+            listModelsFallback: isOAuth
+              ? config.providerSetting.models || openaiResponsesProvider.defaultSettings?.models
+              : undefined,
+            skipRemoteModelList: isOAuth,
+            forceStatelessResponses: isOAuth,
+          },
+          config.dependencies
+        )
+      }
     )
   },
   getDisplayName: (modelId, providerSettings) => {

@@ -1,4 +1,4 @@
-import { fetchRemoteModels } from '@shared/models/openai-compatible'
+import { fetchRemoteModels } from '@shared/models/fetch-remote-models'
 import { YACHIYO_API_HOST } from '@shared/providers/definitions/yachiyo'
 import { normalizeYachiyoModels } from '@shared/providers/definitions/yachiyo-models'
 import type { ProviderModelInfo } from '@shared/types'

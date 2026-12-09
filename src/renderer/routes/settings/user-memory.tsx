@@ -1,6 +1,7 @@
 import { formatMemoryKindLabel } from '@/components/settings/settings-catalog'
 import { SettingsActions, SettingsPage, SettingsSection } from '@/components/settings/SettingsPage'
 import { useSettingsConfirmation } from '@/components/settings/useSettingsConfirmation'
+import { useAndroidDirtyGuard } from '@/components/yachiyo/android-dirty-guard'
 import { ActionIcon, Badge, Button, Group, Loader, Stack, Text, Textarea } from '@mantine/core'
 import type { MemoryItem } from '@shared/memory'
 import { IconCheck, IconRefresh, IconTrash } from '@tabler/icons-react'
@@ -16,10 +17,19 @@ function UserMemorySettingsPage() {
   const { confirm, confirmation } = useSettingsConfirmation()
   const { t, i18n } = useTranslation()
   const [value, setValue] = useState(getSharedUserContext)
+  const [profileDirty, setProfileDirty] = useState(false)
   const [saved, setSaved] = useState(false)
   const [saveError, setSaveError] = useState('')
   const [records, setRecords] = useState<MemoryItem[]>([])
   const [dirtyRecordIds, setDirtyRecordIds] = useState<Record<string, boolean>>({})
+  const dirtyRecordIdsRef = useRef(dirtyRecordIds)
+  dirtyRecordIdsRef.current = dirtyRecordIds
+
+  useAndroidDirtyGuard('settings:user-memory', {
+    isDirty: () => profileDirty || Object.keys(dirtyRecordIds).length > 0,
+    message: String(t('Discard Changes?')),
+    confirmLeave: () => confirm(String(t('Discard Changes?'))),
+  })
   const [hasLoadedOnce, setHasLoadedOnce] = useState(false)
   const [loadingRecords, setLoadingRecords] = useState(true)
   const [savingRecordId, setSavingRecordId] = useState<string | null>(null)
@@ -43,6 +53,7 @@ function UserMemorySettingsPage() {
   }, [])
 
   const patch = (next: Partial<SharedUserContext>) => {
+    setProfileDirty(true)
     setSaved(false)
     setSaveError('')
     setValue((current) => ({ ...current, ...next }))
@@ -52,6 +63,7 @@ function UserMemorySettingsPage() {
     setSaveError('')
     try {
       saveSharedUserContext(value)
+      setProfileDirty(false)
       setSaved(true)
     } catch (cause) {
       setSaved(false)
@@ -68,8 +80,22 @@ function UserMemorySettingsPage() {
         (a, b) => b.updatedAt - a.updatedAt
       )
       if (!mountedRef.current || refreshSeqRef.current !== seq) return
-      setRecords(nextRecords)
-      setDirtyRecordIds({})
+      const currentDirty = dirtyRecordIdsRef.current
+      const nextIds = new Set(nextRecords.map((item) => item.id))
+      setRecords((previous) => {
+        const prevById = new Map(previous.map((item) => [item.id, item]))
+        return nextRecords.map((item) => {
+          const prev = prevById.get(item.id)
+          return currentDirty[item.id] && prev ? { ...item, content: prev.content } : item
+        })
+      })
+      setDirtyRecordIds((previous) => {
+        const retained: Record<string, boolean> = {}
+        for (const id of Object.keys(previous)) {
+          if (previous[id] && nextIds.has(id)) retained[id] = true
+        }
+        return retained
+      })
       setHasLoadedOnce(true)
     } catch (cause) {
       if (!mountedRef.current || refreshSeqRef.current !== seq) return

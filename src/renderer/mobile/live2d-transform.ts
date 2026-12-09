@@ -20,6 +20,63 @@ export const DEFAULT_LIVE2D_TRANSFORM: Live2DTransform = {
   scale: 1,
 }
 
+export const PINCH_MIN_SPAN_PX = 24
+
+export interface Live2DGestureStageRect {
+  left: number
+  top: number
+  width: number
+  height: number
+}
+
+export interface Live2DGestureInput {
+  startTransform: Live2DTransform
+  startCenterX: number
+  startCenterY: number
+  currentCenterX: number
+  currentCenterY: number
+  startDistance: number
+  currentDistance: number
+  pinching: boolean
+  stageRect: Live2DGestureStageRect
+}
+
+/**
+ * Computes focal-point anchored pan & pinch-zoom transform:
+ * - Single finger (`pinching = false`): pure translation (`scaleRatio = 1`).
+ * - Two fingers (`pinching = true`): clamps finger span to `PINCH_MIN_SPAN_PX` to prevent
+ *   explosive close-finger zoom spikes, clamps scale to `[0.25, 4]`, and anchors the exact
+ *   model point under the midpoint between the two fingers so faces stay locked under fingers.
+ */
+export function computeLive2DGestureTransform(input: Live2DGestureInput): Live2DTransform {
+  const width = Math.max(1, finiteOr(input.stageRect.width, 1))
+  const height = Math.max(1, finiteOr(input.stageRect.height, 1))
+  const rectLeft = finiteOr(input.stageRect.left, 0)
+  const rectTop = finiteOr(input.stageRect.top, 0)
+
+  const startFocalX = (input.startCenterX - rectLeft) / width - 0.5
+  const startFocalY = (input.startCenterY - rectTop) / height - 0.5
+  const currFocalX = (input.currentCenterX - rectLeft) / width - 0.5
+  const currFocalY = (input.currentCenterY - rectTop) / height - 0.5
+
+  const baseScale = Math.min(4, Math.max(0.25, finiteOr(input.startTransform.scale, 1)))
+  let nextScale = baseScale
+  if (input.pinching) {
+    const safeStartDist = Math.max(PINCH_MIN_SPAN_PX, finiteOr(input.startDistance, PINCH_MIN_SPAN_PX))
+    const safeCurrDist = Math.max(PINCH_MIN_SPAN_PX, finiteOr(input.currentDistance, PINCH_MIN_SPAN_PX))
+    nextScale = Math.min(4, Math.max(0.25, baseScale * (safeCurrDist / safeStartDist)))
+  }
+  const scaleRatio = nextScale / Math.max(0.01, baseScale)
+  const startOffsetX = finiteOr(input.startTransform.offsetX, 0)
+  const startOffsetY = finiteOr(input.startTransform.offsetY, 0)
+
+  return {
+    offsetX: currFocalX - scaleRatio * (startFocalX - startOffsetX),
+    offsetY: currFocalY - scaleRatio * (startFocalY - startOffsetY),
+    scale: nextScale,
+  }
+}
+
 const PORTRAIT_PRESETS: Record<Live2DFramingPresetId, Live2DTransform> = {
   full: { offsetX: 0, offsetY: 0, scale: 1 },
   half: { offsetX: 0, offsetY: 0.26, scale: 1.6 },

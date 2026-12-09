@@ -3,7 +3,8 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { MantineProvider } from '@mantine/core'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -12,10 +13,14 @@ const mocks = vi.hoisted(() => ({
   inAndroidAppShell: true,
   pagerLockCalls: [] as boolean[],
   openLink: vi.fn(),
+  speakText: vi.fn(),
+  getSessionQueryOptions: vi.fn(),
 }))
 
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({ t: (key: string) => key, i18n: { exists: () => false } }),
+  initReactI18next: { type: '3rdParty', init: () => {} },
+  Trans: ({ i18nKey, children }: { i18nKey?: string; children?: ReactNode }) => children ?? i18nKey ?? null,
 }))
 
 vi.mock('@/hooks/useScreenChange', () => ({
@@ -133,8 +138,65 @@ vi.mock('vaul', () => ({
   },
 }))
 
+vi.mock('@/mobile/speech-runtime', () => ({
+  speakText: (...args: unknown[]) => mocks.speakText(...args),
+}))
+
+vi.mock('@/stores/chatStore', () => ({
+  getSessionQueryOptions: (...args: unknown[]) => mocks.getSessionQueryOptions(...args),
+  useSession: () => ({ session: null }),
+}))
+
+vi.mock('@/stores/taskSessionStore', () => ({
+  useTaskSessionRecord: () => ({ data: null }),
+}))
+
+vi.mock('@/hooks/useTaskContextTokens', () => ({
+  useTaskContextTokens: () => ({
+    contextTokens: 0,
+    currentInputTokens: 0,
+    totalTokens: 0,
+    isCalculating: false,
+    pendingTasks: 0,
+    messageCount: 0,
+  }),
+}))
+
+vi.mock('@/packages/context-management/context-tokens', () => ({
+  useContextTokens: () => ({
+    contextTokens: 0,
+    currentInputTokens: 0,
+    totalTokens: 0,
+    isCalculating: false,
+    pendingTasks: 0,
+    messageCount: 0,
+  }),
+}))
+
+vi.mock('@/packages/translation', () => ({
+  translateTexts: vi.fn().mockResolvedValue([]),
+}))
+
+vi.mock('@/modals/Settings', () => ({
+  navigateToSettings: vi.fn(),
+}))
+
+vi.mock('@/stores/settingActions', () => ({
+  getProxy: () => '',
+}))
+
+vi.mock('@/stores/settingsStore', () => ({
+  useLanguage: () => 'zh-Hans',
+}))
+
+vi.mock('@/hooks/useCopied', () => ({
+  useCopied: () => ({ copied: false, copy: vi.fn() }),
+}))
+
 import ActionMenu from '@/components/ActionMenu'
+import MessageErrTips from '@/components/chat/MessageErrTips'
 import Disclaimer from '@/components/Disclaimer'
+import { AutoSpeakSubscriber } from '@/components/InputBox/InputBoxLiveWidgets'
 import { MobileModelSelector } from '@/components/ModelSelector/MobileModelSelector'
 import { ModelItemInDrawer, SELECTED_BG_CLASS } from '@/components/ModelSelector/shared'
 import { ReasoningStrengthControl } from '@/components/ReasoningStrengthControl'
@@ -412,6 +474,9 @@ describe('Chat & input audit fixes (#383)', () => {
     const searchInput = screen.getByPlaceholderText('Search models')
     fireEvent.focus(searchInput)
     expect(content.getAttribute('data-searching')).toBe('true')
+    // Blurring empty search input must NOT collapse the sheet (prevents 200px list jump on tap)
+    fireEvent.blur(searchInput)
+    expect(content.getAttribute('data-searching')).toBe('true')
 
     // Favorite tab respects search query
     rerender(
@@ -434,17 +499,174 @@ describe('Chat & input audit fixes (#383)', () => {
     expect(screen.queryByText('GPT-4o')).toBeNull()
   })
 
-  it('ReasoningStrengthControl opens single-layer mobile sheet with 48px options and locks pager gesture', () => {
+  it('ReasoningStrengthControl blurs active element, avoids duplicate pager lock, and opens 48px mobile sheet', () => {
     const onChange = vi.fn()
+    const focusTarget = document.createElement('textarea')
+    document.body.appendChild(focusTarget)
+    focusTarget.focus()
+    expect(document.activeElement).toBe(focusTarget)
+
     render(wrap(<ReasoningStrengthControl display="label" onChange={onChange} />))
 
     const trigger = screen.getByRole('button', { name: '推理强度：{{label}}' })
     fireEvent.click(trigger)
-    expect(mocks.pagerLockCalls).toContain(true)
+    expect(document.activeElement).not.toBe(focusTarget)
+    expect(mocks.pagerLockCalls.filter(Boolean)).toHaveLength(1)
 
     const highBtn = screen.getByRole('button', { name: '高' })
     expect(highBtn.className).toContain('min-h-[48px]')
     fireEvent.click(highBtn)
     expect(onChange).toHaveBeenCalledWith('high')
+    focusTarget.remove()
+
+    const reasoningSource = readFileSync(
+      resolve(process.cwd(), 'src/renderer/components/ReasoningStrengthControl.tsx'),
+      'utf8'
+    )
+    expect(reasoningSource).not.toContain('useAndroidPagerGestureLock')
+  })
+
+  it('Round-5 P1: AutoSpeakSubscriber waits for initial query success so cold-loaded history is never auto-spoken', async () => {
+    let resolveColdSession!: (session: { id: string; messages: Array<Record<string, unknown>> }) => void
+    mocks.getSessionQueryOptions.mockImplementation((id: string) => ({
+      queryKey: ['session', id],
+      queryFn: () =>
+        new Promise((resolve) => {
+          resolveColdSession = resolve
+        }),
+    }))
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={client}>
+        <AutoSpeakSubscriber sessionId="cold-session" enabled />
+      </QueryClientProvider>
+    )
+
+    // Wait until TanStack Query has started the cold query and exposed resolveColdSession.
+    await waitFor(() => expect(resolveColdSession).toBeTypeOf('function'))
+
+    // Cold load settles with a historical assistant message -> must NOT speak it.
+    await act(async () => {
+      resolveColdSession({
+        id: 'cold-session',
+        messages: [
+          {
+            id: 'hist-1',
+            role: 'assistant',
+            generating: false,
+            contentParts: [{ type: 'text', text: 'Old historical reply' }],
+          },
+        ],
+      })
+    })
+    await waitFor(() => expect(client.getQueryState(['session', 'cold-session'])?.status).toBe('success'))
+    // Flush React effects after query transitions to success with historical reply.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    })
+    expect(mocks.speakText).not.toHaveBeenCalled()
+
+    // New assistant reply completes -> MUST speak it once.
+    act(() => {
+      client.setQueryData(['session', 'cold-session'], {
+        id: 'cold-session',
+        messages: [
+          {
+            id: 'hist-1',
+            role: 'assistant',
+            generating: false,
+            contentParts: [{ type: 'text', text: 'Old historical reply' }],
+          },
+          {
+            id: 'fresh-2',
+            role: 'assistant',
+            generating: false,
+            contentParts: [{ type: 'text', text: 'Fresh completed reply' }],
+          },
+        ],
+      })
+    })
+    await waitFor(() => expect(mocks.speakText).toHaveBeenCalledTimes(1))
+    expect(mocks.speakText).toHaveBeenCalledWith('Fresh completed reply')
+  })
+
+  it('Round-5 P1/P2: fixes MessageErrTips nested buttons, inline line-height, and mobile stacking', () => {
+    const longError = 'API Error: '.concat('x'.repeat(240))
+    const { container, rerender } = render(
+      wrap(
+        <MessageErrTips
+          msg={{
+            id: 'err-1',
+            role: 'assistant',
+            error: longError,
+            contentParts: [],
+          }}
+        />
+      )
+    )
+    expect(container.querySelector('button button')).toBeNull()
+    const expandButton = container.querySelector<HTMLButtonElement>('button[aria-expanded="false"]')
+    expect(expandButton).not.toBeNull()
+    if (expandButton) fireEvent.click(expandButton)
+    expect(container.querySelector('button[aria-expanded="true"]')).not.toBeNull()
+
+    // Inline error link buttons must not blow up prose line-height with min-h-[44px]
+    const errTipsSource = readFileSync(resolve(process.cwd(), 'src/renderer/components/chat/MessageErrTips.tsx'), 'utf8')
+    expect(errTipsSource).not.toContain('min-h-[44px] sm:min-h-0')
+
+    // Short error stacks ErrorActionButtons below text on small screens so text isn't squeezed
+    rerender(
+      wrap(
+        <MessageErrTips
+          msg={{
+            id: 'err-2',
+            role: 'assistant',
+            error: 'API Error: 429 rate limited',
+            contentParts: [],
+          }}
+        />
+      )
+    )
+    expect(container.querySelector('.flex-col')).not.toBeNull()
+  })
+
+  it('Round-5 P1/P2: removes dead Tailwind tokens, restores 44px ImageMiniCard delete, and enforces dark WCAG AA + Cr83 in mobile-model-selector.css', () => {
+    const attachmentsSource = readFileSync(
+      resolve(process.cwd(), 'src/renderer/components/InputBox/Attachments.tsx'),
+      'utf8'
+    )
+    const compactionSource = readFileSync(
+      resolve(process.cwd(), 'src/renderer/components/chat/CompactionStatus.tsx'),
+      'utf8'
+    )
+    const inputBoxSource = readFileSync(resolve(process.cwd(), 'src/renderer/components/InputBox/InputBox.tsx'), 'utf8')
+    const landingSource = readFileSync(
+      resolve(process.cwd(), 'src/renderer/components/yachiyo/YachiyoChatLanding.tsx'),
+      'utf8'
+    )
+    const modelCss = readFileSync(
+      resolve(process.cwd(), 'src/renderer/components/ModelSelector/mobile-model-selector.css'),
+      'utf8'
+    )
+
+    expect(attachmentsSource).not.toMatch(/\btext-chatbox-(?:secondary|tertiary)\b/)
+    expect(compactionSource).not.toMatch(/\btext-chatbox-(?:secondary|tertiary)\b/)
+    expect(attachmentsSource).toContain('absolute -top-2 -right-2 sm:top-0 sm:right-0 w-11 h-11')
+
+    expect(inputBoxSource).toContain('document.activeElement.blur()')
+    expect(inputBoxSource).toContain('taskId={taskId}')
+    expect(landingSource).toContain('initial={reduceMotion ? false : { opacity: 0, y: 8 }}')
+
+    // WCAG AA dark contrast + softer dark tab-pill sheen + unified press scale + Chromium 83 compliance
+    expect(modelCss).toContain("html[data-yachiyo-appearance='flow-glass'][data-theme='dark']")
+    expect(modelCss).toContain('color: var(--flow-nav-active-label, #5cb0ff);')
+    expect(modelCss).toContain('box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);')
+    expect(modelCss).toContain('transform: scale(var(--yachiyo-press-scale, 0.98));')
+    expect(modelCss).not.toContain('scale(0.97)')
+    expect(modelCss).not.toContain('scale(0.985)')
+    expect(modelCss).not.toContain('!important')
+    expect(modelCss).not.toMatch(/:(?:is|where)\(/)
+    expect(modelCss).not.toMatch(/(?:^|[;\s])inset\s*:/m)
   })
 })

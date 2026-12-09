@@ -1,11 +1,12 @@
 import NiceModal, { useModal } from '@ebay/nice-modal-react'
-import { Button, Select, Stack, Text } from '@mantine/core'
+import { Button, Stack, Text } from '@mantine/core'
 import type { ExportChatFormat, ExportChatScope } from '@shared/types'
 import { useAtomValue } from 'jotai'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AdaptiveSelect } from '@/components/AdaptiveSelect'
 import { AdaptiveModal } from '@/components/common/AdaptiveModal'
+import { toastError } from '@/packages/toast'
 import { currentSessionIdAtom } from '@/stores/atoms'
 import { exportSessionChat } from '@/stores/session/export'
 
@@ -14,30 +15,42 @@ const ExportChat = NiceModal.create(() => {
   const { t } = useTranslation()
   const [scope, setScope] = useState<ExportChatScope>('all_threads')
   const [format, setFormat] = useState<ExportChatFormat>('HTML')
+  const [exporting, setExporting] = useState(false)
+  const [exportError, setExportError] = useState<string | null>(null)
 
   const currentSessionId = useAtomValue(currentSessionIdAtom)
   const onCancel = () => {
+    if (exporting) return
+    setExportError(null)
     modal.resolve()
     modal.hide()
   }
-  const onExport = () => {
-    if (!currentSessionId) {
+  const onExport = async () => {
+    if (!currentSessionId || exporting) {
       return
     }
-    void exportSessionChat(currentSessionId, scope, format)
-    modal.resolve()
-    modal.hide()
+    setExporting(true)
+    setExportError(null)
+    try {
+      await exportSessionChat(currentSessionId, scope, format)
+      modal.resolve()
+      modal.hide()
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(t('Export failed'))
+      setExportError(message)
+      toastError(message)
+    } finally {
+      setExporting(false)
+    }
   }
 
   return (
     <AdaptiveModal
       opened={modal.visible}
-      onClose={() => {
-        modal.resolve()
-        modal.hide()
-      }}
+      onClose={onCancel}
       centered
       title={t('Export Chat')}
+      className="settings-surface"
     >
       <Stack gap="md" p="sm">
         <div className="rounded-md border border-solid border-chatbox-border-warning bg-chatbox-background-warning-secondary px-sm py-xs">
@@ -63,12 +76,22 @@ const ExportChat = NiceModal.create(() => {
           value={format}
           onChange={(e) => e && setFormat(e as ExportChatFormat)}
         />
+
+        {exportError && (
+          <div className="settings-callout" data-tone="error" role="alert">
+            <Text size="xs" c="chatbox-error" style={{ overflowWrap: 'anywhere' }}>
+              {exportError}
+            </Text>
+          </div>
+        )}
       </Stack>
 
       <AdaptiveModal.Actions>
-        <AdaptiveModal.CloseButton onClick={onCancel} />
+        <AdaptiveModal.CloseButton onClick={onCancel} disabled={exporting} />
 
-        <Button onClick={onExport}>{t('Export')}</Button>
+        <Button onClick={() => void onExport()} loading={exporting} disabled={!currentSessionId || exporting}>
+          {t('Export')}
+        </Button>
       </AdaptiveModal.Actions>
     </AdaptiveModal>
   )

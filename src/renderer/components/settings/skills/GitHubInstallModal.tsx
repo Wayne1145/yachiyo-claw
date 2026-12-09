@@ -1,6 +1,6 @@
 import { Badge, Button, Checkbox, Flex, Stack, Text } from '@mantine/core'
 import { IconCheck, IconX } from '@tabler/icons-react'
-import { type FC, useEffect, useMemo, useState } from 'react'
+import { type FC, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AdaptiveModal } from '@/components/common/AdaptiveModal'
 import { ScalableIcon } from '@/components/common/ScalableIcon'
@@ -39,9 +39,23 @@ export const GitHubInstallModal: FC<GitHubInstallModalProps> = ({
   const [selectedPaths, setSelectedPaths] = useState<string[]>([])
   const [installStatuses, setInstallStatuses] = useState<Record<string, InstallStatus>>({})
   const [installing, setInstalling] = useState(false)
+  const mountedRef = useRef(true)
+  const openedRef = useRef(opened)
+  const installRunIdRef = useRef(0)
+
+  openedRef.current = opened
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      installRunIdRef.current += 1
+    }
+  }, [])
 
   useEffect(() => {
     if (!opened) {
+      installRunIdRef.current += 1
       setSelectedPaths([])
       setInstallStatuses({})
       setInstalling(false)
@@ -62,13 +76,21 @@ export const GitHubInstallModal: FC<GitHubInstallModalProps> = ({
   }, [selectedPaths, skills])
 
   const handleInstallSelected = async () => {
-    if (!selectedSkills.length) return
+    if (!selectedSkills.length || installing) return
+
+    const runId = ++installRunIdRef.current
+    const isRunActive = () => mountedRef.current && openedRef.current && installRunIdRef.current === runId
 
     setInstalling(true)
     const installFailedText = String(t('Install failed'))
     let anyFailed = false
+    let anyInstalled = false
 
     for (const skill of selectedSkills) {
+      if (!isRunActive()) {
+        break
+      }
+
       setInstallStatuses((prev) => ({
         ...prev,
         [skill.path]: { state: 'loading' },
@@ -78,6 +100,7 @@ export const GitHubInstallModal: FC<GitHubInstallModalProps> = ({
         const result = await skillsController.installSkill(repoOwner, repoName, skill.path)
 
         if (result.success) {
+          anyInstalled = true
           settingsStore.setState((state) => {
             if (state.skills.enabledSkillNames.includes(result.skillName)) {
               return state
@@ -91,6 +114,10 @@ export const GitHubInstallModal: FC<GitHubInstallModalProps> = ({
           })
         }
 
+        if (!isRunActive()) {
+          break
+        }
+
         setInstallStatuses((prev) => ({
           ...prev,
           [skill.path]: result.success
@@ -102,6 +129,9 @@ export const GitHubInstallModal: FC<GitHubInstallModalProps> = ({
         }
       } catch (error) {
         anyFailed = true
+        if (!isRunActive()) {
+          break
+        }
         setInstallStatuses((prev) => ({
           ...prev,
           [skill.path]: {
@@ -112,8 +142,18 @@ export const GitHubInstallModal: FC<GitHubInstallModalProps> = ({
       }
     }
 
+    if (anyInstalled && mountedRef.current) {
+      onInstallComplete()
+    }
+
+    if (!isRunActive()) {
+      return
+    }
+
     setInstalling(false)
-    onInstallComplete()
+    if (!anyInstalled) {
+      onInstallComplete()
+    }
     if (!anyFailed) {
       onClose()
     }
@@ -122,7 +162,13 @@ export const GitHubInstallModal: FC<GitHubInstallModalProps> = ({
   return (
     <AdaptiveModal
       opened={opened}
-      onClose={onClose}
+      onClose={() => {
+        if (!installing) {
+          onClose()
+        }
+      }}
+      closeOnClickOutside={!installing}
+      closeOnEscape={!installing}
       title={t('Install Skills from {{owner}}/{{repo}}', { owner: repoOwner, repo: repoName })}
       centered
       size="lg"
@@ -137,6 +183,7 @@ export const GitHubInstallModal: FC<GitHubInstallModalProps> = ({
             <div key={skill.path} className="settings-subcard">
               <Flex align="flex-start" justify="space-between" gap="sm">
                 <Checkbox
+                  disabled={installing}
                   checked={selectedPaths.includes(skill.path)}
                   onChange={(event) => {
                     const checked = event.currentTarget.checked
@@ -159,18 +206,27 @@ export const GitHubInstallModal: FC<GitHubInstallModalProps> = ({
                 />
                 {status === 'loading' && <Badge size="xs">{t('Installing')}</Badge>}
                 {status === 'success' && (
-                  <Badge size="xs" variant="light" color="teal" leftSection={<ScalableIcon icon={IconCheck} size={12} />}>
+                  <Badge
+                    size="xs"
+                    variant="light"
+                    color="chatbox-success"
+                    leftSection={<ScalableIcon icon={IconCheck} size={12} />}
+                  >
                     {t('Installed')}
                   </Badge>
                 )}
                 {status === 'error' && (
-                  <Badge size="xs" color="red" leftSection={<ScalableIcon icon={IconX} size={12} />}>
+                  <Badge
+                    size="xs"
+                    color="chatbox-error"
+                    leftSection={<ScalableIcon icon={IconX} size={12} />}
+                  >
                     {t('Failed')}
                   </Badge>
                 )}
               </Flex>
               {statusError && (
-                <Text size="xs" mt="xs" c="chatbox-error">
+                <Text size="xs" mt="xs" c="chatbox-error" style={{ overflowWrap: 'anywhere' }}>
                   {statusError}
                 </Text>
               )}
@@ -182,7 +238,7 @@ export const GitHubInstallModal: FC<GitHubInstallModalProps> = ({
           <Button variant="default" onClick={onClose} disabled={installing}>
             {t('Cancel')}
           </Button>
-          <Button loading={installing} onClick={handleInstallSelected} disabled={!selectedPaths.length}>
+          <Button loading={installing} onClick={handleInstallSelected} disabled={!selectedPaths.length || installing}>
             {t('Install Selected')}
           </Button>
         </AdaptiveModal.Actions>

@@ -57,6 +57,7 @@ function CodingProjectWorkspaceInner() {
   const [capability, setCapability] = useState<ToolchainCapabilitySnapshot | null>(null)
   const [hasUnsavedFile, setHasUnsavedFile] = useState(false)
   const [isEditingFile, setIsEditingFile] = useState(false)
+  const [workspaceRevision, setWorkspaceRevision] = useState(0)
   const [discardSignal, setDiscardSignal] = useState(0)
   const [dirtyPrompt, setDirtyPrompt] = useState<DirtyPromptState | null>(null)
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false)
@@ -230,12 +231,14 @@ function CodingProjectWorkspaceInner() {
     }
   }, [project, refetch, t])
 
+  const bumpWorkspaceRevision = useCallback(() => {
+    setWorkspaceRevision((n) => n + 1)
+  }, [])
+
   const triggerPrimaryRun = useCallback(() => {
-    guardedNavigate(() => {
-      selectTab('run')
-      setQuickActionTrigger({ id: uuidv4(), kind: primaryActionKind })
-    })
-  }, [guardedNavigate, primaryActionKind, selectTab])
+    selectTab('run')
+    setQuickActionTrigger({ id: uuidv4(), kind: primaryActionKind })
+  }, [primaryActionKind, selectTab])
 
   const headerStatusTone: AndroidCodingHeaderStatusTone =
     capability && !capability.sandboxReady
@@ -533,7 +536,7 @@ function CodingProjectWorkspaceInner() {
       <div className="coding-project-layout">
         {/* Single unified wide sidebar (256px): stacks summary + inline explorer without double-sidebar squeeze */}
         <div className="coding-wide-summary-slot">
-          <CodingProjectSummary project={project} onShowRuns={() => guardedNavigate(() => selectTab('run'))} />
+          <CodingProjectSummary project={project} onShowRuns={() => selectTab('run')} />
           <div ref={setWideExplorerHost} className="coding-wide-explorer-host" hidden={tab !== 'project'} />
         </div>
 
@@ -557,6 +560,7 @@ function CodingProjectWorkspaceInner() {
                 key={project.id}
                 project={project}
                 wideExplorerHost={wideExplorerHost}
+                workspaceRevision={workspaceRevision}
                 discardSignal={discardSignal}
                 onDirtyChange={setHasUnsavedFile}
                 onEditingChange={setIsEditingFile}
@@ -565,7 +569,11 @@ function CodingProjectWorkspaceInner() {
           )}
           {mountedTabs.has('changes') && (
             <div className="coding-tab-panel" hidden={tab !== 'changes'} aria-hidden={tab !== 'changes'}>
-              <CodingChangesView key={project.id} projectId={project.id} />
+              <CodingChangesView
+                key={project.id}
+                projectId={project.id}
+                onWorkspaceFilesChanged={bumpWorkspaceRevision}
+              />
             </div>
           )}
           {mountedTabs.has('run') && (

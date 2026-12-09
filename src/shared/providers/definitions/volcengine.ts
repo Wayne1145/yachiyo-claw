@@ -1,6 +1,6 @@
 import { ModelProviderEnum, ModelProviderType } from '../../types'
+import { createLazyModel, isOpenAICompatibleToolUseSupported } from '../lazy-model'
 import { defineProvider } from '../registry'
-import VolcEngine from './models/volcengine'
 
 export const volcEngineProvider = defineProvider({
   id: ModelProviderEnum.VolcEngine,
@@ -37,16 +37,27 @@ export const volcEngineProvider = defineProvider({
     ],
   },
   createModel: (config) => {
-    return new VolcEngine(
+    return createLazyModel(
       {
-        apiKey: config.effectiveApiKey,
+        name: 'VolcEngine',
         model: config.model,
-        temperature: config.settings.temperature,
-        topP: config.settings.topP,
-        maxOutputTokens: config.settings.maxTokens,
-        stream: config.settings.stream,
+        apiHost: 'https://ark.cn-beijing.volces.com/api/v3',
+        isSupportToolUse: (scope) => isOpenAICompatibleToolUseSupported(config.model, scope, ['web-browsing']),
       },
-      config.dependencies
+      async () => {
+        const { default: VolcEngine } = await import('./models/volcengine')
+        return new VolcEngine(
+          {
+            apiKey: config.effectiveApiKey,
+            model: config.model,
+            temperature: config.settings.temperature,
+            topP: config.settings.topP,
+            maxOutputTokens: config.settings.maxTokens,
+            stream: config.settings.stream,
+          },
+          config.dependencies
+        )
+      }
     )
   },
   getDisplayName: (modelId, providerSettings) => {

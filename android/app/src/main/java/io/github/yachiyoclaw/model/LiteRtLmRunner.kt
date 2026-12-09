@@ -47,6 +47,9 @@ object LiteRtLmRunner {
   private const val POST_TRUNCATE_DRAIN_MS = 10_000L
   private const val MAX_RECENT_CANCELLED_IDS = 32
   private const val DISABLED_THINKING_BUDGET_TOKENS = 384
+  private const val MAX_TOTAL_MEDIA_BYTES = 12 * 1024 * 1024
+  private const val MAX_SINGLE_MEDIA_BASE64_CHARS = 16 * 1024 * 1024
+  private const val MAX_RECENT_MULTIMODAL_USER_TURNS = 2
   private val cancelExecutor = Executors.newSingleThreadExecutor { runnable ->
     Thread(runnable, "litert-cancel").apply { isDaemon = true }
   }
@@ -227,10 +230,29 @@ object LiteRtLmRunner {
       var needsVision = false
       var needsAudio = false
 
+      // Bound total decoded media to <= 12 MiB and keep binary media only on the most recent
+      // 2 user turns (allocating budget newest-first). Older/over-budget media degrades to text
+      // placeholders so pure-text follow-ups restore KV reuse and never OOM from heap amplification.
+      val rawMessages = ArrayList<JSONObject?>(messages.length())
+      val rawRoles = ArrayList<String>(messages.length())
       for (index in 0 until messages.length()) {
-        val message = messages.optJSONObject(index) ?: continue
-        val role = message.optString("role")
-        val contents = messageContents(message)
+        val message = messages.optJSONObject(index)
+        rawMessages += message
+        rawRoles += message?.optString("role").orEmpty()
+      }
+      val eligibleMediaIndices = computeRecentMediaEligibleMessageIndices(rawRoles, MAX_RECENT_MULTIMODAL_USER_TURNS)
+      val resolvedContents = arrayOfNulls<Contents>(messages.length())
+      val remainingMediaBudget = AtomicInteger(MAX_TOTAL_MEDIA_BYTES)
+      for (index in messages.length() - 1 downTo 0) {
+        val message = rawMessages[index] ?: continue
+        val allowBinaryMedia = eligibleMediaIndices.contains(index)
+        resolvedContents[index] = messageContents(message, allowBinaryMedia, remainingMediaBudget)
+      }
+
+      for (index in 0 until messages.length()) {
+        val message = rawMessages[index] ?: continue
+        val role = rawRoles[index]
+        val contents = resolvedContents[index] ?: continue
         val msgToolCalls = if (role == "assistant" || role == "model") messageToolCalls(message) else emptyList()
         if (!LiteRtSessionPolicy.shouldRetainTurn(contents.contents.isNotEmpty(), msgToolCalls.isNotEmpty())) continue
         for (part in contents.contents) {
@@ -351,6 +373,8 @@ object LiteRtLmRunner {
             firstTextMs = null
             if (deltaListener != null) {
               runCatching { deltaListener.onDelta(ThinkingStreamSplitter.KIND_RESET, "") }
+            } else {
+              runCatching { fileWriter?.reset() }
             }
           } else if (piece.isNotEmpty()) {
             if (StreamDeltaBatcher.KIND_REASONING == kind) {
@@ -1106,7 +1130,48 @@ object LiteRtLmRunner {
     else -> Backend.CPU(cpuThreads.coerceAtLeast(1))
   }
 
-  private fun messageContents(message: JSONObject): Contents {
+  /**
+   * Returns message indices eligible to retain raw binary media (within the most recent
+   * [maxRecentUserTurns] user turns). Earlier turns degrade binary media to `[image]` / `[audio]`
+   * placeholders so pure-text follow-ups restore KV reuse and avoid repeated vision encoding / OOM.
+   */
+  @JvmStatic
+  @JvmOverloads
+  fun computeRecentMediaEligibleMessageIndices(
+    roles: List<String>,
+    maxRecentUserTurns: Int = MAX_RECENT_MULTIMODAL_USER_TURNS,
+  ): Set<Int> {
+    if (roles.isEmpty() || maxRecentUserTurns <= 0) return emptySet()
+    val eligible = LinkedHashSet<Int>()
+    var userTurnsSeen = 0
+    for (index in roles.lastIndex downTo 0) {
+      val role = roles[index]
+      if (role == "system") continue
+      val isUserLike = role == "user" || (role != "assistant" && role != "model" && role != "tool")
+      if (isUserLike) {
+        userTurnsSeen++
+        eligible += index
+        if (userTurnsSeen >= maxRecentUserTurns) break
+      } else {
+        eligible += index
+      }
+    }
+    return eligible
+  }
+
+  /** Estimates decoded Base64 byte size without allocating, enforcing the request-wide 12 MiB cap. */
+  @JvmStatic
+  fun fitsMediaBudget(base64Length: Int, remainingBudgetBytes: Int): Boolean {
+    if (base64Length <= 0 || base64Length > MAX_SINGLE_MEDIA_BASE64_CHARS || remainingBudgetBytes <= 0) return false
+    val estimatedBytes = (base64Length.toLong() * 3L) / 4L
+    return estimatedBytes <= remainingBudgetBytes.toLong()
+  }
+
+  private fun messageContents(
+    message: JSONObject,
+    allowBinaryMedia: Boolean,
+    remainingMediaBudget: AtomicInteger,
+  ): Contents {
     val content = message.opt("content")
     if (content is String) return Contents.of(content)
     if (content !is JSONArray) return Contents.of(content?.toString().orEmpty())
@@ -1115,8 +1180,18 @@ object LiteRtLmRunner {
       val part = content.optJSONObject(index) ?: continue
       when (part.optString("type")) {
         "text" -> if (part.optString("text").isNotBlank()) parts += Content.Text(part.optString("text"))
-        "image" -> decodeMedia(part.optString("data"))?.let { parts += Content.ImageBytes(it) }
-        "audio" -> decodeMedia(part.optString("data"))?.let { parts += Content.AudioBytes(it) }
+        "image" -> {
+          val data = part.optString("data")
+          if (data.isBlank()) continue
+          val decoded = if (allowBinaryMedia) decodeMediaWithinBudget(data, remainingMediaBudget) else null
+          parts += if (decoded != null) Content.ImageBytes(decoded) else Content.Text("[image]")
+        }
+        "audio" -> {
+          val data = part.optString("data")
+          if (data.isBlank()) continue
+          val decoded = if (allowBinaryMedia) decodeMediaWithinBudget(data, remainingMediaBudget) else null
+          parts += if (decoded != null) Content.AudioBytes(decoded) else Content.Text("[audio]")
+        }
         "tool-response" -> {
           val name = part.optString("name")
           if (name.matches(Regex("[A-Za-z0-9._:-]{1,120}"))) {
@@ -1211,12 +1286,16 @@ object LiteRtLmRunner {
     else -> value
   }
 
-  private fun decodeMedia(value: String): ByteArray? {
-    if (value.isBlank() || value.length > 32 * 1024 * 1024) return null
-    return try {
-      Base64.decode(value, Base64.DEFAULT)
+  private fun decodeMediaWithinBudget(value: String, remainingMediaBudget: AtomicInteger): ByteArray? {
+    val trimmed = value.trim()
+    if (trimmed.isEmpty() || !fitsMediaBudget(trimmed.length, remainingMediaBudget.get())) return null
+    val bytes = try {
+      Base64.decode(trimmed, Base64.DEFAULT)
     } catch (_: IllegalArgumentException) {
-      null
+      return null
     }
+    if (bytes.isEmpty() || bytes.size > remainingMediaBudget.get()) return null
+    remainingMediaBudget.addAndGet(-bytes.size)
+    return bytes
   }
 }

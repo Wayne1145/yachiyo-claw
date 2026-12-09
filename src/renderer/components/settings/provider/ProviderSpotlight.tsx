@@ -178,7 +178,6 @@ const ProviderSpotlight: FC<{
                       style={{
                         display: 'flex',
                         alignItems: 'center',
-                        gap: 12,
                         width: '100%',
                         minHeight: 48,
                         padding: '10px 12px',
@@ -191,7 +190,7 @@ const ProviderSpotlight: FC<{
                       <Box style={{ flexShrink: 0, display: 'inline-flex', alignItems: 'center' }}>
                         {item.leftSection}
                       </Box>
-                      <Box style={{ flex: 1, minWidth: 0 }}>
+                      <Box style={{ flex: 1, minWidth: 0, marginLeft: 12 }}>
                         <Text size="sm" fw={560} style={{ overflowWrap: 'anywhere' }}>
                           {item.label}
                         </Text>

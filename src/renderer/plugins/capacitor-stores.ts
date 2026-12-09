@@ -1,6 +1,6 @@
 import { Capacitor } from '@capacitor/core'
 import { Directory, Filesystem } from '@capacitor/filesystem'
-import localforage from 'localforage'
+import { createLazyLocalforageInstance } from '@/storage/lazy-localforage'
 import {
   parseInstalledPluginRecord,
   type InstalledPluginRecord,
@@ -107,13 +107,14 @@ export const capacitorPluginFileStore: PluginFileStore = {
   },
 }
 
-const registryStorage = localforage.createInstance({ name: 'yachiyo-claw', storeName: 'plugin-registry' })
-const grantStorage = localforage.createInstance({ name: 'yachiyo-claw', storeName: 'plugin-grants' })
-const dataStorage = localforage.createInstance({ name: 'yachiyo-claw', storeName: 'plugin-data' })
-const healthStorage = localforage.createInstance({ name: 'yachiyo-claw', storeName: 'plugin-health' })
+const getRegistryStorage = createLazyLocalforageInstance({ name: 'yachiyo-claw', storeName: 'plugin-registry' })
+const getGrantStorage = createLazyLocalforageInstance({ name: 'yachiyo-claw', storeName: 'plugin-grants' })
+const getDataStorage = createLazyLocalforageInstance({ name: 'yachiyo-claw', storeName: 'plugin-data' })
+const getHealthStorage = createLazyLocalforageInstance({ name: 'yachiyo-claw', storeName: 'plugin-health' })
 
 export const localforagePluginRegistry: PluginRegistryStore = {
   async get(pluginId) {
+    const registryStorage = await getRegistryStorage()
     const stored = await registryStorage.getItem<unknown>(pluginId)
     if (stored === null) return null
     try {
@@ -125,9 +126,11 @@ export const localforagePluginRegistry: PluginRegistryStore = {
   },
   async put(record) {
     const validated = parseInstalledPluginRecord(record, record.manifest.id)
+    const registryStorage = await getRegistryStorage()
     await registryStorage.setItem(validated.manifest.id, validated)
   },
   async remove(pluginId) {
+    const registryStorage = await getRegistryStorage()
     await registryStorage.removeItem(pluginId)
   },
   async list() {
@@ -136,6 +139,7 @@ export const localforagePluginRegistry: PluginRegistryStore = {
 }
 
 export async function listInstalledPlugins(): Promise<InstalledPluginRecord[]> {
+  const registryStorage = await getRegistryStorage()
   const records: InstalledPluginRecord[] = []
   const invalidKeys: string[] = []
   await registryStorage.iterate<unknown, void>((record, key) => {
@@ -156,6 +160,7 @@ export async function listInstalledPlugins(): Promise<InstalledPluginRecord[]> {
 export const pluginGrantStore = {
   async get(pluginId: string, capability: string): Promise<PluginGrant | null> {
     const key = `${pluginId}:${capability}`
+    const grantStorage = await getGrantStorage()
     const stored = await grantStorage.getItem<unknown>(key)
     if (stored === null) return null
     try {
@@ -199,12 +204,15 @@ export const pluginGrantStore = {
           grantProtectionContext(validated.pluginId, validated.capability)
         )
       : validated
+    const grantStorage = await getGrantStorage()
     await grantStorage.setItem(`${grant.pluginId}:${grant.capability}`, value)
   },
   async remove(pluginId: string, capability: string): Promise<void> {
+    const grantStorage = await getGrantStorage()
     await grantStorage.removeItem(`${pluginId}:${capability}`)
   },
   async removeAll(pluginId: string): Promise<void> {
+    const grantStorage = await getGrantStorage()
     const keys = await grantStorage.keys()
     await Promise.all(keys.filter((key) => key.startsWith(`${pluginId}:`)).map((key) => grantStorage.removeItem(key)))
   },
@@ -214,6 +222,7 @@ export const pluginGrantStore = {
 /** 命名空间隔离的插件键值数据，供 `storage` 宿主 API 使用。 */
 export const pluginDataStore = {
   async get(storageKey: string): Promise<string | null> {
+    const dataStorage = await getDataStorage()
     const stored = await dataStorage.getItem<unknown>(storageKey)
     if (stored === null) return null
     if (!Capacitor.isNativePlatform()) return typeof stored === 'string' ? stored : null
@@ -250,16 +259,20 @@ export const pluginDataStore = {
           envelope: await encryptMobileProtectedValue(value, dataProtectionContext(storageKey)),
         }
       : value
+    const dataStorage = await getDataStorage()
     await dataStorage.setItem(storageKey, stored)
   },
   async remove(storageKey: string): Promise<void> {
+    const dataStorage = await getDataStorage()
     await dataStorage.removeItem(storageKey)
   },
   async keys(prefix: string): Promise<string[]> {
+    const dataStorage = await getDataStorage()
     return (await dataStorage.keys()).filter((key) => key.startsWith(prefix))
   },
   async usedBytes(prefix: string): Promise<number> {
     let total = 0
+    const dataStorage = await getDataStorage()
     const keys = await dataStorage.keys()
     for (const key of keys) {
       if (!key.startsWith(prefix)) continue
@@ -269,6 +282,7 @@ export const pluginDataStore = {
     return total
   },
   async removeAll(prefix: string): Promise<void> {
+    const dataStorage = await getDataStorage()
     const keys = await dataStorage.keys()
     await Promise.all(keys.filter((key) => key.startsWith(prefix)).map((key) => dataStorage.removeItem(key)))
   },
@@ -278,12 +292,15 @@ export const pluginDataStore = {
 /** 插件健康度与失败计数；卸载时清除，审计记录不存放在此。 */
 export const pluginHealthStore = {
   async get(pluginId: string): Promise<import('@shared/plugins/lifecycle').PluginHealth | null> {
+    const healthStorage = await getHealthStorage()
     return (await healthStorage.getItem<import('@shared/plugins/lifecycle').PluginHealth>(pluginId)) ?? null
   },
   async put(pluginId: string, health: import('@shared/plugins/lifecycle').PluginHealth): Promise<void> {
+    const healthStorage = await getHealthStorage()
     await healthStorage.setItem(pluginId, health)
   },
   async remove(pluginId: string): Promise<void> {
+    const healthStorage = await getHealthStorage()
     await healthStorage.removeItem(pluginId)
   },
 }

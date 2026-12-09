@@ -2,7 +2,7 @@ import * as defaults from '@shared/defaults'
 import { CORE_AGENT_PRINCIPAL } from '@shared/agent'
 import type { ChatStreamOptions, ModelStreamPart } from '@shared/models/types'
 import { createMessage, type Message, ModelProviderEnum, type TaskSession } from '@shared/types'
-import { getMessageText, sequenceMessages } from '@shared/utils/message'
+import { countMessageWords, getMessageText, sequenceMessages } from '@shared/utils/message'
 import { resolveReasoningProviderOptions } from '@shared/utils/reasoning-strength'
 import type { ToolSet } from 'ai'
 import { v4 as uuidv4 } from 'uuid'
@@ -43,12 +43,16 @@ import storage from '@/storage'
 import { StorageKeyGenerator } from '@/storage/StoreStorage'
 import { lastUsedModelStore } from './lastUsedModelStore'
 import { queryClient } from './queryClient'
-import { createInitialState, processStreamChunk } from './session/stream-chunk-processor'
+import {
+  createInitialState,
+  materializeAgentTerminalReply,
+  processStreamChunk,
+} from './session/stream-chunk-processor'
 import { hasStreamingVisibleText, StreamingPersistenceController } from './session/stream-flusher'
 import { finalizePendingToolCalls, handleGenerationError } from './session/utils'
 import { buildToolsForSession } from './session/tools-builder'
 import { settingsStore } from './settingsStore'
-import { getTaskSession, TASK_SESSION_QUERY_KEY, updateTaskSession } from './taskSessionStore'
+import { getTaskSession, TASK_SESSION_QUERY_KEY, taskSessionStore, updateTaskSession } from './taskSessionStore'
 import { buildTaskSystemPrompt } from './taskSystemPrompt'
 import { uiStore } from './uiStore'
 import {
@@ -396,18 +400,19 @@ async function generateTaskResponse(
     }
 
     let filteredContext = contextMessages
-    if (session?.compactionPoints?.length) {
-      try {
-        const { buildContext } = await import('@shared/context')
-        const noopResolver = { read: async () => null }
-        filteredContext = await buildContext(contextMessages, {
-          attachmentResolver: noopResolver,
-          compactionPoints: session.compactionPoints,
-          keepToolCallRounds: 2,
-        })
-      } catch (err) {
-        log.error('Context filtering failed, using raw messages:', err)
-      }
+    try {
+      const { buildContext } = await import('@shared/context')
+      const { createAttachmentResolver } = await import('./session/attachment-resolver')
+      filteredContext = await buildContext(contextMessages, {
+        attachmentResolver: createAttachmentResolver(),
+        compactionPoints: session?.compactionPoints,
+        keepToolCallRounds: 2,
+        modelSupportToolUseForFile: model.isSupportToolUse('read-file'),
+        maxContextMessageCount: sessionSettings.maxContextMessageCount,
+      })
+    } catch (err) {
+      log.error('Context filtering failed, falling back to non-error messages:', err)
+      filteredContext = contextMessages.filter((message) => !message.generating && !message.error && !message.errorCode)
     }
 
     const workingDir = session?.workingDirectory || '.'
@@ -640,7 +645,11 @@ async function generateTaskResponse(
       }
 
       const isStructuralChunk =
-        chunk.type === 'tool-call' || chunk.type === 'tool-result' || chunk.type === 'tool-error' || chunk.type === 'file'
+        chunk.type === 'tool-call' ||
+        chunk.type === 'tool-result' ||
+        chunk.type === 'tool-error' ||
+        chunk.type === 'file' ||
+        chunk.type === 'reset'
       streamFlusher.push(targetMsg, isStructuralChunk ? { immediateUi: true } : undefined)
 
       if (deviceAgent && isDeviceOperationOverlayVisible(agentRunId) && Date.now() - lastOverlayUpdate >= 120) {
@@ -655,14 +664,18 @@ async function generateTaskResponse(
       }
     }
 
+    const finalizedParts = materializeAgentTerminalReply(
+      finalizePendingToolCalls([...processorState.contentParts], 'Tool call did not complete')
+    )
     targetMsg = {
       ...targetMsg,
       generating: false,
       cancel: undefined,
-      contentParts: finalizePendingToolCalls([...processorState.contentParts], 'Tool call did not complete'),
+      contentParts: finalizedParts,
       status: [],
       finishReason: processorState.finishReason,
       usage: processorState.usage,
+      wordCount: countMessageWords({ ...targetMsg, contentParts: finalizedParts }),
     }
 
     const finalMsg = targetMsg
@@ -677,8 +690,13 @@ async function generateTaskResponse(
     )
     if (persisted) {
       queryClient.setQueryData(queryKey, persisted)
-      const { syncTaskSessionToChat } = await import('@/mobile/conversation-sync')
-      await syncTaskSessionToChat(persisted)
+      // If this run was aborted while switching away from the task to ordinary Chat,
+      // do not clobber the linked Chat session with a late background sync.
+      const shouldSyncToChat = !abortController.signal.aborted || taskSessionStore.getState().currentTaskId === taskId
+      if (shouldSyncToChat) {
+        const { syncTaskSessionToChat } = await import('@/mobile/conversation-sync')
+        await syncTaskSessionToChat(persisted)
+      }
     }
     completedSuccessfully = true
     await runCheckpointStore.finish(agentRunId, 'completed')
@@ -746,8 +764,13 @@ async function generateTaskResponse(
     const persisted = streamFlusher ? await streamFlusher.finalize(persistSettled) : await persistSettled()
     if (persisted) {
       queryClient.setQueryData(queryKey, persisted)
-      const { syncTaskSessionToChat } = await import('@/mobile/conversation-sync')
-      await syncTaskSessionToChat(persisted)
+      // If this run was aborted while switching away from the task to ordinary Chat,
+      // do not clobber the linked Chat session with a late background sync.
+      const shouldSyncToChat = !abortController.signal.aborted || taskSessionStore.getState().currentTaskId === taskId
+      if (shouldSyncToChat) {
+        const { syncTaskSessionToChat } = await import('@/mobile/conversation-sync')
+        await syncTaskSessionToChat(persisted)
+      }
     }
     if (!retryTransientStream) {
       await runCheckpointStore.finish(agentRunId, 'failed').catch(() => undefined)

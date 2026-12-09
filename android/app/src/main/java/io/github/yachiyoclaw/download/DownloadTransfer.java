@@ -131,12 +131,14 @@ public final class DownloadTransfer {
         StopSignal stop
     ) throws Exception {
         if (expectedSize <= 0) throw new IllegalArgumentException("download_size_required");
+        if (stop != null && stop.stopped()) throw new InterruptedException("download_paused");
         File parent = target.getParentFile();
         if (parent != null) parent.mkdirs();
-        if (reconcileStalePartLocked(target, expectedSize, expectedSha256)) {
+        if (reconcileStalePartLocked(target, expectedSize, expectedSha256, stop)) {
             reportProgress(progress, expectedSize, expectedSize, 0);
             return;
         }
+        if (stop != null && stop.stopped()) throw new InterruptedException("download_paused");
         int segments = planSegments(expectedSize, maxThreads, minSegment);
         if (segments > 1) {
             if (!supportsRanges(connections, expectedSize, Math.max(0, Math.min(16, maxRetries)), stop)) segments = 1;
@@ -423,7 +425,17 @@ public final class DownloadTransfer {
      * before {@code StatFs} checks run.
      */
     public static boolean reconcileStalePart(File target, long expectedSize, String expectedSha256) {
+        return reconcileStalePart(target, expectedSize, expectedSha256, null);
+    }
+
+    /**
+     * Abortable overload of {@link #reconcileStalePart(File, long, String)}. Polls {@code stop}
+     * inside the SHA-256 verification loop so cancelling or pausing a multi-gigabyte download
+     * aborts promptly without promoting the file or deleting an unverified {@code .part}.
+     */
+    public static boolean reconcileStalePart(File target, long expectedSize, String expectedSha256, StopSignal stop) {
         if (target == null || expectedSize <= 0) return false;
+        if (stop != null && stop.stopped()) return false;
         String targetKey;
         try {
             targetKey = target.getCanonicalPath();
@@ -438,44 +450,59 @@ public final class DownloadTransfer {
             return false;
         }
         try {
-            return reconcileStalePartLocked(target, expectedSize, expectedSha256);
+            if (stop != null && stop.stopped()) return false;
+            return reconcileStalePartLocked(target, expectedSize, expectedSha256, stop);
         } finally {
             targetLock.unlock();
         }
     }
 
-    private static boolean reconcileStalePartLocked(File target, long expectedSize, String expectedSha256) {
+    private static boolean reconcileStalePartLocked(
+        File target,
+        long expectedSize,
+        String expectedSha256,
+        StopSignal stop
+    ) {
         if (target == null || expectedSize <= 0) return false;
+        if (stop != null && stop.stopped()) return false;
         File stalePart = new File(target.getPath() + ".part");
         File segments = new File(target.getPath() + ".segments");
-        if (target.isFile() && target.length() == expectedSize && safeVerify(target, expectedSha256)) {
-            deleteRecursively(stalePart);
-            deleteRecursively(segments);
-            return true;
-        }
-        if (stalePart.exists()) {
-            if (stalePart.isFile() && stalePart.length() == expectedSize && safeVerify(stalePart, expectedSha256)) {
-                try {
-                    File parent = target.getParentFile();
-                    if (parent != null) parent.mkdirs();
-                    Files.move(stalePart.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING);
+        if (target.isFile() && target.length() == expectedSize) {
+            try {
+                if (verify(target, expectedSha256, stop)) {
+                    if (stop != null && stop.stopped()) return false;
+                    deleteRecursively(stalePart);
                     deleteRecursively(segments);
                     return true;
+                }
+            } catch (InterruptedException interrupted) {
+                return false;
+            } catch (Exception ignored) {
+                // Fall through to stalePart check or fresh transfer.
+            }
+        }
+        if (stalePart.exists()) {
+            if (stalePart.isFile() && stalePart.length() == expectedSize) {
+                try {
+                    if (verify(stalePart, expectedSha256, stop)) {
+                        if (stop != null && stop.stopped()) return false;
+                        File parent = target.getParentFile();
+                        if (parent != null) parent.mkdirs();
+                        Files.move(stalePart.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING);
+                        deleteRecursively(segments);
+                        return true;
+                    }
+                } catch (InterruptedException interrupted) {
+                    // Aborted mid-hash (pause/cancel): neither promote nor delete the in-flight part.
+                    return false;
                 } catch (Exception ignored) {
                     return false;
                 }
             }
+            if (stop != null && stop.stopped()) return false;
             deleteRecursively(stalePart);
         }
         return false;
-    }
-
-    private static boolean safeVerify(File file, String expectedSha256) {
-        try {
-            return verify(file, expectedSha256);
-        } catch (Exception ignored) {
-            return false;
-        }
     }
 
     /** Remaining bytes on disk that still need to be transferred for {@code target}. */
@@ -502,10 +529,18 @@ public final class DownloadTransfer {
     }
 
     public static boolean verify(File file, String expected) throws Exception {
+        return verify(file, expected, null);
+    }
+
+    public static boolean verify(File file, String expected, StopSignal stop) throws Exception {
+        if (stop != null && stop.stopped()) throw new InterruptedException("download_paused");
         if (expected == null || expected.isBlank()) return true;
         MessageDigest digest = MessageDigest.getInstance("SHA-256");
         try (DigestInputStream input = new DigestInputStream(new FileInputStream(file), digest)) {
-            byte[] buffer = new byte[BUFFER]; while (input.read(buffer) >= 0) {}
+            byte[] buffer = new byte[BUFFER];
+            while (input.read(buffer) >= 0) {
+                if (stop != null && stop.stopped()) throw new InterruptedException("download_paused");
+            }
         }
         return MessageDigest.isEqual(hex(digest.digest()).getBytes(java.nio.charset.StandardCharsets.US_ASCII), expected.toLowerCase().getBytes(java.nio.charset.StandardCharsets.US_ASCII));
     }

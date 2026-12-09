@@ -84,7 +84,7 @@ function RouteComponent() {
         <Stack gap="xxs">
           <Flex align="center" gap="xs">
             <Text size="sm" fw={580}>
-              Top P
+              {t('Top P')}
             </Text>
             <Tooltip
               label={t(
@@ -96,7 +96,7 @@ function RouteComponent() {
               zIndex={3000}
               events={{ hover: true, focus: true, touch: true }}
             >
-              <ActionIcon variant="subtle" color="gray" size="xs" aria-label="Top P">
+              <ActionIcon variant="subtle" color="gray" size="xs" aria-label={String(t('Top P'))}>
                 <ScalableIcon icon={IconInfoCircle} size={17} />
               </ActionIcon>
             </Tooltip>
@@ -138,11 +138,17 @@ function RouteComponent() {
                       backgroundResetRef.current?.()
                       return
                     }
+                    const previousKey = settings.backgroundImageKey
                     const key = StorageKeyGenerator.picture('background-image')
                     handleImageInputAndSave(
                       file,
                       key,
-                      () => setSettings({ backgroundImageKey: key }),
+                      () => {
+                        setSettings({ backgroundImageKey: key })
+                        if (previousKey && previousKey !== key) {
+                          void storage.delBlob(previousKey).catch(() => undefined)
+                        }
+                      },
                       (k, v) => storage.setBlob(k, v)
                     )
                     backgroundResetRef.current?.()
@@ -161,7 +167,13 @@ function RouteComponent() {
                   variant="subtle"
                   color="red"
                   size="xs"
-                  onClick={() => setSettings({ backgroundImageKey: undefined })}
+                  onClick={() => {
+                    const previousKey = settings.backgroundImageKey
+                    setSettings({ backgroundImageKey: undefined })
+                    if (previousKey) {
+                      void storage.delBlob(previousKey).catch(() => undefined)
+                    }
+                  }}
                 >
                   {t('Remove')}
                 </Button>
@@ -264,11 +276,17 @@ function RouteComponent() {
                         userAvatarResetRef.current?.()
                         return
                       }
+                      const previousKey = settings.userAvatarKey
                       const key = StorageKeyGenerator.picture('user-avatar')
                       handleImageInputAndSave(
                         file,
                         key,
-                        () => setSettings({ userAvatarKey: key }),
+                        () => {
+                          setSettings({ userAvatarKey: key })
+                          if (previousKey && previousKey !== key) {
+                            void storage.delBlob(previousKey).catch(() => undefined)
+                          }
+                        },
                         (k, v) => storage.setBlob(k, v)
                       )
                       userAvatarResetRef.current?.()
@@ -287,7 +305,13 @@ function RouteComponent() {
                     variant="subtle"
                     color="red"
                     size="xs"
-                    onClick={() => setSettings({ userAvatarKey: undefined })}
+                    onClick={() => {
+                      const previousKey = settings.userAvatarKey
+                      setSettings({ userAvatarKey: undefined })
+                      if (previousKey) {
+                        void storage.delBlob(previousKey).catch(() => undefined)
+                      }
+                    }}
                   >
                     {t('Delete')}
                   </Button>
@@ -316,11 +340,17 @@ function RouteComponent() {
                         assistantAvatarResetRef.current?.()
                         return
                       }
+                      const previousKey = settings.defaultAssistantAvatarKey
                       const key = StorageKeyGenerator.picture('default-assistant-avatar')
                       handleImageInputAndSave(
                         file,
                         key,
-                        () => setSettings({ defaultAssistantAvatarKey: key }),
+                        () => {
+                          setSettings({ defaultAssistantAvatarKey: key })
+                          if (previousKey && previousKey !== key) {
+                            void storage.delBlob(previousKey).catch(() => undefined)
+                          }
+                        },
                         (k, v) => storage.setBlob(k, v)
                       )
                       assistantAvatarResetRef.current?.()
@@ -339,7 +369,13 @@ function RouteComponent() {
                     variant="subtle"
                     color="red"
                     size="xs"
-                    onClick={() => setSettings({ defaultAssistantAvatarKey: undefined })}
+                    onClick={() => {
+                      const previousKey = settings.defaultAssistantAvatarKey
+                      setSettings({ defaultAssistantAvatarKey: undefined })
+                      if (previousKey) {
+                        void storage.delBlob(previousKey).catch(() => undefined)
+                      }
+                    }}
                   >
                     {t('Delete')}
                   </Button>

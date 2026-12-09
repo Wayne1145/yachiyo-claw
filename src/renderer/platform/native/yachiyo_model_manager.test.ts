@@ -368,6 +368,30 @@ describe('YachiyoModelManager bridge', () => {
     ])
     expect(withGemma4Tools).toContainEqual({ type: 'tool-call', name: 'ping', arguments: {}, callId: 'call-g4' })
 
+    // 1c. Uppercase/mixed-case <TOOL_CALL> and <|CALL> openers are also held back cleanly.
+    native.infer.mockImplementationOnce(async ({ requestId }) => {
+      deltaHandler?.({ modelId: 'gemma-4-e4b', requestId, delta: 'Calling <TOOL_' })
+      await new Promise((resolve) => setTimeout(resolve, 2))
+      deltaHandler?.({ modelId: 'gemma-4-e4b', requestId, delta: 'CALL>{"name":"ping","arguments":{}}</TOOL_CALL>' })
+      return {
+        events: [
+          { type: 'text', text: 'Calling ' },
+          { type: 'tool-call', name: 'ping', arguments: {}, callId: 'call-upper' },
+        ],
+      }
+    })
+    const withUpperTools: unknown[] = []
+    for await (const event of adapter.stream('gemma-4-e4b', {
+      messages: [],
+      tools: { ping: tool({ description: 'Ping', inputSchema: z.object({}), execute: async () => ({}) }) },
+    })) {
+      withUpperTools.push(event)
+    }
+    expect(withUpperTools.filter((item) => (item as { type: string }).type === 'text')).toEqual([
+      { type: 'text', text: 'Calling ' },
+    ])
+    expect(withUpperTools).toContainEqual({ type: 'tool-call', name: 'ping', arguments: {}, callId: 'call-upper' })
+
     // 2. Without tools, trailing "<" streams immediately instead of holding back.
     native.infer.mockImplementationOnce(async ({ requestId }) => {
       deltaHandler?.({ modelId: 'gemma-4-e4b', requestId, delta: 'a <' })

@@ -1,4 +1,4 @@
-import JSZip from 'jszip'
+import type JSZip from 'jszip'
 import { PLUGIN_PACKAGE_LIMITS } from '@shared/plugins/package'
 import { type DecodedPackageFile, PluginInstallError } from '@shared/plugins/verify'
 
@@ -141,7 +141,8 @@ export async function unpackPluginArchive(
   }
   let zip: JSZip
   try {
-    zip = await JSZip.loadAsync(view)
+    const { default: JSZipModule } = await import('jszip')
+    zip = await JSZipModule.loadAsync(view)
   } catch (error) {
     throw new PluginInstallError(
       `Plugin package could not be read: ${error instanceof Error ? error.message : 'corrupt archive'}`,

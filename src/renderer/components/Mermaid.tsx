@@ -1,5 +1,5 @@
 /** biome-ignore-all lint/security/noDangerouslySetInnerHtml: <explanation> */
-import DataObjectIcon from '@mui/icons-material/DataObject'
+import { IconCode } from '@tabler/icons-react'
 import { ChartBarStacked } from 'lucide-react'
 import mermaid from 'mermaid'
 import { useEffect, useMemo, useState } from 'react'
@@ -110,7 +110,7 @@ export function MermaidSVGPreviewDangerous(props: {
                 copyToClipboard(mermaidCode)
                 toastActions.add(t('copied to clipboard'))
               },
-              icon: <DataObjectIcon />,
+              icon: <IconCode size={20} />,
             },
           ],
         })

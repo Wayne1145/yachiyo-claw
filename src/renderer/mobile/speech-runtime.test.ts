@@ -253,4 +253,37 @@ describe('Android speech runtime', () => {
     expect(onAudioLevel).toHaveBeenCalledWith(expect.any(Number))
     expect(onAudioLevel.mock.calls.some(([v]) => v > 0.3)).toBe(true)
   })
+
+  it('decays Android TTS range lip-sync level back to 0 during speech pauses', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.mocked(getSpeechSettings).mockReturnValue({
+        asrProvider: 'yachiyo-offline',
+        ttsProvider: 'android-system',
+        language: 'zh-CN',
+      } as never)
+      const levels: number[] = []
+      let resolveSpeak!: () => void
+      native.speak.mockImplementationOnce(
+        ({ utteranceId }: { utteranceId: string }) =>
+          new Promise<void>((resolve) => {
+            resolveSpeak = () => {
+              listeners.get('ttsStateChanged')?.({ active: false, utteranceId } as never)
+              resolve()
+            }
+            listeners.get('ttsStateChanged')?.({ active: true, utteranceId } as never)
+            listeners.get('ttsRangeStart')?.({ utteranceId, start: 0, end: 4, frame: 0 } as never)
+          })
+      )
+
+      const speakPromise = speakText('你好世界', { onAudioLevel: (level) => levels.push(level) })
+      await vi.advanceTimersByTimeAsync(170)
+      expect(levels.some((v) => v > 0.3)).toBe(true)
+      expect(levels.at(-1)).toBe(0)
+      resolveSpeak()
+      await speakPromise
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

@@ -18,9 +18,21 @@ use yachiyo_types::YachiyoResult;
 pub const DEFAULT_MAX_TOOL_CALLS: usize = 4;
 
 /// Tool markup openers that must never leak into live streamed text when tools are active.
-pub const TOOL_MARKUP_OPENERS: &[&str] = &["<tool_call>", "<start_function_call>"];
+pub const TOOL_MARKUP_OPENERS: &[&str] = &[
+    "<tool_call>",
+    "<start_function_call>",
+    "<|call>",
+];
 /// Byte length of the longest opener (`"<start_function_call>"` = 21 bytes).
 pub const MAX_TOOL_MARKUP_OPENER_LEN: usize = 21;
+
+const GEMMA4_CALL_OPEN: &str = "<|call>";
+const GEMMA4_CALL_CLOSE: &str = "<call|>";
+const GEMMA4_STR_DELIM: &str = "<|\"|>";
+const FUNCTION_GEMMA_ESCAPE_OPEN: &str = "<escape>";
+const FUNCTION_GEMMA_ESCAPE_CLOSE: &str = "</escape>";
+const GEMMA4_DEFAULT_NAMESPACE: &str = "default_api:";
+const MAX_GEMMA4_PARSE_DEPTH: usize = 16;
 
 /// Returns the byte length of the prefix of `text` that is safe to stream immediately:
 /// everything strictly before the first complete tool markup opener and before any trailing
@@ -184,20 +196,26 @@ pub fn repair_tool_calls(req: &LocalToolRepairRequest) -> YachiyoResult<LocalToo
         return Ok(parsed);
     }
 
-    // Pass 2: FunctionGemma `<start_function_call>call:NAME{...}<end_function_call>`.
+    // Pass 2: Gemma 4 native `<|call>call:NAME{...}<call|>` blocks (with unclosed tail recovery).
+    let g4 = parse_gemma4_calls(raw, &allowed, req_id, max_calls, safe_prefix_len);
+    if has_tool_call(&g4.events) {
+        return Ok(g4);
+    }
+
+    // Pass 3: FunctionGemma `<start_function_call>call:NAME{...}<end_function_call>`.
     let fg = parse_function_gemma_calls(raw, &allowed, req_id, max_calls, safe_prefix_len);
     if has_tool_call(&fg.events) {
         return Ok(fg);
     }
 
-    // Pass 3: Standalone Markdown fenced JSON tool call block (only if allowlisted & shaped like a call).
+    // Pass 4: Standalone Markdown fenced JSON tool call block (only if allowlisted & shaped like a call).
     let fenced = parse_fenced_tool_calls(raw, &allowed, req_id, max_calls, safe_prefix_len);
     if has_tool_call(&fenced.events) {
         return Ok(fenced);
     }
 
-    // Combine any dropped counts from attempted XML/FunctionGemma blocks and return plain text.
-    parsed.dropped_count += fg.dropped_count;
+    // Combine any dropped counts from attempted XML/Gemma4/FunctionGemma blocks and return plain text.
+    parsed.dropped_count += g4.dropped_count + fg.dropped_count;
     parsed.events = vec![LocalParsedEvent::Text { text: raw.clone() }];
     Ok(parsed)
 }
@@ -414,6 +432,150 @@ fn extract_call_from_json(
     })
 }
 
+fn resolve_allowed_tool_name<'a>(raw_name: &'a str, allowed: &HashSet<&str>) -> Option<&'a str> {
+    if !is_valid_tool_name(raw_name) {
+        return None;
+    }
+    if allowed.contains(raw_name) {
+        return Some(raw_name);
+    }
+    if let Some(stripped) = raw_name.strip_prefix(GEMMA4_DEFAULT_NAMESPACE) {
+        if !stripped.is_empty() && allowed.contains(stripped) {
+            return Some(stripped);
+        }
+    }
+    None
+}
+
+/// Parses Gemma 4 native `<|call>call:NAME{...}<call|>` blocks, supporting `<|"|>` and
+/// `<escape>`/`</escape>` string delimiters, nested objects/arrays, `default_api:` namespace
+/// fallback, and truncated/unclosed trailing call recovery.
+fn parse_gemma4_calls(
+    raw: &str,
+    allowed: &HashSet<&str>,
+    req_id: &str,
+    max_calls: usize,
+    safe_prefix_len: usize,
+) -> LocalToolRepairResult {
+    let bytes = raw.as_bytes();
+    let open = GEMMA4_CALL_OPEN.as_bytes();
+    let close = GEMMA4_CALL_CLOSE.as_bytes();
+    let mut events = Vec::new();
+    let mut cursor = 0usize;
+    let mut scan = 0usize;
+    let mut emitted_calls = 0usize;
+    let mut repaired_count = 0usize;
+    let mut dropped_count = 0usize;
+
+    while scan < bytes.len() {
+        let Some(rel_open) = find_ascii_case_insensitive(&bytes[scan..], open) else {
+            break;
+        };
+        let open_idx = scan + rel_open;
+        let mut p = open_idx + open.len();
+        p = skip_ws(raw, p);
+
+        if bytes.len().saturating_sub(p) < 5
+            || !bytes[p..p + 5].eq_ignore_ascii_case(b"call:")
+        {
+            scan = open_idx + open.len();
+            dropped_count += 1;
+            continue;
+        }
+        p += 5;
+        let name_start = p;
+        while p < bytes.len() && bytes[p] != b'{' && !bytes[p].is_ascii_whitespace() {
+            p += 1;
+        }
+        let raw_name = &raw[name_start..p];
+        p = skip_ws(raw, p);
+        if p >= bytes.len() || bytes[p] != b'{' || !is_valid_tool_name(raw_name) {
+            scan = open_idx + open.len();
+            dropped_count += 1;
+            continue;
+        }
+
+        let brace_start = p;
+        let (parsed_opt, span_end, unclosed) =
+            if let Some(brace_end) = find_matching_gemma4_brace(raw, brace_start) {
+                let after_brace = skip_ws(raw, brace_end + 1);
+                if bytes.len().saturating_sub(after_brace) >= close.len()
+                    && bytes[after_brace..after_brace + close.len()].eq_ignore_ascii_case(close)
+                {
+                    let end = after_brace + close.len();
+                    (parse_gemma4_object(&raw[brace_start..=brace_end]), end, false)
+                } else if after_brace >= bytes.len()
+                    || (bytes.len().saturating_sub(after_brace) >= open.len()
+                        && bytes[after_brace..after_brace + open.len()].eq_ignore_ascii_case(open))
+                {
+                    // Missing `<call|>` before EOS or before next `<|call>`
+                    (
+                        parse_gemma4_object(&raw[brace_start..=brace_end]),
+                        after_brace,
+                        true,
+                    )
+                } else {
+                    scan = open_idx + open.len();
+                    dropped_count += 1;
+                    continue;
+                }
+            } else if let Some(balanced) = balance_unclosed_gemma4_object(&raw[brace_start..], 4) {
+                (parse_gemma4_object(&balanced), raw.len(), true)
+            } else {
+                scan = open_idx + open.len();
+                dropped_count += 1;
+                continue;
+            };
+
+        scan = span_end;
+
+        if emitted_calls >= max_calls {
+            dropped_count += 1;
+            continue;
+        }
+
+        let Some(resolved_name) = resolve_allowed_tool_name(raw_name, allowed) else {
+            dropped_count += 1;
+            continue;
+        };
+        let Some((arguments, args_repaired)) = parsed_opt else {
+            dropped_count += 1;
+            continue;
+        };
+
+        let repaired = unclosed || args_repaired;
+        if open_idx > cursor {
+            events.push(LocalParsedEvent::Text {
+                text: raw[cursor..open_idx].to_owned(),
+            });
+        }
+        emitted_calls += 1;
+        if repaired {
+            repaired_count += 1;
+        }
+        events.push(LocalParsedEvent::ToolCall {
+            call_id: format!("{req_id}-tool-{emitted_calls}"),
+            name: resolved_name.to_owned(),
+            arguments,
+            repaired,
+        });
+        cursor = span_end;
+    }
+
+    if emitted_calls > 0 && cursor < raw.len() {
+        events.push(LocalParsedEvent::Text {
+            text: raw[cursor..].to_owned(),
+        });
+    }
+
+    LocalToolRepairResult {
+        events,
+        repaired_count,
+        dropped_count,
+        safe_prefix_len,
+    }
+}
+
 fn parse_function_gemma_calls(
     raw: &str,
     allowed: &HashSet<&str>,
@@ -428,6 +590,7 @@ fn parse_function_gemma_calls(
     let mut cursor = 0usize;
     let mut scan = 0usize;
     let mut emitted_calls = 0usize;
+    let mut repaired_count = 0usize;
     let mut dropped_count = 0usize;
 
     while scan < bytes.len() {
@@ -436,12 +599,13 @@ fn parse_function_gemma_calls(
         };
         let start = scan + rel_open;
         let body_start = start + open.len();
-        let Some(rel_close) = find_ascii_case_insensitive(&bytes[body_start..], close) else {
-            dropped_count += 1;
-            break;
-        };
-        let body_end = body_start + rel_close;
-        let end = body_end + close.len();
+        let (body_end, end, unclosed) =
+            if let Some(rel_close) = find_ascii_case_insensitive(&bytes[body_start..], close) {
+                let b_end = body_start + rel_close;
+                (b_end, b_end + close.len(), false)
+            } else {
+                (raw.len(), raw.len(), true)
+            };
         scan = end;
 
         if emitted_calls >= max_calls {
@@ -461,38 +625,40 @@ fn parse_function_gemma_calls(
             dropped_count += 1;
             continue;
         };
-        let Some(brace_close) = rest.rfind('}') else {
-            dropped_count += 1;
-            continue;
-        };
-        if brace_close < brace_open {
-            dropped_count += 1;
-            continue;
-        }
-
-        let name = rest[..brace_open].trim();
-        if !is_valid_tool_name(name) || !allowed.contains(name) {
-            dropped_count += 1;
-            continue;
-        }
-
-        let args_str = &rest[brace_open + 1..brace_close];
-        let Some(arguments) = parse_function_gemma_arguments(args_str) else {
+        let raw_name = rest[..brace_open].trim();
+        let Some(resolved_name) = resolve_allowed_tool_name(raw_name, allowed) else {
             dropped_count += 1;
             continue;
         };
 
+        let parsed = if let Some(brace_close) = find_matching_gemma4_brace(rest, brace_open) {
+            parse_gemma4_object(&rest[brace_open..=brace_close])
+        } else if unclosed {
+            balance_unclosed_gemma4_object(&rest[brace_open..], 4)
+                .and_then(|bal| parse_gemma4_object(&bal))
+        } else {
+            None
+        };
+        let Some((arguments, args_repaired)) = parsed else {
+            dropped_count += 1;
+            continue;
+        };
+
+        let repaired = unclosed || args_repaired;
         if start > cursor {
             events.push(LocalParsedEvent::Text {
                 text: raw[cursor..start].to_owned(),
             });
         }
         emitted_calls += 1;
+        if repaired {
+            repaired_count += 1;
+        }
         events.push(LocalParsedEvent::ToolCall {
             call_id: format!("{req_id}-tool-{emitted_calls}"),
-            name: name.to_owned(),
+            name: resolved_name.to_owned(),
             arguments,
-            repaired: false,
+            repaired,
         });
         cursor = end;
     }
@@ -505,116 +671,406 @@ fn parse_function_gemma_calls(
 
     LocalToolRepairResult {
         events,
-        repaired_count: 0,
+        repaired_count,
         dropped_count,
         safe_prefix_len,
     }
 }
 
-/// Parses FunctionGemma's `key:<escape>val<escape>, n:1` payload safely.
+/// Parses FunctionGemma / Gemma 4 `key:<escape>val<escape>, other:<|"|>v<|"|>, n:1` payload safely.
 pub fn parse_function_gemma_arguments(input: &str) -> Option<serde_json::Value> {
-    let value = input.trim();
-    let mut map = serde_json::Map::new();
-    let mut cursor = 0usize;
-    let bytes = value.as_bytes();
-
-    while cursor < bytes.len() {
-        while cursor < bytes.len()
-            && (bytes[cursor] == b',' || bytes[cursor].is_ascii_whitespace())
-        {
-            cursor += 1;
-        }
-        if cursor >= bytes.len() {
-            break;
-        }
-
-        let colon = cursor + value[cursor..].find(':')?;
-        let key = value[cursor..colon].trim();
-        if !is_valid_fg_key(key) {
-            return None;
-        }
-        cursor = colon + 1;
-        while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
-            cursor += 1;
-        }
-        if cursor >= bytes.len() {
-            return None;
-        }
-
-        let parsed = if value[cursor..].starts_with("<escape>") {
-            cursor += "<escape>".len();
-            let close_same = value[cursor..].find("<escape>");
-            let close_xml = value[cursor..].find("</escape>");
-            let (end_rel, close_len) = match (close_same, close_xml) {
-                (Some(a), Some(b)) if a <= b => (a, "<escape>".len()),
-                (Some(_), Some(b)) => (b, "</escape>".len()),
-                (Some(a), None) => (a, "<escape>".len()),
-                (None, Some(b)) => (b, "</escape>".len()),
-                (None, None) => return None,
-            };
-            let text = value[cursor..cursor + end_rel].to_owned();
-            cursor += end_rel + close_len;
-            serde_json::Value::String(text)
-        } else {
-            let end = find_fg_value_end(value, cursor);
-            let raw_val = value[cursor..end].trim();
-            if raw_val.is_empty() {
-                return None;
-            }
-            cursor = end;
-            let (val, _) = parse_and_repair_json(raw_val)?;
-            val
-        };
-
-        map.insert(key.to_owned(), parsed);
-        while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
-            cursor += 1;
-        }
-        if cursor < bytes.len() && bytes[cursor] != b',' {
-            return None;
-        }
-    }
-
-    Some(serde_json::Value::Object(map))
+    let wrapped = format!("{{{}}}", input.trim());
+    parse_gemma4_object(&wrapped).map(|(val, _)| val)
 }
 
-fn find_fg_value_end(input: &str, start: usize) -> usize {
-    let mut depth = 0usize;
-    let mut in_double = false;
-    let mut in_single = false;
-    let mut escaped = false;
+fn skip_ws(s: &str, mut idx: usize) -> usize {
+    let bytes = s.as_bytes();
+    while idx < bytes.len() && bytes[idx].is_ascii_whitespace() {
+        idx += 1;
+    }
+    idx
+}
 
-    for (rel, ch) in input[start..].char_indices() {
-        if in_double {
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                in_double = false;
-            }
+fn find_escape_close(s: &str, start: usize) -> Option<(usize, usize)> {
+    let tail = &s[start..];
+    let same = tail.find(FUNCTION_GEMMA_ESCAPE_OPEN);
+    let xml = tail.find(FUNCTION_GEMMA_ESCAPE_CLOSE);
+    match (same, xml) {
+        (Some(a), Some(b)) if a <= b => Some((start + a, FUNCTION_GEMMA_ESCAPE_OPEN.len())),
+        (Some(_), Some(b)) => Some((start + b, FUNCTION_GEMMA_ESCAPE_CLOSE.len())),
+        (Some(a), None) => Some((start + a, FUNCTION_GEMMA_ESCAPE_OPEN.len())),
+        (None, Some(b)) => Some((start + b, FUNCTION_GEMMA_ESCAPE_CLOSE.len())),
+        (None, None) => None,
+    }
+}
+
+fn scan_quoted_string_end(s: &str, start: usize, quote: u8) -> Option<usize> {
+    let bytes = s.as_bytes();
+    if start >= bytes.len() || bytes[start] != quote {
+        return None;
+    }
+    let mut i = start + 1;
+    let mut escaped = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if escaped {
+            escaped = false;
+        } else if b == b'\\' {
+            escaped = true;
+        } else if b == quote {
+            return Some(i + 1);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn find_matching_gemma4_brace(text: &str, open_brace_idx: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    if open_brace_idx >= bytes.len() || bytes[open_brace_idx] != b'{' {
+        return None;
+    }
+    let mut depth = 0usize;
+    let mut i = open_brace_idx;
+    while i < bytes.len() {
+        if text[i..].starts_with(GEMMA4_STR_DELIM) {
+            let content_start = i + GEMMA4_STR_DELIM.len();
+            let rel_end = text[content_start..].find(GEMMA4_STR_DELIM)?;
+            i = content_start + rel_end + GEMMA4_STR_DELIM.len();
             continue;
         }
-        if in_single {
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == '\'' {
-                in_single = false;
-            }
+        if text[i..].starts_with(FUNCTION_GEMMA_ESCAPE_OPEN) {
+            let content_start = i + FUNCTION_GEMMA_ESCAPE_OPEN.len();
+            let (close_idx, close_len) = find_escape_close(text, content_start)?;
+            i = close_idx + close_len;
             continue;
         }
-        match ch {
-            '"' => in_double = true,
-            '\'' => in_single = true,
-            '{' | '[' => depth += 1,
-            '}' | ']' => depth = depth.saturating_sub(1),
-            ',' if depth == 0 => return start + rel,
+        let b = bytes[i];
+        if b == b'"' || b == b'\'' {
+            i = scan_quoted_string_end(text, i, b)?;
+            continue;
+        }
+        if b == b'{' {
+            depth += 1;
+        } else if b == b'}' {
+            depth = depth.saturating_sub(1);
+            if depth == 0 {
+                return Some(i);
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn balance_unclosed_gemma4_object(input: &str, max_missing: usize) -> Option<String> {
+    let bytes = input.as_bytes();
+    if bytes.first() != Some(&b'{') {
+        return None;
+    }
+    let mut stack: Vec<char> = Vec::new();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if input[i..].starts_with(GEMMA4_STR_DELIM) {
+            let content_start = i + GEMMA4_STR_DELIM.len();
+            let rel_end = input[content_start..].find(GEMMA4_STR_DELIM)?;
+            i = content_start + rel_end + GEMMA4_STR_DELIM.len();
+            continue;
+        }
+        if input[i..].starts_with(FUNCTION_GEMMA_ESCAPE_OPEN) {
+            let content_start = i + FUNCTION_GEMMA_ESCAPE_OPEN.len();
+            let (close_idx, close_len) = find_escape_close(input, content_start)?;
+            i = close_idx + close_len;
+            continue;
+        }
+        let b = bytes[i];
+        if b == b'"' || b == b'\'' {
+            i = scan_quoted_string_end(input, i, b)?;
+            continue;
+        }
+        match b {
+            b'{' => stack.push('}'),
+            b'[' => stack.push(']'),
+            b'}' | b']' => {
+                let ch = b as char;
+                if stack.last() == Some(&ch) {
+                    stack.pop();
+                } else {
+                    return None;
+                }
+            }
             _ => {}
         }
+        i += 1;
     }
-    input.len()
+    if stack.is_empty() || stack.len() > max_missing {
+        return None;
+    }
+    let base = input.trim_end().trim_end_matches(',').trim_end();
+    let mut out = String::with_capacity(base.len() + stack.len());
+    out.push_str(base);
+    while let Some(closer) = stack.pop() {
+        out.push(closer);
+    }
+    Some(out)
+}
+
+/// Recursive descent parser for Gemma 4 / FunctionGemma object literals supporting unquoted keys,
+/// `<|"|>` strings, `<escape>...<escape>` / `<escape>...</escape>` strings, standard JSON strings,
+/// numbers, booleans, null, nested objects, and arrays.
+pub fn parse_gemma4_object(input: &str) -> Option<(serde_json::Value, bool)> {
+    let mut parser = Gemma4ArgsParser {
+        input,
+        cursor: 0,
+        repaired: false,
+    };
+    parser.skip_ws();
+    let obj = parser.parse_object(0)?;
+    parser.skip_ws();
+    if parser.cursor != input.len() {
+        return None;
+    }
+    Some((obj, parser.repaired))
+}
+
+struct Gemma4ArgsParser<'a> {
+    input: &'a str,
+    cursor: usize,
+    repaired: bool,
+}
+
+impl<'a> Gemma4ArgsParser<'a> {
+    fn skip_ws(&mut self) {
+        self.cursor = skip_ws(self.input, self.cursor);
+    }
+
+    fn peek_byte(&self) -> Option<u8> {
+        self.input.as_bytes().get(self.cursor).copied()
+    }
+
+    fn parse_object(&mut self, depth: usize) -> Option<serde_json::Value> {
+        if depth > MAX_GEMMA4_PARSE_DEPTH || self.peek_byte() != Some(b'{') {
+            return None;
+        }
+        self.cursor += 1;
+        let mut map = serde_json::Map::new();
+        self.skip_ws();
+        if self.peek_byte() == Some(b'}') {
+            self.cursor += 1;
+            return Some(serde_json::Value::Object(map));
+        }
+
+        while self.cursor < self.input.len() {
+            self.skip_ws();
+            if self.peek_byte() == Some(b'}') {
+                self.repaired = true;
+                self.cursor += 1;
+                return Some(serde_json::Value::Object(map));
+            }
+            let key = self.read_key()?;
+            if key.is_empty() || key.len() > 120 {
+                return None;
+            }
+            self.skip_ws();
+            if self.peek_byte() != Some(b':') {
+                return None;
+            }
+            self.cursor += 1;
+            self.skip_ws();
+            let val = self.parse_value(depth + 1)?;
+            map.insert(key, val);
+            self.skip_ws();
+            match self.peek_byte() {
+                Some(b',') => {
+                    self.cursor += 1;
+                }
+                Some(b'}') => {
+                    self.cursor += 1;
+                    return Some(serde_json::Value::Object(map));
+                }
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    fn parse_array(&mut self, depth: usize) -> Option<serde_json::Value> {
+        if depth > MAX_GEMMA4_PARSE_DEPTH || self.peek_byte() != Some(b'[') {
+            return None;
+        }
+        self.cursor += 1;
+        let mut items = Vec::new();
+        self.skip_ws();
+        if self.peek_byte() == Some(b']') {
+            self.cursor += 1;
+            return Some(serde_json::Value::Array(items));
+        }
+
+        while self.cursor < self.input.len() {
+            self.skip_ws();
+            if self.peek_byte() == Some(b']') {
+                self.repaired = true;
+                self.cursor += 1;
+                return Some(serde_json::Value::Array(items));
+            }
+            let val = self.parse_value(depth + 1)?;
+            items.push(val);
+            self.skip_ws();
+            match self.peek_byte() {
+                Some(b',') => {
+                    self.cursor += 1;
+                }
+                Some(b']') => {
+                    self.cursor += 1;
+                    return Some(serde_json::Value::Array(items));
+                }
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    fn parse_value(&mut self, depth: usize) -> Option<serde_json::Value> {
+        if depth > MAX_GEMMA4_PARSE_DEPTH {
+            return None;
+        }
+        self.skip_ws();
+        let rest = &self.input[self.cursor..];
+        if rest.is_empty() {
+            return None;
+        }
+        if rest.starts_with(GEMMA4_STR_DELIM) {
+            return Some(serde_json::Value::String(self.read_gemma4_string()?));
+        }
+        if rest.starts_with(FUNCTION_GEMMA_ESCAPE_OPEN) {
+            return Some(serde_json::Value::String(self.read_escape_string()?));
+        }
+        match self.peek_byte()? {
+            b'"' => Some(serde_json::Value::String(self.read_json_string()?)),
+            b'\'' => {
+                self.repaired = true;
+                Some(serde_json::Value::String(self.read_single_quoted_string()?))
+            }
+            b'{' => self.parse_object(depth + 1),
+            b'[' => self.parse_array(depth + 1),
+            _ => {
+                let start = self.cursor;
+                let bytes = self.input.as_bytes();
+                while self.cursor < bytes.len()
+                    && !matches!(bytes[self.cursor], b',' | b'}' | b']')
+                    && !bytes[self.cursor].is_ascii_whitespace()
+                {
+                    self.cursor += 1;
+                }
+                let token = &self.input[start..self.cursor];
+                match token {
+                    "true" => Some(serde_json::Value::Bool(true)),
+                    "false" => Some(serde_json::Value::Bool(false)),
+                    "null" => Some(serde_json::Value::Null),
+                    "True" => {
+                        self.repaired = true;
+                        Some(serde_json::Value::Bool(true))
+                    }
+                    "False" => {
+                        self.repaired = true;
+                        Some(serde_json::Value::Bool(false))
+                    }
+                    "None" => {
+                        self.repaired = true;
+                        Some(serde_json::Value::Null)
+                    }
+                    _ => serde_json::from_str::<serde_json::Number>(token)
+                        .ok()
+                        .map(serde_json::Value::Number),
+                }
+            }
+        }
+    }
+
+    fn read_key(&mut self) -> Option<String> {
+        let rest = &self.input[self.cursor..];
+        if rest.is_empty() {
+            return None;
+        }
+        if rest.starts_with(GEMMA4_STR_DELIM) {
+            return self.read_gemma4_string();
+        }
+        if rest.starts_with(FUNCTION_GEMMA_ESCAPE_OPEN) {
+            return self.read_escape_string();
+        }
+        if self.peek_byte() == Some(b'"') {
+            return self.read_json_string();
+        }
+        if self.peek_byte() == Some(b'\'') {
+            self.repaired = true;
+            return self.read_single_quoted_string();
+        }
+        let start = self.cursor;
+        let bytes = self.input.as_bytes();
+        while self.cursor < bytes.len()
+            && bytes[self.cursor] != b':'
+            && !bytes[self.cursor].is_ascii_whitespace()
+        {
+            self.cursor += 1;
+        }
+        let key = &self.input[start..self.cursor];
+        if is_valid_fg_key(key) {
+            Some(key.to_owned())
+        } else {
+            None
+        }
+    }
+
+    fn read_gemma4_string(&mut self) -> Option<String> {
+        let content_start = self.cursor + GEMMA4_STR_DELIM.len();
+        let rel_end = self.input[content_start..].find(GEMMA4_STR_DELIM)?;
+        let text = self.input[content_start..content_start + rel_end].to_owned();
+        self.cursor = content_start + rel_end + GEMMA4_STR_DELIM.len();
+        Some(text)
+    }
+
+    fn read_escape_string(&mut self) -> Option<String> {
+        let content_start = self.cursor + FUNCTION_GEMMA_ESCAPE_OPEN.len();
+        let (close_idx, close_len) = find_escape_close(self.input, content_start)?;
+        let text = self.input[content_start..close_idx].to_owned();
+        self.cursor = close_idx + close_len;
+        Some(text)
+    }
+
+    fn read_json_string(&mut self) -> Option<String> {
+        let end = scan_quoted_string_end(self.input, self.cursor, b'"')?;
+        let slice = &self.input[self.cursor..end];
+        let decoded = serde_json::from_str::<String>(slice).ok()?;
+        self.cursor = end;
+        Some(decoded)
+    }
+
+    fn read_single_quoted_string(&mut self) -> Option<String> {
+        let end = scan_quoted_string_end(self.input, self.cursor, b'\'')?;
+        let inner = &self.input[self.cursor + 1..end - 1];
+        let mut out = String::with_capacity(inner.len());
+        let mut chars = inner.chars();
+        while let Some(ch) = chars.next() {
+            if ch == '\\' {
+                match chars.next()? {
+                    '\'' => out.push('\''),
+                    '"' => out.push('"'),
+                    '\\' => out.push('\\'),
+                    'n' => out.push('\n'),
+                    'r' => out.push('\r'),
+                    't' => out.push('\t'),
+                    other => {
+                        out.push('\\');
+                        out.push(other);
+                    }
+                }
+            } else {
+                out.push(ch);
+            }
+        }
+        self.cursor = end;
+        Some(out)
+    }
 }
 
 fn parse_fenced_tool_calls(
@@ -1097,6 +1553,13 @@ mod tests {
         assert_eq!(fg.push("Hi <start_func"), "Hi ");
         assert_eq!(fg.push("tion_call>call:ping{}"), "");
         assert!(fg.is_locked());
+
+        // Gemma 4 `<|call>` opener held back across token boundaries.
+        let mut g4 = StreamingToolSplitter::new(true);
+        assert_eq!(g4.push("Thinking <|ca"), "Thinking ");
+        assert!(!g4.is_locked());
+        assert_eq!(g4.push("ll>call:ping{}<call|>"), "");
+        assert!(g4.is_locked());
     }
 
     #[test]
@@ -1284,5 +1747,92 @@ mod tests {
         assert_eq!(res_garbage.dropped_count, 1);
         assert_eq!(res_garbage.events.len(), 1);
         assert!(matches!(res_garbage.events[0], LocalParsedEvent::Text { .. }));
+    }
+
+    #[test]
+    fn parses_gemma4_native_calls_with_delimiters_nested_values_namespace_and_unclosed_recovery() {
+        // 1. Multi-call with `<|"|>`, `<escape>...</escape>`, nested object/array, internal `{}`/`<call|>`,
+        //    `default_api:` namespace fallback, and strict allowlist enforcement.
+        let raw = concat!(
+            "Checking workspace. ",
+            "<|call>call:default_api:search_files{",
+            "query:<|\"|>fn main() { println!(\"<call|>\"); }<|\"|>,",
+            "filters:{extensions:[<|\"|>rs<|\"|>,<escape>ts</escape>],maxDepth:3,exact:true},",
+            "tags:[<escape>core<escape>,\"net\"]",
+            "}<call|>",
+            " Also blocked: ",
+            "<|call>call:shell_exec{cmd:<|\"|>rm -rf /<|\"|>}<call|>",
+            " And reading: ",
+            "<|call>call:read_file{path:<|\"|>src/lib.rs<|\"|>}<call|>"
+        );
+
+        let res = repair_tool_calls(&LocalToolRepairRequest {
+            raw_output: raw.to_string(),
+            allowed_tools: vec!["search_files".into(), "read_file".into()],
+            request_id: Some("g4-1".into()),
+            max_calls: None,
+        })
+        .unwrap();
+
+        assert_eq!(res.dropped_count, 1); // shell_exec blocked by allowlist
+        assert_eq!(res.repaired_count, 0);
+        assert_eq!(res.safe_prefix_len, "Checking workspace. ".len());
+        let tool_calls: Vec<_> = res
+            .events
+            .iter()
+            .filter_map(|e| match e {
+                LocalParsedEvent::ToolCall {
+                    name,
+                    arguments,
+                    repaired,
+                    ..
+                } => Some((name.as_str(), arguments.clone(), *repaired)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(tool_calls.len(), 2);
+        assert_eq!(tool_calls[0].0, "search_files");
+        assert_eq!(
+            tool_calls[0].1,
+            json!({
+                "query": "fn main() { println!(\"<call|>\"); }",
+                "filters": {
+                    "extensions": ["rs", "ts"],
+                    "maxDepth": 3,
+                    "exact": true
+                },
+                "tags": ["core", "net"]
+            })
+        );
+        assert!(!tool_calls[0].2);
+        assert_eq!(tool_calls[1].0, "read_file");
+        assert_eq!(tool_calls[1].1, json!({"path": "src/lib.rs"}));
+        assert!(!tool_calls[1].2);
+
+        // 2. Truncated/unclosed trailing `<|call>` (missing closing `}` and `<call|>`) recovers cleanly.
+        let truncated = "Running <|call>call:default_api:search_files{query:<|\"|>hello<|\"|>,filters:{limit:5";
+        let rec = repair_tool_calls(&LocalToolRepairRequest {
+            raw_output: truncated.to_string(),
+            allowed_tools: vec!["search_files".into()],
+            request_id: Some("g4-trunc".into()),
+            max_calls: None,
+        })
+        .unwrap();
+        assert_eq!(rec.repaired_count, 1);
+        assert_eq!(rec.dropped_count, 0);
+        assert_eq!(
+            rec.events,
+            vec![
+                LocalParsedEvent::Text {
+                    text: "Running ".into()
+                },
+                LocalParsedEvent::ToolCall {
+                    call_id: "g4-trunc-tool-1".into(),
+                    name: "search_files".into(),
+                    arguments: json!({"query": "hello", "filters": {"limit": 5}}),
+                    repaired: true,
+                },
+            ]
+        );
     }
 }

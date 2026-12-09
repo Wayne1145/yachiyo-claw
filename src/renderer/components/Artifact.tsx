@@ -1,7 +1,6 @@
 import NiceModal from '@ebay/nice-modal-react'
-import ReplayOutlinedIcon from '@mui/icons-material/ReplayOutlined'
-import StopCircleOutlinedIcon from '@mui/icons-material/StopCircleOutlined'
-import { ButtonGroup, IconButton } from '@mui/material'
+import { ActionIcon } from '@mantine/core'
+import { IconPlayerStop, IconReload } from '@tabler/icons-react'
 import type { Message } from '@shared/types/session'
 import { debounce } from 'lodash'
 import { useEffect, useMemo, useRef, useState } from 'react'
@@ -147,23 +146,36 @@ export function ArtifactWithButtons(props: {
       )}
     >
       <Artifact htmlCode={htmlCode} reloadSign={reloadSign} />
-      <ButtonGroup
-        orientation={isSmallScreen ? 'horizontal' : 'vertical'}
+      <div
         className={cn(
-          'border-solid border-gray-500/20',
-          isSmallScreen ? 'border-r-0 border-b-1 border-l-0 border-t-0' : 'border-r-0 border-b-0 border-l-1 border-t-0'
+          'flex items-center justify-center gap-1 p-1 border-solid border-gray-500/20',
+          isSmallScreen
+            ? 'flex-row border-r-0 border-b border-l-0 border-t-0'
+            : 'flex-col border-r-0 border-b-0 border-l border-t-0'
         )}
       >
-        <IconButton onClick={onReplay} color="primary">
-          <ReplayOutlinedIcon />
-        </IconButton>
-        <IconButton onClick={onOpenFullscreen} color="primary">
+        <ActionIcon variant="subtle" color="chatbox-brand" size="lg" onClick={onReplay} aria-label="Reload preview">
+          <IconReload size={18} />
+        </ActionIcon>
+        <ActionIcon
+          variant="subtle"
+          color="chatbox-brand"
+          size="lg"
+          onClick={onOpenFullscreen}
+          aria-label="Open fullscreen"
+        >
           <FullscreenIcon className="w-5 h-5" />
-        </IconButton>
-        <IconButton onClick={onStopPreview} color="error">
-          <StopCircleOutlinedIcon />
-        </IconButton>
-      </ButtonGroup>
+        </ActionIcon>
+        <ActionIcon
+          variant="subtle"
+          color="chatbox-error"
+          size="lg"
+          onClick={onStopPreview}
+          aria-label="Stop preview"
+        >
+          <IconPlayerStop size={18} />
+        </ActionIcon>
+      </div>
     </div>
   )
 }

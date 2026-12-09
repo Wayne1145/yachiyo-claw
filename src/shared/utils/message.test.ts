@@ -400,6 +400,60 @@ describe('isEmptyMessage', () => {
     expect(isEmptyMessage(withFile)).toBe(false)
     expect(isEmptyMessage(withLink)).toBe(false)
   })
+
+  it('returns false for pure-tool assistant turns with completed tool calls and true for pending-only calls', () => {
+    const completedToolMsg = createMessage({
+      role: 'assistant',
+      contentParts: [
+        {
+          type: 'tool-call',
+          state: 'result',
+          toolCallId: 'tc-1',
+          toolName: 'sandbox_bash',
+          args: { command: 'uname -a' },
+          result: { stdout: 'Linux' },
+        },
+      ],
+    })
+    const erroredToolMsg = createMessage({
+      role: 'assistant',
+      contentParts: [
+        {
+          type: 'tool-call',
+          state: 'error',
+          toolCallId: 'tc-2',
+          toolName: 'sandbox_bash',
+          args: { command: 'exit 1' },
+          result: { error: 'failed' },
+        },
+      ],
+    })
+    const pendingToolMsg = createMessage({
+      role: 'assistant',
+      contentParts: [
+        {
+          type: 'tool-call',
+          state: 'call',
+          toolCallId: 'tc-3',
+          toolName: 'sandbox_bash',
+          args: {},
+        },
+      ],
+    })
+
+    expect(isEmptyMessage(completedToolMsg)).toBe(false)
+    expect(isEmptyMessage(erroredToolMsg)).toBe(false)
+    expect(isEmptyMessage(pendingToolMsg)).toBe(true)
+
+    // sequenceMessages must preserve a pure-tool Agent assistant turn instead of merging user turns.
+    const sequenced = sequenceMessages([
+      createMessage({ id: 'u1', role: 'user', contentParts: [textPart('Check ubuntu')] }),
+      { ...completedToolMsg, id: 'a1' },
+      createMessage({ id: 'u2', role: 'user', contentParts: [textPart('Now check node')] }),
+    ])
+    expect(sequenced.map((m) => m.role)).toEqual(['user', 'assistant', 'user'])
+    expect(sequenced[1].contentParts).toHaveLength(1)
+  })
 })
 
 describe('countMessageWords', () => {

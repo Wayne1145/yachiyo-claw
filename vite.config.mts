@@ -254,13 +254,6 @@ export default defineConfig(({ mode }) => {
               return 'vendor-motion'
             }
             if (
-              isNodeModulePackage('@mui') ||
-              isNodeModulePackage('@emotion') ||
-              isNodeModulePackage('@popperjs/core')
-            ) {
-              return 'vendor-mui'
-            }
-            if (
               isNodeModulePackage('photoswipe') ||
               isNodeModulePackage('react-photoswipe-gallery') ||
               isNodeModulePackage('react-zoom-pan-pinch') ||
@@ -268,16 +261,35 @@ export default defineConfig(({ mode }) => {
             ) {
               return 'vendor-media'
             }
-            if (isNodeModulePackage('@modelcontextprotocol/sdk')) {
+            if (isNodeModulePackage('@modelcontextprotocol/sdk') || isNodeModulePackage('@ai-sdk/mcp')) {
               return 'vendor-mcp'
             }
+            if (isNodeModulePackage('localforage')) {
+              return 'vendor-localforage'
+            }
+            // Keep cloud provider SDKs strictly in a lazy chunk so none are modulepreloaded on cold start.
+            // Core `ai` runtime helpers (`tool`, `asSchema`, `jsonSchema`) stay in `vendor-ai-core` so
+            // static toolset definitions never pull heavy cloud provider SDKs into first paint.
             if (
-              isNodeModulePackage('@ai-sdk') ||
               isNodeModulePackage('@openrouter/ai-sdk-provider') ||
-              isNodeModulePackage('ai') ||
-              isNodeModulePackage('@mantine') ||
-              isNodeModulePackage('@tabler')
+              (isNodeModulePackage('@ai-sdk') &&
+                !isNodeModulePackage('@ai-sdk/provider') &&
+                !isNodeModulePackage('@ai-sdk/provider-utils') &&
+                !isNodeModulePackage('@ai-sdk/gateway') &&
+                !isNodeModulePackage('@ai-sdk/mcp'))
             ) {
+              return 'vendor-ai-sdk'
+            }
+            if (
+              isNodeModulePackage('ai') ||
+              isNodeModulePackage('@ai-sdk/provider') ||
+              isNodeModulePackage('@ai-sdk/provider-utils') ||
+              isNodeModulePackage('@ai-sdk/gateway') ||
+              isNodeModulePackage('@opentelemetry')
+            ) {
+              return 'vendor-ai-core'
+            }
+            if (isNodeModulePackage('@mantine') || isNodeModulePackage('@tabler')) {
               return 'vendor-app'
             }
             if (
@@ -286,7 +298,6 @@ export default defineConfig(({ mode }) => {
               isNodeModulePackage('dayjs') ||
               isNodeModulePackage('zod') ||
               isNodeModulePackage('axios') ||
-              isNodeModulePackage('localforage') ||
               isNodeModulePackage('immer')
             ) {
               return 'vendor-utils'

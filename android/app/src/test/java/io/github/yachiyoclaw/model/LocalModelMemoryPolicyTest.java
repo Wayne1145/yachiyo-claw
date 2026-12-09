@@ -75,4 +75,23 @@ public final class LocalModelMemoryPolicyTest {
         assertEquals(8192, LocalModelMemoryPolicy.recommendedGgufContextTokens(12L << 30, 16384));
         assertEquals(1024, LocalModelMemoryPolicy.recommendedGgufContextTokens(12L << 30, 1024));
     }
+
+    @Test
+    public void addsVisionEncoderHeadroomBudgetForMultimodalRequests() {
+        long total8Gb = 8L << 30;
+        long modelBytes = 3_660L << 20;
+        long tightAvail = 1_650L << 20;
+
+        LocalModelMemoryPolicy.Decision textOnly =
+            LocalModelMemoryPolicy.decide(total8Gb, tightAvail, modelBytes, false, 0L, false);
+        LocalModelMemoryPolicy.Decision multimodal =
+            LocalModelMemoryPolicy.decide(total8Gb, tightAvail, modelBytes, false, 0L, true);
+
+        assertEquals(
+            textOnly.runtimeBytes() + LocalModelMemoryPolicy.MULTIMODAL_VISION_ENCODER_BYTES,
+            multimodal.runtimeBytes()
+        );
+        assertTrue(textOnly.runnable());
+        assertFalse(multimodal.runnable());
+    }
 }

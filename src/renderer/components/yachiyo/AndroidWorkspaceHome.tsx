@@ -1,4 +1,4 @@
-import { Alert, Button, Switch, Text, Title, UnstyledButton } from '@mantine/core'
+import { Alert, Button, Progress, Switch, Text, Title, UnstyledButton } from '@mantine/core'
 import { YACHIYO_LATEST_RELEASE_URL, YACHIYO_RELEASES_URL } from '@shared/releases/yachiyo'
 import {
   IconAlertTriangle,
@@ -26,6 +26,14 @@ import { openChatSessionAsAgent } from '@/mobile/conversation-bridge'
 import platform from '@/platform'
 import { yachiyoDeviceAccessNative } from '@/platform/native/yachiyo_device_access'
 import { createEmpty } from '@/stores/sessionActions'
+import {
+  checkForUpdates,
+  openUpdateInstallPermissionSettings,
+  reopenUpdateDialog,
+  requestInstallUpdate,
+  retryUpdateAction,
+  useUpdateStore,
+} from '@/stores/updateStore'
 import { AgentConfigurationPanel } from './AgentConfigurationPanel'
 import { AndroidScheduledTasks } from './AndroidScheduledTasks'
 import { AndroidWorkspaceDeliveryPanel } from './AndroidWorkspaceDeliveryPanel'
@@ -379,6 +387,96 @@ export function AndroidAboutWorkspace() {
   const { t } = useTranslation()
   const titleId = useId()
   const { version, needCheckUpdate } = useVersion()
+  const updateStatus = useUpdateStore((state) => state.status)
+  const updateProgress = useUpdateStore((state) => state.progress)
+  const updateVersion = useUpdateStore((state) => state.version)
+  const updateError = useUpdateStore((state) => state.error)
+  const updatePaused = useUpdateStore((state) => state.paused)
+
+  const handleUpdateAction = () => {
+    if (updateStatus === 'available' || updateStatus === 'downloading') {
+      reopenUpdateDialog()
+      return
+    }
+    if (updateStatus === 'downloaded') {
+      reopenUpdateDialog()
+      void requestInstallUpdate()
+      return
+    }
+    if (updateStatus === 'permission-required') {
+      reopenUpdateDialog()
+      void openUpdateInstallPermissionSettings()
+      return
+    }
+    if (updateStatus === 'error') {
+      useUpdateStore.setState({ dismissedVersion: null })
+      void retryUpdateAction()
+      return
+    }
+    useUpdateStore.setState({ dismissedVersion: null })
+    void checkForUpdates()
+  }
+
+  const updateValue = (() => {
+    switch (updateStatus) {
+      case 'checking':
+        return String(t('正在检查更新…'))
+      case 'available':
+        if (updatePaused) {
+          return String(t('下载已暂停 ({{progress}}%)', { progress: updateProgress }))
+        }
+        return updateVersion
+          ? String(t('发现新版本 v{{version}}', { version: updateVersion }))
+          : String(t('发现新版本'))
+      case 'downloading':
+        return String(t('正在下载 {{progress}}%', { progress: updateProgress }))
+      case 'downloaded':
+        return updateVersion
+          ? String(t('已就绪 v{{version}}', { version: updateVersion }))
+          : String(t('安装包已就绪'))
+      case 'permission-required':
+        return String(t('需要安装权限'))
+      case 'error':
+        return updateError || String(t('检查更新失败'))
+      case 'up-to-date':
+        return String(t('已是最新版本'))
+      default:
+        return needCheckUpdate ? String(t('发现新版本')) : String(t('已是最新版本'))
+    }
+  })()
+
+  const updateTone: 'neutral' | 'ready' =
+    updateStatus === 'available' ||
+    updateStatus === 'downloading' ||
+    updateStatus === 'downloaded' ||
+    updateStatus === 'permission-required' ||
+    updateStatus === 'up-to-date' ||
+    (updateStatus === 'idle' && needCheckUpdate)
+      ? 'ready'
+      : 'neutral'
+
+  const updateActionLabel = (() => {
+    switch (updateStatus) {
+      case 'checking':
+        return String(t('检查中…'))
+      case 'available':
+        return updatePaused ? String(t('继续下载')) : String(t('查看更新'))
+      case 'downloading':
+        return String(t('查看进度'))
+      case 'downloaded':
+        return String(t('安装更新'))
+      case 'permission-required':
+        return String(t('前往授权'))
+      case 'error':
+        return String(t('重试'))
+      default:
+        return String(t('检查更新'))
+    }
+  })()
+
+  const showUpdateProgress =
+    updateStatus === 'downloading' || (updateStatus === 'available' && updatePaused && updateProgress > 0)
+  const isPrimaryUpdateAction = updateStatus === 'available' || updateStatus === 'downloaded'
 
   return (
     <main className="yachiyo-workspace" aria-labelledby={titleId}>
@@ -390,7 +488,7 @@ export function AndroidAboutWorkspace() {
             <Title id={titleId} order={1}>
               Yachiyo Claw
             </Title>
-            <Text c="dimmed">AI chat and device agent</Text>
+            <Text c="dimmed">{t('AI 对话与设备 Agent')}</Text>
           </div>
         </section>
 
@@ -400,15 +498,45 @@ export function AndroidAboutWorkspace() {
           <StatusRow label={t('许可证')} value="GPL-3.0" />
           <StatusRow
             label={t('更新')}
-            value={needCheckUpdate ? t('发现新版本') : t('已是最新版本')}
-            tone={needCheckUpdate ? 'ready' : 'neutral'}
+            value={updateValue}
+            tone={updateTone}
+            action={
+              <Button
+                size="xs"
+                mih={44}
+                radius="xl"
+                variant={isPrimaryUpdateAction ? 'filled' : 'light'}
+                className={isPrimaryUpdateAction ? 'yachiyo-primary-button' : undefined}
+                loading={updateStatus === 'checking'}
+                onClick={handleUpdateAction}
+              >
+                {updateActionLabel}
+              </Button>
+            }
+          />
+          {showUpdateProgress && (
+            <div className="yachiyo-about-update-progress" aria-label={String(t('更新下载进度'))}>
+              <Progress
+                value={updateProgress}
+                size="xs"
+                radius="xl"
+                color="chatbox-brand"
+                animated={updateStatus === 'downloading'}
+              />
+            </div>
+          )}
+          <StatusRow
+            label={t('发布页')}
+            value="GitHub Releases"
             action={
               <UnstyledButton
                 className="yachiyo-about-release-action"
                 type="button"
                 aria-label={String(t('查看 Releases'))}
                 onClick={() =>
-                  void platform.openLink(needCheckUpdate ? YACHIYO_LATEST_RELEASE_URL : YACHIYO_RELEASES_URL)
+                  void platform.openLink(
+                    needCheckUpdate || updateVersion ? YACHIYO_LATEST_RELEASE_URL : YACHIYO_RELEASES_URL
+                  )
                 }
               >
                 {t('查看 Releases')}

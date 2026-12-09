@@ -242,13 +242,14 @@ describe('Android Native Liquid Glass Region Tracker', () => {
     })
     bridgeState.clearNativeLiquidGlassRegions.mockResolvedValue({ cleared: true })
     bridgeState.onNativeLiquidGlassStateChanged.mockImplementation(
-      async (cb: (event: NativeLiquidGlassStateEvent) => void) => {
+      (cb: (event: NativeLiquidGlassStateEvent) => void) => {
         bridgeState.stateListeners.add(cb)
-        return {
-          remove: async () => {
+        return Promise.resolve({
+          remove: () => {
             bridgeState.stateListeners.delete(cb)
+            return Promise.resolve()
           },
-        }
+        })
       }
     )
 
@@ -552,9 +553,9 @@ describe('Android Native Liquid Glass Region Tracker', () => {
       'interactive-action-tray',
     ])
 
-    // 3. Develop: segmented switcher + sub-segmented + symbol bar + preview toolbar + composer shell + AI fix FAB + declarative tag.
-    // Legacy/deleted selectors (.coding-project-header, .coding-tabs, .coding-composer-row, .coding-capability-band,
-    // .yachiyo-task-toolbar, .yachiyo-settings-list, .yachiyo-connection-status) must NOT be tracked.
+    // 3. Develop: segmented switcher + sub-segmented + symbol bar + preview toolbar + composer shell + declarative tag.
+    // Solid theme CTA (.coding-ai-fix-fab), embedded list rows (.coding-project-item), horizontal filter scroll bar
+    // (.coding-filter-pills), and removed legacy selectors must NOT be registered for AGSL glass.
     const devShell = document.createElement('div')
     devShell.className = 'yachiyo-mobile-shell'
     const segmented = document.createElement('div')
@@ -577,17 +578,16 @@ describe('Android Native Liquid Glass Region Tracker', () => {
     codingComposer.className = 'coding-composer-shell'
     codingComposer.style.borderRadius = '22px'
     mockRect(codingComposer, { left: 12, top: 620, width: 366, height: 56 })
-    const aiFixFab = document.createElement('button')
-    aiFixFab.className = 'coding-ai-fix-fab'
-    aiFixFab.style.borderRadius = '999px'
-    mockRect(aiFixFab, { left: 260, top: 560, width: 112, height: 40 })
     const customGlass = document.createElement('div')
     customGlass.setAttribute('data-yachiyo-glass-surface', 'control')
     customGlass.setAttribute('data-yachiyo-glass-id', 'dev-custom-pill')
     customGlass.style.borderRadius = '999px'
     mockRect(customGlass, { left: 12, top: 260, width: 160, height: 40 })
-    // Zombie / removed legacy elements should be ignored completely.
-    const zombieLegacyNodes = [
+    // Deprecated non-glass Coding elements & removed legacy elements should be ignored completely.
+    const excludedNodes = [
+      'coding-ai-fix-fab',
+      'coding-project-item',
+      'coding-filter-pills',
       'coding-project-header',
       'coding-editor-toolbar',
       'coding-composer-row',
@@ -609,9 +609,8 @@ describe('Android Native Liquid Glass Region Tracker', () => {
       symbolBar,
       previewToolbar,
       codingComposer,
-      aiFixFab,
       customGlass,
-      ...zombieLegacyNodes
+      ...excludedNodes
     )
     document.body.appendChild(devShell)
 
@@ -622,11 +621,13 @@ describe('Android Native Liquid Glass Region Tracker', () => {
       'coding-symbol-bar',
       'coding-preview-toolbar',
       'coding-composer',
-      'coding-ai-fix',
       'dev-custom-pill',
     ])
 
-    // 4. Tasks: filter segmented pill + primary button + detail focus card.
+    // 4. Tasks: floating segmented filter pill ONLY — content cards ([data-glass="card"], .schedule-plan,
+    // .schedule-empty, .schedule-detail, .yachiyo-status-panel, .yachiyo-agent-access-panel,
+    // .yachiyo-agent-launch-panel) and solid primary CTA buttons (.yachiyo-primary-button) stay CSS-only
+    // so the native AGSL overlay never draws bright white boxes over page content.
     const tasksShell = document.createElement('div')
     tasksShell.className = 'yachiyo-mobile-shell'
     const scheduleWs = document.createElement('main')
@@ -635,27 +636,59 @@ describe('Android Native Liquid Glass Region Tracker', () => {
     filterPill.className = 'mantine-SegmentedControl-root'
     filterPill.style.borderRadius = '999px'
     mockRect(filterPill, { left: 12, top: 112, width: 366, height: 44 })
-    const newTaskBtn = document.createElement('button')
-    newTaskBtn.className = 'yachiyo-primary-button'
-    newTaskBtn.style.borderRadius = '999px'
-    mockRect(newTaskBtn, { left: 230, top: 170, width: 148, height: 44 })
+    const standalonePrimaryBtn = document.createElement('button')
+    standalonePrimaryBtn.className = 'yachiyo-primary-button'
+    standalonePrimaryBtn.style.borderRadius = '999px'
+    mockRect(standalonePrimaryBtn, { left: 230, top: 170, width: 148, height: 44 })
+
+    const schedulePlan = document.createElement('section')
+    schedulePlan.className = 'schedule-plan'
+    schedulePlan.setAttribute('data-glass', 'card')
+    schedulePlan.style.borderRadius = '24px'
+    mockRect(schedulePlan, { left: 12, top: 224, width: 366, height: 240 })
+    const scheduleEmpty = document.createElement('div')
+    scheduleEmpty.className = 'schedule-empty'
+    scheduleEmpty.style.borderRadius = '18px'
+    mockRect(scheduleEmpty, { left: 28, top: 280, width: 334, height: 160 })
+    const nestedPrimaryBtn = document.createElement('button')
+    nestedPrimaryBtn.className = 'yachiyo-primary-button'
+    nestedPrimaryBtn.style.borderRadius = '999px'
+    mockRect(nestedPrimaryBtn, { left: 110, top: 380, width: 170, height: 44 })
+    scheduleEmpty.appendChild(nestedPrimaryBtn)
+    schedulePlan.appendChild(scheduleEmpty)
+
     const detailCard = document.createElement('section')
     detailCard.className = 'schedule-detail'
+    detailCard.setAttribute('data-glass', 'card')
     detailCard.style.borderRadius = '20px'
-    mockRect(detailCard, { left: 12, top: 230, width: 366, height: 220 })
-    scheduleWs.append(filterPill, newTaskBtn, detailCard)
+    mockRect(detailCard, { left: 12, top: 480, width: 366, height: 120 })
+
+    const excludedContentCards = [
+      'yachiyo-status-panel',
+      'yachiyo-agent-access-panel',
+      'yachiyo-agent-launch-panel',
+      'yachiyo-onboarding-panel',
+      'yachiyo-interactive-response',
+    ].map((cls, idx) => {
+      const el = document.createElement('section')
+      el.className = cls
+      el.setAttribute('data-glass', 'card')
+      el.style.borderRadius = '20px'
+      mockRect(el, { left: 12, top: 610 + idx * 36, width: 366, height: 32 })
+      return el
+    })
+
+    scheduleWs.append(filterPill, standalonePrimaryBtn, schedulePlan, detailCard, ...excludedContentCards)
     tasksShell.appendChild(scheduleWs)
     document.body.appendChild(tasksShell)
 
     const tasksMeasured = measureNativeLiquidGlassChrome({ root: tasksShell, windowRef: window })
-    expect(tasksMeasured.regions.map((r) => r.id)).toEqual([
-      'tasks-filter',
-      'tasks-action-0',
-      'tasks-card-0',
-    ])
-    expect(tasksMeasured.regions.find((r) => r.id === 'tasks-card-0')?.role).toBe('card')
+    expect(tasksMeasured.regions.map((r) => r.id)).toEqual(['tasks-filter'])
 
-    // 5. Settings: top back button + search capsule + focus cards (skipping cards overlapping fixed header/nav & capping at 6).
+    // 5. Settings: top back button + bottom nav + search capsule + segmented quality control are tracked,
+    // while content cards (.settings-nav-group, .yachiyo-settings-panel, .yachiyo-about-brand,
+    // .yachiyo-theme-card, .yachiyo-glass-live-stage) stay CSS-only; scroll-coupled floating pills still
+    // exclude header overlap and cap cleanly at 6.
     const settingsShell = document.createElement('div')
     settingsShell.className = 'yachiyo-mobile-shell'
     const sHeaderDrawer = document.createElement('div')
@@ -680,20 +713,42 @@ describe('Android Native Liquid Glass Region Tracker', () => {
     sSearch.style.borderRadius = '22px'
     mockRect(sSearch, { left: 16, top: 112, width: 358, height: 44 })
 
-    // Card overlapping header (y=70 intersects header bottom 96) must be EXCLUDED so native rim never draws over header!
-    const overlappingCard = document.createElement('div')
-    overlappingCard.className = 'settings-nav-group'
-    overlappingCard.style.borderRadius = '22px'
-    mockRect(overlappingCard, { left: 16, top: 70, width: 358, height: 100 })
+    // Settings content cards must NEVER be registered as native AGSL glass boxes.
+    const excludedSettingsCards = [
+      'settings-nav-group',
+      'yachiyo-settings-panel',
+      'yachiyo-about-brand',
+      'yachiyo-theme-card',
+      'yachiyo-glass-live-stage',
+    ].map((cls, idx) => {
+      const el = document.createElement('div')
+      el.className = cls
+      if (cls === 'yachiyo-theme-card') el.setAttribute('data-active', 'true')
+      el.style.borderRadius = '20px'
+      mockRect(el, { left: 16, top: 168 + idx * 36, width: 358, height: 32 })
+      return el
+    })
 
-    // 7 safe cards in viewport -> capped cleanly (search uses 1 of 6 scroll-coupled slots, leaving 5 cards).
-    settingsShell.append(sHeaderDrawer, sNavGrid, sSearch, overlappingCard)
+    // Scroll-coupled floating pill overlapping fixed header (y=70 intersects bottom 96) must be EXCLUDED!
+    const overlappingPill = document.createElement('button')
+    overlappingPill.setAttribute('data-yachiyo-glass-surface', 'control')
+    overlappingPill.setAttribute('data-yachiyo-glass-priority', '3')
+    overlappingPill.setAttribute('data-yachiyo-glass-scroll', 'scrollable')
+    overlappingPill.setAttribute('data-yachiyo-glass-id', 'scroll-pill-overlap')
+    overlappingPill.style.borderRadius = '999px'
+    mockRect(overlappingPill, { left: 16, top: 70, width: 160, height: 40 })
+
+    // 7 safe scroll-coupled floating pills in viewport -> capped cleanly at 6 total (5 pills + search = 6).
+    settingsShell.append(sHeaderDrawer, sNavGrid, sSearch, ...excludedSettingsCards, overlappingPill)
     for (let i = 0; i < 7; i += 1) {
-      const card = document.createElement('div')
-      card.className = 'settings-nav-group'
-      card.style.borderRadius = '22px'
-      mockRect(card, { left: 16, top: 170 + i * 76, width: 358, height: 68 })
-      settingsShell.appendChild(card)
+      const pill = document.createElement('button')
+      pill.setAttribute('data-yachiyo-glass-surface', 'control')
+      pill.setAttribute('data-yachiyo-glass-priority', '3')
+      pill.setAttribute('data-yachiyo-glass-scroll', 'scrollable')
+      pill.setAttribute('data-yachiyo-glass-id', `scroll-pill-${i}`)
+      pill.style.borderRadius = '999px'
+      mockRect(pill, { left: 16, top: 360 + i * 50, width: 200, height: 40 })
+      settingsShell.appendChild(pill)
     }
     document.body.appendChild(settingsShell)
 
@@ -702,13 +757,15 @@ describe('Android Native Liquid Glass Region Tracker', () => {
     expect(ids).toContain('nav')
     expect(ids).toContain('header-action-0')
     expect(ids).toContain('settings-search')
-    // Overlapping card at y=70 is excluded; cards start from y=170.
-    expect(settingsMeasured.regions.find((r) => r.id === 'settings-card-0')?.y).toBe(170)
-    // Total scroll-coupled focus regions (search + cards) strictly capped at 6.
-    const scrollCards = settingsMeasured.regions.filter(
-      (r) => r.id === 'settings-search' || r.id.startsWith('settings-card-')
+    expect(ids).not.toContain('scroll-pill-overlap')
+    expect(ids.some((id) => id.startsWith('settings-card-'))).toBe(false)
+    expect(ids).not.toContain('settings-active-theme')
+    expect(ids).not.toContain('settings-glass-stage')
+    // Total scroll-coupled regions (declarative pills + search) strictly capped at 6.
+    const scrollPills = settingsMeasured.regions.filter(
+      (r) => r.id === 'settings-search' || r.id.startsWith('scroll-pill-')
     )
-    expect(scrollCards).toHaveLength(6)
+    expect(scrollPills).toHaveLength(6)
   })
 
   it('prevents 1-2 frame double-border flicker by keeping active attribute until clearRegions resolves and guarding epoch races', async () => {
@@ -753,22 +810,26 @@ describe('Android Native Liquid Glass Region Tracker', () => {
     await flushMicrotasks()
     expect(document.documentElement.dataset.yachiyoNativeGlassRegions).toBe('active')
 
-    // If native later reports applied: false (e.g. SURFACE_FALLBACK), active attribute is removed and
-    // thermal fallback attribute is set so CSS immediately exits ultra-thin AGSL fill.
+    // If native later reports applied: false (e.g. SURFACE_FALLBACK), active attribute is removed
+    // without touching data-yachiyo-liquid-glass-thermal (owned exclusively by liquid-glass-quality.ts).
+    document.documentElement.dataset.yachiyoLiquidGlassThermal = 'throttled'
     setDeferred2.resolve({ applied: false, regionCount: 0, activeTier: 'SURFACE_FALLBACK' })
     await flushMicrotasks()
     expect(document.documentElement.dataset.yachiyoNativeGlassRegions).toBeUndefined()
     expect(document.documentElement.dataset.yachiyoLiquidGlassThermal).toBe('throttled')
 
+    // Stopping the tracker (e.g. when power-saver switches quality to 'reduced') must NEVER wipe
+    // the global data-yachiyo-liquid-glass-thermal attribute.
     tracker.stop()
-    expect(document.documentElement.dataset.yachiyoLiquidGlassThermal).toBeUndefined()
+    expect(document.documentElement.dataset.yachiyoLiquidGlassThermal).toBe('throttled')
+    delete document.documentElement.dataset.yachiyoLiquidGlassThermal
   })
 
   it('defaults viewport settle delay to 300ms for Chinese ROM IME animations and caches getComputedStyle per pass', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const { shell, composer } = buildShellFixture()
 
-    // Add a nested scrollable container with 5 sibling focus cards to exercise shared ancestor caching.
+    // Add a nested scrollable container with 5 sibling interactive pills to exercise shared ancestor caching.
     const scroller = document.createElement('div')
     scroller.style.overflowY = 'auto'
     mockRect(scroller, { left: 0, top: 150, width: 390, height: 480 })
@@ -776,11 +837,14 @@ describe('Android Native Liquid Glass Region Tracker', () => {
     Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 480 })
     const innerWrapper = document.createElement('div')
     for (let i = 0; i < 5; i += 1) {
-      const card = document.createElement('div')
-      card.className = 'settings-nav-group'
-      card.style.borderRadius = '20px'
-      mockRect(card, { left: 16, top: 160 + i * 76, width: 358, height: 64 })
-      innerWrapper.appendChild(card)
+      const pill = document.createElement('button')
+      pill.setAttribute('data-yachiyo-glass-surface', 'control')
+      pill.setAttribute('data-yachiyo-glass-priority', '3')
+      pill.setAttribute('data-yachiyo-glass-scroll', 'scrollable')
+      pill.setAttribute('data-yachiyo-glass-id', `cached-pill-${i}`)
+      pill.style.borderRadius = '999px'
+      mockRect(pill, { left: 16, top: 160 + i * 76, width: 358, height: 48 })
+      innerWrapper.appendChild(pill)
     }
     scroller.appendChild(innerWrapper)
     shell.appendChild(scroller)
@@ -793,7 +857,7 @@ describe('Android Native Liquid Glass Region Tracker', () => {
     })
 
     const measured = measureNativeLiquidGlassChrome({ root: shell, windowRef: window })
-    expect(measured.regions.filter((r) => r.id.startsWith('settings-card-'))).toHaveLength(5)
+    expect(measured.regions.filter((r) => r.id.startsWith('cached-pill-'))).toHaveLength(5)
     // Shared ancestors (scroller, innerWrapper) and every measured element must be queried at most once per pass!
     expect(styleCounts.get(scroller)).toBe(1)
     expect(styleCounts.get(innerWrapper)).toBe(1)
@@ -835,15 +899,15 @@ describe('Android Native Liquid Glass Region Tracker', () => {
     tracker.stop()
   })
 
-  it('restores CSS glass rims immediately on native thermal downgrade event and recovers on thermal cool-down', async () => {
+  it('restores CSS glass rims immediately on native degradation without mutating global thermal attribute', async () => {
     const { shell } = buildShellFixture()
     const setRegions = vi.fn().mockResolvedValue({ applied: true, regionCount: 4, activeTier: 'HARDWARE_AGSL' })
     const clearRegions = vi.fn().mockResolvedValue({ cleared: true })
     let stateCallback: ((event: NativeLiquidGlassStateEvent) => void) | undefined
     const removeSpy = vi.fn().mockResolvedValue(undefined)
-    const onStateChanged = vi.fn().mockImplementation(async (cb: (event: NativeLiquidGlassStateEvent) => void) => {
+    const onStateChanged = vi.fn().mockImplementation((cb: (event: NativeLiquidGlassStateEvent) => void) => {
       stateCallback = cb
-      return { remove: removeSpy }
+      return Promise.resolve({ remove: removeSpy })
     })
 
     const tracker = createNativeLiquidGlassRegionTracker({
@@ -858,7 +922,9 @@ describe('Android Native Liquid Glass Region Tracker', () => {
     expect(document.documentElement.dataset.yachiyoNativeGlassRegions).toBe('active')
     expect(document.documentElement.dataset.yachiyoLiquidGlassThermal).toBeUndefined()
 
-    // Native thermal downgrade already hid the Android overlay -> DOM attribute must clear synchronously!
+    // Native thermal/power downgrade already hid the Android overlay -> regions-active clears synchronously,
+    // while data-yachiyo-liquid-glass-thermal remains untouched (managed by liquid-glass-quality.ts).
+    document.documentElement.dataset.yachiyoLiquidGlassThermal = 'throttled'
     stateCallback?.({
       nativeOverlayActive: false,
       degraded: true,
@@ -871,13 +937,13 @@ describe('Android Native Liquid Glass Region Tracker', () => {
     expect(document.documentElement.dataset.yachiyoNativeGlassRegions).toBeUndefined()
     expect(document.documentElement.dataset.yachiyoLiquidGlassThermal).toBe('throttled')
 
-    // Flushing while thermally degraded must NOT re-enable native active attribute or push regions.
+    // Flushing while degraded must NOT re-enable native active attribute or push regions.
     tracker.flushNow()
     await flushMicrotasks()
     expect(setRegions).toHaveBeenCalledTimes(1)
     expect(document.documentElement.dataset.yachiyoNativeGlassRegions).toBeUndefined()
 
-    // Thermal recovery re-enables tracking cleanly and clears thermal attribute.
+    // Recovery re-enables region tracking cleanly without mutating data-yachiyo-liquid-glass-thermal.
     stateCallback?.({
       nativeOverlayActive: true,
       degraded: false,
@@ -887,15 +953,18 @@ describe('Android Native Liquid Glass Region Tracker', () => {
       powerSaveMode: false,
       reason: 'thermal',
     })
-    expect(document.documentElement.dataset.yachiyoLiquidGlassThermal).toBeUndefined()
+    expect(document.documentElement.dataset.yachiyoLiquidGlassThermal).toBe('throttled')
     flushNextRaf()
     await flushMicrotasks()
     expect(setRegions).toHaveBeenCalledTimes(2)
     expect(document.documentElement.dataset.yachiyoNativeGlassRegions).toBe('active')
 
+    // Even stop() preserves data-yachiyo-liquid-glass-thermal set by liquid-glass-quality.ts.
     tracker.stop()
     await flushMicrotasks()
     expect(removeSpy).toHaveBeenCalledTimes(1)
+    expect(document.documentElement.dataset.yachiyoLiquidGlassThermal).toBe('throttled')
+    delete document.documentElement.dataset.yachiyoLiquidGlassThermal
   })
 
   it('filters micro-scroll noise and temporarily drops only scroll-coupled focus cards during real content scrolling', async () => {

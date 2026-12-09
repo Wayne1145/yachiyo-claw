@@ -13,16 +13,6 @@ import { getDefaultStore } from 'jotai'
 import { difference, intersection, keyBy, uniq, uniqBy } from 'lodash'
 import oldStore from 'store'
 import { v4 as uuidv4 } from 'uuid'
-import {
-  artifactSessionCN,
-  artifactSessionEN,
-  defaultSessionsForCN,
-  defaultSessionsForEN,
-  imageCreatorSessionForCN,
-  imageCreatorSessionForEN,
-  mermaidSessionCN,
-  mermaidSessionEN,
-} from '@/packages/initial_data'
 import platform from '@/platform'
 import type { Storage } from '@/platform/interfaces'
 import { getOldVersionStorages } from '@/platform/storages'
@@ -231,6 +221,7 @@ async function migrate_0_to_1(dataStore: MigrateStore) {
 }
 
 async function migrate_1_to_2(dataStore: MigrateStore) {
+  const { imageCreatorSessionForCN, imageCreatorSessionForEN } = await import('@/packages/initial_data')
   const sessions = await dataStore.getData<Session[]>(StorageKey.ChatSessions, [])
   const lang = await platform.getLocale()
   if (lang.startsWith('zh')) {
@@ -251,6 +242,7 @@ async function migrate_2_to_3(_dataStore: MigrateStore) {
 }
 
 async function migrate_3_to_4(dataStore: MigrateStore) {
+  const { artifactSessionCN, artifactSessionEN } = await import('@/packages/initial_data')
   const sessions = await dataStore.getData<Session[]>(StorageKey.ChatSessions, [])
   const lang = await platform.getLocale()
   const targetSession = lang.startsWith('zh') ? artifactSessionCN : artifactSessionEN
@@ -281,6 +273,7 @@ async function migrate_4_to_5(dataStore: MigrateStore): Promise<boolean> {
 }
 
 async function migrate_5_to_6(dataStore: MigrateStore) {
+  const { mermaidSessionCN, mermaidSessionEN } = await import('@/packages/initial_data')
   const sessions = await dataStore.getData<Session[]>(StorageKey.ChatSessions, [])
   const lang = await platform.getLocale()
   const targetSession = lang.startsWith('zh') ? mermaidSessionCN : mermaidSessionEN
@@ -352,6 +345,7 @@ async function migrate_8_to_9(dataStore: MigrateStore): Promise<boolean> {
     oldSessions.map((session) => session.id)
   )
 
+  const { defaultSessionsForCN, defaultSessionsForEN } = await import('@/packages/initial_data')
   const defaultSessionIds = uniq([
     ...defaultSessionsForEN.map((session) => session.id),
     ...defaultSessionsForCN.map((session) => session.id),

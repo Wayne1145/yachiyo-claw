@@ -1,8 +1,9 @@
 import NiceModal, { useModal } from '@ebay/nice-modal-react'
-import { Button, Combobox, Flex, Input, InputBase, Stack, Text, Textarea, useCombobox } from '@mantine/core'
+import { Button, Stack, Text, Textarea } from '@mantine/core'
 import { type Message, type MessageContentParts, type MessageRole, MessageRoleEnum } from '@shared/types'
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { AdaptiveSelect } from '@/components/AdaptiveSelect'
 import { AdaptiveModal } from '@/components/common/AdaptiveModal'
 import { AssistantAvatar, SystemAvatar, UserAvatar } from '@/components/common/Avatar'
 import { useIsSmallScreen } from '@/hooks/useScreenChange'
@@ -18,7 +19,6 @@ const MessageEdit = NiceModal.create((props: { sessionId: string; msg: Message; 
 
   return (
     <MessageEditModal
-      key={`${props.msg.id}-${modal.visible}`}
       sessionId={props.sessionId}
       msg={props.msg}
       opened={modal.visible}
@@ -32,6 +32,13 @@ const MessageEdit = NiceModal.create((props: { sessionId: string; msg: Message; 
 })
 
 export default MessageEdit
+
+function cloneInitialMessage(origMsg: Message): Message {
+  return {
+    ...origMsg,
+    contentParts: origMsg.contentParts.length ? origMsg.contentParts.map((part) => ({ ...part })) : [{ type: 'text', text: '' }],
+  }
+}
 
 const MessageEditModal = ({
   sessionId,
@@ -50,21 +57,26 @@ const MessageEditModal = ({
   const isSmallScreen = useIsSmallScreen()
 
   // Store initial content for dirty checking
-  const [initialMsg] = useState<Message>(() => ({
-    ...origMsg,
-    contentParts: origMsg.contentParts.length ? origMsg.contentParts : [{ type: 'text', text: '' }],
-  }))
+  const [initialMsg, setInitialMsg] = useState<Message>(() => cloneInitialMessage(origMsg))
+  const [msg, _setMsg] = useState<Message>(() => cloneInitialMessage(origMsg))
+  // Inline discard confirmation state (keeps a single Vaul drawer on mobile)
+  const [showConfirmDiscard, setShowConfirmDiscard] = useState(false)
 
-  const [msg, _setMsg] = useState<Message>({
-    ...origMsg,
-    contentParts: origMsg.contentParts.length ? origMsg.contentParts : [{ type: 'text', text: '' }],
-  })
+  useEffect(() => {
+    if (!opened) {
+      setShowConfirmDiscard(false)
+      return
+    }
+    const next = cloneInitialMessage(origMsg)
+    setInitialMsg(next)
+    _setMsg(next)
+    setShowConfirmDiscard(false)
+  }, [opened, origMsg])
+
   const setMsg = useCallback((m: Partial<Message>) => {
+    setShowConfirmDiscard(false)
     _setMsg((_m) => ({ ..._m, ...m }))
   }, [])
-
-  // State for confirmation dialog
-  const [showConfirmDialog, setShowConfirmDialog] = useState(false)
 
   // Check if content has been modified
   const isDirty = useMemo(() => {
@@ -105,16 +117,17 @@ const MessageEditModal = ({
 
   // Handle close with dirty check
   const handleClose = useCallback(() => {
-    if (isDirty) {
-      setShowConfirmDialog(true)
+    if (isDirty && !showConfirmDiscard) {
+      setShowConfirmDiscard(true)
     } else {
+      setShowConfirmDiscard(false)
       onClose()
     }
-  }, [isDirty, onClose])
+  }, [isDirty, showConfirmDiscard, onClose])
 
   // Force close without checking
   const forceClose = useCallback(() => {
-    setShowConfirmDialog(false)
+    setShowConfirmDiscard(false)
     onClose()
   }, [onClose])
 
@@ -122,6 +135,7 @@ const MessageEditModal = ({
     if (!msg) {
       return
     }
+    setShowConfirmDiscard(false)
     void modifyMessage(sessionId, msg, true)
     onClose()
   }
@@ -218,14 +232,10 @@ const MessageEditModal = ({
     }
   }
 
-  const combobox = useCombobox({
-    onDropdownClose: () => combobox.resetSelectedOption(),
-  })
-
   const avatars = {
-    [MessageRoleEnum.System]: <SystemAvatar size={30} />,
-    [MessageRoleEnum.Assistant]: <AssistantAvatar size={30} />,
-    [MessageRoleEnum.User]: <UserAvatar size={30} />,
+    [MessageRoleEnum.System]: <SystemAvatar size={26} />,
+    [MessageRoleEnum.Assistant]: <AssistantAvatar size={26} />,
+    [MessageRoleEnum.User]: <UserAvatar size={26} />,
     [MessageRoleEnum.Tool]: null,
   }
 
@@ -236,117 +246,110 @@ const MessageEditModal = ({
     [MessageRoleEnum.Tool]: t('Tool'),
   }
 
+  const roleOptions = [MessageRoleEnum.System, MessageRoleEnum.Assistant, MessageRoleEnum.User].map((r) => ({
+    value: r,
+    label: String(roleLabels[r]),
+  }))
+
   if (!msg) {
     return null
   }
 
   return (
-    <>
-      <AdaptiveModal
-        opened={opened}
-        centered
-        size="lg"
-        title={t('Edit')}
-        onClose={handleClose}
-        keepMounted={false}
-        lockScroll={false}
-        trapFocus={false}
-      >
-        <Stack gap="md" className={isSmallScreen ? undefined : 'max-h-[70vh] overflow-y-auto'}>
-          <Combobox
-            store={combobox}
-            classNames={{ dropdown: 'pointer-events-auto' }}
-            onOptionSubmit={(val) => {
-              setMsg({
-                role: val as MessageRole,
-              })
-              combobox.closeDropdown()
-            }}
-          >
-            <Combobox.Target>
-              <InputBase
-                component="button"
-                type="button"
-                aria-label={String(t('Role'))}
-                classNames={{ root: 'self-start', input: 'px-sm py-xs pr-8 h-auto min-h-[44px]' }}
-                pointer
-                rightSection={<Combobox.Chevron />}
-                rightSectionPointerEvents="none"
-                onClick={() => combobox.toggleDropdown()}
-              >
-                {msg.role ? (
-                  <Flex align="center" gap="xs">
-                    {avatars[msg.role]}
-                    <Text size="sm" fw={500}>
-                      {roleLabels[msg.role]}
-                    </Text>
-                  </Flex>
-                ) : (
-                  <Input.Placeholder>{t('Select')}</Input.Placeholder>
-                )}
-              </InputBase>
-            </Combobox.Target>
-
-            <Combobox.Dropdown>
-              <Combobox.Options>
-                {[MessageRoleEnum.System, MessageRoleEnum.Assistant, MessageRoleEnum.User].map((r) => (
-                  <Combobox.Option value={r} key={r}>
-                    <Flex align="center" gap="xs" py={2}>
-                      {avatars[r]}
-                      <Text size="sm">{roleLabels[r]}</Text>
-                    </Flex>
-                  </Combobox.Option>
-                ))}
-              </Combobox.Options>
-            </Combobox.Dropdown>
-          </Combobox>
-          {msg.contentParts.filter((part) => part.type === 'text').length === 0 ? (
-            <Textarea
-              id={`${msg.id}-input`}
-              autoFocus={!isSmallScreen}
-              autosize
-              minRows={5}
-              maxRows={15}
-              placeholder={String(t('Type your question here...'))}
-              value=""
-              onChange={(e) => {
-                if (e.target.value) {
-                  setMsg({
-                    contentParts: [{ type: 'text', text: e.target.value }],
-                  })
-                }
-              }}
-              onKeyDown={onKeyDown}
-              styles={{
-                input: { touchAction: 'manipulation', fontSize: isSmallScreen ? 16 : undefined },
-              }}
-            />
-          ) : (
-            msg.contentParts.map((part, index, arr) => {
-              if (part.type === 'text') {
-                return (
-                  <Textarea
-                    key={textPartIds[index] || `text-part-${index}`}
-                    id={`${msg.id}-input-${index}`}
-                    autoFocus={!isSmallScreen && index === 0}
-                    autosize
-                    minRows={arr.length > 1 ? 1 : 5}
-                    maxRows={15}
-                    placeholder={String(t('Type your question here...'))}
-                    value={part.text}
-                    onChange={(e) => onContentPartInput(index, e.target.value)}
-                    onKeyDown={(e) => handleTextPartKeyDown(e, index)}
-                    styles={{
-                      input: { touchAction: 'manipulation', fontSize: isSmallScreen ? 16 : undefined },
-                    }}
-                  />
-                )
+    <AdaptiveModal
+      opened={opened}
+      centered
+      size="lg"
+      title={t('Edit')}
+      onClose={handleClose}
+      keepMounted={false}
+      lockScroll={false}
+      trapFocus={false}
+      className="settings-surface"
+    >
+      <Stack gap="md" className={isSmallScreen ? undefined : 'max-h-[70vh] max-h-[70dvh] overflow-y-auto'}>
+        <AdaptiveSelect
+          aria-label={String(t('Role'))}
+          allowDeselect={false}
+          data={roleOptions}
+          value={msg.role}
+          leftSection={msg.role ? avatars[msg.role] : undefined}
+          onChange={(val) => {
+            if (val) {
+              setMsg({ role: val as MessageRole })
+            }
+          }}
+        />
+        {msg.contentParts.filter((part) => part.type === 'text').length === 0 ? (
+          <Textarea
+            id={`${msg.id}-input`}
+            autoFocus={!isSmallScreen}
+            autosize
+            minRows={5}
+            maxRows={15}
+            placeholder={String(t('Type your question here...'))}
+            value=""
+            onChange={(e) => {
+              if (e.target.value) {
+                setMsg({
+                  contentParts: [{ type: 'text', text: e.target.value }],
+                })
               }
-              return null
-            })
-          )}
-        </Stack>
+            }}
+            onKeyDown={onKeyDown}
+            styles={{
+              input: { touchAction: 'manipulation', fontSize: isSmallScreen ? 16 : undefined },
+            }}
+          />
+        ) : (
+          msg.contentParts.map((part, index, arr) => {
+            if (part.type === 'text') {
+              return (
+                <Textarea
+                  key={textPartIds[index] || `text-part-${index}`}
+                  id={`${msg.id}-input-${index}`}
+                  autoFocus={!isSmallScreen && index === 0}
+                  autosize
+                  minRows={arr.length > 1 ? 1 : 5}
+                  maxRows={15}
+                  placeholder={String(t('Type your question here...'))}
+                  value={part.text}
+                  onChange={(e) => onContentPartInput(index, e.target.value)}
+                  onKeyDown={(e) => handleTextPartKeyDown(e, index)}
+                  styles={{
+                    input: { touchAction: 'manipulation', fontSize: isSmallScreen ? 16 : undefined },
+                  }}
+                />
+              )
+            }
+            return null
+          })
+        )}
 
+        {showConfirmDiscard && (
+          <div className="settings-callout" data-tone="warning" role="alert">
+            <Stack gap="xs">
+              <Text size="sm" fw={620}>
+                {t('Discard Changes?')}
+              </Text>
+              <Text size="xs" c="dimmed">
+                {t('You have unsaved changes. Exiting will discard these changes.')}
+              </Text>
+            </Stack>
+          </div>
+        )}
+      </Stack>
+
+      {showConfirmDiscard ? (
+        <AdaptiveModal.Actions>
+          <Button variant="default" onClick={() => setShowConfirmDiscard(false)}>
+            {t('Continue Editing')}
+          </Button>
+          <Button color="red" onClick={forceClose}>
+            {t('Discard Changes')}
+          </Button>
+        </AdaptiveModal.Actions>
+      ) : (
         <AdaptiveModal.Actions>
           <AdaptiveModal.CloseButton onClick={handleClose} />
           {!hideSaveAndResend && (
@@ -356,28 +359,7 @@ const MessageEditModal = ({
           )}
           <Button onClick={onSave}>{t('Save')}</Button>
         </AdaptiveModal.Actions>
-      </AdaptiveModal>
-
-      {/* Confirmation Dialog for Unsaved Changes */}
-      <AdaptiveModal
-        opened={showConfirmDialog}
-        centered
-        size="sm"
-        onClose={() => setShowConfirmDialog(false)}
-        title={t('Discard Changes?')}
-      >
-        <Stack gap="md">
-          <Text size="sm">{t('You have unsaved changes. Exiting will discard these changes.')}</Text>
-          <AdaptiveModal.Actions>
-            <Button variant="light" onClick={() => setShowConfirmDialog(false)}>
-              {t('Continue Editing')}
-            </Button>
-            <Button color="red" onClick={forceClose}>
-              {t('Discard Changes')}
-            </Button>
-          </AdaptiveModal.Actions>
-        </Stack>
-      </AdaptiveModal>
-    </>
+      )}
+    </AdaptiveModal>
   )
 }

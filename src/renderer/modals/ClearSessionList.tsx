@@ -4,6 +4,7 @@ import { type ChangeEvent, useEffect, useState } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
 import { AdaptiveModal } from '@/components/common/AdaptiveModal'
 import { trackingEvent } from '@/packages/event'
+import { toastError } from '@/packages/toast'
 import { clearConversationList } from '@/stores/session/crud'
 
 const ClearSessionList = NiceModal.create(() => {
@@ -11,6 +12,7 @@ const ClearSessionList = NiceModal.create(() => {
   const { t } = useTranslation()
   const [value, setValue] = useState(100)
   const [cleaning, setCleaning] = useState(false)
+  const [cleanError, setCleanError] = useState<string | null>(null)
   const handleInput = (event: ChangeEvent<HTMLInputElement>) => {
     const digits = event.target.value.replace(/\D+/g, '')
     if (!digits) {
@@ -27,32 +29,38 @@ const ClearSessionList = NiceModal.create(() => {
     trackingEvent('clear_conversation_list_window', { event_category: 'screen_view' })
   }, [])
 
+  const handleClose = () => {
+    if (cleaning) return
+    setCleanError(null)
+    modal.resolve()
+    modal.hide()
+  }
+
   const clean = async () => {
     if (cleaning) return
     setCleaning(true)
+    setCleanError(null)
     try {
       await clearConversationList(value)
       trackingEvent('clear_conversation_list', { event_category: 'user' })
-      handleClose()
+      modal.resolve()
+      modal.hide()
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(t('Failed to clear conversation list'))
+      setCleanError(message)
+      toastError(message)
     } finally {
       setCleaning(false)
     }
   }
 
-  const handleClose = () => {
-    modal.resolve()
-    modal.hide()
-  }
-
   return (
     <AdaptiveModal
       opened={modal.visible}
-      onClose={() => {
-        modal.resolve()
-        modal.hide()
-      }}
+      onClose={handleClose}
       centered
       title={t('Clear Conversation List')}
+      className="settings-surface"
     >
       <Stack gap="sm">
         <div>
@@ -78,11 +86,18 @@ const ClearSessionList = NiceModal.create(() => {
         <Text size="xs" c="dimmed">
           {t('This action cannot be undone.')}
         </Text>
+        {cleanError && (
+          <div className="settings-callout" data-tone="error" role="alert">
+            <Text size="xs" c="chatbox-error" style={{ overflowWrap: 'anywhere' }}>
+              {cleanError}
+            </Text>
+          </div>
+        )}
       </Stack>
 
       <AdaptiveModal.Actions>
-        <AdaptiveModal.CloseButton onClick={handleClose} />
-        <Button onClick={clean} color="chatbox-error" loading={cleaning}>
+        <AdaptiveModal.CloseButton onClick={handleClose} disabled={cleaning} />
+        <Button onClick={() => void clean()} color="chatbox-error" loading={cleaning}>
           {t('clean it up')}
         </Button>
       </AdaptiveModal.Actions>

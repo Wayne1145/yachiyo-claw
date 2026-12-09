@@ -1,5 +1,16 @@
-import { ActionIcon, Box, Button, Flex, Image, NavLink, SegmentedControl, Stack, Text, Tooltip } from '@mantine/core'
-import SwipeableDrawer from '@mui/material/SwipeableDrawer'
+import {
+  ActionIcon,
+  Box,
+  Button,
+  Drawer,
+  Flex,
+  Image,
+  NavLink,
+  SegmentedControl,
+  Stack,
+  Text,
+  Tooltip,
+} from '@mantine/core'
 import {
   IconCirclePlus,
   IconCode,
@@ -32,7 +43,7 @@ import { settingsStore, useLanguage } from './stores/settingsStore'
 import { taskSessionStore } from './stores/taskSessionStore'
 import { useUIStore } from './stores/uiStore'
 import { installUpdate, useUpdateStore } from './stores/updateStore'
-import { CHATBOX_BUILD_PLATFORM, CHATBOX_BUILD_TARGET } from './variables'
+import { CHATBOX_BUILD_TARGET } from './variables'
 
 export default function Sidebar() {
   const { t } = useTranslation()
@@ -121,32 +132,7 @@ export default function Sidebar() {
     }
   }, [isResizing, language, setSidebarWidth])
 
-  return (
-    <SwipeableDrawer
-      anchor={language === 'ar' ? 'right' : 'left'}
-      variant={isSmallScreen ? 'temporary' : 'persistent'}
-      open={showSidebar}
-      onClose={() => setShowSidebar(false)}
-      onOpen={() => setShowSidebar(true)}
-      ModalProps={{
-        keepMounted: true, // Better open performance on mobile.
-        disableEnforceFocus: true, // 关闭 focus trap，避免在侧边栏打开时弹出的 modal 中 input 无法点击
-      }}
-      sx={{
-        '& .MuiDrawer-paper': {
-          backgroundColor: isSmallScreen ? undefined : 'transparent',
-          backgroundImage: 'none',
-          boxSizing: 'border-box',
-          width: isSmallScreen ? '75vw' : sidebarWidth,
-          maxWidth: '75vw',
-        },
-      }}
-      SlideProps={language === 'ar' ? { direction: 'left' } : undefined}
-      PaperProps={
-        language === 'ar' ? { sx: { direction: 'rtl', overflowY: 'initial' } } : { sx: { overflowY: 'initial' } }
-      }
-      disableSwipeToOpen={CHATBOX_BUILD_PLATFORM !== 'ios'} // 只在iOS设备上启用SwipeToOpen
-    >
+  const sidebarContent = (
       <Stack
         h="100%"
         gap={0}
@@ -313,7 +299,53 @@ export default function Sidebar() {
           </>
         )}
       </Stack>
-    </SwipeableDrawer>
+  )
+
+  if (isSmallScreen) {
+    return (
+      <Drawer
+        position={language === 'ar' ? 'right' : 'left'}
+        opened={showSidebar}
+        onClose={() => setShowSidebar(false)}
+        withCloseButton={false}
+        keepMounted
+        padding={0}
+        trapFocus={false}
+        size="75vw"
+        styles={{
+          content: {
+            maxWidth: '75vw',
+            borderRadius: 0,
+            direction: language === 'ar' ? 'rtl' : 'ltr',
+          },
+          body: {
+            height: '100%',
+            padding: 0,
+          },
+        }}
+      >
+        {sidebarContent}
+      </Drawer>
+    )
+  }
+
+  if (!showSidebar) return null
+
+  return (
+    <aside
+      dir={language === 'ar' ? 'rtl' : 'ltr'}
+      className={clsx(
+        'fixed top-0 bottom-0 z-10 box-border border-0 border-solid border-chatbox-border-primary',
+        language === 'ar' ? 'right-0 border-l' : 'left-0 border-r'
+      )}
+      style={{
+        width: sidebarWidth,
+        maxWidth: '75vw',
+        backgroundColor: 'transparent',
+      }}
+    >
+      {sidebarContent}
+    </aside>
   )
 }
 

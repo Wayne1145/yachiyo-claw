@@ -337,13 +337,17 @@ public final class YachiyoModelManagerPlugin extends Plugin {
                 List<File> models = store.resolveRuntimeFiles(job);
                 JSONObject configuration = accelerationConfiguration(modelId, job, models);
                 String modelPath = configuration.getString("modelPath");
-                requireInferenceMemory(modelPath, false);
+                JSONArray serializedMessages = new JSONArray(messages.toString());
+                boolean multimodal = LocalModelFormat.isLiteRtLm("", modelPath)
+                    && messagesContainRecentMultimodalMedia(serializedMessages);
+                requireInferenceMemory(modelPath, false, multimodal);
                 JSONObject payload = new JSONObject().put("op", "chat").put("modelPath", modelPath)
-                    .put("messages", new JSONArray(messages.toString()))
+                    .put("messages", serializedMessages)
                     .put("tools", new JSONObject(tools.toString())).put("requestId", requestId).put("maxTokens", maxTokens)
                     .put("maxContextTokens", maxContextTokens)
                     .put("enableThinking", enableThinking)
                     .put("ephemeral", ephemeral)
+                    .put("multimodal", multimodal)
                     .put("startsPreOpenedThinking", startsPreOpenedThinking)
                     .put("sessionId", sessionId == null ? "" : sessionId)
                     .put("totalRamBytes", totalDeviceRamBytes())
@@ -617,6 +621,13 @@ public final class YachiyoModelManagerPlugin extends Plugin {
                 // File-based tailer fallback when Binder ResultReceiver is unavailable or inactive.
                 if (isChatOp && !sawBinderDelta.get() && streamFile.isFile()) {
                     String chunk = tailer.readAvailable(streamFile);
+                    if (tailer.consumeTruncated() && fileThinkingSplitter != null) {
+                        fileThinkingSplitter = new ThinkingStreamSplitter(
+                            payload.optBoolean("enableThinking", false),
+                            payload.optBoolean("startsPreOpenedThinking", false)
+                        );
+                        emitInferDelta(modelId, safeId, "", ThinkingStreamSplitter.KIND_RESET);
+                    }
                     if (!chunk.isEmpty() && fileThinkingSplitter != null) {
                         fileThinkingSplitter.push(chunk, (kind, piece) -> emitInferDelta(modelId, safeId, piece, kind));
                     }
@@ -649,6 +660,13 @@ public final class YachiyoModelManagerPlugin extends Plugin {
             }
             if (isChatOp && !sawBinderDelta.get() && streamFile.isFile()) {
                 String tail = tailer.drainFinal(streamFile);
+                if (tailer.consumeTruncated() && fileThinkingSplitter != null) {
+                    fileThinkingSplitter = new ThinkingStreamSplitter(
+                        payload.optBoolean("enableThinking", false),
+                        payload.optBoolean("startsPreOpenedThinking", false)
+                    );
+                    emitInferDelta(modelId, safeId, "", ThinkingStreamSplitter.KIND_RESET);
+                }
                 if (fileThinkingSplitter != null) {
                     if (!tail.isEmpty()) {
                         fileThinkingSplitter.push(tail, (kind, piece) -> emitInferDelta(modelId, safeId, piece, kind));
@@ -782,7 +800,9 @@ public final class YachiyoModelManagerPlugin extends Plugin {
                     configuration.optString("selectedBackend"),
                     "native_process_crash");
                 String fallbackPath = fallback.getString("modelPath");
-                boolean effectiveEager = requireInferenceMemory(fallbackPath, eager);
+                boolean fallbackMultimodal = LocalModelFormat.isLiteRtLm("", fallbackPath)
+                    && payload.optBoolean("multimodal", false);
+                boolean effectiveEager = requireInferenceMemory(fallbackPath, eager, fallbackMultimodal);
                 replaceJsonObject(configuration, fallback);
                 payload.put("modelPath", fallbackPath).put("configuration", configuration);
                 if (payload.has("eager")) payload.put("eager", effectiveEager);
@@ -988,6 +1008,10 @@ public final class YachiyoModelManagerPlugin extends Plugin {
     }
 
     private boolean requireInferenceMemory(String modelPath, boolean eager) {
+        return requireInferenceMemory(modelPath, eager, false);
+    }
+
+    private boolean requireInferenceMemory(String modelPath, boolean eager, boolean multimodal) {
         File model = new File(modelPath);
         if (!model.isFile() || model.length() <= 0) throw new IllegalStateException("local_model_file_missing");
         ActivityManager manager = getContext().getSystemService(ActivityManager.class);
@@ -998,10 +1022,36 @@ public final class YachiyoModelManagerPlugin extends Plugin {
         long effectiveAvailable = Math.max(memory.availMem, procAvailable);
         long reusableProcessBytes = inferenceProcessResidentBytes();
         LocalModelMemoryPolicy.Decision decision = LocalModelMemoryPolicy.decide(
-            memory.totalMem, effectiveAvailable, model.length(), eager, reusableProcessBytes);
+            memory.totalMem, effectiveAvailable, model.length(), eager, reusableProcessBytes, multimodal);
         // OEM lowMemory thresholds are advisory and often trigger well before mmap inference is unsafe.
         if (!decision.runnable()) throw new IllegalStateException("local_model_memory_insufficient");
         return decision.eager();
+    }
+
+    /** Matches LiteRtLmRunner's 2-user-turn multimodal window so pure-text follow-ups avoid vision RAM overhead. */
+    private static boolean messagesContainRecentMultimodalMedia(JSONArray messages) {
+        if (messages == null || messages.length() == 0) return false;
+        java.util.List<String> roles = new java.util.ArrayList<>(messages.length());
+        for (int index = 0; index < messages.length(); index++) {
+            JSONObject message = messages.optJSONObject(index);
+            roles.add(message == null ? "" : message.optString("role", ""));
+        }
+        java.util.Set<Integer> eligible = LiteRtLmRunner.computeRecentMediaEligibleMessageIndices(roles);
+        for (int index : eligible) {
+            JSONObject message = messages.optJSONObject(index);
+            if (message == null) continue;
+            JSONArray parts = message.optJSONArray("content");
+            if (parts == null) continue;
+            for (int partIndex = 0; partIndex < parts.length(); partIndex++) {
+                JSONObject part = parts.optJSONObject(partIndex);
+                if (part == null) continue;
+                String type = part.optString("type");
+                if (("image".equals(type) || "audio".equals(type)) && !part.optString("data").isBlank()) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private long totalDeviceRamBytes() {

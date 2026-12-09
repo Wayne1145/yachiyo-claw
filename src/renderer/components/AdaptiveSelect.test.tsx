@@ -175,4 +175,39 @@ describe('AdaptiveSelect', () => {
     expect(dropdown?.getAttribute('data-position')).toBe('top-start')
     expect(panel?.style.transformOrigin).toBe('bottom center')
   })
+
+  it('pre-predicts upward placement on frame 0 when the trigger sits in the lower viewport', () => {
+    const prevInnerHeight = window.innerHeight
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 844 })
+    try {
+      render(
+        <MantineProvider>
+          <AdaptiveSelect label="贴底选择器" value="a" data={['a', 'b']} />
+        </MantineProvider>
+      )
+
+      const trigger = screen.getByRole('combobox', { name: '贴底选择器' })
+      const triggerBox = trigger.closest('.yachiyo-select-trigger-box') as HTMLElement | null
+      const lowerRect = {
+        top: 660,
+        bottom: 704,
+        left: 16,
+        right: 374,
+        width: 358,
+        height: 44,
+        x: 16,
+        y: 660,
+        toJSON: () => ({}),
+      }
+      vi.spyOn(trigger, 'getBoundingClientRect').mockReturnValue(lowerRect)
+      if (triggerBox) vi.spyOn(triggerBox, 'getBoundingClientRect').mockReturnValue(lowerRect)
+
+      fireEvent.click(trigger)
+      const panel = document.querySelector('.yachiyo-select-panel') as HTMLElement | null
+      expect(panel?.getAttribute('data-position')).toBe('top-start')
+      expect(panel?.style.transformOrigin).toBe('bottom center')
+    } finally {
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: prevInnerHeight })
+    }
+  })
 })

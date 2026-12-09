@@ -30,6 +30,16 @@ class LiveIslandOperationTracker {
         }
     }
 
+    fun isActive(id: String): Boolean {
+        val key = id.trim().ifEmpty { "active" }
+        return activeIds.containsKey(key)
+    }
+
+    fun removeIfActive(id: String): Boolean {
+        val key = id.trim().ifEmpty { "active" }
+        return activeIds.remove(key) != null
+    }
+
     fun markDismissed(id: String) {
         val key = id.trim().ifEmpty { "active" }
         activeIds.remove(key)

@@ -89,22 +89,19 @@ html[data-yachiyo-appearance="moon-paper"] .schedule-detail {
   padding: 16px;
 }
 
-/* Compact top overview bar */
+/* Compact top overview bar (grid gap is Cr83 native). */
 .schedule-plan-heading {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  justify-content: space-between;
   gap: 10px 12px;
   border-bottom: 1px solid var(--schedule-line);
 }
 
 .schedule-overview-copy {
-  flex: 1 1 160px;
   min-width: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
+  display: grid;
+  justify-items: start;
   gap: 6px;
 }
 
@@ -136,7 +133,6 @@ html[data-yachiyo-appearance="moon-paper"] .schedule-detail {
 .schedule-overview-pill {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
   padding: 4px 10px;
   border-radius: var(--yachiyo-r-pill, 999px);
   background: var(--flow-field-fill, var(--chatbox-background-tertiary, rgba(22, 31, 41, 0.06)));
@@ -149,6 +145,7 @@ html[data-yachiyo-appearance="moon-paper"] .schedule-detail {
 .schedule-overview-dot {
   width: 6px;
   height: 6px;
+  margin-right: 6px;
   border-radius: 50%;
   background: var(--flow-text-secondary, var(--yachiyo-text-muted));
   opacity: 0.45;
@@ -185,7 +182,6 @@ html[data-yachiyo-appearance="moon-paper"] .schedule-detail {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
   min-width: 0;
   min-height: 38px;
   padding: 0 8px;
@@ -251,6 +247,7 @@ html[data-yachiyo-appearance="moon-paper"] .schedule-filter-option[data-active="
 }
 
 .schedule-filter-count {
+  margin-left: 5px;
   font-size: 11px;
   opacity: 0.72;
   font-variant-numeric: tabular-nums;
@@ -282,12 +279,12 @@ html[data-yachiyo-appearance="moon-paper"] .schedule-filter-option[data-active="
   position: relative;
 }
 
-/* Continuous vertical timeline rail spanning full row height so large fonts or wrapped titles never break the line. */
+/* Continuous vertical timeline rail spanning full row height (1px border + 10px pad + 5.8rem time + 8px gap + 6.5px half-col). */
 .schedule-day li::before {
   position: absolute;
   top: 0;
   bottom: 0;
-  left: calc(5.2rem + 25px);
+  left: calc(5.8rem + 25.5px);
   width: 1px;
   background: var(--schedule-line);
   content: "";
@@ -308,12 +305,12 @@ html[data-yachiyo-appearance="moon-paper"] .schedule-filter-option[data-active="
 
 [dir="rtl"] .schedule-day li::before {
   left: auto;
-  right: calc(5.2rem + 25px);
+  right: calc(5.8rem + 25.5px);
 }
 
 .schedule-row {
   display: grid;
-  grid-template-columns: 5.2rem 14px minmax(0, 1fr) 16px;
+  grid-template-columns: 5.8rem 14px minmax(0, 1fr) 16px;
   gap: 8px;
   align-items: center;
   width: 100%;
@@ -373,7 +370,7 @@ html[data-yachiyo-appearance="moon-paper"] .schedule-filter-option[data-active="
 }
 
 .schedule-row[aria-current="true"] {
-  background: var(--yachiyo-surface-soft, rgba(0, 122, 255, 0.1));
+  background: var(--yachiyo-surface-soft, var(--chatbox-background-brand-secondary, rgba(128, 138, 152, 0.1)));
 }
 
 .schedule-row[aria-current="true"] .schedule-row-dot {
@@ -413,7 +410,11 @@ html[data-yachiyo-appearance="moon-paper"] .schedule-filter-option[data-active="
 .schedule-status {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+}
+
+.schedule-kicker > svg,
+.schedule-run-history h3 > svg {
+  margin-right: 6px;
 }
 
 .schedule-kicker,
@@ -436,6 +437,7 @@ html[data-yachiyo-appearance="moon-paper"] .schedule-filter-option[data-active="
 .schedule-status::before {
   width: 7px;
   height: 7px;
+  margin-right: 6px;
   border-radius: 50%;
   background: currentColor;
   content: "";
@@ -443,7 +445,7 @@ html[data-yachiyo-appearance="moon-paper"] .schedule-filter-option[data-active="
 
 .schedule-status[data-tone="active"] {
   color: var(--flow-blue, var(--yachiyo-accent));
-  background: rgba(0, 122, 255, 0.1);
+  background: var(--chatbox-background-brand-secondary, rgba(128, 138, 152, 0.11));
   background: color-mix(in srgb, var(--flow-blue, var(--yachiyo-accent)) 11%, transparent);
 }
 
@@ -482,11 +484,14 @@ html[data-yachiyo-appearance="moon-paper"] .schedule-filter-option[data-active="
 .schedule-facts > div {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px 10px;
   align-items: center;
   justify-content: space-between;
   padding-top: 6px;
   padding-bottom: 6px;
+}
+
+.schedule-facts dt {
+  margin-right: 10px;
 }
 
 .schedule-facts dt,
@@ -510,7 +515,6 @@ html[data-yachiyo-appearance="moon-paper"] .schedule-filter-option[data-active="
 .schedule-action-row {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
   justify-content: space-between;
   align-items: center;
 }
@@ -518,8 +522,12 @@ html[data-yachiyo-appearance="moon-paper"] .schedule-filter-option[data-active="
 .schedule-action-primary {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
   align-items: center;
+  margin: -4px 8px -4px -4px;
+}
+
+.schedule-action-primary > button {
+  margin: 4px;
 }
 
 .schedule-delete-icon {
@@ -551,10 +559,13 @@ html[data-yachiyo-appearance="moon-paper"] .schedule-filter-option[data-active="
 .schedule-repeat-label {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
   font-size: 13.5px;
   font-weight: 550;
   color: var(--flow-text, var(--yachiyo-text));
+}
+
+.schedule-repeat-label > svg {
+  margin-right: 6px;
 }
 
 .schedule-repeat-segment {
@@ -633,6 +644,7 @@ html[data-yachiyo-appearance="moon-paper"] .schedule-repeat-option[data-active="
   margin-top: 8px;
   padding: 12px 14px;
   border: 1px solid rgba(215, 0, 21, 0.22);
+  border-color: rgba(215, 0, 21, 0.22);
   border-color: color-mix(in srgb, var(--flow-red, #d70015) 26%, var(--schedule-line));
   border-radius: var(--yachiyo-r-control, 14px);
   background: rgba(215, 0, 21, 0.06);
@@ -717,7 +729,7 @@ html[data-yachiyo-appearance="moon-paper"] .schedule-repeat-option[data-active="
   width: 56px;
   height: 56px;
   border-radius: 50%;
-  background: var(--chatbox-background-brand-secondary, rgba(0, 122, 255, 0.12));
+  background: var(--chatbox-background-brand-secondary, rgba(128, 138, 152, 0.12));
   color: var(--flow-blue, var(--yachiyo-accent, var(--chatbox-tint-brand)));
 }
 
@@ -795,7 +807,7 @@ html[data-yachiyo-appearance="moon-paper"] .schedule-repeat-option[data-active="
 
 @media (hover: hover) {
   .schedule-row:hover {
-    background: var(--yachiyo-surface-soft, rgba(0, 122, 255, 0.08));
+    background: var(--yachiyo-surface-soft, var(--chatbox-background-brand-secondary, rgba(128, 138, 152, 0.08)));
   }
 }
 

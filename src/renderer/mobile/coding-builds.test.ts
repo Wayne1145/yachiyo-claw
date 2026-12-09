@@ -6,6 +6,7 @@ import {
   buildPreviewCommand,
   classifyBuildLogLine,
   deterministicPreviewPort,
+  isPortInUseError,
   waitForLocalPreviewReady,
 } from './coding-builds'
 import { buildOperationUnifiedDiff } from './coding-changes'
@@ -159,7 +160,7 @@ describe('coding templates hygiene and runtime coverage', () => {
   })
 })
 
-describe('waitForLocalPreviewReady AbortSignal cancellation', () => {
+describe('waitForLocalPreviewReady AbortSignal cancellation and port collision detection', () => {
   it('returns preview_cancelled immediately when signal is already aborted', async () => {
     const controller = new AbortController()
     controller.abort()
@@ -169,5 +170,13 @@ describe('waitForLocalPreviewReady AbortSignal cancellation', () => {
       signal: controller.signal,
     })
     expect(result).toEqual({ ready: false, error: 'preview_cancelled' })
+  })
+
+  it('detects EADDRINUSE and Vite/Python port-in-use logs without false positives', () => {
+    expect(isPortInUseError('Error: listen EADDRINUSE: address already in use 127.0.0.1:4173')).toBe(true)
+    expect(isPortInUseError('OSError: [Errno 98] Address already in use')).toBe(true)
+    expect(isPortInUseError('Error: Port 4173 is already in use')).toBe(true)
+    expect(isPortInUseError('VITE v7.2.6 ready in 320 ms\nLocal: http://127.0.0.1:4173/')).toBe(false)
+    expect(isPortInUseError('')).toBe(false)
   })
 })

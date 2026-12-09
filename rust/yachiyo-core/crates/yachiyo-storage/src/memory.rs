@@ -112,6 +112,19 @@ pub(crate) fn encrypt_legacy_plaintext_rows(
     conn: &mut Connection,
     cipher: &MemoryCipher,
 ) -> YachiyoResult<usize> {
+    // Fast O(1) cold-start short-circuit when plaintext migration has already completed.
+    let migrated_flag: Option<String> = conn
+        .query_row(
+            "SELECT value FROM storage_meta WHERE key = ?1",
+            params![STORAGE_META_PLAINTEXT_MIGRATED],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(map_sql_err)?;
+    if migrated_flag.as_deref() == Some("1") {
+        return Ok(0);
+    }
+
     let prefix_like = format!("{MEMORY_ENC_PREFIX}%");
     let has_plaintext: bool = conn
         .query_row(
@@ -198,7 +211,7 @@ pub(crate) fn backfill_missing_category_blind(
     }
 
     let tx = conn.transaction().map_err(map_sql_err)?;
-    let updates: Vec<(String, String)> = {
+    let (updates, blank_category_ids): (Vec<(String, String)>, Vec<String>) = {
         let mut stmt = tx
             .prepare("SELECT id, category FROM memories WHERE category IS NOT NULL AND category_blind IS NULL")
             .map_err(map_sql_err)?;
@@ -206,24 +219,37 @@ pub(crate) fn backfill_missing_category_blind(
             .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
             .map_err(map_sql_err)?;
         let mut out = Vec::new();
+        let mut blanks = Vec::new();
         for row_res in mapped {
             let (id, raw_cat) = row_res.map_err(map_sql_err)?;
             let plain_cat = decrypt_stored_field(Some(cipher), &id, "category", &raw_cat)?;
             let trimmed = plain_cat.trim();
             if !trimmed.is_empty() {
                 out.push((id, cipher.blind_index_category(trimmed)));
+            } else {
+                // Clear whitespace-only legacy categories so subsequent cold starts do not
+                // repeatedly re-decrypt and re-scan them.
+                blanks.push(id);
             }
         }
-        out
+        (out, blanks)
     };
 
-    let updated = updates.len();
-    {
+    let updated = updates.len() + blank_category_ids.len();
+    if !updates.is_empty() {
         let mut stmt = tx
             .prepare_cached("UPDATE memories SET category_blind = ?1 WHERE id = ?2")
             .map_err(map_sql_err)?;
         for (id, blind) in updates {
             stmt.execute(params![blind, id]).map_err(map_sql_err)?;
+        }
+    }
+    if !blank_category_ids.is_empty() {
+        let mut clear_stmt = tx
+            .prepare_cached("UPDATE memories SET category = NULL, category_blind = NULL WHERE id = ?1")
+            .map_err(map_sql_err)?;
+        for id in blank_category_ids {
+            clear_stmt.execute(params![id]).map_err(map_sql_err)?;
         }
     }
     tx.commit().map_err(map_sql_err)?;
@@ -1386,4 +1412,102 @@ fn tags_match_required(record_tags: &[String], required_tags: &[String]) -> bool
         .map(|t| t.trim().to_lowercase())
         .collect();
     required_tags.iter().all(|req| lowered.contains(req))
+}
+
+#[cfg(test)]
+mod cold_start_and_pragma_tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use yachiyo_types::host::KeystoreHost;
+
+    struct DummyKs;
+    impl KeystoreHost for DummyKs {
+        fn encrypt(&self, _alias: &str, plaintext: &str) -> YachiyoResult<String> {
+            Ok(format!("wrap:{plaintext}"))
+        }
+        fn decrypt(&self, _alias: &str, ciphertext: &str) -> YachiyoResult<String> {
+            ciphertext
+                .strip_prefix("wrap:")
+                .map(str::to_string)
+                .ok_or_else(|| YachiyoError::Storage("bad_wrap".into()))
+        }
+    }
+
+    #[test]
+    fn cold_start_short_circuits_migrated_flag_clears_blank_categories_and_sets_pragmas() {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("..")
+            .join("..")
+            .join(".cache")
+            .join("tmp")
+            .join("yachiyo-storage-tests");
+        let _ = std::fs::create_dir_all(&dir);
+        let db_path = dir.join(format!("cold-start-{}.db", Uuid::new_v4()));
+        let db_str = db_path.to_str().unwrap().to_string();
+
+        {
+            let engine = StorageEngine::open_with_keystore(&db_str, Arc::new(DummyKs))
+                .expect("open encrypted db");
+
+            // Verify WAL journal_size_limit = 8 MiB on writer and cache_size = -4000 on read pool.
+            {
+                let writer = engine.conn.lock();
+                let limit: i64 = writer
+                    .query_row("PRAGMA journal_size_limit", [], |row| row.get(0))
+                    .expect("journal_size_limit");
+                assert_eq!(limit, 8_388_608);
+            }
+            let reader_cache: i64 = engine
+                .with_read_conn(|r| {
+                    r.query_row("PRAGMA cache_size", [], |row| row.get(0))
+                        .map_err(map_sql_err)
+                })
+                .expect("read pool cache_size");
+            assert_eq!(reader_cache, -4_000);
+
+            // Insert a row then simulate an old whitespace-only encrypted category with category_blind = NULL.
+            let rec = engine
+                .memory_upsert(MemoryUpsertRequest {
+                    id: Some("blank-cat-1".into()),
+                    content: "Whitespace category backfill test".into(),
+                    category: Some("work".into()),
+                    ..Default::default()
+                })
+                .expect("insert");
+            let cipher = engine.active_cipher().expect("active cipher");
+            let blank_enc = cipher
+                .encrypt_field(&rec.id, "category", "   \t  ")
+                .expect("encrypt blank");
+            {
+                let mut conn = engine.conn.lock();
+                conn.execute(
+                    "UPDATE memories SET category = ?1, category_blind = NULL WHERE id = ?2",
+                    params![blank_enc, rec.id],
+                )
+                .expect("seed blank category");
+
+                // 1. encrypt_legacy_plaintext_rows must short-circuit O(1) on migrated flag == '1'.
+                assert_eq!(encrypt_legacy_plaintext_rows(&mut conn, &cipher).unwrap(), 0);
+
+                // 2. First backfill clears whitespace-only category to NULL; second call returns 0 immediately.
+                assert_eq!(backfill_missing_category_blind(&mut conn, &cipher).unwrap(), 1);
+                let cleared_cat: Option<String> = conn
+                    .query_row(
+                        "SELECT category FROM memories WHERE id = ?1",
+                        params![rec.id],
+                        |row| row.get(0),
+                    )
+                    .expect("read cleared category");
+                assert!(cleared_cat.is_none());
+                assert_eq!(backfill_missing_category_blind(&mut conn, &cipher).unwrap(), 0);
+            }
+        }
+
+        let _ = std::fs::remove_file(&db_path);
+        let _ = std::fs::remove_file(format!("{db_str}-wal"));
+        let _ = std::fs::remove_file(format!("{db_str}-shm"));
+    }
 }

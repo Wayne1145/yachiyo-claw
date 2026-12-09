@@ -32,14 +32,21 @@ const ContentViewer = NiceModal.create(({ title, content: directContent, storage
   const { copied, copy: onCopy } = useCopied(content)
 
   return (
-    <AdaptiveModal opened={modal.visible} onClose={onClose} size="lg" centered title={title || t('Content')}>
+    <AdaptiveModal
+      opened={modal.visible}
+      onClose={onClose}
+      size="lg"
+      centered
+      title={title || t('Content')}
+      className="settings-surface"
+    >
       {needsLoading ? (
         <Flex justify="center" align="center" className="min-h-[200px]">
           <Loader />
         </Flex>
       ) : content ? (
         <div
-          className="bg-chatbox-background-secondary border border-solid border-chatbox-border-primary max-h-[60vh] overflow-y-auto p-sm"
+          className="bg-chatbox-background-secondary border border-solid border-chatbox-border-primary max-h-[60vh] max-h-[60dvh] overflow-y-auto p-sm"
           style={{ borderRadius: 'var(--yachiyo-r-control, 14px)' }}
         >
           <Text

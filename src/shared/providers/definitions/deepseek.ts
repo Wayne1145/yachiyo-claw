@@ -1,6 +1,6 @@
 import { ModelProviderEnum, ModelProviderType } from '../../types'
+import { createLazyModel, isOpenAICompatibleToolUseSupported } from '../lazy-model'
 import { defineProvider } from '../registry'
-import DeepSeek from './models/deepseek'
 
 export const deepseekProvider = defineProvider({
   id: ModelProviderEnum.DeepSeek,
@@ -26,16 +26,27 @@ export const deepseekProvider = defineProvider({
     ],
   },
   createModel: (config) => {
-    return new DeepSeek(
+    return createLazyModel(
       {
-        apiKey: config.effectiveApiKey,
+        name: 'DeepSeek',
         model: config.model,
-        temperature: config.settings.temperature,
-        topP: config.settings.topP,
-        maxOutputTokens: config.settings.maxTokens,
-        stream: config.settings.stream,
+        apiHost: 'https://api.deepseek.com',
+        isSupportToolUse: (scope) => isOpenAICompatibleToolUseSupported(config.model, scope),
       },
-      config.dependencies
+      async () => {
+        const { default: DeepSeek } = await import('./models/deepseek')
+        return new DeepSeek(
+          {
+            apiKey: config.effectiveApiKey,
+            model: config.model,
+            temperature: config.settings.temperature,
+            topP: config.settings.topP,
+            maxOutputTokens: config.settings.maxTokens,
+            stream: config.settings.stream,
+          },
+          config.dependencies
+        )
+      }
     )
   },
   getDisplayName: (modelId, providerSettings) => {

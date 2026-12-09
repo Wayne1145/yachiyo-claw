@@ -1,6 +1,6 @@
 import { Alert, Badge, Button, Group, Loader, Stack, Text, TextInput } from '@mantine/core'
 import { IconCheck, IconSettings } from '@tabler/icons-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { getBuildTargetProfile, type BuildTargetId, type ToolchainCapabilitySnapshot } from '@shared/types'
 import { AdaptiveModal } from '@/components/common/AdaptiveModal'
@@ -38,12 +38,14 @@ export function CreateProjectModal({
   const [packageName, setPackageName] = useState('com.example.myapp')
   const [creating, setCreating] = useState(false)
   const [error, setError] = useState('')
+  const nameTouchedRef = useRef(false)
 
   useEffect(() => {
     if (!opened) return
     setWizardStep(0)
     setCheckingPreflight(false)
     setError('')
+    nameTouchedRef.current = false
     const template = initialTemplate || CODING_TEMPLATE_GALLERY[0]
     setTargetId(template.targetId)
     setSelectedTemplateId(template.id)
@@ -57,6 +59,11 @@ export function CreateProjectModal({
   )
   // Merge 2 steps into 1 immediate step whenever the selected target's toolchain is already ready.
   const singleStepMode = toolchainReadyForTarget && wizardStep === 0
+  const storageLow = Boolean(
+    capability && capability.freeBytes > 0 && capability.freeBytes < selectedProfile.minimumFreeBytes
+  )
+  const minimumFreeGb = Number((selectedProfile.minimumFreeBytes / 1024 ** 3).toFixed(1))
+  const availableFreeGb = capability ? Number((capability.freeBytes / 1024 ** 3).toFixed(1)) : 0
 
   const isFormInvalid = !name.trim() || (requiresAndroidSdk && !PACKAGE_NAME_PATTERN.test(packageName))
 
@@ -131,6 +138,9 @@ export function CreateProjectModal({
                     onClick={() => {
                       setTargetId(item.targetId)
                       setSelectedTemplateId(item.id)
+                      if (!nameTouchedRef.current) {
+                        setName(item.defaultName)
+                      }
                       setError('')
                     }}
                   >
@@ -147,7 +157,14 @@ export function CreateProjectModal({
               })}
             </div>
 
-            <TextInput label={t('项目名称')} value={name} onChange={(event) => setName(event.currentTarget.value)} />
+            <TextInput
+              label={t('项目名称')}
+              value={name}
+              onChange={(event) => {
+                nameTouchedRef.current = true
+                setName(event.currentTarget.value)
+              }}
+            />
 
             {requiresAndroidSdk && (
               <TextInput
@@ -156,6 +173,15 @@ export function CreateProjectModal({
                 onChange={(event) => setPackageName(event.currentTarget.value)}
                 error={!PACKAGE_NAME_PATTERN.test(packageName) ? t('请输入有效包名') : undefined}
               />
+            )}
+
+            {storageLow && (
+              <Alert color="yellow" role="status" className="coding-inline-alert">
+                {t('可用空间不足（需要至少 {{minimum}} GB，当前约 {{available}} GB）。', {
+                  minimum: minimumFreeGb,
+                  available: availableFreeGb,
+                })}
+              </Alert>
             )}
 
             {error && (

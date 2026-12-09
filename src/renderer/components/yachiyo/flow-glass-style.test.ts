@@ -7,6 +7,7 @@ const shellStyles = fs.readFileSync(path.join(__dirname, 'android-app-shell.css'
 const moonPaperStyles = fs.readFileSync(path.join(__dirname, '../../themes/moon-paper.css'), 'utf8')
 const settingsStyles = fs.readFileSync(path.join(__dirname, '../settings/settings.css'), 'utf8')
 const shikiStyles = fs.readFileSync(path.join(__dirname, '../shiki-code.css'), 'utf8')
+const adaptiveClusterStyles = fs.readFileSync(path.join(__dirname, 'adaptive-action-cluster.css'), 'utf8')
 const modelSheetStyles = fs.readFileSync(
   path.join(__dirname, '../ModelSelector/mobile-model-selector.css'),
   'utf8'
@@ -239,21 +240,55 @@ describe('Flow Glass & Shared Mobile Design System contracts', () => {
     // Settings header must NOT be forced transparent.
     expect(flowStyles).not.toContain('.yachiyo-mobile-header[data-shell-tab="settings"]')
 
-    // Conversation tools capsule keeps inner ActionIcons transparent at higher specificity than header ActionIcon fill (#468).
+    // Conversation tools capsule keeps inner ActionIcons transparent, avoids nested blur inside header,
+    // aligns padding: 0 across both themes, and elevates new-topic brand accent specificity (#468, #505 P1-1).
+    expect(flowStyles).toMatch(
+      /html\[data-yachiyo-appearance="flow-glass"\] \.yachiyo-mobile-conversation-tools\s*\{[^}]*padding:\s*0;[^}]*backdrop-filter:\s*none;/s
+    )
+    expect(flowStyles).not.toContain('.yachiyo-mobile-conversation-tools::after')
+    expect(flowStyles).not.toMatch(/\[data-yachiyo-liquid-glass-quality="full"\] \.yachiyo-mobile-conversation-tools/)
     expect(flowStyles).toMatch(
       /html\[data-yachiyo-appearance="flow-glass"\] \.yachiyo-mobile-header:not\(\[data-shell-tab="interactive"\]\) \.yachiyo-mobile-conversation-tools \.mantine-ActionIcon-root,\s*html\[data-yachiyo-appearance="flow-glass"\]\[data-theme="dark"\] \.yachiyo-mobile-header:not\(\[data-shell-tab="interactive"\]\) \.yachiyo-mobile-conversation-tools \.mantine-ActionIcon-root\s*\{[^}]*background:\s*transparent;/s
     )
+    expect(flowStyles).toMatch(
+      /html\[data-yachiyo-appearance="flow-glass"\] \.yachiyo-mobile-header:not\(\[data-shell-tab="interactive"\]\) \.yachiyo-mobile-conversation-tools \.yachiyo-mobile-header-new-topic/
+    )
     expect(moonPaperStyles).toMatch(
-      /html\[data-yachiyo-appearance='moon-paper'\] \.yachiyo-mobile-conversation-tools\s*\{[^}]*background:\s*transparent;[^}]*box-shadow:\s*none;/s
+      /html\[data-yachiyo-appearance='moon-paper'\] \.yachiyo-mobile-conversation-tools\s*\{[^}]*padding:\s*0;[^}]*background:\s*transparent;[^}]*box-shadow:\s*none;/s
     )
     expect(moonPaperStyles).toMatch(
       /html\[data-yachiyo-appearance='moon-paper'\] \.yachiyo-mobile-header:not\(\[data-shell-tab='interactive'\]\) \.yachiyo-mobile-conversation-tools \.mantine-ActionIcon-root\s*\{[^}]*background:\s*transparent;/s
+    )
+    expect(moonPaperStyles).toMatch(
+      /html\[data-yachiyo-appearance='moon-paper'\] \.yachiyo-mobile-header:not\(\[data-shell-tab='interactive'\]\) \.yachiyo-mobile-conversation-tools \.yachiyo-mobile-header-new-topic/
     )
   })
 
   it('eliminates native blue tap highlights, focus boxes, nested Vaul select drawers, and floating sheet gaps', () => {
     expect(flowStyles).toMatch(/html,\s*body,\s*\*,\s*\*::before,\s*\*::after\s*\{[^}]*-webkit-tap-highlight-color:\s*transparent;/s)
     expect(flowStyles).toContain(':focus-visible')
+    expect(flowStyles).toMatch(
+      /\.settings-search input:focus-visible,\s*\.mantine-Input-input:focus-visible,\s*\.mantine-Textarea-input:focus-visible,\s*\.yachiyo-select-search-input:focus-visible,\s*\.yachiyo-chat-composer-surface textarea:focus-visible\s*\{\s*outline:\s*none;\s*\}/s
+    )
+    expect(settingsStyles).toMatch(/\.settings-search input:focus\s*\{\s*outline:\s*none;\s*box-shadow:\s*none;\s*\}/s)
+    expect(settingsStyles).toMatch(/\.settings-search input:focus-visible\s*\{\s*outline:\s*none;\s*box-shadow:\s*none;\s*\}/s)
+    expect(settingsStyles).not.toMatch(/\.settings-search input:focus,\s*\.settings-search input:focus-visible/)
+    const settingsSearchFocusRule =
+      settingsStyles.match(/^\.settings-search:focus-within\s*\{([^}]*)\}/m)?.[1] ?? ''
+    expect(settingsSearchFocusRule).not.toContain('var(--settings-accent)')
+    expect(settingsSearchFocusRule).not.toContain('var(--settings-accent-soft)')
+    expect(settingsStyles).toMatch(/\.settings-search:focus-within > svg\s*\{\s*color:\s*var\(--settings-text\);\s*\}/s)
+    expect(settingsStyles).toContain('html[data-yachiyo-appearance="flow-glass"] .settings-search:focus-within')
+    expect(settingsStyles).toContain('html[data-yachiyo-appearance="moon-paper"] .settings-search:focus-within')
+    expect(settingsStyles).not.toMatch(
+      /\.settings-surface input:focus-visible[^{]*\{[^}]*outline:\s*2px solid var\(--settings-accent\)/s
+    )
+    expect(settingsStyles).not.toMatch(
+      /\.settings-surface textarea:focus-visible[^{]*\{[^}]*outline:\s*2px solid var\(--settings-accent\)/s
+    )
+    expect(settingsStyles).toMatch(
+      /\.settings-surface button:focus-visible,\s*\.settings-surface a:focus-visible,\s*\.settings-surface summary:focus-visible,\s*\.settings-surface select:focus-visible\s*\{\s*outline:\s*2px solid var\(--settings-accent\);/s
+    )
     expect(flowStyles).toContain('.yachiyo-select-trigger')
     expect(flowStyles).toContain('.yachiyo-select-dropdown.mantine-Popover-dropdown')
     expect(flowStyles).toContain('.yachiyo-select-option[data-selected="true"]')
@@ -265,11 +300,14 @@ describe('Flow Glass & Shared Mobile Design System contracts', () => {
     expect(flowStyles).toContain('[data-glass="sheet"]')
 
     // AdaptiveSelect uses in-place anchored Liquid Glass Popover (zero Vaul Drawer.NestedRoot),
-    // supports top-flip transform origin and soft exit fade.
+    // pre-predicts top-flip origin, and holds mount without double opacity^2 fade (#505 P1-3).
     expect(adaptiveSelectSource).not.toContain('Drawer.NestedRoot')
     expect(adaptiveSelectSource).not.toContain("from 'vaul'")
     expect(adaptiveSelectSource).toContain('<Popover')
     expect(adaptiveSelectSource).toContain('onPositionChange={setResolvedPosition}')
+    expect(adaptiveSelectSource).toContain('predictInitialPosition')
+    expect(adaptiveSelectSource).toContain('POPOVER_HOLD_TRANSITION')
+    expect(adaptiveSelectSource).not.toContain("transition: 'fade'")
     expect(adaptiveSelectSource).toContain('data-position={resolvedPosition}')
     expect(adaptiveSelectSource).toContain("isTopPlacement ? 'bottom center' : 'top center'")
     expect(adaptiveSelectSource).toContain('exitDuration: reducedMotion ? 0 : 120')
@@ -282,7 +320,8 @@ describe('Flow Glass & Shared Mobile Design System contracts', () => {
     expect(actionMenuSource).toContain('border-transparent')
     expect(actionMenuSource).toContain('<Drawer.Title')
 
-    // Dark-mode contrast coverage for clear buttons, sheet handles, highlighted options, and opaque code header.
+    // Dark-mode contrast coverage for clear buttons, sheet handles, highlighted options, opaque code header,
+    // Moonlit Paper settings field contrast, and AppearanceSettings layoutId pill in settings.css (#505 P0-1..P0-3).
     expect(flowStyles).toContain('html[data-theme="dark"] .yachiyo-select-clear')
     expect(flowStyles).toContain('html[data-theme="dark"] .yachiyo-adaptive-handle')
     expect(flowStyles).toContain('html[data-theme="dark"] .yachiyo-select-option[data-highlighted="true"]')
@@ -293,15 +332,30 @@ describe('Flow Glass & Shared Mobile Design System contracts', () => {
     expect(shikiStyles).toContain('rgba(247, 250, 254, 0.98)')
     expect(shikiStyles).toContain('rgba(25, 31, 41, 0.98)')
     expect(shikiStyles).toContain('calc(var(--yachiyo-r-control, 14px) - 1px)')
+    expect(shikiStyles).not.toMatch(/\[data-yachiyo-liquid-glass-quality="reduced"\] \.yachiyo-code-header[\s\S]*?var\(--flow-field-fill/)
+    expect(shikiStyles).toContain('background-color: var(--flow-content-fill, rgb(25, 30, 37));')
+    expect(settingsStyles).not.toContain('--moon-card')
+    expect(settingsStyles).toContain('--settings-field: var(--chatbox-background-tertiary, #ede7dc);')
+    expect(settingsStyles).toMatch(/\.settings-appearance-option\[data-animated-pill="true"\]\[aria-pressed="true"\]\s*\{[^}]*z-index:\s*2;/s)
+    expect(settingsStyles).toMatch(/\.settings-appearance-pill\s*\{[^}]*border:\s*1\.5px solid var\(--settings-accent\);/s)
 
-    // AdaptiveModal uses flush-bottom rounded-top sheet + protects portaled popovers from dismissing parent sheet.
+    // AdaptiveModal uses Cr83 physical overlay edges, flush-bottom rounded-top sheet, forwards dismissible/closeOnClickOutside,
+    // and protects portaled popovers from dismissing parent sheet (#511 P0-1).
     expect(adaptiveModalSource).toContain('data-glass="sheet"')
-    expect(adaptiveModalSource).toContain('onPointerDownOutside={shouldPreserveSheetOnOutsideEvent}')
-    expect(adaptiveModalSource).toContain('onInteractOutside={shouldPreserveSheetOnOutsideEvent}')
+    expect(adaptiveModalSource).toContain('dismissible={allowOutsideDismiss}')
+    expect(adaptiveModalSource).toContain('onPointerDownOutside={handleOutsideEvent}')
+    expect(adaptiveModalSource).toContain('onInteractOutside={handleOutsideEvent}')
+    expect(adaptiveModalSource).toContain('onEscapeKeyDown=')
+    expect(adaptiveModalSource).toContain('shouldPreserveSheetOnOutsideEvent(event)')
+    expect(flowStyles).toMatch(
+      /\.yachiyo-adaptive-overlay\s*\{[^}]*top:\s*0;[^}]*right:\s*0;[^}]*bottom:\s*0;[^}]*left:\s*0;/s
+    )
     expect(flowStyles).toMatch(
       /\.yachiyo-adaptive-sheet\s*\{[^}]*right:\s*0;[^}]*bottom:\s*0;[^}]*left:\s*0;[^}]*border-radius:\s*var\(--yachiyo-r-sheet-top\) var\(--yachiyo-r-sheet-top\) 0 0;/s
     )
     expect(flowStyles).toContain('padding: 6px 18px calc(20px + var(--mobile-safe-area-inset-bottom, 0px));')
+    expect(flowStyles).not.toContain('.yachiyo-interactive-header .yachiyo-interactive-llm-selector')
+    expect(adaptiveClusterStyles).toContain('var(--yachiyo-press-scale, 0.98)')
   })
 
   it('keeps the regular R-corner scale and concentric navigation geometry', () => {
@@ -493,6 +547,15 @@ describe('Flow Glass & Shared Mobile Design System contracts', () => {
       assertChromium83ColorMixFallbacks(label, styles)
       assertChromium83DvhFallbacks(label, styles)
     }
+    // adaptive-action-cluster.css must also stay 100% free of Chromium 84+ flex gap (#505 P1-4).
+    const strippedCluster = adaptiveClusterStyles.replace(/\/\*[\s\S]*?\*\//g, '')
+    for (const blockMatch of strippedCluster.matchAll(/\{([^{}]+)\}/g)) {
+      if (/display:\s*(?:inline-)?flex\b/.test(blockMatch[1])) {
+        expect(blockMatch[1], 'adaptive-action-cluster.css: flex block must not use Chromium 84+ gap').not.toMatch(
+          /(?:^|;)\s*gap\s*:/
+        )
+      }
+    }
     expect(blockStyles).not.toContain('corner-shape:')
     expect(indexStyles).toContain('html[data-theme="dark"] a:not([class])')
     expect(indexStyles).toContain('html[data-theme="light"] a:not([class])')
@@ -514,12 +577,16 @@ describe('Flow Glass & Shared Mobile Design System contracts', () => {
     expect(reducedStyles).toContain('--flow-panel-backdrop: none;')
     expect(reducedStyles).toContain('--flow-header-backdrop: none;')
     expect(reducedStyles).toContain('--flow-rim-display: none;')
+    expect(reducedStyles).toContain('--flow-field-fill: rgb(236, 241, 248);')
+    expect(reducedStyles).toContain('--flow-field-fill: rgb(32, 38, 48);')
 
     const preferenceStyles = sectionBetween(
       '/* Accessibility preferences override full-quality SVG displacement and ordinary blur via root tokens. */',
       '@media (prefers-reduced-motion: reduce)'
     )
     expect(preferenceStyles).toContain('(prefers-reduced-transparency: reduce)')
+    expect(preferenceStyles).toContain('--flow-field-fill: rgb(236, 241, 248);')
+    expect(preferenceStyles).toContain('--flow-field-fill: rgb(32, 38, 48);')
     expect(preferenceStyles).toContain('(prefers-contrast: more)')
     expect(preferenceStyles).toContain('(forced-colors: active)')
     for (const selector of fullRefractionSelectors) {

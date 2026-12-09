@@ -1,5 +1,4 @@
 import { Capacitor } from '@capacitor/core'
-import { useSettingsConfirmation } from '@/components/settings/useSettingsConfirmation'
 import { Badge, Button, Flex, SimpleGrid, Switch, Text } from '@mantine/core'
 import { IconPlus } from '@tabler/icons-react'
 import { type FC, useCallback, useEffect, useState } from 'react'
@@ -65,7 +64,6 @@ type Props = {
 }
 
 const CustomServersSection: FC<Props> = (props) => {
-  const { confirm, confirmation } = useSettingsConfirmation()
   const { t } = useTranslation()
   const setSettings = useSettingsStore((state) => state.setSettings)
   const mcpSettings = useMcpSettings()
@@ -95,10 +93,7 @@ const CustomServersSection: FC<Props> = (props) => {
     setModal(null)
   }
 
-  const handleServerDelete = async (id: string) => {
-    if (!(await confirm(String(t('Are you sure you want to delete this server?'))))) {
-      return
-    }
+  const handleServerDelete = (id: string) => {
     setSettings((draft) => {
       draft.mcp.servers = draft.mcp.servers.filter((s) => s.id !== id)
     })
@@ -204,7 +199,6 @@ const CustomServersSection: FC<Props> = (props) => {
         onSave={handleServerUpdate}
         onDelete={handleServerDelete}
       />
-      {confirmation}
     </>
   )
 }

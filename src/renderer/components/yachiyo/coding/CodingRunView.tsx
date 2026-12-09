@@ -23,6 +23,7 @@ import {
   artifactPathMatches,
   buildErrorFixPrompt,
   buildPreviewCommand,
+  isPortInUseError,
   pickPreviewPort,
   startCodingBuildRun,
   stopCodingBuildRun,
@@ -71,7 +72,7 @@ export function CodingRunView({
   const reducedMotion = useReducedMotion()
   const pillTransition = useMemo(() => resolveMobileTransition(SPRING_SNAPPY, reducedMotion), [reducedMotion])
   const { data: project } = useCodingProject(projectId)
-  const { data: builds = EMPTY_BUILDS, refetch } = useCodingBuildRuns(projectId)
+  const { data: builds = EMPTY_BUILDS, refetch } = useCodingBuildRuns(projectId, { active: isActive })
   const { data: artifacts = EMPTY_ARTIFACTS, refetch: refetchArtifacts } = useCodingArtifacts(projectId)
 
   const profile = project ? getBuildTargetProfile(project.targetId) : null
@@ -242,6 +243,7 @@ export function CodingRunView({
     const targetRun = previewStartingRunRef.current || activePreviewRun
     setPreviewStartingPort(null)
     setPreviewStartingRun(null)
+    setBusy((prev) => (prev === 'preview' ? '' : prev))
     if (targetRun) {
       void stopCodingBuildRun(targetRun).then(() => refetch())
     }
@@ -259,87 +261,116 @@ export function CodingRunView({
       setPreviewError('')
       setSubTab(kind === 'preview' ? 'preview' : 'logs')
       try {
-        let previewPort = 0
-        let command = ''
         if (kind === 'preview') {
           if (profile.category !== 'web') return
-          previewPort = await pickPreviewPort(project.id)
+          let previewPort = await pickPreviewPort(project.id)
           if (runSeq !== startSeqRef.current || !mountedRef.current) return
-          command = buildPreviewCommand(profile.id, previewPort)
-        } else {
-          command =
-            kind === 'install'
-              ? profile.installCommand || ''
-              : kind === 'test'
-                ? profile.testCommand || ''
-                : profile.buildCommand
-        }
-        if (!command) return
-        const run = await startCodingBuildRun(project, kind, command, kind === 'build' ? 900_000 : 600_000)
-        if (runSeq !== startSeqRef.current || !mountedRef.current) {
-          if (kind === 'preview') await stopCodingBuildRun(run).catch(() => undefined)
+
+          for (let attempt = 0; attempt < 2; attempt += 1) {
+            const previewCommand = buildPreviewCommand(profile.id, previewPort)
+            const run = await startCodingBuildRun(project, kind, previewCommand, 600_000)
+            if (runSeq !== startSeqRef.current || !mountedRef.current) {
+              await stopCodingBuildRun(run).catch(() => undefined)
+              return
+            }
+            logCursorRef.current = { runId: run.id, stdoutOffset: 0, stderrOffset: 0, text: '' }
+            setLog('')
+            setSelectedRunId(run.id)
+
+            const controller = new AbortController()
+            previewAbortRef.current = controller
+            setPreviewStartingRun(run)
+            setPreviewStartingPort(previewPort)
+
+            const probe = await waitForLocalPreviewReady({
+              port: previewPort,
+              path: '/',
+              timeoutMs: PREVIEW_READY_TIMEOUT_MS,
+              nativeJobId: run.nativeJobId,
+              signal: controller.signal,
+            })
+
+            const superseded = runSeq !== startSeqRef.current || !mountedRef.current || controller.signal.aborted
+            if (previewAbortRef.current === controller) {
+              previewAbortRef.current = null
+            }
+            if (superseded) {
+              await stopCodingBuildRun(run).catch(() => undefined)
+              if (mountedRef.current && runSeq === startSeqRef.current) {
+                setPreviewStartingPort(null)
+                setPreviewStartingRun(null)
+                await refetch()
+              }
+              return
+            }
+
+            if (!probe.ready) {
+              // Always stop timed-out / broken preview jobs so no orphan server process leaks.
+              await stopCodingBuildRun(run).catch(() => undefined)
+              let rawOutput = ''
+              if (probe.error === 'preview_process_exited' && run.nativeJobId) {
+                const out = await platform.sandboxReadJobOutput
+                  ?.({ jobId: run.nativeJobId, stdoutOffset: 0, stderrOffset: 0 })
+                  .catch(() => null)
+                rawOutput = `${out?.stdout || ''}${out?.stderr || ''}`
+              }
+              // Auto-retry once on a fresh port if the dev server exited due to a port collision (EADDRINUSE).
+              if (attempt === 0 && probe.error === 'preview_process_exited' && isPortInUseError(rawOutput)) {
+                const picked = await pickPreviewPort(project.id)
+                if (runSeq !== startSeqRef.current || !mountedRef.current) return
+                previewPort = picked === previewPort ? (previewPort < 65_000 ? previewPort + 1 : 4173) : picked
+                continue
+              }
+              setPreviewStartingPort(null)
+              setPreviewStartingRun(null)
+              setPreviewError(formatCodingError(probe.error || 'preview_timeout', t))
+              await readLog(run, true)
+              await refetch()
+              return
+            }
+
+            setPreviewStartingPort(null)
+            setPreviewStartingRun(null)
+            if (platform.registerWorkspacePreview) {
+              const preview = await platform.registerWorkspacePreview({ port: previewPort, path: '/' })
+              if (runSeq !== startSeqRef.current || !mountedRef.current) return
+              if (preview.success && preview.id && preview.url) {
+                const current = await codingProjectStorage.get<CodingBuildRun>('builds', run.id)
+                await codingProjectStorage.put('builds', {
+                  ...(current || run),
+                  preview: { id: preview.id, url: preview.url },
+                })
+                invalidateCodingBuildRuns(project.id)
+              }
+            }
+            break
+          }
+          if (mountedRef.current) await refetch()
           return
         }
+
+        const command =
+          kind === 'install'
+            ? profile.installCommand || ''
+            : kind === 'test'
+              ? profile.testCommand || ''
+              : profile.buildCommand
+        if (!command) return
+        const run = await startCodingBuildRun(project, kind, command, kind === 'build' ? 900_000 : 600_000)
+        if (runSeq !== startSeqRef.current || !mountedRef.current) return
         logCursorRef.current = { runId: run.id, stdoutOffset: 0, stderrOffset: 0, text: '' }
         setLog('')
         setSelectedRunId(run.id)
-
-        if (kind === 'preview' && previewPort > 0) {
-          const controller = new AbortController()
-          previewAbortRef.current = controller
-          setPreviewStartingRun(run)
-          setPreviewStartingPort(previewPort)
-
-          const probe = await waitForLocalPreviewReady({
-            port: previewPort,
-            path: '/',
-            timeoutMs: PREVIEW_READY_TIMEOUT_MS,
-            nativeJobId: run.nativeJobId,
-            signal: controller.signal,
-          })
-
-          const superseded = runSeq !== startSeqRef.current || !mountedRef.current || controller.signal.aborted
-          if (previewAbortRef.current === controller) {
-            previewAbortRef.current = null
-          }
-          if (superseded) {
-            await stopCodingBuildRun(run).catch(() => undefined)
-            if (mountedRef.current && runSeq === startSeqRef.current) {
-              setPreviewStartingPort(null)
-              setPreviewStartingRun(null)
-              await refetch()
-            }
-            return
-          }
-          setPreviewStartingPort(null)
-          setPreviewStartingRun(null)
-          if (!probe.ready) {
-            // Always stop timed-out / broken preview jobs so no orphan server process leaks.
-            await stopCodingBuildRun(run).catch(() => undefined)
-            setPreviewError(formatCodingError(probe.error || 'preview_timeout', t))
-            await readLog(run, true)
-            await refetch()
-            return
-          }
-          if (platform.registerWorkspacePreview) {
-            const preview = await platform.registerWorkspacePreview({ port: previewPort, path: '/' })
-            if (runSeq !== startSeqRef.current || !mountedRef.current) return
-            if (preview.success && preview.id && preview.url) {
-              const current = await codingProjectStorage.get<CodingBuildRun>('builds', run.id)
-              await codingProjectStorage.put('builds', {
-                ...(current || run),
-                preview: { id: preview.id, url: preview.url },
-              })
-              invalidateCodingBuildRuns(project.id)
-            }
-          }
-        }
         if (mountedRef.current) await refetch()
       } catch (reason) {
         if (mountedRef.current && runSeq === startSeqRef.current) {
+          const message = formatCodingError(reason, t)
           setPreviewStartingPort(null)
           setPreviewStartingRun(null)
-          setLog(formatCodingError(reason, t))
+          setLog(message)
+          if (kind === 'preview') {
+            setPreviewError(message)
+          }
         }
       } finally {
         if (mountedRef.current && runSeq === startSeqRef.current) setBusy('')

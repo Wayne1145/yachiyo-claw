@@ -83,9 +83,9 @@ export const YachiyoChatLanding = memo(function YachiyoChatLanding({
   return (
     <motion.div
       className="yachiyo-chat-landing yachiyo-welcome-canvas"
-      initial={false}
+      initial={reduceMotion ? false : { opacity: 0, y: 8 }}
       animate={exiting ? { opacity: 0, y: -8 } : { opacity: 1, y: 0 }}
-      transition={reduceMotion ? { duration: 0.01 } : { duration: 0.12, ease: 'easeOut' }}
+      transition={reduceMotion ? { duration: 0.01 } : { duration: 0.14, ease: 'easeOut' }}
     >
       <YachiyoMark size={isSmallScreen ? 46 : 52} />
       <div className="yachiyo-welcome-header">

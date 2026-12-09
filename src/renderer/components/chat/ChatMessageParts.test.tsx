@@ -201,4 +201,64 @@ describe('ChatMessageParts — Thinking Timeline & Tool-Call Step Cards', () => 
     expect(container.querySelectorAll('.animate-spin')).toHaveLength(0)
     expect(container.textContent).toContain('1 results')
   })
+
+  it('hides completed or running agent_complete / agent_blocked control cards instead of leaking developer JSON', () => {
+    const completePart: MessageToolCallPart = {
+      type: 'tool-call',
+      state: 'result',
+      toolCallId: 'tc-complete',
+      toolName: 'agent_complete',
+      args: { summary: 'Ubuntu 24.04 is healthy.', evidence: ['uname -a'] },
+      result: { ok: true, code: 'agent_completed', summary: 'Ubuntu 24.04 is healthy.', evidence: ['uname -a'] },
+    }
+    const { container, rerender, getByTestId } = render(
+      wrap(
+        <div data-testid="terminal-slot">
+          <ToolCallPartUI part={completePart} />
+        </div>
+      )
+    )
+    expect(container.querySelector('.yachiyo-tool-card')).toBeNull()
+    expect(getByTestId('terminal-slot').textContent).toBe('')
+
+    // Legacy message fallback when no sibling reply text exists renders clean prose without a raw JSON tool card.
+    rerender(
+      wrap(
+        <div data-testid="terminal-slot">
+          <ToolCallPartUI part={completePart} hasVisibleReplyText={false} />
+        </div>
+      )
+    )
+    expect(container.querySelector('.yachiyo-tool-card')).toBeNull()
+    expect(getByTestId('terminal-slot').textContent).toContain('Ubuntu 24.04 is healthy.')
+    expect(getByTestId('terminal-slot').textContent).not.toContain('agent_completed')
+
+    // Pending control tool call also never flashes a raw developer card.
+    rerender(
+      wrap(
+        <div data-testid="terminal-slot">
+          <ToolCallPartUI part={{ ...completePart, toolName: 'agent_blocked', state: 'call' }} />
+        </div>
+      )
+    )
+    expect(container.querySelector('.yachiyo-tool-card')).toBeNull()
+    expect(getByTestId('terminal-slot').textContent).toBe('')
+
+    // Tool-call error state remains visible for debugging.
+    rerender(
+      wrap(
+        <div data-testid="terminal-slot">
+          <ToolCallPartUI
+            part={{
+              ...completePart,
+              state: 'error',
+              result: { error: 'Invalid arguments for agent_complete' },
+            }}
+          />
+        </div>
+      )
+    )
+    expect(container.querySelector('.yachiyo-tool-card')).not.toBeNull()
+    expect(getByTestId('terminal-slot').textContent).toContain('Invalid arguments for agent_complete')
+  })
 })

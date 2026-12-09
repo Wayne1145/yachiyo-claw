@@ -889,4 +889,86 @@ describe('LocalNativeModel', () => {
       { maxTokens: undefined, ephemeral: undefined },
     ])
   })
+
+  it('forwards { type: reset } to stream consumers and clears stale pre-reset text in chat()', async () => {
+    const adapter: LocalInferenceAdapter = {
+      isAvailable: vi.fn(async () => true),
+      checkAvailability: vi.fn(async () => ({ available: true, runtime: 'llama.cpp' })),
+      async *stream() {
+        yield { type: 'text', text: 'stale pre-crash text ' }
+        yield { type: 'reset' }
+        yield { type: 'text', text: 'clean retry reply' }
+      },
+    }
+    const model = new LocalNativeModel({ modelId: 'deepseek-r1-7b-gguf' } as never, dependencies(adapter))
+
+    const events = []
+    for await (const event of model.chatStream([{ role: 'user', content: 'hi' }], {})) {
+      events.push(event)
+    }
+    expect(events.map((event) => event.type)).toEqual(['text-delta', 'reset', 'text-delta', 'finish'])
+
+    const result = await model.chat([{ role: 'user', content: 'hi' }], {})
+    expect(result.contentParts).toEqual([{ type: 'text', text: 'clean retry reply' }])
+  })
+
+  it('falls back to TS Gemma 4 parser when Rust localRepairToolCalls returns empty events for <|call>', async () => {
+    rustCoreMocks.isRustCoreAvailable.mockResolvedValue(true)
+    rustCoreMocks.localRepairToolCalls.mockResolvedValue({
+      events: [],
+      repairedCount: 0,
+      droppedCount: 0,
+      safePrefixLen: 0,
+    })
+
+    const repaired = await repairLocalToolCallsWithRustFallback({
+      rawOutput: '<|call>call:weather_lookup{city:<|"|>Tokyo<|"|>}<call|>',
+      allowedTools: ['weather_lookup'],
+      requestId: 'rust-empty-g4',
+    })
+
+    expect(repaired.usedRustCore).toBe(false)
+    expect(repaired.calls).toEqual([
+      { callId: 'rust-empty-g4-tool-1', name: 'weather_lookup', arguments: { city: 'Tokyo' } },
+    ])
+  })
+
+  it('truncates oversized single-turn user paste with head+tail preservation when tools share a small context', async () => {
+    let capturedUserText = ''
+    const adapter: LocalInferenceAdapter = {
+      isAvailable: vi.fn(async () => true),
+      checkAvailability: vi.fn(async () => ({ available: true, runtime: 'llama.cpp' })),
+      async *stream(_modelId, input) {
+        const userMsg = (input.messages as Array<{ role?: string; content?: unknown }>).find((m) => m.role === 'user')
+        capturedUserText = typeof userMsg?.content === 'string' ? userMsg.content : ''
+        yield { type: 'text', text: 'Analyzed log.' }
+      },
+    }
+    const model = new LocalNativeModel(
+      { modelId: 'gemma-4-e4b', capabilities: ['tool_use'], contextWindow: 2048 } as never,
+      dependencies(adapter),
+    )
+    const hugePaste = `HEAD_MARKER ${'log line 1234567890 '.repeat(1000)} TAIL_MARKER`
+    const tools = Object.fromEntries(
+      ['tool_a', 'tool_b', 'tool_c', 'tool_d'].map((name) => [
+        name,
+        tool({ description: `${name} desc`, inputSchema: z.object({}), execute: async () => ({}) }),
+      ]),
+    )
+
+    for await (const _event of model.chatStream(
+      [
+        { role: 'system', content: 'You are Yachiyo.' },
+        { role: 'user', content: hugePaste },
+      ],
+      { tools },
+    )) {
+      // Exhaust stream
+    }
+
+    expect(capturedUserText.length).toBeLessThan(3500)
+    expect(capturedUserText).toContain('HEAD_MARKER')
+    expect(capturedUserText).toContain('TAIL_MARKER')
+    expect(capturedUserText).toContain('[truncated for local context]')
+  })
 })

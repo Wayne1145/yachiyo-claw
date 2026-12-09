@@ -42,6 +42,8 @@ const JOB_STATE_KEYS: Record<string, string> = {
   interrupted: '已取消',
 }
 
+const MAX_JOB_OUTPUT_CHARS = 200_000
+
 const DIAGNOSTIC_PRESETS = [
   'node -v',
   'python3 --version',
@@ -85,7 +87,8 @@ function DeveloperEnvironmentPage() {
   const [status, setStatus] = useState<NativeSandboxStatus | null>(null)
   const [ubuntuStatus, setUbuntuStatus] = useState<NativeUbuntuStatus | null>(null)
   const [progress, setProgress] = useState<NativeSandboxProgress | null>(null)
-  const [busy, setBusy] = useState<'install' | 'android-toolchain' | 'run' | 'reset' | null>(null)
+  const [busy, setBusy] = useState<'install' | 'android-toolchain' | 'reset' | null>(null)
+  const [runningCommand, setRunningCommand] = useState(false)
   const [manualRefreshing, setManualRefreshing] = useState(false)
   const [command, setCommand] = useState('node -v && python3 --version && git --version')
   const [lastResult, setLastResult] = useState<TerminalRunResult | null>(null)
@@ -101,6 +104,7 @@ function DeveloperEnvironmentPage() {
   const copyTimerRef = useRef<number | null>(null)
   const mountedRef = useRef(true)
   const refreshingRef = useRef(false)
+  const runSeqRef = useRef(0)
 
   const readSingleJobOutput = useCallback(async (jobId: string) => {
     const offsets = outputOffsets.current[jobId] || { stdout: 0, stderr: 0 }
@@ -110,10 +114,15 @@ function DeveloperEnvironmentPage() {
     if (!mountedRef.current || !chunk) return
     outputOffsets.current[jobId] = { stdout: chunk.stdoutOffset, stderr: chunk.stderrOffset }
     if (chunk.stdout || chunk.stderr) {
-      setJobOutput((current) => ({
-        ...current,
-        [jobId]: `${current[jobId] || ''}${chunk.stdout}${chunk.stderr}`,
-      }))
+      setJobOutput((current) => {
+        const combined = `${current[jobId] || ''}${chunk.stdout}${chunk.stderr}`
+        const bounded =
+          combined.length > MAX_JOB_OUTPUT_CHARS ? combined.slice(-MAX_JOB_OUTPUT_CHARS) : combined
+        return {
+          ...current,
+          [jobId]: bounded,
+        }
+      })
     }
   }, [])
 
@@ -232,24 +241,26 @@ function DeveloperEnvironmentPage() {
 
   const runCommand = async (overrideCommand?: string) => {
     const trimmedCommand = (overrideCommand ?? command).trim()
-    if (!trimmedCommand || busy !== null) return
+    if (!trimmedCommand || runningCommand || busy !== null) return
     if (overrideCommand !== undefined) {
       setCommand(overrideCommand)
     }
-    setBusy('run')
+    const seq = ++runSeqRef.current
+    setRunningCommand(true)
     setError(null)
     const startedAt = Date.now()
     try {
       if (!status?.workingDirectory) {
         await yachiyoSandboxNative.init({ workingDirectory: 'default' })
       }
+      if (runSeqRef.current !== seq || !mountedRef.current) return
       const execOptions: SandboxExecWithWorkingDirOptions = {
         command: trimmedCommand,
         timeout: 120_000,
         workingDirectory: 'default',
       }
       const result = await yachiyoSandboxNative.exec(execOptions)
-      if (mountedRef.current) {
+      if (mountedRef.current && runSeqRef.current === seq) {
         setLastResult({
           command: trimmedCommand,
           stdout: result.stdout || '',
@@ -259,11 +270,21 @@ function DeveloperEnvironmentPage() {
         })
       }
     } catch (runError) {
-      if (mountedRef.current) {
+      if (mountedRef.current && runSeqRef.current === seq) {
         setError(runError instanceof Error ? runError.message : String(runError))
       }
     } finally {
-      if (mountedRef.current) setBusy(null)
+      if (mountedRef.current && runSeqRef.current === seq) {
+        setRunningCommand(false)
+      }
+    }
+  }
+
+  const stopRunningCommand = () => {
+    runSeqRef.current += 1
+    setRunningCommand(false)
+    if (typeof yachiyoSandboxNative.kill === 'function') {
+      void yachiyoSandboxNative.kill().catch(() => undefined)
     }
   }
 
@@ -364,7 +385,7 @@ function DeveloperEnvironmentPage() {
         action={
           <Group gap="sm" wrap="nowrap">
             <Badge
-              color={status?.toolchainReady ? 'green' : sandboxInstalling ? 'chatbox-brand' : 'gray'}
+              color={status?.toolchainReady ? 'chatbox-success' : sandboxInstalling ? 'chatbox-brand' : 'gray'}
               variant="light"
               radius="xl"
             >
@@ -396,7 +417,7 @@ function DeveloperEnvironmentPage() {
                     size="xs"
                     radius="xl"
                     variant="light"
-                    color={ubuntuStatus.ready ? 'green' : ubuntuStatus.installed ? 'chatbox-brand' : 'gray'}
+                    color={ubuntuStatus.ready ? 'chatbox-success' : ubuntuStatus.installed ? 'chatbox-brand' : 'gray'}
                   >
                     Ubuntu {ubuntuStatus.version || '24.04'} ·{' '}
                     {ubuntuStatus.ready ? t('已就绪') : ubuntuStatus.installed ? t('基础环境已安装') : t('未安装')}
@@ -426,7 +447,7 @@ function DeveloperEnvironmentPage() {
               <ActionIcon
                 size={36}
                 variant="subtle"
-                color={copiedTarget === 'workspace' ? 'green' : 'gray'}
+                color={copiedTarget === 'workspace' ? 'chatbox-success' : 'gray'}
                 aria-label={String(t('Copy'))}
                 onClick={() => handleCopy(status?.workingDirectory?.trim() || '', 'workspace')}
               >
@@ -496,7 +517,7 @@ function DeveloperEnvironmentPage() {
                   <Text size="sm" fw={620}>
                     Android SDK / Gradle
                   </Text>
-                  <Badge color={status.androidToolchainReady ? 'green' : 'gray'} variant="light" radius="xl" size="sm">
+                  <Badge color={status.androidToolchainReady ? 'chatbox-success' : 'gray'} variant="light" radius="xl" size="sm">
                     {status.androidToolchainReady ? t('已就绪') : t('未安装')}
                   </Badge>
                 </Group>
@@ -534,7 +555,7 @@ function DeveloperEnvironmentPage() {
               size="sm"
               radius="xl"
               variant="light"
-              color={lastResult.exitCode === 0 ? 'green' : 'red'}
+              color={lastResult.exitCode === 0 ? 'chatbox-success' : 'red'}
               style={{ fontVariantNumeric: 'tabular-nums' }}
             >
               {lastResult.exitCode === 0 ? t('通过') : t('失败')} · exit {lastResult.exitCode}
@@ -551,7 +572,7 @@ function DeveloperEnvironmentPage() {
                 type="button"
                 className="settings-dev-preset-chip"
                 data-active={active || undefined}
-                disabled={busy !== null}
+                disabled={runningCommand || busy !== null}
                 onClick={() => {
                   if (status?.toolchainReady) {
                     void runCommand(preset)
@@ -580,7 +601,7 @@ function DeveloperEnvironmentPage() {
           autosize
           minRows={2}
           maxRows={6}
-          disabled={!status?.toolchainReady || busy !== null}
+          disabled={!status?.toolchainReady || runningCommand || busy !== null}
           styles={{ input: { fontFamily: 'ui-monospace, Consolas, monospace', fontSize: '0.82rem' } }}
         />
 
@@ -589,19 +610,29 @@ function DeveloperEnvironmentPage() {
             leftSection={<IconPlayerPlay size={16} />}
             variant="light"
             color="chatbox-brand"
-            loading={busy === 'run'}
-            disabled={!status?.toolchainReady || busy !== null || !command.trim()}
+            loading={runningCommand}
+            disabled={!status?.toolchainReady || runningCommand || busy !== null || !command.trim()}
             onClick={() => void runCommand()}
           >
             {t('运行')}
           </Button>
+          {runningCommand && (
+            <Button
+              variant="light"
+              color="red"
+              leftSection={<IconPlayerStop size={16} />}
+              onClick={stopRunningCommand}
+            >
+              {t('中止')}
+            </Button>
+          )}
           {lastResult && (
             <Button
               variant="subtle"
               color="gray"
               size="xs"
               leftSection={<IconX size={14} />}
-              disabled={busy === 'run'}
+              disabled={runningCommand}
               onClick={() => setLastResult(null)}
             >
               {t('清空')}
@@ -620,7 +651,7 @@ function DeveloperEnvironmentPage() {
                 <ActionIcon
                   size={36}
                   variant="subtle"
-                  color={copiedTarget === 'output' ? 'green' : 'gray'}
+                  color={copiedTarget === 'output' ? 'chatbox-success' : 'gray'}
                   aria-label={String(t('Copy'))}
                   disabled={!formattedConsoleText}
                   onClick={() => handleCopy(formattedConsoleText, 'output')}
@@ -720,6 +751,11 @@ function DeveloperEnvironmentPage() {
                 </div>
               )
             })}
+            {jobs.length > 12 && (
+              <Text size="xs" c="chatbox-tertiary">
+                {t('仅展示最近 12 条任务（共 {{count}} 条）', { count: jobs.length })}
+              </Text>
+            )}
             {selectedJobId && (
               <div className="settings-dev-console">
                 <div className="settings-dev-console-bar">
@@ -730,7 +766,7 @@ function DeveloperEnvironmentPage() {
                     <ActionIcon
                       size={36}
                       variant="subtle"
-                      color={copiedTarget === 'job' ? 'green' : 'gray'}
+                      color={copiedTarget === 'job' ? 'chatbox-success' : 'gray'}
                       aria-label={String(t('Copy'))}
                       disabled={!selectedJobText}
                       onClick={() => handleCopy(selectedJobText, 'job')}

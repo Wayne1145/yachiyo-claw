@@ -7,6 +7,7 @@ import static org.junit.Assert.assertTrue;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.regex.Pattern;
 import org.junit.Test;
 
 public class SandboxWalkAndBinaryPolicyTest {
@@ -83,6 +84,24 @@ public class SandboxWalkAndBinaryPolicyTest {
             assertEquals(10, second.nextOffset());
         } finally {
             Files.deleteIfExists(temp.toPath());
+        }
+    }
+
+    @Test
+    public void grepFileContentSkipsBinaryFilesAndMatchesUtf8Lines() throws Exception {
+        File pngFile = Files.createTempFile("yachiyo-grep-bin", ".png").toFile();
+        File textFile = Files.createTempFile("yachiyo-grep-txt", ".ts").toFile();
+        try {
+            Files.write(pngFile.toPath(), new byte[] {(byte) 0x89, 0x50, 0x4E, 0x47, 0x00, (byte) 0xFF, (byte) 0xFE});
+            Files.write(textFile.toPath(), "const alpha = 1\nconst target = 'match'\n".getBytes(StandardCharsets.UTF_8));
+            StringBuilder out = new StringBuilder();
+            Pattern pattern = Pattern.compile("target|PNG");
+            YachiyoSandboxPlugin.grepFileContent(pngFile, "public/icon.png", pattern, out);
+            YachiyoSandboxPlugin.grepFileContent(textFile, "src/app.ts", pattern, out);
+            assertEquals("src/app.ts:2:const target = 'match'\n", out.toString());
+        } finally {
+            Files.deleteIfExists(pngFile.toPath());
+            Files.deleteIfExists(textFile.toPath());
         }
     }
 }

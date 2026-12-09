@@ -2296,8 +2296,40 @@ pub fn parse_gemini_response(
     })
 }
 
-/// Extract `<tool_call>{...}</tool_call>` blocks from local model output (Gemma 4 / Qwen 3.5).
+/// Extract structured tool calls from local model output across:
+/// - `<tool_call>{...}</tool_call>` (Qwen 3.5 / generic XML JSON)
+/// - `<|call>call:NAME{...}<call|>` (Gemma 4 native tool protocol, including `<|"|>`, `<escape>`/`</escape>`, nested objects/arrays, `default_api:` prefix, and unclosed trailing calls)
+/// - `<start_function_call>call:NAME{...}<end_function_call>` (FunctionGemma)
 pub fn parse_local_tool_calls(raw: &str, step_index: u32) -> (String, Vec<AgentToolCall>) {
+    let (xml_text, xml_calls) = parse_xml_local_tool_calls(raw, step_index);
+    if !xml_calls.is_empty() {
+        return (xml_text, xml_calls);
+    }
+
+    let (g4_text, g4_calls) = parse_delimited_gemma_calls(
+        raw,
+        step_index,
+        "<|call>",
+        "<call|>",
+    );
+    if !g4_calls.is_empty() {
+        return (g4_text, g4_calls);
+    }
+
+    let (fg_text, fg_calls) = parse_delimited_gemma_calls(
+        raw,
+        step_index,
+        "<start_function_call>",
+        "<end_function_call>",
+    );
+    if !fg_calls.is_empty() {
+        return (fg_text, fg_calls);
+    }
+
+    (raw.trim().to_string(), Vec::new())
+}
+
+fn parse_xml_local_tool_calls(raw: &str, step_index: u32) -> (String, Vec<AgentToolCall>) {
     let mut text_out = String::new();
     let mut calls = Vec::new();
     let mut cursor = raw;
@@ -2330,6 +2362,443 @@ pub fn parse_local_tool_calls(raw: &str, step_index: u32) -> (String, Vec<AgentT
 
     text_out.push_str(cursor);
     (text_out.trim().to_string(), calls)
+}
+
+const GEMMA4_STR_DELIM: &str = "<|\"|>";
+const GEMMA4_ESC_OPEN: &str = "<escape>";
+const GEMMA4_ESC_CLOSE: &str = "</escape>";
+const GEMMA4_MAX_DEPTH: usize = 16;
+
+fn parse_delimited_gemma_calls(
+    raw: &str,
+    step_index: u32,
+    open_tag: &str,
+    close_tag: &str,
+) -> (String, Vec<AgentToolCall>) {
+    let bytes = raw.as_bytes();
+    let open = open_tag.as_bytes();
+    let close = close_tag.as_bytes();
+    let mut text_out = String::new();
+    let mut calls = Vec::new();
+    let mut cursor = 0usize;
+    let mut scan = 0usize;
+
+    while scan < bytes.len() {
+        let Some(rel_open) = find_ascii_ci(&bytes[scan..], open) else {
+            break;
+        };
+        let open_idx = scan + rel_open;
+        let mut p = skip_ascii_ws(raw, open_idx + open.len());
+        if bytes.len().saturating_sub(p) < 5 || !bytes[p..p + 5].eq_ignore_ascii_case(b"call:") {
+            scan = open_idx + open.len();
+            continue;
+        }
+        p += 5;
+        let name_start = p;
+        while p < bytes.len() && bytes[p] != b'{' && !bytes[p].is_ascii_whitespace() {
+            p += 1;
+        }
+        let raw_name = &raw[name_start..p];
+        p = skip_ascii_ws(raw, p);
+        if p >= bytes.len()
+            || bytes[p] != b'{'
+            || raw_name.is_empty()
+            || raw_name.len() > 120
+            || !raw_name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
+        {
+            scan = open_idx + open.len();
+            continue;
+        }
+
+        let brace_start = p;
+        let (parsed_opt, span_end) = if let Some(brace_end) =
+            find_gemma_matching_brace(raw, brace_start)
+        {
+            let after_brace = skip_ascii_ws(raw, brace_end + 1);
+            if bytes.len().saturating_sub(after_brace) >= close.len()
+                && bytes[after_brace..after_brace + close.len()].eq_ignore_ascii_case(close)
+            {
+                (
+                    parse_gemma_object_literal(&raw[brace_start..=brace_end]),
+                    after_brace + close.len(),
+                )
+            } else if after_brace >= bytes.len()
+                || (bytes.len().saturating_sub(after_brace) >= open.len()
+                    && bytes[after_brace..after_brace + open.len()].eq_ignore_ascii_case(open))
+            {
+                (
+                    parse_gemma_object_literal(&raw[brace_start..=brace_end]),
+                    after_brace,
+                )
+            } else {
+                scan = open_idx + open.len();
+                continue;
+            }
+        } else if let Some(balanced) = balance_unclosed_gemma_object(&raw[brace_start..], 4) {
+            (parse_gemma_object_literal(&balanced), raw.len())
+        } else {
+            scan = open_idx + open.len();
+            continue;
+        };
+
+        scan = span_end;
+        let Some(args) = parsed_opt else {
+            continue;
+        };
+        let resolved_name = raw_name.strip_prefix("default_api:").unwrap_or(raw_name);
+        if resolved_name.is_empty() {
+            continue;
+        }
+
+        text_out.push_str(&raw[cursor..open_idx]);
+        calls.push(AgentToolCall {
+            id: format!("local-call-{step_index}-{}", calls.len()),
+            name: resolved_name.to_string(),
+            arguments: args,
+        });
+        cursor = span_end;
+    }
+
+    text_out.push_str(&raw[cursor..]);
+    (text_out.trim().to_string(), calls)
+}
+
+fn find_ascii_ci(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || needle.len() > haystack.len() {
+        return None;
+    }
+    let first = needle[0].to_ascii_lowercase();
+    for i in 0..=haystack.len() - needle.len() {
+        if haystack[i].to_ascii_lowercase() == first
+            && haystack[i..i + needle.len()].eq_ignore_ascii_case(needle)
+        {
+            return Some(i);
+        }
+    }
+    None
+}
+
+fn skip_ascii_ws(s: &str, mut idx: usize) -> usize {
+    let bytes = s.as_bytes();
+    while idx < bytes.len() && bytes[idx].is_ascii_whitespace() {
+        idx += 1;
+    }
+    idx
+}
+
+fn find_gemma_escape_close(s: &str, start: usize) -> Option<(usize, usize)> {
+    let tail = &s[start..];
+    match (tail.find(GEMMA4_ESC_OPEN), tail.find(GEMMA4_ESC_CLOSE)) {
+        (Some(a), Some(b)) if a <= b => Some((start + a, GEMMA4_ESC_OPEN.len())),
+        (Some(_), Some(b)) => Some((start + b, GEMMA4_ESC_CLOSE.len())),
+        (Some(a), None) => Some((start + a, GEMMA4_ESC_OPEN.len())),
+        (None, Some(b)) => Some((start + b, GEMMA4_ESC_CLOSE.len())),
+        (None, None) => None,
+    }
+}
+
+fn scan_gemma_quoted_end(s: &str, start: usize, quote: u8) -> Option<usize> {
+    let bytes = s.as_bytes();
+    if start >= bytes.len() || bytes[start] != quote {
+        return None;
+    }
+    let mut i = start + 1;
+    let mut esc = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if esc {
+            esc = false;
+        } else if b == b'\\' {
+            esc = true;
+        } else if b == quote {
+            return Some(i + 1);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn find_gemma_matching_brace(text: &str, open_brace: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    if open_brace >= bytes.len() || bytes[open_brace] != b'{' {
+        return None;
+    }
+    let mut depth = 0usize;
+    let mut i = open_brace;
+    while i < bytes.len() {
+        if text[i..].starts_with(GEMMA4_STR_DELIM) {
+            let start = i + GEMMA4_STR_DELIM.len();
+            let end = text[start..].find(GEMMA4_STR_DELIM)?;
+            i = start + end + GEMMA4_STR_DELIM.len();
+            continue;
+        }
+        if text[i..].starts_with(GEMMA4_ESC_OPEN) {
+            let start = i + GEMMA4_ESC_OPEN.len();
+            let (end, clen) = find_gemma_escape_close(text, start)?;
+            i = end + clen;
+            continue;
+        }
+        let b = bytes[i];
+        if b == b'"' || b == b'\'' {
+            i = scan_gemma_quoted_end(text, i, b)?;
+            continue;
+        }
+        if b == b'{' {
+            depth += 1;
+        } else if b == b'}' {
+            depth = depth.saturating_sub(1);
+            if depth == 0 {
+                return Some(i);
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn balance_unclosed_gemma_object(input: &str, max_missing: usize) -> Option<String> {
+    let bytes = input.as_bytes();
+    if bytes.first() != Some(&b'{') {
+        return None;
+    }
+    let mut stack = Vec::new();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if input[i..].starts_with(GEMMA4_STR_DELIM) {
+            let start = i + GEMMA4_STR_DELIM.len();
+            let end = input[start..].find(GEMMA4_STR_DELIM)?;
+            i = start + end + GEMMA4_STR_DELIM.len();
+            continue;
+        }
+        if input[i..].starts_with(GEMMA4_ESC_OPEN) {
+            let start = i + GEMMA4_ESC_OPEN.len();
+            let (end, clen) = find_gemma_escape_close(input, start)?;
+            i = end + clen;
+            continue;
+        }
+        let b = bytes[i];
+        if b == b'"' || b == b'\'' {
+            i = scan_gemma_quoted_end(input, i, b)?;
+            continue;
+        }
+        match b {
+            b'{' => stack.push('}'),
+            b'[' => stack.push(']'),
+            b'}' | b']' => {
+                if stack.last() == Some(&(b as char)) {
+                    stack.pop();
+                } else {
+                    return None;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    if stack.is_empty() || stack.len() > max_missing {
+        return None;
+    }
+    let base = input.trim_end().trim_end_matches(',').trim_end();
+    let mut out = String::with_capacity(base.len() + stack.len());
+    out.push_str(base);
+    while let Some(c) = stack.pop() {
+        out.push(c);
+    }
+    Some(out)
+}
+
+fn parse_gemma_object_literal(input: &str) -> Option<Value> {
+    let mut parser = GemmaLiteralParser { input, cursor: 0 };
+    parser.skip_ws();
+    let val = parser.parse_object(0)?;
+    parser.skip_ws();
+    if parser.cursor == input.len() {
+        Some(val)
+    } else {
+        None
+    }
+}
+
+struct GemmaLiteralParser<'a> {
+    input: &'a str,
+    cursor: usize,
+}
+
+impl<'a> GemmaLiteralParser<'a> {
+    fn skip_ws(&mut self) {
+        self.cursor = skip_ascii_ws(self.input, self.cursor);
+    }
+
+    fn peek(&self) -> Option<u8> {
+        self.input.as_bytes().get(self.cursor).copied()
+    }
+
+    fn parse_object(&mut self, depth: usize) -> Option<Value> {
+        if depth > GEMMA4_MAX_DEPTH || self.peek() != Some(b'{') {
+            return None;
+        }
+        self.cursor += 1;
+        let mut map = serde_json::Map::new();
+        self.skip_ws();
+        if self.peek() == Some(b'}') {
+            self.cursor += 1;
+            return Some(Value::Object(map));
+        }
+        while self.cursor < self.input.len() {
+            self.skip_ws();
+            if self.peek() == Some(b'}') {
+                self.cursor += 1;
+                return Some(Value::Object(map));
+            }
+            let key = self.read_key()?;
+            self.skip_ws();
+            if self.peek() != Some(b':') {
+                return None;
+            }
+            self.cursor += 1;
+            self.skip_ws();
+            let val = self.parse_value(depth + 1)?;
+            map.insert(key, val);
+            self.skip_ws();
+            match self.peek() {
+                Some(b',') => self.cursor += 1,
+                Some(b'}') => {
+                    self.cursor += 1;
+                    return Some(Value::Object(map));
+                }
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    fn parse_array(&mut self, depth: usize) -> Option<Value> {
+        if depth > GEMMA4_MAX_DEPTH || self.peek() != Some(b'[') {
+            return None;
+        }
+        self.cursor += 1;
+        let mut arr = Vec::new();
+        self.skip_ws();
+        if self.peek() == Some(b']') {
+            self.cursor += 1;
+            return Some(Value::Array(arr));
+        }
+        while self.cursor < self.input.len() {
+            self.skip_ws();
+            if self.peek() == Some(b']') {
+                self.cursor += 1;
+                return Some(Value::Array(arr));
+            }
+            arr.push(self.parse_value(depth + 1)?);
+            self.skip_ws();
+            match self.peek() {
+                Some(b',') => self.cursor += 1,
+                Some(b']') => {
+                    self.cursor += 1;
+                    return Some(Value::Array(arr));
+                }
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    fn parse_value(&mut self, depth: usize) -> Option<Value> {
+        if depth > GEMMA4_MAX_DEPTH {
+            return None;
+        }
+        self.skip_ws();
+        let rest = &self.input[self.cursor..];
+        if rest.is_empty() {
+            return None;
+        }
+        if rest.starts_with(GEMMA4_STR_DELIM) {
+            return Some(Value::String(self.read_gemma4_str()?));
+        }
+        if rest.starts_with(GEMMA4_ESC_OPEN) {
+            return Some(Value::String(self.read_escape_str()?));
+        }
+        match self.peek()? {
+            b'"' => Some(Value::String(self.read_json_str()?)),
+            b'{' => self.parse_object(depth + 1),
+            b'[' => self.parse_array(depth + 1),
+            _ => {
+                let start = self.cursor;
+                let bytes = self.input.as_bytes();
+                while self.cursor < bytes.len()
+                    && !matches!(bytes[self.cursor], b',' | b'}' | b']')
+                    && !bytes[self.cursor].is_ascii_whitespace()
+                {
+                    self.cursor += 1;
+                }
+                match &self.input[start..self.cursor] {
+                    "true" | "True" => Some(Value::Bool(true)),
+                    "false" | "False" => Some(Value::Bool(false)),
+                    "null" | "None" => Some(Value::Null),
+                    num => serde_json::from_str::<serde_json::Number>(num)
+                        .ok()
+                        .map(Value::Number),
+                }
+            }
+        }
+    }
+
+    fn read_key(&mut self) -> Option<String> {
+        let rest = &self.input[self.cursor..];
+        if rest.starts_with(GEMMA4_STR_DELIM) {
+            return self.read_gemma4_str();
+        }
+        if rest.starts_with(GEMMA4_ESC_OPEN) {
+            return self.read_escape_str();
+        }
+        if self.peek() == Some(b'"') {
+            return self.read_json_str();
+        }
+        let start = self.cursor;
+        let bytes = self.input.as_bytes();
+        while self.cursor < bytes.len()
+            && bytes[self.cursor] != b':'
+            && !bytes[self.cursor].is_ascii_whitespace()
+        {
+            self.cursor += 1;
+        }
+        let key = &self.input[start..self.cursor];
+        if !key.is_empty()
+            && key.len() <= 120
+            && key
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        {
+            Some(key.to_owned())
+        } else {
+            None
+        }
+    }
+
+    fn read_gemma4_str(&mut self) -> Option<String> {
+        let start = self.cursor + GEMMA4_STR_DELIM.len();
+        let rel = self.input[start..].find(GEMMA4_STR_DELIM)?;
+        let out = self.input[start..start + rel].to_owned();
+        self.cursor = start + rel + GEMMA4_STR_DELIM.len();
+        Some(out)
+    }
+
+    fn read_escape_str(&mut self) -> Option<String> {
+        let start = self.cursor + GEMMA4_ESC_OPEN.len();
+        let (close_idx, close_len) = find_gemma_escape_close(self.input, start)?;
+        let out = self.input[start..close_idx].to_owned();
+        self.cursor = close_idx + close_len;
+        Some(out)
+    }
+
+    fn read_json_str(&mut self) -> Option<String> {
+        let end = scan_gemma_quoted_end(self.input, self.cursor, b'"')?;
+        let parsed = serde_json::from_str::<String>(&self.input[self.cursor..end]).ok()?;
+        self.cursor = end;
+        Some(parsed)
+    }
 }
 
 fn strip_code_fences(input: &str) -> &str {
@@ -2386,4 +2855,41 @@ fn strip_trailing_commas(input: &str) -> String {
         i += 1;
     }
     out
+}
+
+#[cfg(test)]
+mod local_gemma4_tool_tests {
+    use super::*;
+
+    #[test]
+    fn parses_gemma4_and_function_gemma_calls_in_headless_local_runtime() {
+        let raw = concat!(
+            "Inspecting file. ",
+            "<|call>call:default_api:workspace_read{",
+            "path:<|\"|>notes/{draft}.md<|\"|>,",
+            "options:{encoding:<escape>utf-8</escape>,lines:[1,20]}",
+            "}<call|>",
+            " Done."
+        );
+        let (text, calls) = parse_local_tool_calls(raw, 2);
+        assert_eq!(text, "Inspecting file.  Done.");
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].id, "local-call-2-0");
+        assert_eq!(calls[0].name, "workspace_read");
+        assert_eq!(
+            calls[0].arguments,
+            json!({
+                "path": "notes/{draft}.md",
+                "options": { "encoding": "utf-8", "lines": [1, 20] }
+            })
+        );
+
+        // Unclosed trailing Gemma 4 call recovers cleanly on headless truncation.
+        let trunc = "Reading <|call>call:workspace_read{path:<|\"|>a.txt<|\"|>,meta:{ok:true";
+        let (t2, c2) = parse_local_tool_calls(trunc, 3);
+        assert_eq!(t2, "Reading");
+        assert_eq!(c2.len(), 1);
+        assert_eq!(c2[0].name, "workspace_read");
+        assert_eq!(c2[0].arguments, json!({"path": "a.txt", "meta": {"ok": true}}));
+    }
 }

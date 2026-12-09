@@ -504,6 +504,12 @@ impl StorageEngine {
         self.cipher.read().is_some()
     }
 
+    /// Triggers throttled Direct Boot lazy-retry (when encryption is required and cipher is not yet
+    /// loaded) and returns whether Keystore-backed memory encryption is active.
+    pub fn try_recover_keystore_if_needed(&self) -> bool {
+        self.resolve_cipher_with_lazy_retry().is_some()
+    }
+
     pub(crate) fn active_cipher(&self) -> Option<Arc<MemoryCipher>> {
         self.cipher.read().clone()
     }
@@ -654,14 +660,14 @@ fn configure_readonly_connection(conn: &Connection) -> YachiyoResult<()> {
         "PRAGMA query_only = ON;
          PRAGMA busy_timeout = 5000;
          PRAGMA temp_store = MEMORY;
-         PRAGMA cache_size = -8000;",
+         PRAGMA cache_size = -4000;",
     )
     .map_err(|e| YachiyoError::Storage(format!("sqlite_readonly_pragma_failed: {e}")))
 }
 
 fn configure_connection(conn: &Connection, enable_wal: bool) -> YachiyoResult<()> {
     let wal_pragma = if enable_wal {
-        "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;"
+        "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA journal_size_limit = 8388608;"
     } else {
         "PRAGMA synchronous = OFF;"
     };

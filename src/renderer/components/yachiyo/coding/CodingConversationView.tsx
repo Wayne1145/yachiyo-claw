@@ -255,7 +255,8 @@ export function CodingConversationView({
                       </Text>
                       {previousUserMessage && !isStreaming && (
                         <Button
-                          size="compact-xs"
+                          className="coding-chat-retry-btn"
+                          size="compact-md"
                           variant="light"
                           color="red"
                           onClick={() => void dispatchText(getMessageText(previousUserMessage, true, false))}
@@ -304,7 +305,8 @@ export function CodingConversationView({
               {sendError}
             </Text>
             <Button
-              size="compact-xs"
+              className="coding-chat-retry-btn"
+              size="compact-md"
               variant="light"
               color="red"
               disabled={!input.trim() || sending || isStreaming}

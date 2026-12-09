@@ -220,10 +220,36 @@ final class UpdateDownloadPolicy {
     }
 
     /**
-     * Validates redirect targets for APK downloads and static manifest downloads.
-     * Allows official GitHub release paths, GitHub asset CDNs, curated mirrors (with pinned path prefixes),
-     * same-domain edge subdomains of curated mirrors, and known edge CDN suffixes over HTTPS/443,
-     * while strictly blocking cleartext HTTP, non-standard ports, credentials, path traversal, and private/IP hosts.
+     * Validates redirect targets for static {@code update-manifest.json} fetches.
+     * Strictly restricts hops to official GitHub release paths, official GitHub asset CDNs,
+     * curated mirror root hosts (with pinned path prefixes), and same-domain mirror edge subdomains.
+     * Deliberately EXCLUDES multi-tenant public cloud CDN suffixes (R2/OSS/COS/Fastly/etc.) so a
+     * compromised mirror cannot redirect manifest reads to an attacker-controlled storage bucket.
+     */
+    static void requireAllowedManifestRedirect(URL url) {
+        if (url == null || !isHttps(url) || url.getPort() != -1 || hasPathTraversal(url.getPath())) {
+            throw new IllegalArgumentException("update_redirect_not_allowed");
+        }
+        String host = url.getHost().toLowerCase(Locale.ROOT);
+        if (host.isEmpty() || isForbiddenHostLiteral(host)) {
+            throw new IllegalArgumentException("update_redirect_not_allowed");
+        }
+        String path = url.getPath().toLowerCase(Locale.ROOT);
+        boolean githubRelease = GITHUB_HOST.equals(host)
+            && (path.startsWith(RELEASE_PREFIX) || path.startsWith(LATEST_RELEASE_DOWNLOAD_PREFIX));
+        boolean githubMirror = isAllowedMirrorRedirect(host, path);
+        boolean githubAssetCdn = GITHUB_ASSET_CDN_HOSTS.contains(host);
+        boolean mirrorEdgeSubdomain = isMirrorEdgeSubdomain(host);
+        if (!githubRelease && !githubMirror && !githubAssetCdn && !mirrorEdgeSubdomain) {
+            throw new IllegalArgumentException("update_redirect_not_allowed");
+        }
+    }
+
+    /**
+     * Validates redirect targets for large APK and sidecar binary transfers.
+     * Permits everything in {@link #requireAllowedManifestRedirect(URL)} plus known edge CDN suffixes
+     * over HTTPS/443; every downloaded binary remains bound by mandatory SHA-256 and APK signing
+     * certificate verification before installation.
      */
     static void requireAllowedRedirect(URL url) {
         if (url == null || !isHttps(url) || url.getPort() != -1 || hasPathTraversal(url.getPath())) {
@@ -280,33 +306,54 @@ final class UpdateDownloadPolicy {
             return isPrivateOrReservedIpv4(raw, 0);
         }
         if (address instanceof Inet6Address && raw.length == 16) {
-            int first = raw[0] & 0xFF;
+            int b0 = raw[0] & 0xFF;
+            int b1 = raw[1] & 0xFF;
+            int b2 = raw[2] & 0xFF;
+            int b3 = raw[3] & 0xFF;
             // IPv6 Unique Local Address fc00::/7
-            if ((first & 0xFE) == 0xFC) return true;
-            // IPv4-mapped IPv6 ::ffff:a.b.c.d
-            boolean ipv4Mapped = true;
-            for (int i = 0; i < 10; i++) {
-                if (raw[i] != 0) {
-                    ipv4Mapped = false;
-                    break;
-                }
+            if ((b0 & 0xFE) == 0xFC) return true;
+            // IPv6 Discard-Only 100::/64 (RFC 6666)
+            if (b0 == 0x01 && b1 == 0x00 && allZero(raw, 2, 8)) return true;
+            // IPv6 Documentation 2001:db8::/32 (RFC 3849) & Teredo 2001:0000::/32
+            if (b0 == 0x20 && b1 == 0x01 && ((b2 == 0x0D && b3 == 0xB8) || (b2 == 0x00 && b3 == 0x00))) return true;
+            // IPv6 NAT64 well-known prefix 64:ff9b::/96 (RFC 6052) and local-use 64:ff9b:1::/48 (RFC 8215)
+            if (b0 == 0x00 && b1 == 0x64 && b2 == 0xFF && b3 == 0x9B) {
+                if ((raw[4] == 0x00 && raw[5] == 0x01) || allZero(raw, 4, 12)) return true;
             }
-            if (ipv4Mapped && (raw[10] & 0xFF) == 0xFF && (raw[11] & 0xFF) == 0xFF) {
-                return isPrivateOrReservedIpv4(raw, 12);
+            // IPv6 6to4 2002::/16 embedding a non-global IPv4 address (RFC 3056)
+            if (b0 == 0x20 && b1 == 0x02 && isPrivateOrReservedIpv4(raw, 2)) return true;
+            // Deprecated IPv4-compatible ::/96 and IPv4-mapped ::ffff:0:0/96
+            if (allZero(raw, 0, 10)) {
+                boolean ipv4Mapped = (raw[10] & 0xFF) == 0xFF && (raw[11] & 0xFF) == 0xFF;
+                boolean ipv4Compat = raw[10] == 0 && raw[11] == 0;
+                if (ipv4Mapped || ipv4Compat) {
+                    return isPrivateOrReservedIpv4(raw, 12);
+                }
             }
         }
         return false;
     }
 
+    private static boolean allZero(byte[] raw, int startInclusive, int endExclusive) {
+        for (int i = startInclusive; i < endExclusive; i++) {
+            if (raw[i] != 0) return false;
+        }
+        return true;
+    }
+
     private static boolean isPrivateOrReservedIpv4(byte[] raw, int offset) {
         int b0 = raw[offset] & 0xFF;
         int b1 = raw[offset + 1] & 0xFF;
+        int b2 = raw[offset + 2] & 0xFF;
         if (b0 == 0 || b0 == 10 || b0 == 127) return true;
         if (b0 == 100 && b1 >= 64 && b1 <= 127) return true; // RFC 6598 CGNAT 100.64.0.0/10
         if (b0 == 169 && b1 == 254) return true; // Link-local / cloud metadata
         if (b0 == 172 && b1 >= 16 && b1 <= 31) return true; // RFC 1918
+        if (b0 == 192 && b1 == 0 && (b2 == 0 || b2 == 2)) return true; // 192.0.0.0/24 & TEST-NET-1
         if (b0 == 192 && b1 == 168) return true; // RFC 1918
         if (b0 == 198 && (b1 == 18 || b1 == 19)) return true; // Benchmark 198.18.0.0/15
+        if (b0 == 198 && b1 == 51 && b2 == 100) return true; // TEST-NET-2
+        if (b0 == 203 && b1 == 0 && b2 == 113) return true; // TEST-NET-3
         if (b0 >= 224) return true; // Multicast / reserved
         return false;
     }
@@ -397,23 +444,32 @@ final class UpdateDownloadPolicy {
         return trimmed.startsWith("v") || trimmed.startsWith("V") ? trimmed.substring(1) : trimmed;
     }
 
+    /** Compares semantic versions (x.y.z with optional prerelease); returns {@code >0} when left > right. */
+    static int compareVersions(String leftTag, String rightTag) {
+        if (leftTag == null || rightTag == null) return 0;
+        Matcher left = SEMVER.matcher(leftTag.trim());
+        Matcher right = SEMVER.matcher(rightTag.trim());
+        if (!left.matches() || !right.matches()) return 0;
+        for (int group = 1; group <= 3; group++) {
+            long l = Long.parseLong(left.group(group));
+            long r = Long.parseLong(right.group(group));
+            if (l != r) return Long.compare(l, r);
+        }
+        String leftPre = left.group(4);
+        String rightPre = right.group(4);
+        if (leftPre == null && rightPre == null) return 0;
+        if (leftPre == null) return 1;
+        if (rightPre == null) return -1;
+        return comparePrerelease(leftPre, rightPre);
+    }
+
     /** Compares semantic versions (x.y.z with optional prerelease) without external dependencies. */
     static boolean isNewerVersion(String currentVersion, String releaseTag) {
         if (currentVersion == null || releaseTag == null) return false;
         Matcher current = SEMVER.matcher(currentVersion.trim());
         Matcher release = SEMVER.matcher(releaseTag.trim());
         if (!current.matches() || !release.matches()) return false;
-        for (int group = 1; group <= 3; group++) {
-            long c = Long.parseLong(current.group(group));
-            long r = Long.parseLong(release.group(group));
-            if (r != c) return r > c;
-        }
-        String currentPre = current.group(4);
-        String releasePre = release.group(4);
-        if (currentPre == null && releasePre == null) return false;
-        if (currentPre != null && releasePre == null) return true;
-        if (currentPre == null) return false;
-        return comparePrerelease(releasePre, currentPre) > 0;
+        return compareVersions(releaseTag, currentVersion) > 0;
     }
 
     private static int comparePrerelease(String left, String right) {

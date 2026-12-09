@@ -320,7 +320,8 @@ html[data-yachiyo-appearance='moon-paper'][data-theme='dark'] .yachiyo-mobile-he
   background: rgba(242, 234, 221, 0.11);
 }
 
-html[data-yachiyo-appearance='moon-paper'] .yachiyo-mobile-header-new-topic {
+html[data-yachiyo-appearance='moon-paper'] .yachiyo-mobile-header:not([data-shell-tab='interactive']) .yachiyo-mobile-conversation-tools .yachiyo-mobile-header-new-topic,
+html[data-yachiyo-appearance='moon-paper'][data-theme='dark'] .yachiyo-mobile-header:not([data-shell-tab='interactive']) .yachiyo-mobile-conversation-tools .yachiyo-mobile-header-new-topic {
   color: var(--moon-cinnabar);
 }
 

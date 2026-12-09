@@ -23,7 +23,9 @@
     @com.getcapacitor.annotation.ActivityCallback <methods>;
 }
 
-# Local model native runners, JNI callbacks, and isolated process service.
+# Local model JNI runner and native token callback.
+# (LocalInferenceService is retained via AndroidManifest.xml; LiteRtLmRunner/MediaPipeTextEmbeddingRunner
+# have no native or reflection entry points.)
 -keep class io.github.yachiyoclaw.model.GgufRunner {
     *;
 }
@@ -32,18 +34,6 @@
 }
 -keep class * implements io.github.yachiyoclaw.model.GgufRunner$TokenCallback {
     public void onToken(java.lang.String);
-}
--keep class io.github.yachiyoclaw.model.LiteRtLmRunner {
-    *;
-}
--keep interface io.github.yachiyoclaw.model.LiteRtLmRunner$DeltaListener {
-    public void onDelta(java.lang.String, java.lang.String);
-}
--keep class io.github.yachiyoclaw.model.MediaPipeTextEmbeddingRunner {
-    *;
-}
--keep class io.github.yachiyoclaw.model.LocalInferenceService {
-    *;
 }
 
 # Preserve WebView JavaScript interfaces across R8 shrinking.
@@ -62,7 +52,9 @@
     *;
 }
 
-# Rust Core JNI bridge, host callbacks, and Capacitor plugin.
+# Rust Core JNI bridge and host callbacks.
+# (YachiyoRustCorePlugin, YachiyoLiquidGlassPlugin, and YachiyoLiveIslandPlugin are all
+# preserved via the @CapacitorPlugin rules above without keeping non-reflection package helpers.)
 -keep class io.github.yachiyoclaw.rustcore.RustCoreNative {
     *;
 }
@@ -70,22 +62,6 @@
     *;
 }
 -keep class * implements io.github.yachiyoclaw.rustcore.RustHostBridge {
-    *;
-}
--keep class io.github.yachiyoclaw.rustcore.YachiyoRustCorePlugin {
-    *;
-}
--keep class io.github.yachiyoclaw.rustcore.** {
-    *;
-}
-
-# Android native hardware Liquid Glass (AGSL / RenderEffect) plugin and controllers.
--keep class io.github.yachiyoclaw.glass.** {
-    *;
-}
-
-# Multi-brand Live Island & Android 16 Live Updates plugin and OEM payload builders.
--keep class io.github.yachiyoclaw.liveisland.** {
     *;
 }
 

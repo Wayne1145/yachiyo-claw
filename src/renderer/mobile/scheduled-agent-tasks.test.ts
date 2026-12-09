@@ -104,4 +104,99 @@ describe('scheduled agent tasks', () => {
     expect(projected.lastSessionId).toBe('task-session-42')
     expect(projected.lastRunAt).toBe(1_900_000_005_000)
   })
+
+  it('prefers newer native execution metadata over stale in-memory previous and clears lastError on success', () => {
+    const projected = projectNativeSchedule(
+      {
+        id: 'recurring-task',
+        schemaVersion: 1,
+        title: 'Daily digest',
+        prompt: 'Check news',
+        runAt: 1_900_086_400_000,
+        nextRunAt: 1_900_172_800_000,
+        repeat: 'daily',
+        enabled: true,
+        exact: false,
+        requiresNetwork: true,
+        timezone: 'Asia/Shanghai',
+        status: 'succeeded',
+        currentExecutionId: 'exec-2',
+        createdAt: 1_899_000_000_000,
+        updatedAt: 1_900_086_420_000,
+        lastResult: JSON.stringify({ sessionId: 'session-round-2', completedAt: 1_900_086_415_000 }),
+        lastError: 'stale-native-error',
+      },
+      {
+        id: 'recurring-task',
+        title: 'Daily digest',
+        prompt: 'Check news',
+        runAt: 1_900_000_000_000,
+        repeat: 'daily',
+        enabled: true,
+        status: 'failed',
+        createdAt: 1_899_000_000_000,
+        lastRunAt: 1_900_000_005_000,
+        lastSessionId: 'session-round-1',
+        lastError: 'network_timeout_round_1',
+      }
+    )
+    expect(projected.lastRunAt).toBe(1_900_086_415_000)
+    expect(projected.lastSessionId).toBe('session-round-2')
+    expect(projected.lastError).toBeUndefined()
+  })
+
+  it('retains newer persisted manual run metadata until superseded by a newer native run', () => {
+    localStorage.setItem(
+      'yachiyo-scheduled-manual-runs-v1',
+      JSON.stringify({
+        'manual-task': {
+          lastRunAt: 1_900_050_000_000,
+          lastSessionId: 'manual-session-9',
+          status: 'succeeded',
+        },
+      })
+    )
+    const afterManual = projectNativeSchedule({
+      id: 'manual-task',
+      schemaVersion: 1,
+      title: 'Manual test',
+      prompt: 'Run now',
+      runAt: 1_900_000_000_000,
+      nextRunAt: 1_900_086_400_000,
+      repeat: 'daily',
+      enabled: true,
+      exact: false,
+      requiresNetwork: true,
+      timezone: 'Asia/Shanghai',
+      status: 'succeeded',
+      currentExecutionId: '',
+      createdAt: 1_899_000_000_000,
+      updatedAt: 1_900_000_010_000,
+      lastResult: JSON.stringify({ sessionId: 'native-old-session', completedAt: 1_900_000_005_000 }),
+    })
+    expect(afterManual.lastSessionId).toBe('manual-session-9')
+    expect(afterManual.lastRunAt).toBe(1_900_050_000_000)
+
+    const afterNewerNative = projectNativeSchedule({
+      id: 'manual-task',
+      schemaVersion: 1,
+      title: 'Manual test',
+      prompt: 'Run now',
+      runAt: 1_900_086_400_000,
+      nextRunAt: 1_900_172_800_000,
+      repeat: 'daily',
+      enabled: true,
+      exact: false,
+      requiresNetwork: true,
+      timezone: 'Asia/Shanghai',
+      status: 'succeeded',
+      currentExecutionId: '',
+      createdAt: 1_899_000_000_000,
+      updatedAt: 1_900_086_410_000,
+      lastResult: JSON.stringify({ sessionId: 'native-new-session', completedAt: 1_900_086_405_000 }),
+    })
+    expect(afterNewerNative.lastSessionId).toBe('native-new-session')
+    expect(afterNewerNative.lastRunAt).toBe(1_900_086_405_000)
+    localStorage.clear()
+  })
 })

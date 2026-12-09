@@ -1,7 +1,9 @@
 import { ApiError } from '@shared/models/errors'
 import {
-  normalizeResponsesToolChoice,
-  sanitizeResponsesInput,
+  CODEX_CLIENT_VERSION,
+  CODEX_ORIGINATOR,
+  CODEX_USER_AGENT,
+  normalizeResponsesPayload,
 } from '@shared/oauth/openai-oauth-fetch'
 import {
   CHATGPT_ACCOUNT_API_HOST,
@@ -19,30 +21,7 @@ import {
 import { handleMobileRequest } from '@/utils/mobile-request'
 
 export const CODEX_ACCOUNT_API_HOST = 'https://chatgpt.com/backend-api/codex'
-const CODEX_CLIENT_VERSION = '0.169.0'
-const CODEX_ORIGINATOR = 'codex_cli_rs'
-const CODEX_USER_AGENT = `codex_cli_rs/${CODEX_CLIENT_VERSION}`
-const CODEX_DEFAULT_INSTRUCTIONS = 'You are a helpful assistant.'
 const TEST_TIMEOUT_MS = 30_000
-const unsupportedResponseFields = [
-  'background',
-  'conversation',
-  'max_output_tokens',
-  'max_tool_calls',
-  'metadata',
-  'moderation',
-  'multi_agent',
-  'prompt',
-  'prompt_cache_retention',
-  'previous_response_id',
-  'safety_identifier',
-  'service_tier',
-  'temperature',
-  'top_logprobs',
-  'top_p',
-  'truncation',
-  'user',
-]
 const publicErrorCodes = new Set([
   'subscription_sharing_user_not_eligible',
   'subscription_sharing_usage_limit_exceeded',
@@ -249,18 +228,7 @@ function parseResponsesBody(raw: string | undefined): Record<string, unknown> {
 }
 
 function normalizeResponsesBody(parsed: Record<string, unknown>, authMode: ChatGptAuthMode): string {
-  const body: Record<string, unknown> = { ...parsed }
-  const input = body.input as unknown[]
-  // Sign in with ChatGPT and Codex Responses require inline, stateless input and streaming.
-  for (const field of unsupportedResponseFields) delete body[field]
-  body.input = sanitizeResponsesInput(input, authMode)
-  normalizeResponsesToolChoice(body, authMode)
-  if (authMode === 'codex' && (typeof body.instructions !== 'string' || !body.instructions.trim())) {
-    body.instructions = CODEX_DEFAULT_INSTRUCTIONS
-  }
-  body.stream = true
-  body.store = false
-  return JSON.stringify(body)
+  return JSON.stringify(normalizeResponsesPayload(parsed, authMode))
 }
 
 const PINNED_UPSTREAM_HOSTS = new Set(['api.openai.com', 'chatgpt.com'])

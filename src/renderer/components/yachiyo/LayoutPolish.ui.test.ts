@@ -60,8 +60,9 @@ describe('Round 3 Layout, Typography & Android 11 CSS Contracts', () => {
     expect(searchDialog).not.toContain('@mui/material')
 
     const searchDialogContent = readRenderer('pages/SearchDialogContent.tsx')
-    expect(searchDialogContent).toContain('open={open}')
-    expect(searchDialogContent).not.toContain('open={true}')
+    expect(searchDialogContent).toContain('opened={open}')
+    expect(searchDialogContent).not.toContain('opened={true}')
+    expect(searchDialogContent).not.toContain('@mui/material')
     expect(searchDialogContent).toContain('await searchSessions(')
     expect(searchDialogContent).not.toContain('bg-slate-600')
 
@@ -156,10 +157,109 @@ describe('Round 3 Layout, Typography & Android 11 CSS Contracts', () => {
     expect(onboarding.indexOf("t('保存并开始')")).toBeLessThan(onboarding.indexOf("t('注册账号领取免费额度')"))
 
     const downloads = readRenderer('components/yachiyo/DownloadsCenter.tsx')
-    expect(downloads).toContain('<AdaptiveModal opened={settingsOpen}')
+    expect(downloads).toMatch(/<AdaptiveModal\s+opened=\{settingsOpen\}/)
 
     const features = readRenderer('components/yachiyo/FeatureManager.tsx')
     expect(features).toContain('<SettingsSection')
     expect(features).not.toContain("key: '应用内能力'")
+  })
+
+  it('enforces Round 5 modal unification, zero nested Vaul drawers, Cr83 safety, and Skills reliability', () => {
+    // Welcome.tsx removed and unregistered
+    expect(fs.existsSync(path.join(rendererRoot, 'modals/Welcome.tsx'))).toBe(false)
+    const modalsIndex = readRenderer('modals/index.tsx')
+    expect(modalsIndex).not.toContain('./Welcome')
+
+    // ArtifactPreview migrated to AdaptiveModal with Cr83-safe vh/dvh & safe-area
+    const artifactPreview = readRenderer('modals/ArtifactPreview.tsx')
+    expect(artifactPreview).toContain('AdaptiveModal')
+    expect(artifactPreview).not.toContain("from '@/components/layout/Overlay'")
+    expect(artifactPreview).not.toContain('!max-h-[auto]')
+    expect(artifactPreview).not.toContain('!p-0 pb-[')
+    expect(artifactPreview).toContain('h-[100vh] h-[100dvh]')
+
+    // SearchDialogContent zero MUI + cancellable scroll timer
+    const searchDialogContent = readRenderer('pages/SearchDialogContent.tsx')
+    expect(searchDialogContent).not.toContain('@mui/material')
+    expect(searchDialogContent).toContain('AdaptiveModal')
+    expect(searchDialogContent).toContain('cancelPendingScroll')
+    const searchDialogCss = readRenderer('pages/search-dialog.css')
+    expect(searchDialogCss).not.toContain('.MuiDialog-paper')
+    expect(searchDialogCss).not.toContain('.MuiBackdrop-root')
+    expect(searchDialogCss).not.toContain('rgba(0, 122, 255')
+
+    // FileParseError zero Chatbox AI commercial links
+    const fileParseError = readRenderer('modals/FileParseError.tsx')
+    expect(fileParseError).not.toContain('chatboxai.app')
+    expect(fileParseError).not.toContain('CHATBOX_ORIGIN')
+    expect(fileParseError).not.toContain('LinkTargetBlank')
+
+    // SessionSettings defers background deletion until Save and checks 5MB on avatar upload
+    const sessionSettings = readRenderer('modals/SessionSettings.tsx')
+    expect(sessionSettings).toContain('pendingDeletedKeysRef')
+    expect(sessionSettings).toContain('uploadedDraftKeysRef')
+    expect(sessionSettings).toContain("t('Top P')")
+    expect(sessionSettings).toContain('className="settings-surface"')
+
+    // Zero nested Vaul drawers in MessageEdit, MCP CustomServersSection/ConfigModal, and KnowledgeBase
+    const messageEdit = readRenderer('modals/MessageEdit.tsx')
+    expect(messageEdit.match(/<AdaptiveModal(?=\s)/g)?.length).toBe(1)
+    expect(messageEdit).not.toContain('useCombobox')
+    expect(messageEdit).toContain('AdaptiveSelect')
+    expect(messageEdit).not.toMatch(/key=\{`.*modal\.visible`\}/)
+
+    const customServers = readRenderer('components/settings/mcp/CustomServersSection.tsx')
+    expect(customServers).not.toContain('useSettingsConfirmation')
+    const mcpConfigModal = readRenderer('components/settings/mcp/ConfigModal.tsx')
+    expect(mcpConfigModal).not.toContain('data-autofocus')
+    expect(mcpConfigModal).toContain('confirmingDelete')
+
+    const kbPage = readRenderer('components/knowledge-base/KnowledgeBase.tsx')
+    expect(kbPage).not.toContain('deleteConfirmKb')
+    expect(kbPage).toContain('confirmingDeleteKb')
+    expect(kbPage).toContain('autoFocus={!isSmallScreen}')
+
+    // ProviderSpotlight Cr83 safe (no inline flex + gap)
+    const providerSpotlight = readRenderer('components/settings/provider/ProviderSpotlight.tsx')
+    expect(providerSpotlight).not.toMatch(/display:\s*'flex'[\s\S]{0,80}gap:/)
+
+    // Skills reliability
+    const skillsSpotlight = readRenderer('components/settings/skills/SkillsSpotlight.tsx')
+    expect(skillsSpotlight).toContain('if (!response.ok)')
+    expect(skillsSpotlight).toContain('isSearchError')
+    expect(skillsSpotlight).not.toContain('color="teal"')
+
+    const skillsSection = readRenderer('components/settings/skills/SkillsSection.tsx')
+    expect(skillsSection).toMatch(/installMarketplaceSkill[\s\S]*catch \(error\)/)
+
+    const githubInstall = readRenderer('components/settings/skills/GitHubInstallModal.tsx')
+    expect(githubInstall).toContain('mountedRef')
+    expect(githubInstall).toContain('installRunIdRef')
+    expect(githubInstall).not.toContain('color="teal"')
+
+    // PluginPageHost & remaining modals
+    const pluginHost = readRenderer('plugins/PluginPageHost.tsx')
+    expect(pluginHost).toContain('local-model-download-queue settings-surface')
+
+    const attachLink = readRenderer('modals/AttachLink.tsx')
+    expect(attachLink).toContain('autoFocus={!isSmallScreen}')
+    expect(attachLink).not.toContain('keyCode')
+    expect(attachLink).toContain('onClose={onClose}')
+
+    const modelEdit = readRenderer('modals/ModelEdit.tsx')
+    expect(modelEdit).toContain('disabled={!modelId.trim()}')
+    expect(modelEdit).toContain('testState.visionTest?.status')
+
+    const jsonViewer = readRenderer('modals/JsonViewer.tsx')
+    expect(jsonViewer).toContain('try {')
+    expect(jsonViewer).toContain('max-h-[60vh] max-h-[60dvh]')
+
+    const exportChat = readRenderer('modals/ExportChat.tsx')
+    expect(exportChat).not.toMatch(/\bSelect\b/)
+    expect(exportChat).toContain('loading={exporting}')
+
+    const clearSessionList = readRenderer('modals/ClearSessionList.tsx')
+    expect(clearSessionList).toContain('catch (error)')
+    expect(clearSessionList).toContain('className="settings-surface"')
   })
 })

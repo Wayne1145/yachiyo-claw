@@ -53,7 +53,8 @@ export function useCodingChangeSets(projectId: string) {
   return useQuery({ queryKey: changesKey(projectId), queryFn: () => codingProjectStorage.list<CodingChangeSet>('changesets', projectId), enabled: Boolean(projectId) })
 }
 
-export function useCodingBuildRuns(projectId: string) {
+export function useCodingBuildRuns(projectId: string, options?: { active?: boolean }) {
+  const pollPreview = Boolean(options?.active)
   return useQuery({
     queryKey: buildsKey(projectId),
     queryFn: async () => {
@@ -61,13 +62,22 @@ export function useCodingBuildRuns(projectId: string) {
       return project ? reconcileCodingBuildRuns(project) : []
     },
     enabled: Boolean(projectId),
-    // Poll only while at least one build run is actively queued or running.
+    // Poll at 2s only while an active non-preview build/test/install is running;
+    // throttle long-lived preview servers to 15s (and pause completely when Run tab is inactive).
     refetchInterval: (query) => {
       const runs = query.state.data
       if (!runs || runs.length === 0) {
         return false
       }
-      return runs.some((run) => run.state === 'queued' || run.state === 'running') ? 2_000 : false
+      const hasActiveBuild = runs.some(
+        (run) => run.kind !== 'preview' && (run.state === 'queued' || run.state === 'running')
+      )
+      if (hasActiveBuild) return 2_000
+      const hasActivePreview = runs.some(
+        (run) => run.kind === 'preview' && (run.state === 'queued' || run.state === 'running')
+      )
+      if (hasActivePreview) return pollPreview ? 15_000 : false
+      return false
     },
   })
 }

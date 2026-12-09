@@ -15,7 +15,18 @@ interface JsonViewerProps {
 const JsonViewer = NiceModal.create(({ title, data }: JsonViewerProps) => {
   const modal = useModal()
   const { t } = useTranslation()
-  const prettyJson = useMemo(() => JSON.stringify(data, null, 2), [data])
+  const prettyJson = useMemo(() => {
+    try {
+      const serialized = JSON.stringify(data, null, 2)
+      return serialized ?? String(data)
+    } catch {
+      try {
+        return String(data)
+      } catch {
+        return '[Unserializable data]'
+      }
+    }
+  }, [data])
   const { copied, copy } = useCopied(prettyJson)
 
   const onClose = () => {
@@ -24,9 +35,16 @@ const JsonViewer = NiceModal.create(({ title, data }: JsonViewerProps) => {
   }
 
   return (
-    <AdaptiveModal opened={modal.visible} onClose={onClose} size="xl" centered title={title}>
+    <AdaptiveModal
+      opened={modal.visible}
+      onClose={onClose}
+      size="xl"
+      centered
+      title={title}
+      className="settings-surface"
+    >
       <div
-        className="bg-chatbox-background-secondary border border-solid border-chatbox-border-primary max-h-[60vh] overflow-y-auto p-sm"
+        className="bg-chatbox-background-secondary border border-solid border-chatbox-border-primary max-h-[60vh] max-h-[60dvh] overflow-y-auto p-sm"
         style={{ borderRadius: 'var(--yachiyo-r-control, 14px)' }}
       >
         <Text

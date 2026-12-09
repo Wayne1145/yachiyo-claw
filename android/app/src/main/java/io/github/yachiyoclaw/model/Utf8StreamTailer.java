@@ -15,16 +15,24 @@ final class Utf8StreamTailer implements Closeable {
     private static final int MAX_READ_BYTES = 256 * 1024;
     private long offset = 0L;
     private byte[] carry = new byte[0];
+    private boolean truncated = false;
     private RandomAccessFile reader;
     private File openedFile;
+
+    boolean consumeTruncated() {
+        boolean result = truncated;
+        truncated = false;
+        return result;
+    }
 
     String readAvailable(File streamFile) {
         if (streamFile == null || !streamFile.isFile()) return "";
         long length = streamFile.length();
         if (length <= 0L) return "";
         if (length < offset) {
-            // The isolated service truncated/recreated the stream file on a fresh attempt.
+            // The isolated service truncated/recreated the stream file on a fresh attempt or reset.
             reset();
+            truncated = true;
         }
         if (length <= offset) return "";
         try {

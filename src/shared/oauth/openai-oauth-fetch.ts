@@ -4,7 +4,36 @@ import type { OAuthCredentialManager } from './credential-manager'
 import { headersToRecord } from './fetch-utils'
 
 const CODEX_ENDPOINT = 'https://chatgpt.com/backend-api/codex/responses'
-const OPENAI_ASSISTANT_MESSAGE_ID_RE = /^msg_[A-Za-z0-9_-]+$/
+export const CODEX_CLIENT_VERSION = '0.169.0'
+export const CODEX_ORIGINATOR = 'codex_cli_rs'
+export const CODEX_USER_AGENT = `${CODEX_ORIGINATOR}/${CODEX_CLIENT_VERSION}`
+export const CODEX_DEFAULT_INSTRUCTIONS = 'You are a helpful assistant.'
+
+export const UNSUPPORTED_RESPONSES_FIELDS = [
+  'background',
+  'conversation',
+  'max_output_tokens',
+  'max_tool_calls',
+  'metadata',
+  'moderation',
+  'multi_agent',
+  'prompt',
+  'prompt_cache_retention',
+  'previous_response_id',
+  'safety_identifier',
+  'service_tier',
+  'temperature',
+  'top_logprobs',
+  'top_p',
+  'truncation',
+  'user',
+] as const
+
+const OPENAI_MESSAGE_ID_RE = /^msg_[A-Za-z0-9_-]+$/
+const OPENAI_FUNCTION_CALL_ID_RE = /^fc_[A-Za-z0-9_-]+$/
+const OPENAI_FUNCTION_CALL_OUTPUT_ID_RE = /^fco_[A-Za-z0-9_-]+$/
+const OPENAI_REASONING_ID_RE = /^rs_[A-Za-z0-9_-]+$/
+const VALID_SESSION_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -127,23 +156,74 @@ export function normalizeResponsesToolChoice(body: Record<string, unknown>, mode
   }
 }
 
-export function sanitizeResponsesInput(input: unknown[], mode: 'codex' | 'chatgpt'): unknown[] {
-  const sanitized: unknown[] = []
+function sanitizeOptionalItemId(item: Record<string, unknown>, validPattern: RegExp): void {
+  if (!('id' in item)) return
+  if (typeof item.id !== 'string' || !validPattern.test(item.id.trim())) {
+    delete item.id
+  } else {
+    item.id = item.id.trim()
+  }
+}
+
+function coerceToolStringField(value: unknown, fallback: string): string {
+  if (typeof value === 'string') return value
+  if (value === undefined || value === null) return fallback
+  try {
+    return JSON.stringify(value)
+  } catch {
+    return String(value)
+  }
+}
+
+function isValidResponsesReasoningFollower(item: Record<string, unknown> | undefined): boolean {
+  if (!item) return false
+  if (item.role === 'assistant') return true
+  if (typeof item.type === 'string' && item.type.endsWith('_call')) return true
+  return false
+}
+
+export function sanitizeResponsesInput(
+  input: unknown[],
+  mode: 'codex' | 'chatgpt',
+  options?: { store?: unknown }
+): unknown[] {
+  const stripItemReferences = options?.store !== true || mode === 'codex'
+  const cleaned: Record<string, unknown>[] = []
+
   for (const item of input) {
     if (!isPlainRecord(item)) continue
-    if (mode === 'codex' && item.type === 'item_reference') continue
+    if (stripItemReferences && item.type === 'item_reference') continue
 
     const next: Record<string, unknown> = item.role === 'system' ? { ...item, role: 'developer' } : { ...item }
 
-    if (next.role === 'assistant' && 'id' in next) {
-      if (typeof next.id !== 'string' || !OPENAI_ASSISTANT_MESSAGE_ID_RE.test(next.id.trim())) {
-        delete next.id
-      } else {
-        next.id = next.id.trim()
-      }
+    if (next.type === 'function_call') {
+      if (typeof next.call_id !== 'string' || !next.call_id.trim()) continue
+      if (typeof next.name !== 'string' || !next.name.trim()) continue
+      next.call_id = next.call_id.trim()
+      next.name = next.name.trim()
+      sanitizeOptionalItemId(next, OPENAI_FUNCTION_CALL_ID_RE)
+      next.arguments = coerceToolStringField(next.arguments, '{}')
+      cleaned.push(next)
+      continue
+    }
+
+    if (next.type === 'function_call_output') {
+      if (typeof next.call_id !== 'string' || !next.call_id.trim()) continue
+      next.call_id = next.call_id.trim()
+      sanitizeOptionalItemId(next, OPENAI_FUNCTION_CALL_OUTPUT_ID_RE)
+      next.output = coerceToolStringField(next.output, '')
+      cleaned.push(next)
+      continue
+    }
+
+    if (next.type === 'reasoning') {
+      sanitizeOptionalItemId(next, OPENAI_REASONING_ID_RE)
+      cleaned.push(next)
+      continue
     }
 
     if (next.role === 'user' || next.role === 'assistant' || next.role === 'developer') {
+      sanitizeOptionalItemId(next, OPENAI_MESSAGE_ID_RE)
       if (Array.isArray(next.content)) {
         const filteredParts = next.content.filter((part) => {
           if (!isPlainRecord(part)) return false
@@ -159,9 +239,81 @@ export function sanitizeResponsesInput(input: unknown[], mode: 'codex' | 'chatgp
       }
     }
 
-    sanitized.push(next)
+    cleaned.push(next)
   }
-  return sanitized
+
+  // Bidirectional pairing: keep only function_call items that have a matching subsequent
+  // function_call_output with the same call_id, and drop orphaned/out-of-order/duplicate items.
+  const callIndexById = new Map<string, number>()
+  const pairedCallIndices = new Set<number>()
+  const pairedOutputIndices = new Set<number>()
+  for (let i = 0; i < cleaned.length; i++) {
+    const item = cleaned[i]
+    if (item.type === 'function_call' && typeof item.call_id === 'string') {
+      if (!callIndexById.has(item.call_id)) {
+        callIndexById.set(item.call_id, i)
+      }
+    } else if (item.type === 'function_call_output' && typeof item.call_id === 'string') {
+      const callIdx = callIndexById.get(item.call_id)
+      if (callIdx !== undefined && !pairedCallIndices.has(callIdx)) {
+        pairedCallIndices.add(callIdx)
+        pairedOutputIndices.add(i)
+      }
+    }
+  }
+
+  const paired = cleaned.filter((item, idx) => {
+    if (item.type === 'function_call') return pairedCallIndices.has(idx)
+    if (item.type === 'function_call_output') return pairedOutputIndices.has(idx)
+    return true
+  })
+
+  // Strip orphaned reasoning items after pairing so a reasoning item whose paired
+  // function_call was dropped (or pruned) never reaches OpenAI Responses without a follower.
+  const withoutOrphanedReasoning: Record<string, unknown>[] = []
+  let nextKept: Record<string, unknown> | undefined
+  for (let i = paired.length - 1; i >= 0; i--) {
+    const item = paired[i]
+    if (item.type === 'reasoning' && !isValidResponsesReasoningFollower(nextKept)) {
+      continue
+    }
+    withoutOrphanedReasoning.push(item)
+    nextKept = item
+  }
+  withoutOrphanedReasoning.reverse()
+
+  if (withoutOrphanedReasoning.length === 0) {
+    return [{ role: 'user', content: [{ type: 'input_text', text: 'Continue.' }] }]
+  }
+  return withoutOrphanedReasoning
+}
+
+export function normalizeResponsesPayload(
+  parsed: Record<string, unknown>,
+  mode: 'codex' | 'chatgpt'
+): Record<string, unknown> {
+  const body: Record<string, unknown> = { ...parsed }
+  // Sign in with ChatGPT and Codex Responses require inline, stateless input and streaming.
+  for (const field of UNSUPPORTED_RESPONSES_FIELDS) {
+    delete body[field]
+  }
+  body.store = false
+  if (Array.isArray(body.input)) {
+    body.input = sanitizeResponsesInput(body.input, mode, { store: false })
+  }
+  normalizeResponsesToolChoice(body, mode)
+  if (mode === 'codex' && (typeof body.instructions !== 'string' || !body.instructions.trim())) {
+    body.instructions = CODEX_DEFAULT_INSTRUCTIONS
+  }
+  body.stream = true
+  return body
+}
+
+function generateFallbackSessionId(): string {
+  if (typeof globalThis.crypto?.randomUUID === 'function') {
+    return globalThis.crypto.randomUUID()
+  }
+  return `codex-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
 }
 
 function shouldRewriteUrl(input: RequestInfo | URL): boolean {
@@ -274,6 +426,20 @@ export function createOpenAIOAuthFetch(
   options?: { useProxy?: boolean; accountId?: string }
 ): typeof globalThis.fetch {
   const baseFetch = createFetchWithProxy(options?.useProxy, dependencies)
+  let codexSessionOwner: string | undefined
+  let codexSessionId: string | undefined
+
+  function resolveCodexSessionId(accountKey: string, promptCacheKey: unknown): string {
+    if (typeof promptCacheKey === 'string') {
+      const trimmed = promptCacheKey.trim()
+      if (trimmed && VALID_SESSION_ID_RE.test(trimmed)) return trimmed
+    }
+    if (!codexSessionId || codexSessionOwner !== accountKey) {
+      codexSessionOwner = accountKey
+      codexSessionId = generateFallbackSessionId()
+    }
+    return codexSessionId
+  }
 
   return async (input, init) => {
     const credential = await credentialManager.getCredential()
@@ -318,31 +484,43 @@ export function createOpenAIOAuthFetch(
 
     if (isCodexRewrite) {
       requestInput = CODEX_ENDPOINT
+      let promptCacheKey: unknown
 
       const bodyString = await bodyToString(requestBody)
       if (bodyString) {
         try {
           const parsed: unknown = JSON.parse(bodyString)
           if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-            const body = parsed as Record<string, unknown>
-            if (Array.isArray(body.input)) {
-              body.input = sanitizeResponsesInput(body.input, 'codex')
-            }
-            normalizeResponsesToolChoice(body, 'codex')
-            if (body.store !== false) body.store = false
-            if (typeof body.instructions !== 'string' || body.instructions.length === 0) {
-              body.instructions = 'You are a helpful assistant.'
-            }
-            if (body.stream !== true) {
-              body.stream = true
+            const rawBody = parsed as Record<string, unknown>
+            promptCacheKey = rawBody.prompt_cache_key
+            if (rawBody.stream !== true) {
               needsBuffer = true
             }
-            patchedInit = { ...patchedInit, body: JSON.stringify(body) }
+            const normalizedBody = normalizeResponsesPayload(rawBody, 'codex')
+            patchedInit = { ...patchedInit, body: JSON.stringify(normalizedBody) }
           }
         } catch {
           // Leave the request body unchanged if it isn't JSON.
         }
       }
+
+      const sessionId = resolveCodexSessionId(accountId ?? 'codex-default', promptCacheKey)
+      if (!headers.has('originator')) {
+        headers.set('originator', CODEX_ORIGINATOR)
+      }
+      if (!headers.has('User-Agent')) {
+        headers.set('User-Agent', CODEX_USER_AGENT)
+      }
+      if (!headers.has('OpenAI-Beta')) {
+        headers.set('OpenAI-Beta', 'responses=experimental')
+      }
+      if (!headers.has('session_id')) {
+        headers.set('session_id', sessionId)
+      }
+      if (!headers.has('conversation_id')) {
+        headers.set('conversation_id', sessionId)
+      }
+      patchedInit = { ...patchedInit, headers: headersToRecord(headers) }
     }
 
     const response = await baseFetch(requestInput, patchedInit)

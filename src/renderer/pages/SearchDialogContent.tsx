@@ -1,20 +1,20 @@
-import { Dialog, DialogContent } from '@mui/material'
 import type { Session } from '@shared/types'
 import { useAtomValue } from 'jotai'
 import { Loader2, ScanSearch, X } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import Message from '@/components/chat/Message'
+import { AdaptiveModal } from '@/components/common/AdaptiveModal'
 import Mark from '@/components/common/Mark'
 import { BlockCodeCollapsedStateProvider } from '@/components/Markdown'
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from '@/components/ui/command'
 import { useIsSmallScreen } from '@/hooks/useScreenChange'
 import { cn } from '@/lib/utils'
 import { currentSessionIdAtom } from '@/stores/atoms'
+import { switchCurrentSession } from '@/stores/session/crud'
 import { searchSessions } from '@/stores/sessionHelpers'
 import { useUIStore } from '@/stores/uiStore'
 import * as scrollActions from '../stores/scrollActions'
-import { switchCurrentSession } from '@/stores/session/crud'
 import './search-dialog.css'
 
 export default function SearchDialogContent() {
@@ -30,17 +30,46 @@ export default function SearchDialogContent() {
   const { t } = useTranslation()
   const ref = useRef<HTMLInputElement>(null)
   const searchSeqRef = useRef(0)
+  const scrollSeqRef = useRef(0)
+  const scrollTimerRef = useRef<number | null>(null)
 
   const currentSessionId = useAtomValue(currentSessionIdAtom)
 
+  const cancelPendingScroll = useCallback(() => {
+    scrollSeqRef.current += 1
+    if (scrollTimerRef.current !== null) {
+      window.clearTimeout(scrollTimerRef.current)
+      scrollTimerRef.current = null
+    }
+  }, [])
+
   useEffect(() => {
-    if (!open) return
+    return () => {
+      searchSeqRef.current += 1
+      cancelPendingScroll()
+    }
+  }, [cancelPendingScroll])
+
+  useEffect(() => {
+    if (!open) {
+      searchSeqRef.current += 1
+      setLoading(false)
+      setMode('command')
+      setSearchResult([])
+      setSearchResultMarks([])
+      return
+    }
+    cancelPendingScroll()
     const timer = window.setTimeout(() => {
       ref.current?.focus()
       ref.current?.select() // 全选
     }, 120)
     return () => window.clearTimeout(timer)
-  }, [open])
+  }, [open, cancelPendingScroll])
+
+  const handleClose = useCallback(() => {
+    setOpen(false)
+  }, [setOpen])
 
   const onSearchInput = (e: React.ChangeEvent<HTMLInputElement>) => {
     const input = e.currentTarget.value
@@ -53,6 +82,7 @@ export default function SearchDialogContent() {
   const onSearchClick = async (flag: 'current-session' | 'global') => {
     const query = searchInput.trim()
     if (!query) return
+    cancelPendingScroll()
     const seq = ++searchSeqRef.current
     setMode('search-result')
     setSearchResult([])
@@ -83,14 +113,21 @@ export default function SearchDialogContent() {
   }
 
   return (
-    <Dialog
-      className="yachiyo-search-dialog"
-      open={open}
-      onClose={() => setOpen(false)}
-      fullWidth
-      maxWidth={mode === 'search-result' ? 'md' : 'sm'}
+    <AdaptiveModal
+      className="yachiyo-search-dialog settings-surface"
+      classNames={{
+        overlay: 'yachiyo-search-dialog-backdrop',
+        content: 'yachiyo-search-dialog-paper',
+        body: 'yachiyo-search-dialog-content',
+      }}
+      opened={open}
+      onClose={handleClose}
+      centered
+      withCloseButton={false}
+      size={mode === 'search-result' ? 'lg' : 'md'}
+      trapFocus={false}
     >
-      <DialogContent className="yachiyo-search-dialog-content">
+      <div className="yachiyo-search-dialog-body">
         <Command className="yachiyo-search-command" shouldFilter={false} filter={() => 1}>
           <div className="yachiyo-search-input-row">
             <div className="yachiyo-search-input-wrap" data-has-value={searchInput ? 'true' : 'false'}>
@@ -114,6 +151,7 @@ export default function SearchDialogContent() {
                     setMode('command')
                     _setSearchInput('')
                     setSearchResult([])
+                    setSearchResultMarks([])
                     ref.current?.focus()
                   }}
                 >
@@ -135,7 +173,7 @@ export default function SearchDialogContent() {
               type="button"
               className="yachiyo-search-close-button"
               aria-label={String(t('Close'))}
-              onClick={() => setOpen(false)}
+              onClick={handleClose}
             >
               <X className="h-4 w-4" aria-hidden="true" />
             </button>
@@ -219,25 +257,30 @@ export default function SearchDialogContent() {
                             const targetMessageId = message.id
                             const needsSwitch = currentSessionId !== targetSessionId
 
+                            cancelPendingScroll()
+                            const scrollSeq = scrollSeqRef.current
+
                             if (needsSwitch) {
                               switchCurrentSession(targetSessionId)
                             }
 
-                            setOpen(false)
+                            handleClose()
 
-                            // Scroll with retry mechanism to ensure message is visible
-                            const tryScroll = async (attempt = 0, maxAttempts = 10) => {
+                            // Cancellable retry loop so unmount or reopen never leaks timers
+                            const scheduleScroll = (attempt = 0, maxAttempts = 10) => {
+                              if (scrollSeqRef.current !== scrollSeq) return
                               const delay = needsSwitch ? (attempt === 0 ? 300 : 200) : 100
-                              await new Promise((resolve) => setTimeout(resolve, delay))
-
-                              const success = await scrollActions.scrollToMessage(targetSessionId, targetMessageId)
-
-                              if (!success && attempt < maxAttempts) {
-                                await tryScroll(attempt + 1, maxAttempts)
-                              }
+                              scrollTimerRef.current = window.setTimeout(async () => {
+                                scrollTimerRef.current = null
+                                if (scrollSeqRef.current !== scrollSeq) return
+                                const success = await scrollActions.scrollToMessage(targetSessionId, targetMessageId)
+                                if (!success && attempt < maxAttempts && scrollSeqRef.current === scrollSeq) {
+                                  scheduleScroll(attempt + 1, maxAttempts)
+                                }
+                              }, delay)
                             }
 
-                            void tryScroll()
+                            scheduleScroll()
                           }}
                         >
                           {/* 下面这个隐藏元素，是为了避免这个问题：
@@ -267,7 +310,7 @@ export default function SearchDialogContent() {
             </BlockCodeCollapsedStateProvider>
           )}
         </Command>
-      </DialogContent>
-    </Dialog>
+      </div>
+    </AdaptiveModal>
   )
 }

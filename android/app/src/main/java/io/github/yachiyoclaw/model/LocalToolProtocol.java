@@ -27,6 +27,7 @@ final class LocalToolProtocol {
     private static final String GEMMA4_CALL_CLOSE = "<call|>";
     private static final String GEMMA4_STR_DELIM = "<|\"|>";
     private static final String FUNCTION_GEMMA_ESCAPE = "<escape>";
+    private static final String FUNCTION_GEMMA_ESCAPE_CLOSE = "</escape>";
     private static final String GEMMA4_DEFAULT_NAMESPACE = "default_api:";
     private static final int MAX_GEMMA4_PARSE_DEPTH = 16;
     private static final int MAX_TOOL_PROMPT_CHARS = 4_096;
@@ -337,11 +338,20 @@ final class LocalToolProtocol {
             }
             int afterBrace = braceEnd + 1;
             while (afterBrace < len && Character.isWhitespace(output.charAt(afterBrace))) afterBrace++;
-            if (!output.startsWith(GEMMA4_CALL_CLOSE, afterBrace)) {
+            int closeEnd;
+            if (output.startsWith(GEMMA4_CALL_CLOSE, afterBrace)) {
+                closeEnd = afterBrace + GEMMA4_CALL_CLOSE.length();
+            } else if (afterBrace == len
+                || output.startsWith(GEMMA4_CALL_OPEN, afterBrace)
+                || (len - afterBrace < GEMMA4_CALL_CLOSE.length()
+                    && GEMMA4_CALL_CLOSE.startsWith(output.substring(afterBrace)))) {
+                // Recover complete {...} calls truncated before/mid <call|> on EOS or maxTokens so raw
+                // Gemma 4 tool markup never leaks into the chat bubble.
+                closeEnd = output.startsWith(GEMMA4_CALL_OPEN, afterBrace) ? afterBrace : len;
+            } else {
                 searchFrom = openIdx + GEMMA4_CALL_OPEN.length();
                 continue;
             }
-            int closeEnd = afterBrace + GEMMA4_CALL_CLOSE.length();
             String resolvedName = resolveAllowedToolName(rawName, allowedTools);
             if (resolvedName != null) {
                 String rawArgsObject = output.substring(cursor, braceEnd + 1);
@@ -380,9 +390,9 @@ final class LocalToolProtocol {
                 continue;
             }
             if (text.startsWith(FUNCTION_GEMMA_ESCAPE, i)) {
-                int end = text.indexOf(FUNCTION_GEMMA_ESCAPE, i + FUNCTION_GEMMA_ESCAPE.length());
-                if (end < 0) return -1;
-                i = end + FUNCTION_GEMMA_ESCAPE.length();
+                int[] escapeClose = findEscapeClose(text, i + FUNCTION_GEMMA_ESCAPE.length());
+                if (escapeClose == null) return -1;
+                i = escapeClose[0] + escapeClose[1];
                 continue;
             }
             char ch = text.charAt(i);
@@ -401,6 +411,17 @@ final class LocalToolProtocol {
             i++;
         }
         return -1;
+    }
+
+    /** Matches either FunctionGemma's symmetric {@code <escape>} or XML-style {@code </escape>} closer. */
+    private static int[] findEscapeClose(String text, int searchFrom) {
+        int symEnd = text.indexOf(FUNCTION_GEMMA_ESCAPE, searchFrom);
+        int xmlEnd = text.indexOf(FUNCTION_GEMMA_ESCAPE_CLOSE, searchFrom);
+        if (symEnd < 0 && xmlEnd < 0) return null;
+        if (xmlEnd >= 0 && (symEnd < 0 || xmlEnd < symEnd)) {
+            return new int[] { xmlEnd, FUNCTION_GEMMA_ESCAPE_CLOSE.length() };
+        }
+        return new int[] { symEnd, FUNCTION_GEMMA_ESCAPE.length() };
     }
 
     /**
@@ -527,7 +548,7 @@ final class LocalToolProtocol {
                 return true;
             }
             if (input.startsWith(FUNCTION_GEMMA_ESCAPE, cursor)) {
-                String value = readDelimitedString(FUNCTION_GEMMA_ESCAPE);
+                String value = readEscapeDelimitedString();
                 if (value == null) return false;
                 appendJsonString(out, value);
                 return true;
@@ -567,7 +588,7 @@ final class LocalToolProtocol {
                 return readDelimitedString(GEMMA4_STR_DELIM);
             }
             if (input.startsWith(FUNCTION_GEMMA_ESCAPE, cursor)) {
-                return readDelimitedString(FUNCTION_GEMMA_ESCAPE);
+                return readEscapeDelimitedString();
             }
             if (input.charAt(cursor) == '"') {
                 int[] nextIndex = new int[1];
@@ -592,6 +613,14 @@ final class LocalToolProtocol {
             if (end < 0) return null;
             cursor = end + delimiter.length();
             return input.substring(start, end);
+        }
+
+        private String readEscapeDelimitedString() {
+            int start = cursor + FUNCTION_GEMMA_ESCAPE.length();
+            int[] close = findEscapeClose(input, start);
+            if (close == null) return null;
+            cursor = close[0] + close[1];
+            return input.substring(start, close[0]);
         }
     }
 

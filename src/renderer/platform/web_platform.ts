@@ -1,8 +1,8 @@
 import * as defaults from '@shared/defaults'
 import type { Config, Settings, ShortcutSetting } from '@shared/types'
-import localforage from 'localforage'
 import { v4 as uuidv4 } from 'uuid'
 import { parseLocale } from '@/i18n/parser'
+import { getLocalforage } from '@/storage/lazy-localforage'
 import { type ImageGenerationStorage, IndexedDBImageGenerationStorage } from '@/storage/ImageGenerationStorage'
 import { IndexedDBSessionMetaStorage, type SessionMetaStorage } from '@/storage/SessionMetaStorage'
 import { IndexedDBTaskSessionStorage, type TaskSessionStorage } from '@/storage/TaskSessionStorage'
@@ -99,15 +99,19 @@ export default class WebPlatform extends IndexedDBStorage implements Platform {
   }
 
   public async getStoreBlob(key: string): Promise<string | null> {
+    const localforage = await getLocalforage()
     return localforage.getItem<string>(key)
   }
   public async setStoreBlob(key: string, value: string): Promise<void> {
+    const localforage = await getLocalforage()
     await localforage.setItem(key, value)
   }
   public async delStoreBlob(key: string) {
+    const localforage = await getLocalforage()
     return localforage.removeItem(key)
   }
   public async listStoreBlobKeys(): Promise<string[]> {
+    const localforage = await getLocalforage()
     return localforage.keys()
   }
 

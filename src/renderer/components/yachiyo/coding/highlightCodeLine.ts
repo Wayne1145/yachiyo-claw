@@ -83,7 +83,7 @@ const CODE_KEYWORDS = new Set([
 const MARKUP_EXTS = new Set(['HTML', 'HTM', 'XML', 'SVG'])
 const STYLE_EXTS = new Set(['CSS', 'SCSS'])
 const DATA_EXTS = new Set(['JSON', 'YML', 'YAML', 'TOML'])
-const HASH_COMMENT_EXTS = new Set(['PY', 'SH', 'BASH', 'YML', 'YAML', 'TOML'])
+const HASH_COMMENT_EXTS = new Set(['PY', 'SH', 'BASH'])
 
 function pushToken(tokens: CodeToken[], kind: CodeTokenKind, text: string): void {
   if (!text) return
@@ -115,18 +115,30 @@ function tokenizeMarkupLine(line: string): CodeToken[] {
 
 function tokenizeStyleLine(line: string): CodeToken[] {
   const tokens: CodeToken[] = []
+  const trimmedNoComment = line.replace(/\/\*[\s\S]*?\*\//g, '').trim()
+  // Selector lines (e.g. `button:hover {` or `a:focus-visible,`) contain pseudo-classes, not CSS property declarations.
+  const isSelectorLine = /[{,]\s*$/.test(trimmedNoComment)
   const regex =
     /(\/\*[\s\S]*?(?:\*\/|$)|\/\/.*$)|(@[a-zA-Z-]+)|(--[a-zA-Z0-9-]+)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|(#(?:[0-9a-fA-F]{3,8})\b|\b\d+(?:\.\d+)?(?:px|rem|em|vh|vw|%|ms|s|deg|fr)?\b)|([a-zA-Z-]+(?=\s*:))/g
   let lastIndex = 0
   for (const match of line.matchAll(regex)) {
     const idx = match.index ?? 0
     if (idx > lastIndex) pushToken(tokens, 'plain', line.slice(lastIndex, idx))
-    if (match[1]) pushToken(tokens, 'comment', match[1])
-    else if (match[2]) pushToken(tokens, 'keyword', match[2])
-    else if (match[3]) pushToken(tokens, 'attr', match[3])
-    else if (match[4]) pushToken(tokens, 'string', match[4])
-    else if (match[5]) pushToken(tokens, 'number', match[5])
-    else if (match[6]) pushToken(tokens, 'attr', match[6])
+    if (match[1]) {
+      pushToken(tokens, 'comment', match[1])
+    } else if (match[2]) {
+      pushToken(tokens, 'keyword', match[2])
+    } else if (match[3]) {
+      pushToken(tokens, 'attr', match[3])
+    } else if (match[4]) {
+      pushToken(tokens, 'string', match[4])
+    } else if (match[5]) {
+      pushToken(tokens, 'number', match[5])
+    } else if (match[6]) {
+      const after = line.slice(idx + match[6].length)
+      const isPseudo = isSelectorLine || /^\s*::/.test(after)
+      pushToken(tokens, isPseudo ? 'plain' : 'attr', match[6])
+    }
     lastIndex = idx + match[0].length
   }
   if (lastIndex < line.length) pushToken(tokens, 'plain', line.slice(lastIndex))
@@ -192,4 +204,47 @@ export function highlightCodeLine(line: string, langExt: string): CodeToken[] {
   }
   if (lastIndex < line.length) pushToken(tokens, 'plain', line.slice(lastIndex))
   return tokens.length > 0 ? tokens : [{ kind: 'plain', text: line }]
+}
+
+/**
+ * Multi-line aware highlighter that preserves cross-line block comments (`/* ... *\/` and `<!-- ... -->`)
+ * while remaining O(n) and zero-dependency.
+ */
+export function highlightCodeLines(lines: readonly string[], langExt: string): CodeToken[][] {
+  const ext = langExt.toUpperCase()
+  const isMarkup = MARKUP_EXTS.has(ext)
+  const supportsBlockComment = isMarkup || (!DATA_EXTS.has(ext) && !HASH_COMMENT_EXTS.has(ext) && ext !== 'TXT' && ext !== 'MD')
+  if (!supportsBlockComment) {
+    return lines.map((line) => highlightCodeLine(line, ext))
+  }
+  const openDelim = isMarkup ? '<!--' : '/*'
+  const closeDelim = isMarkup ? '-->' : '*/'
+  let inBlockComment = false
+
+  return lines.map((line) => {
+    if (!line || line.length > MAX_HIGHLIGHT_LINE_LENGTH) {
+      return [{ kind: inBlockComment ? 'comment' : 'plain', text: line }]
+    }
+    if (inBlockComment) {
+      const endIdx = line.indexOf(closeDelim)
+      if (endIdx < 0) {
+        return [{ kind: 'comment', text: line }]
+      }
+      const splitAt = endIdx + closeDelim.length
+      inBlockComment = false
+      const rest = line.slice(splitAt)
+      const restTokens = rest ? highlightCodeLine(rest, ext) : []
+      const lastRest = restTokens[restTokens.length - 1]
+      if (lastRest && lastRest.kind === 'comment' && lastRest.text.startsWith(openDelim) && !lastRest.text.endsWith(closeDelim)) {
+        inBlockComment = true
+      }
+      return [{ kind: 'comment', text: line.slice(0, splitAt) }, ...restTokens]
+    }
+    const tokens = highlightCodeLine(line, ext)
+    const last = tokens[tokens.length - 1]
+    if (last && last.kind === 'comment' && last.text.startsWith(openDelim) && !last.text.endsWith(closeDelim)) {
+      inBlockComment = true
+    }
+    return tokens
+  })
 }

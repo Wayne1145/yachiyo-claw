@@ -1,6 +1,7 @@
 package io.github.yachiyoclaw.liveisland
 
 import android.app.Notification
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
@@ -346,6 +347,60 @@ object LiveIslandNotificationEnhancer {
         operationTracker.clear()
     }
 
+    /**
+     * Pure-JVM predicate identifying stateful OEM capsule protocols (vivo OriginOS `op=2`,
+     * Huawei HarmonyOS `op=2`, Meizu Flyme `op=1`/`is_live=false`) that require an explicit
+     * terminal `END` frame to clear an active status-bar capsule when Live Island is disabled
+     * mid-run on a persistent foreground service notification.
+     */
+    @JvmStatic
+    fun requiresOemEndFrameOnDisable(protocol: LiveIslandProtocol): Boolean {
+        return protocol == LiveIslandProtocol.VIVO_ATOMIC_ISLAND ||
+            protocol == LiveIslandProtocol.HUAWEI_LIVE_VIEW ||
+            protocol == LiveIslandProtocol.MEIZU_FLYME_LIVE
+    }
+
+    /**
+     * Emits a single OEM `END` capsule frame (`op=2` on OriginOS/HarmonyOS, `op=1`/`is_live=false`
+     * on Flyme) if [spec].id was previously enhanced as active in this process, clearing the active
+     * state so the caller can immediately follow with a plain standard foreground notification
+     * without leaving a zombie status-bar capsule.
+     *
+     * Safe to invoke from any process (`:main`, `:sandbox`, `:local_model`). Returns `true` when
+     * an OEM `END` frame was posted.
+     */
+    @JvmStatic
+    fun emitOemEndFrameIfNeeded(
+        context: Context,
+        notificationId: Int,
+        baseBuilder: Notification.Builder,
+        spec: LiveIslandSpec,
+    ): Boolean {
+        val wasActive = operationTracker.removeIfActive(spec.id)
+        if (!wasActive) return false
+        return try {
+            val appContext = context.applicationContext ?: context
+            val capabilities = LiveIslandVendorPolicy.resolveCapabilities(appContext, forceRefresh = false)
+            if (!requiresOemEndFrameOnDisable(capabilities.protocol)) return false
+            val endSpec = spec.copy(ongoing = false, expandOnFirstShow = false)
+            val resolved = resolveSpec(endSpec)
+            applyApi36BuilderReflection(
+                builder = baseBuilder,
+                ongoing = false,
+                shortText = resolved.shortText,
+                clampedProgress = resolved.clampedProgress,
+                indeterminate = false,
+            )
+            val extras = buildEnhancementExtras(appContext, capabilities, endSpec, resolved, LiveIslandOperation.END)
+            baseBuilder.addExtras(extras)
+            val manager = appContext.getSystemService(NotificationManager::class.java) ?: return false
+            manager.notify(notificationId, baseBuilder.build())
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     @JvmStatic
     @JvmOverloads
     fun enhance(
@@ -354,7 +409,10 @@ object LiveIslandNotificationEnhancer {
         spec: LiveIslandSpec,
         respectEnabledPreference: Boolean = true,
     ): Notification.Builder {
-        if (respectEnabledPreference && !isEnabled(context)) return builder
+        if (respectEnabledPreference && !isEnabled(context)) {
+            applyDisabledDemotion(context, builder, spec)
+            return builder
+        }
         return try {
             val appContext = context.applicationContext ?: context
             val capabilities = LiveIslandVendorPolicy.resolveCapabilities(appContext, forceRefresh = false)
@@ -431,7 +489,10 @@ object LiveIslandNotificationEnhancer {
         spec: LiveIslandSpec,
         respectEnabledPreference: Boolean = true,
     ): NotificationCompat.Builder {
-        if (respectEnabledPreference && !isEnabled(context)) return builder
+        if (respectEnabledPreference && !isEnabled(context)) {
+            applyDisabledDemotionCompat(context, builder, spec)
+            return builder
+        }
         return try {
             val appContext = context.applicationContext ?: context
             val capabilities = LiveIslandVendorPolicy.resolveCapabilities(appContext, forceRefresh = false)
@@ -471,6 +532,71 @@ object LiveIslandNotificationEnhancer {
             builder
         } catch (_: Throwable) {
             builder
+        }
+    }
+
+    private fun applyDisabledDemotion(
+        context: Context,
+        builder: Notification.Builder,
+        spec: LiveIslandSpec,
+    ) {
+        try {
+            val appContext = context.applicationContext ?: context
+            val wasActive = operationTracker.removeIfActive(spec.id)
+            val endSpec = spec.copy(ongoing = false, expandOnFirstShow = false)
+            val resolved = resolveSpec(endSpec)
+            applyApi36BuilderReflection(
+                builder = builder,
+                ongoing = false,
+                shortText = resolved.shortText,
+                clampedProgress = resolved.clampedProgress,
+                indeterminate = false,
+            )
+            if (wasActive) {
+                val capabilities = LiveIslandVendorPolicy.resolveCapabilities(appContext, forceRefresh = false)
+                if (requiresOemEndFrameOnDisable(capabilities.protocol)) {
+                    builder.addExtras(
+                        buildEnhancementExtras(appContext, capabilities, endSpec, resolved, LiveIslandOperation.END),
+                    )
+                    return
+                }
+            }
+            builder.addExtras(
+                Bundle(1).apply {
+                    putBoolean(EXTRA_REQUEST_PROMOTED_ONGOING, false)
+                },
+            )
+        } catch (_: Throwable) {
+            // Best-effort demotion when Live Island is disabled.
+        }
+    }
+
+    private fun applyDisabledDemotionCompat(
+        context: Context,
+        builder: NotificationCompat.Builder,
+        spec: LiveIslandSpec,
+    ) {
+        try {
+            val appContext = context.applicationContext ?: context
+            val wasActive = operationTracker.removeIfActive(spec.id)
+            if (wasActive) {
+                val capabilities = LiveIslandVendorPolicy.resolveCapabilities(appContext, forceRefresh = false)
+                if (requiresOemEndFrameOnDisable(capabilities.protocol)) {
+                    val endSpec = spec.copy(ongoing = false, expandOnFirstShow = false)
+                    val resolved = resolveSpec(endSpec)
+                    builder.addExtras(
+                        buildEnhancementExtras(appContext, capabilities, endSpec, resolved, LiveIslandOperation.END),
+                    )
+                    return
+                }
+            }
+            builder.addExtras(
+                Bundle(1).apply {
+                    putBoolean(EXTRA_REQUEST_PROMOTED_ONGOING, false)
+                },
+            )
+        } catch (_: Throwable) {
+            // Best-effort demotion when Live Island is disabled.
         }
     }
 

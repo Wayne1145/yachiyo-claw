@@ -399,4 +399,8 @@ export const yachiyoCatalogEnglish: Record<string, string> = {
     'Device temperature is high; calibration paused. Let it cool down and try again.',
   未加载: 'Not loaded',
   模型来源与快捷筛选: 'Sources & quick filters',
+  '确定删除本地模型“{{name}}”吗？删除后需重新下载。':
+    'Delete local model "{{name}}"? You will need to download it again to use it.',
+  '确定要取消“{{title}}”的下载吗？': 'Cancel downloading "{{title}}"?',
+  确认取消: 'Confirm cancel',
 }

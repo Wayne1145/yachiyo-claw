@@ -553,6 +553,9 @@ describe('ChatGPT / Codex dual-mode on-device OAuth UI', () => {
 
     expect(await screen.findByRole('button', { name: '重新授权' })).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: '移除账号' }))
+    expect(await screen.findByText('确定移除此账号记录吗？移除后需重新授权才能再次使用。')).toBeTruthy()
+    expect(bridge.removeProfile).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm' }))
     await waitFor(() => expect(bridge.removeProfile).toHaveBeenCalledWith({ profileId: 'p-old' }))
 
     bridge.start.mockRejectedValueOnce(Object.assign(new Error('oauth_account_limit'), { code: 'oauth_account_limit' }))

@@ -334,30 +334,47 @@ impl CoreRuntime {
     }
 
     pub fn status(&self) -> CoreStatus {
-        let guard = self.state.read();
-        let storage_stats = guard.storage.as_ref().and_then(|s| s.stats().ok());
-        // Report `keystore_host_attached = true` ONLY when Keystore-backed memory encryption
-        // is genuinely initialized and active on the live StorageEngine!
-        let keystore_active = guard
-            .storage
+        let (
+            storage,
+            initialized,
+            db_path,
+            proxy_configured,
+            device_host_attached,
+            local_inference_host_attached,
+        ) = {
+            let guard = self.state.read();
+            (
+                guard.storage.clone(),
+                guard.initialized,
+                guard.db_path.clone(),
+                guard.net.has_proxy(),
+                guard.hosts.device_tools.is_some(),
+                guard.hosts.local_inference.is_some(),
+            )
+        };
+        // Trigger throttled Direct Boot lazy-retry BEFORE reporting `keystore_host_attached`
+        // (outside `self.state.read()` so Keystore IPC never holds the runtime RwLock).
+        // Still reports `true` ONLY when Keystore-backed memory encryption is genuinely active!
+        let keystore_active = storage
             .as_ref()
-            .map(|s| s.is_memory_encryption_active())
+            .map(|s| s.try_recover_keystore_if_needed())
             .unwrap_or(false);
+        let storage_stats = storage.as_ref().and_then(|s| s.stats().ok());
         CoreStatus {
             version: env!("CARGO_PKG_VERSION").to_string(),
             abi_version: CORE_ABI_VERSION,
-            initialized: guard.initialized,
-            db_path: guard.db_path.clone(),
+            initialized,
+            db_path,
             engines: EngineReadiness {
-                storage: guard.storage.is_some(),
+                storage: storage.is_some(),
                 net: true,
                 agent: true,
                 local_ipc: true,
             },
-            proxy_configured: guard.net.has_proxy(),
+            proxy_configured,
             keystore_host_attached: keystore_active,
-            device_host_attached: guard.hosts.device_tools.is_some(),
-            local_inference_host_attached: guard.hosts.local_inference.is_some(),
+            device_host_attached,
+            local_inference_host_attached,
             storage_stats,
         }
     }
@@ -751,4 +768,73 @@ fn parse_json_or_default<T: DeserializeOwned + Default>(raw: &str) -> YachiyoRes
 
 pub fn envelope_json<T: Serialize>(result: YachiyoResult<T>) -> String {
     FfiEnvelope::from_result(result).to_json_string()
+}
+
+#[cfg(test)]
+mod status_recovery_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::time::Duration;
+    use yachiyo_types::host::KeystoreHost;
+
+    struct StatusDirectBootKeystore {
+        locked: AtomicBool,
+        attempts: AtomicUsize,
+        vault: Mutex<HashMap<String, String>>,
+    }
+
+    impl KeystoreHost for StatusDirectBootKeystore {
+        fn encrypt(&self, alias: &str, plaintext: &str) -> YachiyoResult<String> {
+            self.attempts.fetch_add(1, Ordering::SeqCst);
+            if self.locked.load(Ordering::Acquire) {
+                return Err(YachiyoError::Storage("direct_boot_locked".into()));
+            }
+            let key = format!("env:{alias}:{}", self.vault.lock().len() + 1);
+            self.vault.lock().insert(key.clone(), plaintext.to_string());
+            Ok(key)
+        }
+
+        fn decrypt(&self, _alias: &str, ciphertext: &str) -> YachiyoResult<String> {
+            self.attempts.fetch_add(1, Ordering::SeqCst);
+            if self.locked.load(Ordering::Acquire) {
+                return Err(YachiyoError::Storage("direct_boot_locked".into()));
+            }
+            self.vault
+                .lock()
+                .get(ciphertext)
+                .cloned()
+                .ok_or_else(|| YachiyoError::Storage("missing".into()))
+        }
+    }
+
+    #[test]
+    fn status_triggers_throttled_direct_boot_recovery_without_prior_memory_call() {
+        let ks = Arc::new(StatusDirectBootKeystore {
+            locked: AtomicBool::new(true),
+            attempts: AtomicUsize::new(0),
+            vault: Mutex::new(HashMap::new()),
+        });
+
+        let rt = CoreRuntime::create();
+        rt.set_host_bundle(PlatformHostBundle {
+            keystore: Some(ks.clone()),
+            ..Default::default()
+        });
+        let init_status = rt.init(":memory:", None).expect("init while locked");
+        assert!(!init_status.keystore_host_attached);
+        let attempts_after_init = ks.attempts.load(Ordering::SeqCst);
+
+        // Immediate status() poll within default 3s throttle window stays false and does not hammer Keystore.
+        assert!(!rt.status().keystore_host_attached);
+        assert_eq!(ks.attempts.load(Ordering::SeqCst), attempts_after_init);
+
+        // After unlock + throttle interval, status() ITSELF recovers encryption without any prior memory call!
+        rt.set_keystore_retry_interval_ms(15);
+        ks.locked.store(false, Ordering::Release);
+        std::thread::sleep(Duration::from_millis(25));
+
+        let healed = rt.status();
+        assert!(healed.keystore_host_attached);
+        assert!(ks.attempts.load(Ordering::SeqCst) > attempts_after_init);
+    }
 }

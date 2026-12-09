@@ -1,10 +1,11 @@
 import type { ModelInterface } from '../models/types'
 import { ModelProviderType } from '../types'
 import type { ModelDependencies } from '../types/adapters'
-import CustomClaude from './definitions/models/custom-claude'
-import CustomGemini from './definitions/models/custom-gemini'
-import CustomOpenAI from './definitions/models/custom-openai'
-import CustomOpenAIResponses from './definitions/models/custom-openai-responses'
+import {
+  createLazyModel,
+  isGeminiSystemMessageSupported,
+  isOpenAICompatibleToolUseSupported,
+} from './lazy-model'
 import type { CreateModelConfig } from './types'
 
 export function createCustomProviderModel(
@@ -16,61 +17,89 @@ export function createCustomProviderModel(
 
   switch (customProviderType) {
     case ModelProviderType.Claude:
-      return new CustomClaude(
-        {
-          apiKey: config.effectiveApiKey,
-          apiHost: formattedApiHost,
-          model,
-          temperature: settings.temperature,
-          topP: settings.topP,
-          maxOutputTokens: settings.maxTokens,
-          stream: settings.stream,
-        },
-        dependencies
-      )
+      return createLazyModel({ name: 'Custom Claude', model, apiHost: formattedApiHost }, async () => {
+        const { default: CustomClaude } = await import('./definitions/models/custom-claude')
+        return new CustomClaude(
+          {
+            apiKey: config.effectiveApiKey,
+            apiHost: formattedApiHost,
+            model,
+            temperature: settings.temperature,
+            topP: settings.topP,
+            maxOutputTokens: settings.maxTokens,
+            stream: settings.stream,
+          },
+          dependencies
+        )
+      })
     case ModelProviderType.Gemini:
-      return new CustomGemini(
+      return createLazyModel(
         {
-          apiKey: config.effectiveApiKey,
-          apiHost: formattedApiHost,
+          name: 'Custom Gemini',
           model,
-          temperature: settings.temperature,
-          topP: settings.topP,
-          maxOutputTokens: settings.maxTokens,
-          stream: settings.stream,
+          apiHost: formattedApiHost,
+          isSupportSystemMessage: () => isGeminiSystemMessageSupported(model.modelId),
         },
-        dependencies
+        async () => {
+          const { default: CustomGemini } = await import('./definitions/models/custom-gemini')
+          return new CustomGemini(
+            {
+              apiKey: config.effectiveApiKey,
+              apiHost: formattedApiHost,
+              model,
+              temperature: settings.temperature,
+              topP: settings.topP,
+              maxOutputTokens: settings.maxTokens,
+              stream: settings.stream,
+            },
+            dependencies
+          )
+        }
       )
     case ModelProviderType.OpenAIResponses:
-      return new CustomOpenAIResponses(
-        {
-          apiKey: config.effectiveApiKey,
-          apiHost: formattedApiHost,
-          apiPath: formattedApiPath,
-          model,
-          temperature: settings.temperature,
-          topP: settings.topP,
-          maxOutputTokens: settings.maxTokens,
-          stream: settings.stream,
-          useProxy: providerSetting.useProxy,
-        },
-        dependencies
-      )
+      return createLazyModel({ name: 'Custom OpenAI Responses', model, apiHost: formattedApiHost }, async () => {
+        const { default: CustomOpenAIResponses } = await import('./definitions/models/custom-openai-responses')
+        return new CustomOpenAIResponses(
+          {
+            apiKey: config.effectiveApiKey,
+            apiHost: formattedApiHost,
+            apiPath: formattedApiPath,
+            model,
+            temperature: settings.temperature,
+            topP: settings.topP,
+            maxOutputTokens: settings.maxTokens,
+            stream: settings.stream,
+            useProxy: providerSetting.useProxy,
+          },
+          dependencies
+        )
+      })
     case ModelProviderType.OpenAI:
     default:
-      return new CustomOpenAI(
+      return createLazyModel(
         {
-          apiKey: config.effectiveApiKey,
-          apiHost: formattedApiHost,
-          apiPath: formattedApiPath,
+          name: 'Custom OpenAI',
           model,
-          temperature: settings.temperature,
-          topP: settings.topP,
-          maxOutputTokens: settings.maxTokens,
-          stream: settings.stream,
-          useProxy: providerSetting.useProxy,
+          apiHost: formattedApiHost,
+          isSupportToolUse: (scope) => isOpenAICompatibleToolUseSupported(model, scope),
         },
-        dependencies
+        async () => {
+          const { default: CustomOpenAI } = await import('./definitions/models/custom-openai')
+          return new CustomOpenAI(
+            {
+              apiKey: config.effectiveApiKey,
+              apiHost: formattedApiHost,
+              apiPath: formattedApiPath,
+              model,
+              temperature: settings.temperature,
+              topP: settings.topP,
+              maxOutputTokens: settings.maxTokens,
+              stream: settings.stream,
+              useProxy: providerSetting.useProxy,
+            },
+            dependencies
+          )
+        }
       )
   }
 }

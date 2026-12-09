@@ -140,7 +140,13 @@ public final class YachiyoSandboxService extends Service {
                     return;
                 }
                 if (!LiveIslandNotificationEnhancer.isEnabled(YachiyoSandboxService.this)) {
-                    LiveIslandNotificationEnhancer.markDismissed("sandbox-jobs");
+                    String safeText = currentNotificationText == null ? "" : currentNotificationText;
+                    LiveIslandNotificationEnhancer.emitOemEndFrameIfNeeded(
+                        YachiyoSandboxService.this,
+                        NOTIFICATION_ID,
+                        baseNotificationBuilder(safeText),
+                        sandboxLiveIslandSpec(safeText)
+                    );
                 }
                 refreshForegroundNotification();
             }
@@ -360,7 +366,7 @@ public final class YachiyoSandboxService extends Service {
         manager.createNotificationChannel(channel);
     }
 
-    private Notification notification(String text) {
+    private Notification.Builder baseNotificationBuilder(String safeText) {
         Intent launchIntent = new Intent(this, MainActivity.class);
         launchIntent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         launchIntent.putExtra(YachiyoLiveIslandPlugin.EXTRA_LIVE_ISLAND_ID, "sandbox-jobs");
@@ -371,28 +377,39 @@ public final class YachiyoSandboxService extends Service {
             launchIntent,
             PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT
         );
-        String safeText = text == null ? "" : text;
         Notification.Builder builder = new Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_launcher_monochrome)
             .setContentTitle("Yachiyo Claw")
             .setContentText(safeText)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
+            .setCategory(Notification.CATEGORY_PROGRESS)
+            .setProgress(100, 0, true)
             .setContentIntent(pendingIntent);
         Icon largeIcon = XiaomiHyperIslandPayload.resolveLargeAppIcon(this);
         if (largeIcon != null) {
             builder.setLargeIcon(largeIcon);
         }
+        return builder;
+    }
+
+    private static LiveIslandSpec sandboxLiveIslandSpec(String safeText) {
+        return LiveIslandSpec.forSandboxBuild(
+            "sandbox-jobs",
+            "Yachiyo Claw 沙箱",
+            safeText,
+            "运行中",
+            true
+        );
+    }
+
+    private Notification notification(String text) {
+        String safeText = text == null ? "" : text;
+        Notification.Builder builder = baseNotificationBuilder(safeText);
         LiveIslandNotificationEnhancer.enhance(
             this,
             builder,
-            LiveIslandSpec.forSandboxBuild(
-                "sandbox-jobs",
-                "Yachiyo Claw 沙箱",
-                safeText,
-                "运行中",
-                true
-            )
+            sandboxLiveIslandSpec(safeText)
         );
         return LiveIslandNotificationEnhancer.buildAndVerify(builder);
     }

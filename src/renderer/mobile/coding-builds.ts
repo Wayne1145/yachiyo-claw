@@ -168,6 +168,13 @@ export function buildPreviewCommand(targetId: BuildTargetId, port: number): stri
   return `npm run dev -- --host 127.0.0.1 --port ${port} --strictPort`
 }
 
+const PORT_IN_USE_PATTERN =
+  /EADDRINUSE|address already in use|port\s+\d+\s+is\s+already\s+in\s+use|already in use.*strictPort/i
+
+export function isPortInUseError(logText: string): boolean {
+  return PORT_IN_USE_PATTERN.test(logText)
+}
+
 function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
   if (signal?.aborted) return Promise.resolve()
   return new Promise((resolve) => {

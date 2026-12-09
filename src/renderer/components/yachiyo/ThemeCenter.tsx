@@ -11,7 +11,7 @@ import {
 import { IconCheck, IconDownload, IconEye, IconEyeOff, IconLink, IconTrash, IconUpload } from '@tabler/icons-react'
 import { LayoutGroup, motion, useReducedMotion } from 'framer-motion'
 import type { TFunction } from 'i18next'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useThemeStore } from '@/stores/themeStore'
 import {
@@ -118,8 +118,15 @@ export function ThemeCenter() {
   const [removeTarget, setRemoveTarget] = useState<ThemeManifest | null>(null)
   const [glassQuality, setGlassQuality] = useState<LiquidGlassQualitySnapshot>(() => getLiquidGlassQualitySnapshot())
   const flowGlassActive = activeThemeId === null && !previewingTheme
+  const mountedRef = useRef(true)
 
-  useEffect(() => () => clearPreview(), [clearPreview])
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      clearPreview()
+    }
+  }, [clearPreview])
 
   useEffect(() => {
     setGlassQuality(getLiquidGlassQualitySnapshot())
@@ -169,10 +176,12 @@ export function ThemeCenter() {
     }
     try {
       const text = await file.text()
+      if (!mountedRef.current) return
       const parsed = parseThemeManifestText(text)
       setDraft(text)
       preview(parsed)
     } catch (fileError) {
+      if (!mountedRef.current) return
       clearPreview()
       setError(themeErrorMessage(fileError, t))
     }
@@ -184,14 +193,16 @@ export function ThemeCenter() {
     setRemoteLoading(true)
     try {
       const text = await downloadRemoteTheme(remoteUrl)
+      if (!mountedRef.current) return
       const parsed = parseThemeManifestText(text)
       setDraft(text)
       preview(parsed)
     } catch (downloadError) {
+      if (!mountedRef.current) return
       clearPreview()
       setError(themeErrorMessage(downloadError, t))
     } finally {
-      setRemoteLoading(false)
+      if (mountedRef.current) setRemoteLoading(false)
     }
   }
 

@@ -9,7 +9,6 @@ import {
   Stack,
   Switch,
   Text,
-  Textarea,
   TextInput,
   Tooltip,
 } from '@mantine/core'
@@ -28,7 +27,7 @@ import {
   getSupportedGoogleThinkingLevels,
 } from '@shared/utils/google-thinking'
 import { IconInfoCircle, IconTrash, IconUpload } from '@tabler/icons-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AdaptiveModal } from '@/components/common/AdaptiveModal'
 import { AssistantAvatar } from '@/components/common/Avatar'
@@ -56,7 +55,12 @@ const SessionSettingsModal = NiceModal.create(
     const isSmallScreen = useIsSmallScreen()
 
     const [editingData, setEditingData] = useState<Session | null>(session || null)
+    const pendingDeletedKeysRef = useRef<Set<string>>(new Set())
+    const uploadedDraftKeysRef = useRef<Set<string>>(new Set())
+
     useEffect(() => {
+      pendingDeletedKeysRef.current.clear()
+      uploadedDraftKeysRef.current.clear()
       if (!session) {
         setEditingData(null)
       } else {
@@ -90,9 +94,16 @@ const SessionSettingsModal = NiceModal.create(
     }, [session])
 
     const onCancel = () => {
+      // Preserve any original background/avatar blobs on cancel; only discard unsaved draft uploads.
+      for (const draftKey of uploadedDraftKeysRef.current) {
+        void storage.removeItem(draftKey).catch(() => undefined)
+      }
+      uploadedDraftKeysRef.current.clear()
+      pendingDeletedKeysRef.current.clear()
       if (session) {
         setEditingData({
           ...session,
+          settings: session.settings ? { ...session.settings } : undefined,
         })
       }
       modal.resolve()
@@ -107,6 +118,27 @@ const SessionSettingsModal = NiceModal.create(
       if (!session || !editingData) {
         return
       }
+
+      const activeKeys = new Set<string>()
+      if (editingData.assistantAvatarKey) {
+        activeKeys.add(editingData.assistantAvatarKey)
+      }
+      if (editingData.backgroundImage?.type === 'storage-key') {
+        activeKeys.add(editingData.backgroundImage.storageKey)
+      }
+
+      for (const obsoleteKey of pendingDeletedKeysRef.current) {
+        if (!activeKeys.has(obsoleteKey)) {
+          void storage.removeItem(obsoleteKey).catch(() => undefined)
+        }
+      }
+      for (const draftKey of uploadedDraftKeysRef.current) {
+        if (!activeKeys.has(draftKey)) {
+          void storage.removeItem(draftKey).catch(() => undefined)
+        }
+      }
+      pendingDeletedKeysRef.current.clear()
+      uploadedDraftKeysRef.current.clear()
 
       if (!disableAutoSave) {
         void updateSession(editingData.id, (s) => {
@@ -134,29 +166,38 @@ const SessionSettingsModal = NiceModal.create(
     return (
       <AdaptiveModal
         opened={modal.visible}
-        onClose={() => {
-          modal.resolve()
-          modal.hide()
-        }}
+        onClose={onCancel}
         // fullScreen={isSmallScreen}
         centered
         size="lg"
         title={t('Conversation Settings')}
         onFocus={(e) => e.stopPropagation()}
         trapFocus={false}
+        className="settings-surface"
         // fullWidth
       >
-        <div style={isSmallScreen ? undefined : { maxHeight: '60vh', overflowY: 'auto', overflowX: 'hidden' }}>
+        <div className={isSmallScreen ? undefined : 'max-h-[60vh] max-h-[60dvh] overflow-y-auto overflow-x-hidden'}>
           <Stack>
             <FileButton
               accept="image/png,image/jpeg"
               onChange={(file) => {
                 if (file) {
-                  const key = StorageKeyGenerator.picture(`assistant-avatar:${session?.id}`)
+                  if (file.size > 5 * 1024 * 1024) {
+                    addToast(t('Support jpg or png file smaller than 5MB'))
+                    return
+                  }
+                  const previousKey = editingData.assistantAvatarKey
+                  const key = StorageKeyGenerator.picture(`assistant-avatar:${session?.id}:${Date.now()}`)
                   handleImageInputAndSave(
                     file,
                     key,
-                    () => setEditingData((prev) => ({ ...prev, assistantAvatarKey: key }) as typeof prev),
+                    () => {
+                      if (previousKey) {
+                        pendingDeletedKeysRef.current.add(previousKey)
+                      }
+                      uploadedDraftKeysRef.current.add(key)
+                      setEditingData((prev) => ({ ...prev, assistantAvatarKey: key }) as typeof prev)
+                    },
                     (k, v) => storage.setBlob(k, v)
                   )
                 }
@@ -183,6 +224,9 @@ const SessionSettingsModal = NiceModal.create(
                         className="absolute"
                         aria-label={String(t('Delete'))}
                         onClick={() => {
+                          if (editingData.assistantAvatarKey) {
+                            pendingDeletedKeysRef.current.add(editingData.assistantAvatarKey)
+                          }
                           setEditingData({ ...editingData, assistantAvatarKey: undefined })
                         }}
                       >
@@ -268,7 +312,7 @@ const SessionSettingsModal = NiceModal.create(
                     <ActionIcon
                       variant="subtle"
                       color="gray"
-                      size={32}
+                      size={36}
                       aria-label={String(t('Background Image'))}
                     >
                       <ScalableIcon icon={IconInfoCircle} size={18} className="text-chatbox-tint-tertiary" />
@@ -286,12 +330,23 @@ const SessionSettingsModal = NiceModal.create(
                         addToast(t('Support jpg or png file smaller than 5MB'))
                         return
                       }
-                      const key = StorageKeyGenerator.picture(`session-bg:${session.id}`)
+                      const previousKey =
+                        editingData.backgroundImage?.type === 'storage-key'
+                          ? editingData.backgroundImage.storageKey
+                          : undefined
+                      const key = StorageKeyGenerator.picture(`session-bg:${session.id}:${Date.now()}`)
                       handleImageInputAndSave(
                         file,
                         key,
-                        () =>
-                          setEditingData({ ...editingData, backgroundImage: { type: 'storage-key', storageKey: key } }),
+                        () => {
+                          if (previousKey) {
+                            pendingDeletedKeysRef.current.add(previousKey)
+                          }
+                          uploadedDraftKeysRef.current.add(key)
+                          setEditingData((prev) =>
+                            prev ? { ...prev, backgroundImage: { type: 'storage-key', storageKey: key } } : prev
+                          )
+                        },
                         (k, v) => storage.setBlob(k, v)
                       )
                     }
@@ -314,7 +369,7 @@ const SessionSettingsModal = NiceModal.create(
 
                     <ActionIcon
                       color="chatbox-error"
-                      size={32}
+                      size={36}
                       radius="xl"
                       bottom={2}
                       right={2}
@@ -323,7 +378,7 @@ const SessionSettingsModal = NiceModal.create(
                       onClick={() => {
                         if (editingData.backgroundImage) {
                           if (editingData.backgroundImage.type === 'storage-key') {
-                            storage.removeItem(editingData.backgroundImage.storageKey)
+                            pendingDeletedKeysRef.current.add(editingData.backgroundImage.storageKey)
                           }
                           setEditingData({ ...editingData, backgroundImage: undefined })
                         }
@@ -458,7 +513,9 @@ function ThinkingBudgetConfig({
           zIndex={3000}
           events={{ hover: true, focus: true, touch: true }}
         >
-          <ScalableIcon icon={IconInfoCircle} size={20} className="text-chatbox-tint-tertiary" />
+          <ActionIcon variant="subtle" color="gray" size={36} aria-label={String(t('Thinking Budget'))}>
+            <ScalableIcon icon={IconInfoCircle} size={18} className="text-chatbox-tint-tertiary" />
+          </ActionIcon>
         </Tooltip>
       </Flex>
 
@@ -531,7 +588,9 @@ function ThinkingLevelConfig({ currentLevel, supportedLevels, onLevelChange, too
           zIndex={3000}
           events={{ hover: true, focus: true, touch: true }}
         >
-          <ScalableIcon icon={IconInfoCircle} size={20} className="text-chatbox-tint-tertiary" />
+          <ActionIcon variant="subtle" color="gray" size={36} aria-label={String(t('Thinking Level'))}>
+            <ScalableIcon icon={IconInfoCircle} size={18} className="text-chatbox-tint-tertiary" />
+          </ActionIcon>
         </Tooltip>
       </Flex>
 
@@ -636,7 +695,9 @@ function OpenAIProviderConfig({
           zIndex={3000}
           events={{ hover: true, focus: true, touch: true }}
         >
-          <ScalableIcon icon={IconInfoCircle} size={20} className="text-chatbox-tint-tertiary" />
+          <ActionIcon variant="subtle" color="gray" size={36} aria-label={String(t('Thinking Effort'))}>
+            <ScalableIcon icon={IconInfoCircle} size={18} className="text-chatbox-tint-tertiary" />
+          </ActionIcon>
         </Tooltip>
       </Flex>
 
@@ -771,7 +832,9 @@ export function ChatConfig({
             zIndex={3000}
             events={{ hover: true, focus: true, touch: true }}
           >
-            <ScalableIcon icon={IconInfoCircle} size={20} className="text-chatbox-tint-tertiary" />
+            <ActionIcon variant="subtle" color="gray" size={36} aria-label={String(t('Temperature'))}>
+              <ScalableIcon icon={IconInfoCircle} size={18} className="text-chatbox-tint-tertiary" />
+            </ActionIcon>
           </Tooltip>
         </Flex>
 
@@ -781,7 +844,7 @@ export function ChatConfig({
       <Stack gap="xs">
         <Flex align="center" gap="xs">
           <Text size="sm" fw="600">
-            Top P
+            {t('Top P')}
           </Text>
           <Tooltip
             label={t(
@@ -793,7 +856,9 @@ export function ChatConfig({
             zIndex={3000}
             events={{ hover: true, focus: true, touch: true }}
           >
-            <ScalableIcon icon={IconInfoCircle} size={20} className="text-chatbox-tint-tertiary" />
+            <ActionIcon variant="subtle" color="gray" size={36} aria-label={String(t('Top P'))}>
+              <ScalableIcon icon={IconInfoCircle} size={18} className="text-chatbox-tint-tertiary" />
+            </ActionIcon>
           </Tooltip>
         </Flex>
 
@@ -815,7 +880,9 @@ export function ChatConfig({
             zIndex={3000}
             events={{ hover: true, focus: true, touch: true }}
           >
-            <ScalableIcon icon={IconInfoCircle} size={20} className="text-chatbox-tint-tertiary" />
+            <ActionIcon variant="subtle" color="gray" size={36} aria-label={String(t('Max Output Tokens'))}>
+              <ScalableIcon icon={IconInfoCircle} size={18} className="text-chatbox-tint-tertiary" />
+            </ActionIcon>
           </Tooltip>
         </Flex>
 

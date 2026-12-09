@@ -1,6 +1,6 @@
 import { ModelProviderEnum, ModelProviderType } from '../../types'
+import { createLazyModel, isOpenAICompatibleToolUseSupported } from '../lazy-model'
 import { defineProvider } from '../registry'
-import SiliconFlow from './models/siliconflow'
 
 export const siliconFlowProvider = defineProvider({
   id: ModelProviderEnum.SiliconFlow,
@@ -102,16 +102,27 @@ export const siliconFlowProvider = defineProvider({
     ],
   },
   createModel: (config) => {
-    return new SiliconFlow(
+    return createLazyModel(
       {
-        apiKey: config.effectiveApiKey,
+        name: 'SiliconFlow',
         model: config.model,
-        temperature: config.settings.temperature,
-        topP: config.settings.topP,
-        maxOutputTokens: config.settings.maxTokens,
-        stream: config.settings.stream,
+        apiHost: 'https://api.siliconflow.cn/v1',
+        isSupportToolUse: (scope) => isOpenAICompatibleToolUseSupported(config.model, scope),
       },
-      config.dependencies
+      async () => {
+        const { default: SiliconFlow } = await import('./models/siliconflow')
+        return new SiliconFlow(
+          {
+            apiKey: config.effectiveApiKey,
+            model: config.model,
+            temperature: config.settings.temperature,
+            topP: config.settings.topP,
+            maxOutputTokens: config.settings.maxTokens,
+            stream: config.settings.stream,
+          },
+          config.dependencies
+        )
+      }
     )
   },
   getDisplayName: (modelId, providerSettings) => {

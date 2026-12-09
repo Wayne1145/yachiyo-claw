@@ -40,15 +40,21 @@ public final class YachiyoModelDownloadWorker extends Worker {
     public Result doWork() {
         String jobId = getInputData().getString(KEY_JOB_ID);
         if (jobId == null) return Result.failure();
+        String workerId = getId().toString();
         try {
             JSONObject job = store.read(jobId);
             if (job == null) return Result.failure();
             long total = validateJob(job);
             String title = job.optString("repository", "本地模型");
-            reconcileStaleParts(job);
-            DownloadTaskStore.update(getApplicationContext(), jobId, "model", title, "downloading", completedBytes(job), total, 0, null);
-            ensureFreeSpace(job);
+            // 1. Confirm job is still active BEFORE mutating DownloadTaskStore, promoting FGS, or hashing disk files.
+            String initialStatus = job.optString("status");
+            if (!"queued".equals(initialStatus) && !"downloading".equals(initialStatus)) return Result.success();
+            if (isStopped() || DownloadTaskStore.shouldStop(getApplicationContext(), jobId)) return paused(jobId, job);
+            if (DownloadTaskStore.isSupersededWorker(getApplicationContext(), jobId, workerId)) return Result.success();
             if (!store.updateIfWorkerActive(jobId, "downloading", completedBytes(job), null, null)) return Result.success();
+            DownloadTaskStore.claimActiveWorker(getApplicationContext(), jobId, workerId);
+            DownloadTaskStore.update(getApplicationContext(), jobId, "model", title, "downloading", completedBytes(job), total, 0, null);
+            // 2. Promote FGS before potentially slow SHA-256 stale-part verification.
             DownloadNotifications.promoteForeground(
                 this,
                 getApplicationContext(),
@@ -57,12 +63,17 @@ public final class YachiyoModelDownloadWorker extends Worker {
                 completedBytes(job),
                 total
             );
+            // 3. Reconcile stale .part files abortably, then check disk headroom against reclaimed space.
+            DownloadTransfer.StopSignal stopSignal = () -> isStopped() || DownloadTaskStore.shouldStop(getApplicationContext(), jobId);
+            reconcileStaleParts(job, stopSignal);
+            if (stopSignal.stopped()) return paused(jobId, job);
+            ensureFreeSpace(job);
 
             File modelDirectory = store.modelDirectory(job);
             JSONArray artifacts = job.getJSONArray("artifacts");
             String runtimePath = null;
             for (int index = 0; index < artifacts.length(); index++) {
-                if (isStopped()) return paused(jobId, job);
+                if (stopSignal.stopped()) return paused(jobId, job);
                 JSONObject artifact = artifacts.getJSONObject(index);
                 File output = ModelDownloadPolicy.resolveArtifact(modelDirectory, artifact.getString("path"));
                 downloadArtifact(jobId, job, artifact, output, total);
@@ -73,12 +84,14 @@ public final class YachiyoModelDownloadWorker extends Worker {
             if (runtimePath == null) throw new IllegalArgumentException("runnable_model_artifact_missing");
             if (!store.updateIfWorkerActive(jobId, "completed", total, null, runtimePath)) return Result.success();
             DownloadTaskStore.update(getApplicationContext(), jobId, "model", job.optString("repository", "本地模型"), "completed", total, total, 0, null);
+            DownloadTaskStore.releaseActiveWorker(getApplicationContext(), jobId, workerId);
             DownloadNotifications.complete(getApplicationContext(), jobId, job.optString("repository", "本地模型"));
             YachiyoModelManagerPlugin.dispatchDownloadProgress(jobId, job.optString("modelId"), "completed", total, total, null);
             setProgressAsync(new Data.Builder().putLong("bytesDownloaded", total).putLong("bytesTotal", total).putString("status", "completed").build());
             return Result.success();
         } catch (Exception error) {
-            if (isStopped() || error instanceof InterruptedException) {
+            boolean superseded = DownloadTaskStore.isSupersededWorker(getApplicationContext(), jobId, workerId);
+            if (isStopped() || error instanceof InterruptedException || DownloadTaskStore.shouldStop(getApplicationContext(), jobId)) {
                 boolean shouldRetry = false;
                 try {
                     JSONObject job = store.read(jobId);
@@ -88,12 +101,12 @@ public final class YachiyoModelDownloadWorker extends Worker {
                         long bytes = completedBytes(job);
                         long total = job.optLong("bytesTotal", 0);
                         // Evaluate OS-recoverable stop (timeout/quota/connectivity) BEFORE replaced-worker
-                        // suppression so Android 15 timeouts and network changes actually retry.
-                        if (DownloadTaskStore.shouldRetrySystemStop(storedStatus, isStopped(), stopReason)) {
+                        // suppression, while respecting workerId replacement on Android 11.
+                        if (DownloadTaskStore.shouldRetrySystemStop(storedStatus, isStopped(), stopReason, superseded)) {
                             store.updateIfWorkerActive(jobId, "queued", bytes, null, null);
                             DownloadTaskStore.update(getApplicationContext(), jobId, "model", job.optString("repository", "本地模型"), "queued", bytes, total, 0, null);
                             shouldRetry = true;
-                        } else if (DownloadTaskStore.shouldIgnoreReplacedWorker(storedStatus, isStopped(), stopReason)) {
+                        } else if (DownloadTaskStore.shouldIgnoreReplacedWorker(storedStatus, isStopped(), stopReason, superseded)) {
                             return Result.success();
                         } else {
                             String finalStatus = "cancelled".equals(storedStatus) ? "cancelled" : "paused";
@@ -106,9 +119,13 @@ public final class YachiyoModelDownloadWorker extends Worker {
                         }
                     }
                 } catch (Exception ignored) {}
-                DownloadNotifications.cancel(getApplicationContext(), jobId);
+                if (!superseded) {
+                    DownloadTaskStore.releaseActiveWorker(getApplicationContext(), jobId, workerId);
+                    DownloadNotifications.cancel(getApplicationContext(), jobId);
+                }
                 return shouldRetry ? Result.retry() : Result.success();
             }
+            if (superseded) return Result.success();
             try { store.updateIfWorkerActive(jobId, "failed", currentDownloaded(jobId), safeError(error), null); } catch (Exception ignored) {}
             JSONObject failed = null;
             try { failed = store.read(jobId); } catch (Exception ignored) {}
@@ -123,6 +140,7 @@ public final class YachiyoModelDownloadWorker extends Worker {
                 0,
                 safeError(error)
             );
+            DownloadTaskStore.releaseActiveWorker(getApplicationContext(), jobId, workerId);
             YachiyoModelManagerPlugin.dispatchDownloadProgress(
                 jobId,
                 failed == null ? "" : failed.optString("modelId"),
@@ -152,15 +170,16 @@ public final class YachiyoModelDownloadWorker extends Worker {
         return total;
     }
 
-    private void reconcileStaleParts(JSONObject job) throws Exception {
+    private void reconcileStaleParts(JSONObject job, DownloadTransfer.StopSignal stopSignal) throws Exception {
         File modelDirectory = store.modelDirectory(job);
         JSONArray artifacts = job.getJSONArray("artifacts");
         for (int index = 0; index < artifacts.length(); index++) {
+            if (stopSignal != null && stopSignal.stopped()) return;
             JSONObject artifact = artifacts.getJSONObject(index);
             long size = ModelDownloadPolicy.requireSize(artifact.getLong("sizeBytes"));
             String sha256 = artifact.getString("sha256");
             File output = ModelDownloadPolicy.resolveArtifact(modelDirectory, artifact.getString("path"));
-            if (DownloadTransfer.reconcileStalePart(output, size, sha256)) {
+            if (DownloadTransfer.reconcileStalePart(output, size, sha256, stopSignal)) {
                 artifact.put("completedBytes", size);
             }
         }
@@ -214,7 +233,7 @@ public final class YachiyoModelDownloadWorker extends Worker {
                 YachiyoModelManagerPlugin.dispatchDownloadProgress(jobId, job.optString("modelId"), "downloading", downloaded, total, null);
                 setProgressAsync(new Data.Builder().putLong("bytesDownloaded", downloaded).putLong("bytesTotal", total).putLong("bytesPerSecond", speed).putInt("progress", percentage).build());
                 DownloadNotifications.show(getApplicationContext(), jobId, "正在下载本地模型", downloaded, total, speed);
-            }, this::isStopped);
+            }, () -> isStopped() || DownloadTaskStore.shouldStop(getApplicationContext(), jobId));
     }
 
     private HttpURLConnection open(String value, long start, long end) throws Exception {
@@ -285,17 +304,20 @@ public final class YachiyoModelDownloadWorker extends Worker {
     }
 
     private Result paused(String jobId, JSONObject job) throws Exception {
+        String workerId = getId().toString();
+        boolean superseded = DownloadTaskStore.isSupersededWorker(getApplicationContext(), jobId, workerId);
         long bytes = completedBytes(job);
         JSONObject persisted = store.read(jobId);
         String storedStatus = persisted == null ? "" : persisted.optString("status");
         int stopReason = DownloadTaskStore.stopReasonOf(this);
-        if (DownloadTaskStore.shouldRetrySystemStop(storedStatus, isStopped(), stopReason)) {
+        if (DownloadTaskStore.shouldRetrySystemStop(storedStatus, isStopped(), stopReason, superseded)) {
             store.updateIfWorkerActive(jobId, "queued", bytes, null, null);
             DownloadTaskStore.update(getApplicationContext(), jobId, "model", job.optString("repository", "本地模型"), "queued", bytes, job.optLong("bytesTotal", 0), 0, null);
+            DownloadTaskStore.releaseActiveWorker(getApplicationContext(), jobId, workerId);
             DownloadNotifications.cancel(getApplicationContext(), jobId);
             return Result.retry();
         }
-        if (DownloadTaskStore.shouldIgnoreReplacedWorker(storedStatus, isStopped(), stopReason)) {
+        if (DownloadTaskStore.shouldIgnoreReplacedWorker(storedStatus, isStopped(), stopReason, superseded)) {
             return Result.success();
         }
         String finalStatus = "cancelled".equals(storedStatus) ? "cancelled" : "paused";
@@ -305,6 +327,7 @@ public final class YachiyoModelDownloadWorker extends Worker {
             bytes = 0;
         }
         DownloadTaskStore.update(getApplicationContext(), jobId, "model", job.optString("repository", "本地模型"), finalStatus, bytes, job.optLong("bytesTotal", 0), 0, null);
+        DownloadTaskStore.releaseActiveWorker(getApplicationContext(), jobId, workerId);
         DownloadNotifications.cancel(getApplicationContext(), jobId);
         return Result.success();
     }

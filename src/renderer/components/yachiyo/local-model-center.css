@@ -43,6 +43,7 @@
   line-height: 1.25;
   letter-spacing: 0;
 }
+html[data-yachiyo-appearance='moon-paper'] .local-model-heading h1,
 html[data-yachiyo-appearance='moon-paper'] .local-model-heading h2 {
   font-family: var(--moon-serif);
   font-weight: 650;
@@ -73,7 +74,7 @@ html[data-yachiyo-appearance='moon-paper'] .local-model-heading h2 {
   border: 2px solid var(--yachiyo-surface, #fff);
   border-radius: var(--yachiyo-r-pill, 999px);
   color: #fff;
-  background: var(--chatbox-tint-brand, var(--yachiyo-accent, #007aff));
+  background: var(--chatbox-background-brand-primary, var(--yachiyo-accent, #007aff));
   font-size: 10px;
   font-weight: 800;
   font-variant-numeric: tabular-nums;
@@ -138,7 +139,7 @@ html[data-yachiyo-appearance='moon-paper'] .local-model-heading h2 {
   left: 0;
 }
 .local-model-filter-chip:active {
-  transform: scale(0.97);
+  transform: scale(var(--yachiyo-press-scale, 0.98));
 }
 .local-model-filter-chip[data-active='true'] {
   border-color: var(--chatbox-tint-brand, var(--yachiyo-accent, #007aff));
@@ -184,7 +185,7 @@ html[data-yachiyo-appearance='moon-paper'] .local-model-heading h2 {
 .local-model-row:active {
   background: var(--chatbox-background-brand-secondary, rgba(0, 122, 255, 0.08));
   background: color-mix(in srgb, var(--chatbox-tint-brand, var(--yachiyo-accent, #007aff)) 10%, transparent);
-  transform: scale(0.995);
+  transform: scale(var(--yachiyo-press-scale, 0.98));
 }
 .local-model-source-mark {
   width: 44px;
@@ -475,7 +476,7 @@ html.dark .local-model-issue-warning {
     transform 140ms ease;
 }
 .local-model-version-trigger:active {
-  transform: scale(0.99);
+  transform: scale(var(--yachiyo-press-scale, 0.98));
 }
 .local-model-version-trigger-copy,
 .local-model-version-option-copy {
@@ -1181,7 +1182,7 @@ html[data-theme='dark'][data-yachiyo-appearance='flow-glass'] .local-model-queue
 @media (orientation: landscape) and (max-height: 700px) {
   .local-model-center {
     padding-top: 12px;
-    padding-bottom: 24px;
+    padding-bottom: calc(24px + var(--mobile-safe-area-inset-bottom, 0px));
   }
   .local-model-center > * + * {
     margin-top: 12px;

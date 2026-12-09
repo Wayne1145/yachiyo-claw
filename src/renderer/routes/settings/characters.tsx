@@ -9,6 +9,7 @@ import { useTranslation } from 'react-i18next'
 import { AdaptiveSelect } from '@/components/AdaptiveSelect'
 import { ScalableIcon } from '@/components/common/ScalableIcon'
 import ModelSelector from '@/components/ModelSelector'
+import { useAndroidDirtyGuard } from '@/components/yachiyo/android-dirty-guard'
 import {
   type CharacterProfile,
   DEFAULT_CHARACTER,
@@ -130,6 +131,12 @@ function CharactersSettings() {
   const [dirty, setDirty] = useState(false)
   const [saved, setSaved] = useState(false)
   const [live2dModels, setLive2dModels] = useState<Live2DModelDescriptor[]>([])
+
+  useAndroidDirtyGuard('settings:characters', {
+    isDirty: () => dirty,
+    message: String(t('Discard Changes?')),
+    confirmLeave: () => confirm(String(t('Discard Changes?'))),
+  })
 
   useEffect(() => {
     let active = true

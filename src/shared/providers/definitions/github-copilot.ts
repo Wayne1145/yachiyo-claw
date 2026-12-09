@@ -1,7 +1,7 @@
 import { ModelProviderType } from '../../types'
 import { createCopilotOAuthFetch, createOAuthCredentialManager } from '../../oauth'
+import { createLazyModel } from '../lazy-model'
 import { defineProvider } from '../registry'
-import OpenAI from './models/openai'
 
 // The Copilot API base URL (no /v1 prefix)
 const COPILOT_API_HOST = 'https://api.githubcopilot.com'
@@ -72,31 +72,34 @@ export const githubCopilotProvider = defineProvider({
       config.providerSetting,
       config.dependencies
     )
-    return new OpenAI(
-      {
-        apiKey: isOAuth ? 'oauth-placeholder' : config.effectiveApiKey,
-        apiHost: COPILOT_API_HOST,
-        model: config.model,
-        dalleStyle: 'vivid',
-        temperature: config.settings.temperature,
-        topP: config.settings.topP,
-        maxOutputTokens: config.settings.maxTokens,
-        injectDefaultMetadata: config.globalSettings.injectDefaultMetadata,
-        useProxy: false,
-        stream: config.settings.stream,
-        // Copilot API doesn't use /v1 prefix
-        skipHostNormalization: true,
-        // Copilot API requires these headers
-        extraHeaders: COPILOT_API_HEADERS,
-        customFetch:
-          isOAuth && credentialManager ? createCopilotOAuthFetch(config.dependencies, credentialManager) : undefined,
-        listModelsFallback: isOAuth
-          ? config.providerSetting.models || githubCopilotProvider.defaultSettings?.models
-          : undefined,
-        skipRemoteModelList: isOAuth,
-      },
-      config.dependencies
-    )
+    return createLazyModel({ name: 'OpenAI', model: config.model, apiHost: COPILOT_API_HOST }, async () => {
+      const { default: OpenAI } = await import('./models/openai')
+      return new OpenAI(
+        {
+          apiKey: isOAuth ? 'oauth-placeholder' : config.effectiveApiKey,
+          apiHost: COPILOT_API_HOST,
+          model: config.model,
+          dalleStyle: 'vivid',
+          temperature: config.settings.temperature,
+          topP: config.settings.topP,
+          maxOutputTokens: config.settings.maxTokens,
+          injectDefaultMetadata: config.globalSettings.injectDefaultMetadata,
+          useProxy: false,
+          stream: config.settings.stream,
+          // Copilot API doesn't use /v1 prefix
+          skipHostNormalization: true,
+          // Copilot API requires these headers
+          extraHeaders: COPILOT_API_HEADERS,
+          customFetch:
+            isOAuth && credentialManager ? createCopilotOAuthFetch(config.dependencies, credentialManager) : undefined,
+          listModelsFallback: isOAuth
+            ? config.providerSetting.models || githubCopilotProvider.defaultSettings?.models
+            : undefined,
+          skipRemoteModelList: isOAuth,
+        },
+        config.dependencies
+      )
+    })
   },
   getDisplayName: (modelId, providerSettings) => {
     return `GitHub Copilot (${providerSettings?.models?.find((m) => m.modelId === modelId)?.nickname || modelId})`

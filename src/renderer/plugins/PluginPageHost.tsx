@@ -113,7 +113,7 @@ export class PluginViewErrorBoundary extends Component<
     return (
       <Translation>
         {(t) => (
-          <Alert color="red" title={t('插件页面渲染失败')}>
+          <Alert color="red" title={t('插件页面渲染失败')} className="settings-surface">
             <Stack gap="xs">
               <Text size="sm">{this.state.error?.message || 'plugin_view_render_failed'}</Text>
               <Button size="compact-sm" variant="default" onClick={() => this.setState({ error: null })}>
@@ -340,7 +340,7 @@ export function PluginPageHost({
   }
 
   return (
-    <main className="local-model-center local-model-download-queue" data-activity={activity}>
+    <main className="local-model-center local-model-download-queue settings-surface" data-activity={activity}>
       {!inAndroidAppShell && (
         <header className="local-model-queue-heading">
           <Title order={2}>

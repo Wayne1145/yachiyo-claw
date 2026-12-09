@@ -28,6 +28,7 @@ import { formatElapsedTime, useThinkingTimer } from '@/hooks/useThinkingTimer'
 import { getToolName } from '@/packages/tools'
 import { getRegisteredToolDisplay } from '@/features/toolset-registry'
 import type { SearchResultItem } from '@/packages/web-search'
+import { formatAgentTerminalMarkdown, isAgentTerminalTool } from '@/stores/session/stream-chunk-processor'
 
 // ─── Tool Error Result ──────────────────────────────────────────────
 
@@ -486,7 +487,26 @@ const GeneralToolCallUI: FC<{ part: MessageToolCallPart }> = ({ part }) => {
 
 // ─── Entry Point ────────────────────────────────────────────────────
 
-export const ToolCallPartUI: FC<{ part: MessageToolCallPart }> = ({ part }) => {
+export const ToolCallPartUI: FC<{ part: MessageToolCallPart; hasVisibleReplyText?: boolean }> = ({
+  part,
+  hasVisibleReplyText = true,
+}) => {
+  if (isAgentTerminalTool(part.toolName)) {
+    if (part.state === 'error') {
+      return <GeneralToolCallUI part={part} />
+    }
+    if (part.state === 'result' && !hasVisibleReplyText) {
+      const fallback = formatAgentTerminalMarkdown(part)
+      if (fallback) {
+        return (
+          <Text size="sm" style={{ whiteSpace: 'pre-line', lineHeight: 1.5 }}>
+            {fallback}
+          </Text>
+        )
+      }
+    }
+    return null
+  }
   if (part.toolName === 'web_search') {
     return <WebSearchGroupUI parts={[part]} />
   }

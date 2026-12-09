@@ -20,6 +20,7 @@ import type { CodingProjectRecord } from '@shared/types'
 import { AdaptiveModal } from '@/components/common/AdaptiveModal'
 import platform from '@/platform'
 import { codingProjectStorage } from '@/storage/CodingProjectStorage'
+import { invalidateCodingProject } from '@/stores/codingProjectStore'
 import { CodingFileExplorerBody, CodingFileExplorerSheet } from './CodingFileExplorerSheet'
 import {
   copyTextToClipboard,
@@ -32,18 +33,20 @@ import {
   parseSandboxLsOutput,
   pickEntryFile,
 } from './coding-utils'
-import { highlightCodeLine } from './highlightCodeLine'
+import { highlightCodeLines } from './highlightCodeLine'
 import { useEditorHistory } from './useEditorHistory'
 
 export function CodingCodeView({
   project,
   wideExplorerHost,
+  workspaceRevision,
   discardSignal,
   onDirtyChange,
   onEditingChange,
 }: {
   project: CodingProjectRecord
   wideExplorerHost: HTMLDivElement | null
+  workspaceRevision: number
   discardSignal: number
   onDirtyChange: (dirty: boolean) => void
   onEditingChange: (editing: boolean) => void
@@ -67,6 +70,7 @@ export function CodingCodeView({
   const [saving, setSaving] = useState(false)
   const [copied, setCopied] = useState(false)
   const [feedback, setFeedback] = useState<{ kind: 'error' | 'ok'; text: string } | null>(null)
+  const [externalDiskUpdate, setExternalDiskUpdate] = useState<{ path: string; diskContent: string } | null>(null)
   const [pendingAction, setPendingAction] = useState<
     { kind: 'open'; path: string } | { kind: 'new-file' } | { kind: 'discard-edit' } | null
   >(null)
@@ -83,10 +87,15 @@ export function CodingCodeView({
   const autoOpenedRef = useRef(false)
   const selectedRef = useRef('')
   selectedRef.current = selected
+  const selectedIsBinaryRef = useRef(false)
+  selectedIsBinaryRef.current = selectedIsBinary
   const savedContentRef = useRef('')
   savedContentRef.current = savedContent
+  const lastRevisionRef = useRef(workspaceRevision)
 
   const isDirty = editing && content !== savedContent
+  const isDirtyRef = useRef(false)
+  isDirtyRef.current = isDirty
 
   useEffect(() => {
     onDirtyChange(isDirty)
@@ -100,18 +109,20 @@ export function CodingCodeView({
 
   useEffect(() => {
     if (discardSignal <= 0) return
-    editorHistory.reset(savedContentRef.current)
+    editorHistory.reset(savedContentRef.current, 0, 0)
     setEditing(false)
     setFeedback(null)
+    setExternalDiskUpdate(null)
   }, [discardSignal, editorHistory.reset])
 
   const openFileNow = useCallback(
     async (path: string, startEditing = false) => {
       setDrawerOpen(false)
+      setExternalDiskUpdate(null)
       if (isBinaryFilePath(path)) {
         setSelected(path)
         setSelectedIsBinary(true)
-        editorHistory.reset('')
+        editorHistory.reset('', 0, 0)
         setSavedContent('')
         setEditing(false)
         setFeedback(null)
@@ -124,7 +135,7 @@ export function CodingCodeView({
           if (result.error === 'sandbox_binary_file') {
             setSelected(path)
             setSelectedIsBinary(true)
-            editorHistory.reset('')
+            editorHistory.reset('', 0, 0)
             setSavedContent('')
             setEditing(false)
             setFeedback(null)
@@ -135,7 +146,7 @@ export function CodingCodeView({
         const text = result?.content || ''
         setSelected(path)
         setSelectedIsBinary(false)
-        editorHistory.reset(text)
+        editorHistory.reset(text, 0, 0)
         setSavedContent(text)
         setEditing(startEditing)
         setFeedback(null)
@@ -241,6 +252,48 @@ export function CodingCodeView({
     void refresh()
   }, [refresh])
 
+  // Keep-Alive disk sync: when AI changesets are applied/reverted or SAF syncs in, refresh tree & hot-reload or surface conflict.
+  useEffect(() => {
+    if (workspaceRevision === lastRevisionRef.current) return
+    lastRevisionRef.current = workspaceRevision
+    let cancelled = false
+    void (async () => {
+      await refresh()
+      const currentPath = selectedRef.current
+      if (cancelled || !currentPath || selectedIsBinaryRef.current) return
+      const res = await platform.sandboxRead
+        ?.({ filePath: currentPath, workingDirectory: project.workspaceKey })
+        .catch(() => null)
+      if (cancelled || currentPath !== selectedRef.current) return
+      if (!res?.success) {
+        if (!isDirtyRef.current) {
+          setSelected('')
+          setSelectedIsBinary(false)
+          editorHistory.reset('', 0, 0)
+          setSavedContent('')
+          setEditing(false)
+          setExternalDiskUpdate(null)
+        }
+        return
+      }
+      const diskText = res.content ?? ''
+      if (diskText === savedContentRef.current) {
+        setExternalDiskUpdate(null)
+        return
+      }
+      if (!isDirtyRef.current) {
+        setSavedContent(diskText)
+        editorHistory.reset(diskText, 0, 0)
+        setExternalDiskUpdate(null)
+      } else {
+        setExternalDiskUpdate({ path: currentPath, diskContent: diskText })
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [editorHistory.reset, project.workspaceKey, refresh, workspaceRevision])
+
   const toggleDirectory = async (dirPath: string) => {
     const nextOpen = !expandedDirs[dirPath]
     setExpandedDirs((prev) => ({ ...prev, [dirPath]: nextOpen }))
@@ -287,6 +340,12 @@ export function CodingCodeView({
     setFeedback(null)
   }
 
+  const markSafDirtyIfNeeded = useCallback(async () => {
+    if (project.source.kind !== 'saf') return
+    await codingProjectStorage.put('projects', { ...project, dirtyExternalSync: true, updatedAt: Date.now() })
+    invalidateCodingProject(project.id)
+  }, [project])
+
   const save = useCallback(async () => {
     if (!selected || selectedIsBinary || saving) return
     setSaving(true)
@@ -299,11 +358,10 @@ export function CodingCodeView({
         workingDirectory: project.workspaceKey,
       })
       if (!result?.success) throw new Error(result?.error || String(t('文件保存失败。')))
-      if (project.source.kind === 'saf') {
-        await codingProjectStorage.put('projects', { ...project, dirtyExternalSync: true, updatedAt: Date.now() })
-      }
+      await markSafDirtyIfNeeded()
       setSavedContent(content)
-      editorHistory.reset(content)
+      editorHistory.reset(content, 0, 0)
+      setExternalDiskUpdate(null)
       setEditing(false)
       setFeedback({ kind: 'ok', text: String(t('文件已保存。')) })
     } catch (reason) {
@@ -314,7 +372,7 @@ export function CodingCodeView({
     } finally {
       setSaving(false)
     }
-  }, [content, editorHistory.reset, project, saving, selected, selectedIsBinary, t])
+  }, [content, editorHistory.reset, markSafDirtyIfNeeded, project.workspaceKey, saving, selected, selectedIsBinary, t])
 
   const handleCreateFile = async () => {
     const raw = newFilePath.trim()
@@ -335,9 +393,7 @@ export function CodingCodeView({
         workingDirectory: project.workspaceKey,
       })
       if (!result?.success) throw new Error(result?.error || String(t('创建文件失败。')))
-      if (project.source.kind === 'saf') {
-        await codingProjectStorage.put('projects', { ...project, dirtyExternalSync: true, updatedAt: Date.now() })
-      }
+      await markSafDirtyIfNeeded()
       setNewFileOpen(false)
       setNewFilePath('')
       await refresh()
@@ -358,15 +414,14 @@ export function CodingCodeView({
       await platform.sandboxInit?.({ workingDirectory: project.workspaceKey })
       const result = await platform.sandboxDelete?.({ filePath: target, workingDirectory: project.workspaceKey })
       if (!result?.success) throw new Error(result?.error || String(t('删除文件失败。')))
-      if (project.source.kind === 'saf') {
-        await codingProjectStorage.put('projects', { ...project, dirtyExternalSync: true, updatedAt: Date.now() })
-      }
+      await markSafDirtyIfNeeded()
       setDeleteFileTarget(null)
       if (selected === target) {
         setSelected('')
         setSelectedIsBinary(false)
-        editorHistory.reset('')
+        editorHistory.reset('', 0, 0)
         setSavedContent('')
+        setExternalDiskUpdate(null)
         setEditing(false)
       }
       await refresh()
@@ -444,19 +499,19 @@ export function CodingCodeView({
     () => (codeLines.length > MAX_READONLY_RENDER_LINES ? codeLines.slice(0, MAX_READONLY_RENDER_LINES) : codeLines),
     [codeLines]
   )
-  const highlightedReadonlyLines = useMemo(
-    () =>
-      visibleReadonlyLines.map((line, lineIdx) => {
-        let offset = 0
-        const tokens = highlightCodeLine(line, currentLang.ext).map((token) => {
-          const entry = { ...token, key: `${lineIdx}:${offset}` }
-          offset += token.text.length
-          return entry
-        })
-        return { lineNo: lineIdx + 1, tokens }
-      }),
-    [currentLang.ext, visibleReadonlyLines]
-  )
+  // Short-circuit readonly syntax tokenization while editing so keystrokes never trigger 1,500-line regex scans.
+  const highlightedReadonlyLines = useMemo(() => {
+    if (editing) return []
+    return highlightCodeLines(visibleReadonlyLines, currentLang.ext).map((rawTokens, lineIdx) => {
+      let offset = 0
+      const tokens = rawTokens.map((token) => {
+        const entry = { ...token, key: `${lineIdx}:${offset}` }
+        offset += token.text.length
+        return entry
+      })
+      return { lineNo: lineIdx + 1, tokens }
+    })
+  }, [currentLang.ext, editing, visibleReadonlyLines])
   const rootEntriesCount = listMode === 'tree' ? (treeEntries['.']?.length ?? 0) : flatFiles.length
   const totalCountBadge = flatFiles.length > 0 ? flatFiles.length : rootEntriesCount
 
@@ -502,7 +557,11 @@ export function CodingCodeView({
             type="button"
             className="coding-file-breadcrumb"
             aria-label={String(t('项目文件'))}
-            onClick={() => setDrawerOpen(true)}
+            onClick={() => {
+              // Do not pop a duplicate 70vh bottom sheet when the unified wide sidebar is already visible.
+              if (wideExplorerHost && wideExplorerHost.offsetParent !== null) return
+              setDrawerOpen(true)
+            }}
           >
             <IconFolderOpen size={16} aria-hidden="true" />
             {isDirty && <span className="coding-dirty-dot" title={String(t('未保存'))} aria-hidden="true" />}
@@ -566,7 +625,7 @@ export function CodingCodeView({
                   <Menu.Item
                     leftSection={<IconArrowBackUp size={15} />}
                     onClick={() => {
-                      editorHistory.reset(savedContent)
+                      editorHistory.reset(savedContent, 0, 0)
                       setEditing(false)
                       setFeedback(null)
                     }}
@@ -590,6 +649,33 @@ export function CodingCodeView({
             </Menu>
           </div>
         </div>
+
+        {externalDiskUpdate && externalDiskUpdate.path === selected && (
+          <div className="coding-disk-conflict-bar" role="status">
+            <span className="coding-disk-conflict-text">{t('磁盘文件已更新，是否重新加载？')}</span>
+            <div className="coding-disk-conflict-actions">
+              <button
+                type="button"
+                className="coding-disk-conflict-btn coding-disk-conflict-reload"
+                onClick={() => {
+                  const nextText = externalDiskUpdate.diskContent
+                  setSavedContent(nextText)
+                  editorHistory.reset(nextText, 0, 0)
+                  setExternalDiskUpdate(null)
+                }}
+              >
+                {t('重新加载')}
+              </button>
+              <button
+                type="button"
+                className="coding-disk-conflict-btn coding-disk-conflict-keep"
+                onClick={() => setExternalDiskUpdate(null)}
+              >
+                {t('保留当前编辑')}
+              </button>
+            </div>
+          </div>
+        )}
 
         {feedback && (
           <div
@@ -630,6 +716,11 @@ export function CodingCodeView({
                       selectionEnd: el.selectionEnd ?? el.value.length,
                     })
                   }}
+                  onSelect={(event) => editorHistory.syncSelection(event.currentTarget)}
+                  onKeyUp={(event) => editorHistory.syncSelection(event.currentTarget)}
+                  onPointerUp={(event) => editorHistory.syncSelection(event.currentTarget)}
+                  onCompositionStart={(event) => editorHistory.beginComposition(event.currentTarget)}
+                  onCompositionEnd={(event) => editorHistory.endComposition(event.currentTarget)}
                   onKeyDown={handleEditorKeyDown}
                   onScroll={(event) => {
                     if (gutterRef.current) gutterRef.current.scrollTop = event.currentTarget.scrollTop
@@ -834,11 +925,11 @@ export function CodingCodeView({
                 if (action.kind === 'open') {
                   void openFileNow(action.path)
                 } else if (action.kind === 'discard-edit') {
-                  editorHistory.reset(savedContent)
+                  editorHistory.reset(savedContent, 0, 0)
                   setEditing(false)
                   setFeedback(null)
                 } else {
-                  editorHistory.reset(savedContent)
+                  editorHistory.reset(savedContent, 0, 0)
                   setEditing(false)
                   setNewFileError('')
                   setNewFileOpen(true)

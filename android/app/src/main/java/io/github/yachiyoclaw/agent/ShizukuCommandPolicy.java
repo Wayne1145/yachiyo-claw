@@ -4,7 +4,9 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.Locale;
+import java.util.Map;
 import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -211,5 +213,47 @@ final class ShizukuCommandPolicy {
             throw new IllegalArgumentException("invalid_shizuku_execution_id");
         }
         return trimmed;
+    }
+
+    /**
+     * Thread-safe bounded LRU set of cancelled Shizuku execution IDs to prevent unbounded memory
+     * growth when cancel requests arrive for already-finished or unknown execution IDs.
+     */
+    static final class BoundedCancellationSet {
+        private final int maxEntries;
+        private final LinkedHashMap<String, Boolean> entries;
+
+        BoundedCancellationSet(int maxEntries) {
+            this.maxEntries = Math.max(1, maxEntries);
+            this.entries = new LinkedHashMap<String, Boolean>(Math.min(64, this.maxEntries), 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, Boolean> eldest) {
+                    return size() > BoundedCancellationSet.this.maxEntries;
+                }
+            };
+        }
+
+        synchronized void add(String executionId) {
+            if (executionId == null || executionId.isEmpty()) return;
+            entries.put(executionId, Boolean.TRUE);
+        }
+
+        synchronized boolean contains(String executionId) {
+            if (executionId == null || executionId.isEmpty()) return false;
+            return entries.get(executionId) != null;
+        }
+
+        synchronized void remove(String executionId) {
+            if (executionId == null || executionId.isEmpty()) return;
+            entries.remove(executionId);
+        }
+
+        synchronized void clear() {
+            entries.clear();
+        }
+
+        synchronized int size() {
+            return entries.size();
+        }
     }
 }

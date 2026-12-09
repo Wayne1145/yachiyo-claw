@@ -127,7 +127,8 @@ public final class YachiyoUpdateWorker extends Worker {
                 }
             }
             if (!reconciledReady) {
-                ensureFreeSpace(directory, partial, size);
+                int threads = YachiyoDownloadSettingsPlugin.threads(appContext);
+                ensureFreeSpace(directory, partial, size, threads);
 
                 DownloadTransfer.StopSignal stopSignal = () -> isStopped() || DownloadTaskStore.shouldStop(appContext, taskId);
                 long existing = DownloadTransfer.resumableBytes(partial, size);
@@ -154,7 +155,7 @@ public final class YachiyoUpdateWorker extends Worker {
                     partial,
                     size,
                     expectedDigest,
-                    YachiyoDownloadSettingsPlugin.threads(appContext),
+                    threads,
                     YachiyoDownloadSettingsPlugin.retryCount(appContext),
                     LOW_SPEED_FLOOR_BPS,
                     LOW_SPEED_WINDOW_MS,
@@ -212,11 +213,17 @@ public final class YachiyoUpdateWorker extends Worker {
         }
     }
 
-    private static void ensureFreeSpace(File directory, File partial, long expectedSize) {
+    static long requiredFreeBytes(long remainingBytes, long expectedSize, int threads) {
+        long remaining = Math.max(0L, remainingBytes);
+        long mergePeak = DownloadTransfer.mergePeakBytes(expectedSize, threads);
+        return remaining + mergePeak + STORAGE_HEADROOM_BYTES;
+    }
+
+    private static void ensureFreeSpace(File directory, File partial, long expectedSize, int threads) {
         long remaining = DownloadTransfer.remainingBytes(partial, expectedSize);
-        if (remaining <= 0) return;
+        long required = requiredFreeBytes(remaining, expectedSize, threads);
         long available = new StatFs(directory.getAbsolutePath()).getAvailableBytes();
-        if (available < remaining + STORAGE_HEADROOM_BYTES) {
+        if (available < required) {
             throw new IllegalStateException("update_storage_unavailable");
         }
     }

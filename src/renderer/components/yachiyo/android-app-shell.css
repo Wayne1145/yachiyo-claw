@@ -382,7 +382,7 @@ html[data-theme='dark'] .yachiyo-menu-status-pill[data-active='true'] {
 .yachiyo-shared-standard-chrome > img:active,
 .yachiyo-coding-header-row > img:active,
 .yachiyo-settings-chrome-leading img:active {
-  transform: scale(0.94);
+  transform: scale(var(--yachiyo-press-scale, 0.98));
 }
 
 .yachiyo-mobile-title-meta {
@@ -495,6 +495,16 @@ html[data-theme='dark'] .yachiyo-menu-status-pill[data-active='true'] {
 .yachiyo-main-tab-page table,
 .yachiyo-main-tab-page table * {
   touch-action: auto;
+}
+
+/* Live2D move/pinch edit mode and draggable camera PiP must keep touch-action: none so WebView never steals 2-finger pinch. */
+.yachiyo-main-tab-page .yachiyo-live2d-stage[data-editing='true'],
+.yachiyo-main-tab-page .yachiyo-live2d-stage[data-editing='true'] *,
+.yachiyo-main-tab-page .yachiyo-interactive-camera-pip,
+.yachiyo-main-tab-page .yachiyo-interactive-camera-pip * {
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .yachiyo-retained-tab-surface,
@@ -1357,7 +1367,7 @@ html .yachiyo-mobile-shell[data-shell-layout='wide'] .yachiyo-bottom-nav-grid .y
 }
 
 .yachiyo-composer-model:active {
-  transform: scale(0.96);
+  transform: scale(var(--yachiyo-press-scale, 0.98));
 }
 
 .yachiyo-composer-model > span {
@@ -1872,6 +1882,11 @@ button.mantine-Button-root.yachiyo-primary-button:hover,
   outline-offset: 1px;
 }
 
+.yachiyo-about-update-progress {
+  padding: 0 14px 12px;
+  border-bottom: 1px solid var(--yachiyo-border);
+}
+
 /* ============================================================================
  * Permissions, Conversation History, Agent Controls, Settings & Themes Base
  * ========================================================================== */
@@ -2223,51 +2238,6 @@ html[data-theme='dark'] .yachiyo-history-item[data-active='true'],
   min-height: 100%;
 }
 
-/* Shared layoutId spring pill for Display Mode ("Follow System / Light / Dark") in AppearanceSettings */
-.settings-appearance-option[data-animated-pill='true'] {
-  position: relative;
-  z-index: 1;
-}
-
-.settings-appearance-option[data-animated-pill='true'] > * + * {
-  margin-top: 0;
-}
-
-.settings-appearance-option[data-animated-pill='true'][aria-pressed='true'] {
-  border-color: var(--settings-line);
-  background: var(--settings-field);
-  box-shadow: none;
-  color: var(--settings-accent);
-  font-weight: 620;
-}
-
-.settings-appearance-pill {
-  position: absolute;
-  top: -1px;
-  right: -1px;
-  bottom: -1px;
-  left: -1px;
-  z-index: 0;
-  border-radius: inherit;
-  border: 1px solid var(--settings-accent);
-  background: var(--settings-accent-soft);
-  box-shadow: inset 0 0 0 1px var(--settings-accent);
-  pointer-events: none;
-}
-
-.settings-appearance-option-content {
-  position: relative;
-  z-index: 1;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-}
-
-.settings-appearance-option-content > * + * {
-  margin-top: 8px;
-}
-
 /* Inline back button & view container for conversation history rename/delete subviews */
 .yachiyo-history-sheet-view {
   display: flex;
@@ -2347,7 +2317,7 @@ html[data-theme='dark'] .yachiyo-history-item[data-active='true'],
 
 .yachiyo-settings-item:active:not(:disabled) {
   background: var(--yachiyo-surface-soft);
-  transform: scale(0.985);
+  transform: scale(var(--yachiyo-press-scale, 0.98));
 }
 
 .yachiyo-settings-item:focus-visible {
@@ -2954,10 +2924,17 @@ html[data-yachiyo-keyboard='open'] .yachiyo-onboarding {
     max-width: 47%;
     flex: 0 1 auto;
     display: flex;
+    flex-direction: row;
   }
 
   .yachiyo-agent-header-controls > * + * {
-    margin-top: 6px;
+    margin-top: 0;
+    margin-left: 6px;
+  }
+
+  [dir='rtl'] .yachiyo-agent-header-controls > * + * {
+    margin-left: 0;
+    margin-right: 6px;
   }
 
   .yachiyo-agent-header-controls button {

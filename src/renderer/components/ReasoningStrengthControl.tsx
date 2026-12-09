@@ -10,7 +10,6 @@ import {
 } from '@shared/utils/reasoning-strength'
 import { AdaptiveModal } from '@/components/common/AdaptiveModal'
 import { useInAndroidAppShell } from '@/components/yachiyo/AndroidAppShellContext'
-import { useAndroidPagerGestureLock } from '@/components/yachiyo/android-pager-gesture-lock'
 import { useIsSmallScreen } from '@/hooks/useScreenChange'
 
 const LABELS: Record<ReasoningStrength, string> = {
@@ -38,7 +37,10 @@ export function ReasoningStrengthControl({
   const inAndroidAppShell = useInAndroidAppShell()
   const useMobileSheet = isSmallScreen || inAndroidAppShell
   const [sheetOpened, setSheetOpened] = useState(false)
-  useAndroidPagerGestureLock(useMobileSheet && sheetOpened)
+  const handleOpenMobileSheet = () => {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
+    setSheetOpened(true)
+  }
 
   const value = getSessionReasoningStrength(settings) || 'medium'
   const mapping = mapReasoningStrength(value, settings?.provider, settings?.modelId)
@@ -53,7 +55,7 @@ export function ReasoningStrengthControl({
         aria-label={String(t('推理强度：{{label}}', { label }))}
         aria-expanded={useMobileSheet ? sheetOpened : undefined}
         data-mapped={mapping.exact ? 'false' : 'true'}
-        onClick={useMobileSheet ? () => setSheetOpened(true) : undefined}
+        onClick={useMobileSheet ? handleOpenMobileSheet : undefined}
       >
         <span>{label}</span>
         <IconChevronDown size={13} stroke={2} />
@@ -66,7 +68,7 @@ export function ReasoningStrengthControl({
         aria-label={String(t('推理强度'))}
         aria-expanded={useMobileSheet ? sheetOpened : undefined}
         style={{ flex: '0 0 auto' }}
-        onClick={useMobileSheet ? () => setSheetOpened(true) : undefined}
+        onClick={useMobileSheet ? handleOpenMobileSheet : undefined}
       >
         <IconBrain size={compact ? 17 : 19} />
       </ActionIcon>

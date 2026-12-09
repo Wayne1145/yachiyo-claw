@@ -275,6 +275,80 @@ public class UpdateSourceFailoverTest {
         assertArrayEquals(validPayload, Files.readAllBytes(partial.toPath()));
     }
 
+    @Test
+    public void staleFastMirrorDoesNotFreezeUpdateWhenSlowerMirrorHasNewerVersion() throws Exception {
+        List<URL> endpoints = Arrays.asList(
+            new URL("https://ghfast.top/https://github.com/Wayne1145/yachiyo-claw/releases/latest/download/update-manifest.json"),
+            new URL("https://gh-proxy.com/https://github.com/Wayne1145/yachiyo-claw/releases/latest/download/update-manifest.json"),
+            new URL("https://ghproxy.net/https://github.com/Wayne1145/yachiyo-claw/releases/latest/download/update-manifest.json")
+        );
+
+        YachiyoUpdatePlugin.ReleaseFetchOutcome winner = YachiyoUpdatePlugin.raceManifestEndpoints(
+            endpoints,
+            "0.0.31",
+            3_000L,
+            350L,
+            endpoint -> {
+                String host = endpoint.getHost();
+                if ("ghfast.top".equals(host)) {
+                    Thread.sleep(5);
+                    return new YachiyoUpdatePlugin.ReleaseFetchOutcome(false, "{\"tagName\":\"v0.0.31\"}", host, "v0.0.31", false, false);
+                }
+                if ("gh-proxy.com".equals(host)) {
+                    Thread.sleep(60);
+                    return new YachiyoUpdatePlugin.ReleaseFetchOutcome(false, "{\"tagName\":\"v0.0.32\"}", host, "v0.0.32", false, false);
+                }
+                Thread.sleep(130);
+                return new YachiyoUpdatePlugin.ReleaseFetchOutcome(false, "{\"tagName\":\"v0.0.33\"}", host, "v0.0.33", false, false);
+            }
+        );
+
+        assertEquals("v0.0.33", winner.tagName);
+        assertEquals("ghproxy.net", winner.host);
+        assertFalse(winner.needsOfficialCrossCheck);
+    }
+
+    @Test
+    public void allStaleThirdPartyMirrorsRequireOfficialCrossCheck() throws Exception {
+        List<URL> endpoints = Arrays.asList(
+            new URL("https://ghfast.top/https://github.com/Wayne1145/yachiyo-claw/releases/latest/download/update-manifest.json"),
+            new URL("https://gh-proxy.com/https://github.com/Wayne1145/yachiyo-claw/releases/latest/download/update-manifest.json"),
+            new URL("https://github.com/Wayne1145/yachiyo-claw/releases/latest/download/update-manifest.json")
+        );
+
+        YachiyoUpdatePlugin.ReleaseFetchOutcome staleOnly = YachiyoUpdatePlugin.raceManifestEndpoints(
+            endpoints,
+            "0.0.31",
+            2_000L,
+            200L,
+            endpoint -> {
+                String host = endpoint.getHost();
+                if ("github.com".equals(host)) throw new IOException("official_unreachable");
+                return new YachiyoUpdatePlugin.ReleaseFetchOutcome(false, "{\"tagName\":\"v0.0.31\"}", host, "v0.0.31", false, false);
+            }
+        );
+
+        assertEquals("v0.0.31", staleOnly.tagName);
+        assertTrue(staleOnly.needsOfficialCrossCheck);
+
+        // When official github.com itself confirms v0.0.31, no cross-check is needed.
+        YachiyoUpdatePlugin.ReleaseFetchOutcome officialUpToDate = YachiyoUpdatePlugin.raceManifestEndpoints(
+            endpoints,
+            "0.0.31",
+            2_000L,
+            200L,
+            endpoint -> {
+                String host = endpoint.getHost();
+                boolean official = "github.com".equals(host);
+                return new YachiyoUpdatePlugin.ReleaseFetchOutcome(false, "{\"tagName\":\"v0.0.31\"}", host, "v0.0.31", official, false);
+            }
+        );
+
+        assertEquals("v0.0.31", officialUpToDate.tagName);
+        assertTrue(officialUpToDate.officialSource);
+        assertFalse(officialUpToDate.needsOfficialCrossCheck);
+    }
+
     private MockMirrorServer startServer(MockMirrorServer.Mode mode, byte[] body, long delayMs) throws Exception {
         MockMirrorServer server = new MockMirrorServer(mode, body, delayMs);
         servers.add(server);

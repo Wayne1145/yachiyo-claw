@@ -2,7 +2,7 @@
 
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { Message, TaskSession } from '@shared/types'
-import { forwardRef, type ReactNode } from 'react'
+import { forwardRef, type CSSProperties, type ReactNode, useImperativeHandle } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { Route } from '@/routes/task/$taskId'
 
@@ -10,6 +10,9 @@ const mocks = vi.hoisted(() => ({
   session: undefined as TaskSession | undefined,
   messageProps: vi.fn(),
   inputProps: vi.fn(),
+  landingProps: vi.fn(),
+  setInput: vi.fn(),
+  navigate: vi.fn(),
   updateTask: vi.fn(),
   submitTask: vi.fn(),
   cancelTask: vi.fn(),
@@ -18,20 +21,51 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.mock('@mantine/core', () => {
-  const Container = ({ children, className }: { children?: ReactNode; className?: string }) => (
-    <div className={className}>{children}</div>
+  const Container = ({
+    children,
+    className,
+    style,
+  }: {
+    children?: ReactNode
+    className?: string
+    style?: CSSProperties
+  }) => (
+    <div className={className} style={style}>
+      {children}
+    </div>
   )
   return {
-    Box: Container,
+    Box: forwardRef<HTMLDivElement, { children?: ReactNode; className?: string; style?: CSSProperties }>(
+      ({ children, className, style }, ref) => (
+        <div ref={ref} className={className} style={style}>
+          {children}
+        </div>
+      )
+    ),
     Center: Container,
     Code: Container,
     Collapse: Container,
+    Divider: () => null,
     Flex: Container,
     Stack: Container,
     Text: Container,
     Loader: () => null,
     ActionIcon: Container,
-    Button: Container,
+    Button: ({
+      children,
+      className,
+      onClick,
+      mih,
+    }: {
+      children?: ReactNode
+      className?: string
+      onClick?: () => void
+      mih?: number
+    }) => (
+      <button type="button" className={className} data-mih={mih ? String(mih) : undefined} onClick={onClick}>
+        {children}
+      </button>
+    ),
     ScrollArea: forwardRef<HTMLDivElement, { children: ReactNode }>(({ children }, ref) => (
       <div ref={ref}>
         <div className="mantine-ScrollArea-viewport">{children}</div>
@@ -41,10 +75,11 @@ vi.mock('@mantine/core', () => {
 })
 vi.mock('@tanstack/react-router', () => ({
   createFileRoute: () => (options: object) => ({ ...options, useParams: () => ({ taskId: 'task-1' }) }),
-  useNavigate: () => vi.fn(),
+  useNavigate: () => mocks.navigate,
 }))
+const stableQueryClient = { setQueryData: mocks.setQueryData }
 vi.mock('@tanstack/react-query', () => ({
-  useQueryClient: () => ({ setQueryData: mocks.setQueryData }),
+  useQueryClient: () => stableQueryClient,
 }))
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
 vi.mock('@/analytics/jk', () => ({ trackJkClickEvent: vi.fn() }))
@@ -65,11 +100,17 @@ vi.mock('@/components/chat/Message', () => ({
 vi.mock('@/components/chat/MessageAttachmentGrid', () => ({ MessageAttachmentGrid: () => null }))
 vi.mock('@/components/Image', () => ({ ImageInStorage: () => null }))
 vi.mock('@/components/InputBox', () => ({
-  default: (props: {
-    onSubmit: (payload: { constructedMessage: Message; needGenerating: boolean }) => Promise<void>
-    onStopGenerating: () => void
-    onReasoningStrengthChange: (strength: 'high') => Promise<void>
-  }) => {
+  default: forwardRef<
+    { setInput: (val: string) => void },
+    {
+      taskId?: string
+      reasoningSettings?: Record<string, unknown>
+      onSubmit: (payload: { constructedMessage: Message; needGenerating: boolean }) => Promise<void>
+      onStopGenerating: () => void
+      onReasoningStrengthChange: (strength: 'high') => Promise<void>
+    }
+  >((props, ref) => {
+    useImperativeHandle(ref, () => ({ setInput: mocks.setInput }), [])
     mocks.inputProps(props)
     return (
       <>
@@ -89,7 +130,7 @@ vi.mock('@/components/InputBox', () => ({
         </button>
       </>
     )
-  },
+  }),
 }))
 vi.mock('@/components/InputBox/TokenCountMenu', () => ({ default: () => null }))
 vi.mock('@/components/ReasoningStrengthControl', () => ({ ReasoningStrengthControl: () => null }))
@@ -100,7 +141,25 @@ vi.mock('@/components/Markdown', () => ({
 }))
 vi.mock('@/components/task/DirectoryMenu', () => ({ default: () => null }))
 vi.mock('@/components/yachiyo/AndroidAppShellContext', () => ({ useInAndroidAppShell: () => true }))
-vi.mock('@/components/yachiyo/YachiyoChatLanding', () => ({ YachiyoChatLanding: () => <div>Shared chat landing</div> }))
+vi.mock('@/components/yachiyo/YachiyoChatLanding', () => ({
+  YachiyoChatLanding: (props: {
+    selectedModel?: { provider: string; modelId: string }
+    isSmallScreen?: boolean
+    onPickPrompt?: (prompt: string) => void
+  }) => {
+    mocks.landingProps(props)
+    return (
+      <div>
+        <span>Shared chat landing</span>
+        {props.onPickPrompt && (
+          <button type="button" onClick={() => props.onPickPrompt?.('Starter prompt text')}>
+            Pick starter
+          </button>
+        )}
+      </div>
+    )
+  },
+}))
 vi.mock('@/mobile/agent-session-config', () => ({ getAgentSessionConfig: () => ({}) }))
 vi.mock('@/hooks/useNeedRoomForWinControls', () => ({ default: () => ({ needRoomForMacWindowControls: false }) }))
 vi.mock('@/hooks/useProviders', () => ({ useProviders: () => ({ providers: [] }) }))
@@ -184,11 +243,96 @@ describe('Android task conversation presentation', () => {
     expect(container.querySelector('.yachiyo-task-composer')).toBeNull()
   })
 
-  it('keeps the ordinary chat landing visible when Agent is enabled on an empty conversation', () => {
+  it('keeps the ordinary chat landing visible when Agent is enabled on an empty conversation without double top blank', () => {
     if (mocks.session) mocks.session.messages = []
-    render(<TaskRoute />)
+    const { container } = render(<TaskRoute />)
     expect(screen.getByText('Shared chat landing')).toBeTruthy()
     expect(screen.queryByText('Send a message to start. Choose a working directory for file access.')).toBeNull()
+    expect(container.querySelector('.yachiyo-message-list-header-clearance')).toBeNull()
+    expect(container.querySelector('.yachiyo-message-list-footer-clearance')).toBeTruthy()
+    expect(container.querySelector('.yachiyo-chat-session-shell')).toBeTruthy()
+    expect(container.querySelector('.yachiyo-chat-composer-wrapper')).toBeTruthy()
+    expect(mocks.landingProps).toHaveBeenCalledWith(
+      expect.objectContaining({
+        selectedModel: { provider: 'yachiyo', modelId: 'gpt-5.6-terra' },
+        isSmallScreen: true,
+        onPickPrompt: expect.any(Function),
+      })
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Pick starter' }))
+    expect(mocks.setInput).toHaveBeenCalledWith('Starter prompt text')
+  })
+
+  it('keeps InputBox props referentially stable across streaming message ticks and forwards taskId', () => {
+    const { rerender } = render(<TaskRoute />)
+    const firstCall = mocks.inputProps.mock.calls[0][0]
+    expect(firstCall.taskId).toBe('task-1')
+
+    if (mocks.session) {
+      mocks.session = {
+        ...mocks.session,
+        messages: [
+          ...mocks.session.messages.slice(0, 2),
+          {
+            ...mocks.session.messages[2],
+            generating: true,
+            contentParts: [{ type: 'text', text: 'Working on it... more tokens' }],
+          },
+        ],
+      }
+    }
+    rerender(<TaskRoute />)
+    const secondCall = mocks.inputProps.mock.calls[mocks.inputProps.mock.calls.length - 1][0]
+    expect(secondCall.reasoningSettings).toBe(firstCall.reasoningSettings)
+    expect(secondCall.onSubmit).toBe(firstCall.onSubmit)
+    expect(secondCall.onSelectModel).toBe(firstCall.onSelectModel)
+    expect(secondCall.onReasoningStrengthChange).toBe(firstCall.onReasoningStrengthChange)
+    expect(secondCall.onStopGenerating).toBe(firstCall.onStopGenerating)
+  })
+
+  it('provides a 44px Retry action on failed Agent assistant messages while preserving readOnly MessageRenderer', async () => {
+    if (mocks.session) {
+      mocks.session.messages = [
+        { id: 'system', role: 'system', contentParts: [{ type: 'text', text: 'Private' }] },
+        { id: 'user-1', role: 'user', contentParts: [{ type: 'text', text: 'Build app' }] },
+        { id: 'assistant-err', role: 'assistant', error: 'API Error: 500', contentParts: [] },
+      ]
+    }
+    render(<TaskRoute />)
+    const retryBtn = screen.getByRole('button', { name: 'Retry' })
+    expect(retryBtn.getAttribute('data-mih')).toBe('44')
+    const assistantCall = mocks.messageProps.mock.calls
+      .map(([props]) => props)
+      .find((props) => props.msg.id === 'assistant-err')
+    expect(assistantCall.readOnly).toBe(true)
+    expect(assistantCall.buttonGroup).toBe('copy-only')
+
+    fireEvent.click(retryBtn)
+    await waitFor(() =>
+      expect(mocks.updateTask).toHaveBeenCalledWith('task-1', {
+        messages: [expect.objectContaining({ id: 'system' })],
+      })
+    )
+    await waitFor(() =>
+      expect(mocks.submitTask).toHaveBeenCalledWith(
+        'task-1',
+        expect.objectContaining({
+          role: 'user',
+          contentParts: [{ type: 'text', text: 'Build app' }],
+        }),
+        expect.objectContaining({ needGenerating: true })
+      )
+    )
+  })
+
+  it('renders Task not found with safe-area clearance, 44px button, and home route on mobile', () => {
+    mocks.session = undefined
+    render(<TaskRoute />)
+    expect(screen.getByText('Task not found')).toBeTruthy()
+    const backBtn = screen.getByRole('button', { name: 'Back to HomePage' })
+    expect(backBtn.getAttribute('data-mih')).toBe('44')
+    fireEvent.click(backBtn)
+    expect(mocks.navigate).toHaveBeenCalledWith({ to: '/', replace: true })
   })
 
   it('keeps submit, cancel and reasoning changes owned by the task', async () => {

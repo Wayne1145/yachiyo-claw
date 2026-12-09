@@ -72,7 +72,7 @@ export function ImageMiniCard(props: { storageKey: string; onDelete: () => void 
   const { storageKey, onDelete } = props
   const { t } = useTranslation()
   return (
-    <div key={storageKey} className="relative shrink-0 pt-2 pr-2 inline-flex group/image-mini-card">
+    <div key={storageKey} className="relative shrink-0 pt-2.5 pr-2.5 inline-flex group/image-mini-card">
       <div
         className="w-[68px] h-[68px] p-1 inline-flex items-center justify-center overflow-hidden
                    bg-chatbox-background-primary rounded-xl border border-solid border-[var(--flow-divider,var(--chatbox-border-primary))]
@@ -83,8 +83,8 @@ export function ImageMiniCard(props: { storageKey: string; onDelete: () => void 
       {onDelete && (
         <MiniButton
           className="inline-flex sm:hidden sm:group-hover/image-mini-card:inline-flex
-                    absolute top-0 right-0 w-9 h-9 sm:w-6 sm:h-6 p-0
-                    items-start justify-end sm:items-center sm:justify-center
+                    absolute -top-2 -right-2 sm:top-0 sm:right-0 w-11 h-11 sm:w-6 sm:h-6 p-0
+                    items-center justify-center
                     bg-transparent hover:bg-transparent border-0 rounded-none"
           onClick={(e) => {
             e.stopPropagation()
@@ -385,12 +385,12 @@ export function MessageAttachment(props: {
       >
         <div className="flex-none w-7 h-7 mr-2 rounded-md bg-chatbox-background-primary flex items-center justify-center">
           {filename && <FileIcon filename={filename} className="w-4 h-4" />}
-          {url && !filename && <Link2 className="w-4 h-4 text-chatbox-secondary" strokeWidth={1.5} />}
+          {url && !filename && <Link2 className="w-4 h-4 text-chatbox-tint-secondary" strokeWidth={1.5} />}
         </div>
         <div className="min-w-0 flex-1 overflow-hidden">
           <span className="block text-xs leading-tight truncate">{label}</span>
           {subtitle && (
-            <span className="block text-[10px] leading-[1.4] truncate text-chatbox-tertiary">{subtitle}</span>
+            <span className="block text-[10px] leading-[1.4] truncate text-chatbox-tint-tertiary">{subtitle}</span>
           )}
         </div>
         {showStatus &&
@@ -422,7 +422,7 @@ export function MessageAttachment(props: {
         )}
         {showStatus && effectiveAvailability !== 'blocked' && effectiveIndexStatus === 'failed' && onRetry && (
           <MiniButton
-            className="flex-none min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-0 sm:w-7 sm:h-7 flex items-center justify-center p-0.5 rounded text-chatbox-tertiary hover:text-chatbox-secondary"
+            className="flex-none min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-0 sm:w-7 sm:h-7 flex items-center justify-center p-0.5 rounded text-chatbox-tint-tertiary hover:text-chatbox-tint-secondary"
             onClick={(e) => {
               e.stopPropagation()
               onRetry()
@@ -437,7 +437,7 @@ export function MessageAttachment(props: {
         )}
         {isClickable && (
           <Eye
-            className="flex-none w-3.5 h-3.5 text-chatbox-tertiary opacity-0 group-hover/attachment:opacity-100 transition-opacity"
+            className="flex-none w-3.5 h-3.5 text-chatbox-tint-tertiary opacity-0 group-hover/attachment:opacity-100 transition-opacity"
             strokeWidth={1.5}
           />
         )}

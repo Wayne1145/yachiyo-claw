@@ -75,7 +75,7 @@ export const MobileModelSelector = forwardRef<HTMLDivElement, MobileModelSelecto
     } = useProviders()
     const [collapsedProviders, setCollapsedProviders] = useAtom(collapsedProvidersAtom)
     const [recentEntries, setRecentEntries] = useState(() => loadRecentModels())
-    const [searchFocused, setSearchFocused] = useState(false)
+    const [expandedBySearch, setExpandedBySearch] = useState(false)
     const reduceMotion = useReducedMotion()
     const tabPillTransition = resolveMobileTransition(SPRING_SNAPPY, reduceMotion)
 
@@ -129,7 +129,7 @@ export const MobileModelSelector = forwardRef<HTMLDivElement, MobileModelSelecto
     const handleOptionSubmit = (val: string) => {
       onOptionSubmit(val)
       setRecentEntries(loadRecentModels())
-      setSearchFocused(false)
+      setExpandedBySearch(false)
       onSearchChange('')
       onTabChange('all')
       setOpen(false)
@@ -138,7 +138,7 @@ export const MobileModelSelector = forwardRef<HTMLDivElement, MobileModelSelecto
     const handleOpenChange = (nextOpen: boolean) => {
       setOpen(nextOpen)
       if (!nextOpen) {
-        setSearchFocused(false)
+        setExpandedBySearch(false)
         onSearchChange('')
         onTabChange('all')
         return
@@ -220,7 +220,7 @@ export const MobileModelSelector = forwardRef<HTMLDivElement, MobileModelSelecto
           <Drawer.Overlay className="yachiyo-mobile-model-overlay fixed inset-0" />
           <Drawer.Content
             className="yachiyo-mobile-model-sheet fixed bottom-0 left-0 right-0 flex flex-col outline-none"
-            data-searching={searchFocused || Boolean(search.trim()) ? 'true' : 'false'}
+            data-searching={expandedBySearch || Boolean(search.trim()) ? 'true' : 'false'}
             data-yachiyo-tab-swipe="block"
           >
             <Stack gap={0} className="yachiyo-mobile-model-surface">
@@ -271,8 +271,7 @@ export const MobileModelSelector = forwardRef<HTMLDivElement, MobileModelSelecto
 
               <TextInput
                 value={search}
-                onFocus={() => setSearchFocused(true)}
-                onBlur={() => setSearchFocused(false)}
+                onFocus={() => setExpandedBySearch(true)}
                 onChange={(event) => onSearchChange(event.currentTarget.value)}
                 placeholder={t('Search models') as string}
                 leftSection={<ScalableIcon icon={IconSearch} />}

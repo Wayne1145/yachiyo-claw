@@ -82,6 +82,18 @@
   cursor: grabbing;
 }
 
+/* Higher specificity (0,3,0)-(0,4,0) locks touch-action:none against android-app-shell.css:489-498 (0,2,0). */
+.yachiyo-main-tab-page .yachiyo-interactive-scene .yachiyo-live2d-stage[data-editing="true"],
+.yachiyo-main-tab-page .yachiyo-interactive-scene .yachiyo-live2d-stage[data-editing="true"] *,
+.yachiyo-main-tab-page .yachiyo-interactive-scene .yachiyo-camera-preview,
+.yachiyo-main-tab-page .yachiyo-interactive-scene .yachiyo-camera-preview *,
+.yachiyo-main-tab-page .yachiyo-interactive-controls .yachiyo-interactive-mic,
+.yachiyo-main-tab-page .yachiyo-interactive-controls .yachiyo-interactive-mic * {
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
 .yachiyo-live2d-stage[data-ready="false"][data-error="false"]::after {
   position: absolute;
   top: 50%;
@@ -89,6 +101,7 @@
   width: 30px;
   height: 30px;
   border: 3px solid rgba(128, 138, 152, 0.24);
+  border-color: rgba(128, 138, 152, 0.24);
   border-color: color-mix(in srgb, var(--flow-blue, var(--yachiyo-accent, #007aff)) 22%, transparent);
   border-top-color: var(--flow-blue, var(--yachiyo-accent, #007aff));
   border-radius: 50%;
@@ -445,7 +458,7 @@ html[data-yachiyo-appearance="moon-paper"] .yachiyo-interactive-mode-option[data
 }
 
 .yachiyo-interactive-page .yachiyo-interactive-controls .yachiyo-interactive-mic[data-recording="true"] {
-  box-shadow: 0 0 0 4px rgba(0, 122, 255, 0.24);
+  box-shadow: 0 0 0 4px var(--yachiyo-focus-halo, rgba(128, 138, 152, 0.24));
   box-shadow: 0 0 0 4px color-mix(in srgb, var(--flow-blue, var(--yachiyo-accent, #007aff)) 24%, transparent);
 }
 
@@ -569,7 +582,7 @@ html[data-yachiyo-appearance="moon-paper"] .yachiyo-interactive-mode-option[data
   color: #fff;
   background: var(--flow-blue, var(--chatbox-tint-brand));
   border-color: transparent;
-  box-shadow: inset 0 1px 0.5px rgba(255, 255, 255, 0.34), 0 4px 14px rgba(0, 122, 255, 0.3);
+  box-shadow: inset 0 1px 0.5px rgba(255, 255, 255, 0.34), 0 4px 14px var(--yachiyo-focus-halo, rgba(15, 28, 46, 0.24));
   box-shadow: inset 0 1px 0.5px rgba(255, 255, 255, 0.34), 0 4px 14px color-mix(in srgb, var(--flow-blue, var(--chatbox-tint-brand)) 30%, transparent);
 }
 
@@ -709,12 +722,13 @@ html[data-theme="dark"] .yachiyo-realtime-actions > button[aria-pressed="false"]
   cursor: pointer;
 }
 
-/* Camera picture-in-picture floating container & controls. */
+/* Camera picture-in-picture floating container (top-left default so top-right expression HUD never blocks close). */
 .yachiyo-camera-preview {
   position: absolute;
   z-index: 6;
   top: calc(var(--interactive-stage-top, var(--yachiyo-header-height, var(--flow-header-height, 64px))) + 10px);
-  right: calc(14px + var(--mobile-safe-area-inset-right, 0px));
+  left: calc(14px + var(--mobile-safe-area-inset-left, 0px));
+  right: auto;
   width: clamp(112px, 28vw, 170px);
   height: clamp(149px, 37.33vw, 226px);
   aspect-ratio: 3 / 4;
@@ -925,7 +939,7 @@ button.yachiyo-interactive-setting-row:active {
 }
 
 .yachiyo-live2d-model-row[data-selected="true"] {
-  background: rgba(0, 122, 255, 0.08);
+  background: var(--chatbox-background-brand-secondary, rgba(128, 138, 152, 0.1));
   background: color-mix(in srgb, var(--flow-blue, var(--yachiyo-accent)) 9%, transparent);
 }
 
@@ -1102,7 +1116,7 @@ html[data-yachiyo-appearance="moon-paper"] .yachiyo-interactive-response {
 
 .yachiyo-interactive-response-action[data-active="true"] {
   color: var(--flow-blue, var(--chatbox-tint-brand));
-  background: var(--chatbox-background-brand-secondary, rgba(0, 122, 255, 0.12));
+  background: var(--chatbox-background-brand-secondary, rgba(128, 138, 152, 0.12));
   background: color-mix(in srgb, var(--flow-blue, var(--chatbox-tint-brand)) 12%, transparent);
 }
 
@@ -1162,15 +1176,19 @@ html[data-yachiyo-appearance="moon-paper"] .yachiyo-live-transcript {
   background: var(--moon-field, var(--yachiyo-surface));
 }
 
+/* Transient notice toast anchored below the top header capsule so it never collides with bottom overlays. */
 .yachiyo-interactive-notice {
   position: absolute;
-  z-index: 12;
-  right: calc(14px + var(--mobile-safe-area-inset-right, 0px));
-  bottom: calc(var(--interactive-stage-bottom, calc(var(--yachiyo-dock-height, var(--flow-nav-height, 74px)) + 166px)) + 12px);
+  z-index: 13;
+  top: calc(var(--interactive-stage-top, var(--yachiyo-header-height, var(--flow-header-height, 64px))) + 8px);
+  left: 50%;
+  right: auto;
+  bottom: auto;
+  transform: translateX(-50%);
   display: inline-flex;
   align-items: center;
   min-height: 44px;
-  max-width: calc(100% - 28px);
+  max-width: min(calc(100% - 28px), 460px);
   padding: 8px 14px;
   border: 1px solid var(--flow-divider, var(--chatbox-border-brand, var(--yachiyo-border)));
   border-radius: var(--yachiyo-r-pill, 999px);
@@ -1206,83 +1224,19 @@ html[data-yachiyo-appearance="moon-paper"] .yachiyo-interactive-notice {
   background: var(--moon-field, var(--yachiyo-surface));
 }
 
-/* Quick Expression & Motion collapsible HUD pill (identical top alignment across both themes). */
-.yachiyo-live2d-action-hud {
-  position: absolute;
-  z-index: 12;
-  top: calc(var(--interactive-stage-top, var(--yachiyo-header-height, var(--flow-header-height, 64px))) + 4px);
-  right: calc(14px + var(--mobile-safe-area-inset-right, 0px));
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  max-width: min(296px, calc(100vw - 28px));
-  pointer-events: none;
+/* Manual Expression & Motion preview section inside Interactive Settings sheet (never obscures Live2D stage). */
+.yachiyo-interactive-settings-hint {
+  margin: 0;
+  padding: 0 16px 10px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--flow-text-secondary, var(--yachiyo-text-muted));
 }
 
-.yachiyo-live2d-action-toggle {
-  position: relative;
-  pointer-events: auto;
-  display: inline-flex;
-  align-items: center;
-  min-height: 44px;
-  padding: 0 14px;
-  border: 1px solid var(--flow-divider, var(--yachiyo-border));
-  border-radius: var(--yachiyo-r-pill, 999px);
-  background: var(--flow-control-fill, var(--yachiyo-surface));
-  color: var(--flow-text, var(--yachiyo-text));
-  font: inherit;
-  font-size: 12.5px;
-  font-weight: 600;
-  cursor: pointer;
-  box-shadow: var(--flow-shadow-control, 0 4px 14px rgba(15, 28, 46, 0.08));
-  transition: transform 140ms ease, background-color 140ms ease;
-}
-
-.yachiyo-live2d-action-toggle > svg:first-child {
-  margin-right: 6px;
-}
-
-.yachiyo-live2d-action-toggle > svg:last-child {
-  margin-left: 6px;
-}
-
-.yachiyo-live2d-action-toggle:active {
-  transform: scale(0.96);
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-live2d-action-toggle {
-  border: 0;
-  background: var(--flow-control-fill);
-  background-image: var(--flow-glass-sheen, none);
-  box-shadow: var(--flow-glass-ring-control), var(--flow-shadow-control);
-  backdrop-filter: var(--flow-glass-backdrop);
-  -webkit-backdrop-filter: var(--flow-glass-backdrop);
-}
-
-.yachiyo-live2d-action-tray {
-  pointer-events: auto;
-  margin-top: 8px;
-  padding: 12px;
-  border: 1px solid var(--flow-divider, var(--yachiyo-border));
-  border-radius: var(--yachiyo-r-surface, 22px);
-  background: var(--flow-content-fill, var(--yachiyo-surface));
-  color: var(--flow-text, var(--yachiyo-text));
-  box-shadow: var(--flow-shadow-control, 0 8px 24px rgba(15, 28, 46, 0.12));
+.yachiyo-interactive-expression-body {
   display: grid;
   gap: 10px;
-  max-height: 34vh;
-  max-height: 34dvh;
-  overflow-y: auto;
-  contain: layout style;
-}
-
-html[data-yachiyo-appearance="flow-glass"] .yachiyo-live2d-action-tray {
-  border: 0;
-  background: var(--flow-chrome-fill);
-  background-image: var(--flow-glass-sheen, none);
-  box-shadow: var(--flow-glass-ring-chrome), var(--flow-shadow-chrome);
-  backdrop-filter: var(--flow-glass-backdrop);
-  -webkit-backdrop-filter: var(--flow-glass-backdrop);
+  padding: 2px 16px 14px;
 }
 
 .yachiyo-live2d-action-group {
@@ -1349,10 +1303,10 @@ html[data-yachiyo-appearance="flow-glass"] .yachiyo-live2d-action-tray {
   left: -1px;
   z-index: 0;
   border-radius: var(--yachiyo-r-pill, 999px);
-  border: 1px solid rgba(0, 122, 255, 0.36);
-  border-color: rgba(0, 122, 255, 0.36);
+  border: 1px solid var(--chatbox-border-brand, var(--flow-divider));
+  border-color: var(--chatbox-border-brand, var(--flow-divider));
   border-color: color-mix(in srgb, var(--flow-blue, var(--chatbox-tint-brand)) 36%, transparent);
-  background: var(--chatbox-background-brand-secondary, rgba(0, 122, 255, 0.14));
+  background: var(--chatbox-background-brand-secondary, rgba(128, 138, 152, 0.14));
   background: color-mix(in srgb, var(--flow-blue, var(--chatbox-tint-brand)) 14%, transparent);
 }
 
@@ -1391,7 +1345,7 @@ html[data-yachiyo-appearance="flow-glass"] .yachiyo-live2d-action-tray {
 }
 
 .yachiyo-live2d-tap-ripple[data-zone="head"] {
-  border-color: var(--chatbox-border-brand, rgba(0, 122, 255, 0.56));
+  border-color: var(--chatbox-border-brand, var(--flow-blue, var(--yachiyo-accent)));
   border-color: color-mix(in srgb, var(--flow-blue, var(--chatbox-tint-brand)) 56%, white);
 }
 
@@ -1647,6 +1601,8 @@ html[data-yachiyo-appearance="flow-glass"] .yachiyo-live2d-error-panel {
 html[data-yachiyo-appearance="moon-paper"] .yachiyo-live2d-error-panel {
   border: 1px solid var(--moon-line, var(--yachiyo-border));
   background: var(--moon-field, var(--yachiyo-surface));
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 .yachiyo-live2d-stage > .yachiyo-live2d-error-panel {
@@ -1797,6 +1753,7 @@ html[data-yachiyo-appearance="moon-paper"] .yachiyo-live2d-error-panel {
   gap: 12px;
   padding: 14px 16px;
   border: 1px solid rgba(215, 0, 21, 0.28);
+  border-color: rgba(215, 0, 21, 0.28);
   border-color: color-mix(in srgb, var(--flow-red, #d70015) 30%, var(--flow-divider, var(--yachiyo-border)));
   border-radius: var(--yachiyo-r-surface, 22px);
   background: rgba(215, 0, 21, 0.06);
@@ -1834,13 +1791,9 @@ html .yachiyo-mobile-shell:not([data-shell-layout="portrait"]) .yachiyo-interact
 
 html .yachiyo-mobile-shell:not([data-shell-layout="portrait"]) .yachiyo-interactive-page .yachiyo-live2d-stage {
   left: 0;
-  right: 44%;
-  top: var(--interactive-stage-top, var(--yachiyo-header-height, var(--flow-header-height, 64px)));
+  right: 42%;
+  top: 0;
   bottom: var(--yachiyo-dock-height, var(--flow-nav-height, 0px));
-}
-
-html .yachiyo-mobile-shell:not([data-shell-layout="portrait"]) .yachiyo-interactive-page .yachiyo-live2d-action-hud {
-  right: calc(44% + 12px);
 }
 
 html .yachiyo-mobile-shell:not([data-shell-layout="portrait"]) .yachiyo-interactive-page .yachiyo-interactive-controls {
@@ -1848,7 +1801,7 @@ html .yachiyo-mobile-shell:not([data-shell-layout="portrait"]) .yachiyo-interact
   left: auto;
   right: calc(12px + var(--mobile-safe-area-inset-right, 0px));
   bottom: calc(10px + var(--yachiyo-dock-height, var(--flow-nav-height, 0px)));
-  width: min(42%, 380px);
+  width: min(40%, 360px);
   margin: 0;
   box-sizing: border-box;
   padding: 8px;
@@ -1859,7 +1812,7 @@ html .yachiyo-mobile-shell:not([data-shell-layout="portrait"]) .yachiyo-interact
 html .yachiyo-mobile-shell:not([data-shell-layout="portrait"]) .yachiyo-interactive-page .yachiyo-live2d-move-panel {
   left: auto;
   right: calc(12px + var(--mobile-safe-area-inset-right, 0px));
-  width: min(42%, 380px);
+  width: min(40%, 360px);
   margin: 0;
   bottom: var(--interactive-stage-bottom, 120px);
 }
@@ -1868,7 +1821,7 @@ html .yachiyo-mobile-shell:not([data-shell-layout="portrait"]) .yachiyo-interact
   left: auto;
   right: calc(12px + var(--mobile-safe-area-inset-right, 0px));
   transform: none;
-  max-width: min(42%, 380px);
+  max-width: min(40%, 360px);
   bottom: calc(var(--interactive-stage-bottom, 120px) + 12px);
 }
 
@@ -1892,14 +1845,8 @@ html .yachiyo-mobile-shell:not([data-shell-layout="portrait"]) .yachiyo-interact
 }
 
 html[dir="rtl"] .yachiyo-mobile-shell:not([data-shell-layout="portrait"]) .yachiyo-interactive-page .yachiyo-live2d-stage {
-  left: 44%;
+  left: 42%;
   right: 0;
-}
-
-html[dir="rtl"] .yachiyo-mobile-shell:not([data-shell-layout="portrait"]) .yachiyo-interactive-page .yachiyo-live2d-action-hud {
-  left: calc(44% + 12px);
-  right: auto;
-  align-items: flex-start;
 }
 
 html[dir="rtl"] .yachiyo-mobile-shell:not([data-shell-layout="portrait"]) .yachiyo-interactive-page .yachiyo-interactive-controls,
@@ -1913,27 +1860,24 @@ html[dir="rtl"] .yachiyo-mobile-shell:not([data-shell-layout="portrait"]) .yachi
 /* High-density phones fallback when shell-layout attribute is not yet switched from portrait. */
 @media (orientation: landscape) and (min-width: 480px) {
   .yachiyo-interactive-page .yachiyo-live2d-stage {
-    right: 44%;
+    top: 0;
+    right: 42%;
     bottom: calc(var(--yachiyo-dock-height, var(--flow-nav-height, 0px)) + 4px);
   }
 
   .yachiyo-interactive-page .yachiyo-interactive-controls {
     left: auto;
     right: calc(12px + var(--mobile-safe-area-inset-right, 0px));
-    width: min(42%, 380px);
+    width: min(40%, 360px);
     margin: 0;
     bottom: calc(var(--yachiyo-dock-height, var(--flow-nav-height, 0px)) + 10px);
-  }
-
-  .yachiyo-interactive-page .yachiyo-live2d-action-hud {
-    right: calc(44% + 12px);
   }
 
   .yachiyo-interactive-response,
   .yachiyo-interactive-page .yachiyo-live2d-move-panel {
     left: auto;
     right: calc(12px + var(--mobile-safe-area-inset-right, 0px));
-    width: min(42%, 380px);
+    width: min(40%, 360px);
     margin: 0;
   }
 }
@@ -1944,8 +1888,6 @@ html[data-yachiyo-liquid-glass-quality="reduced"] .yachiyo-interactive-response,
 html[data-yachiyo-liquid-glass-quality="reduced"] .yachiyo-live-transcript,
 html[data-yachiyo-liquid-glass-quality="reduced"] .yachiyo-interactive-notice,
 html[data-yachiyo-liquid-glass-quality="reduced"] .yachiyo-live2d-error-panel,
-html[data-yachiyo-liquid-glass-quality="reduced"] .yachiyo-live2d-action-toggle,
-html[data-yachiyo-liquid-glass-quality="reduced"] .yachiyo-live2d-action-tray,
 html[data-yachiyo-liquid-glass-quality="reduced"] .yachiyo-interactive-header .yachiyo-interactive-title,
 html[data-yachiyo-liquid-glass-quality="reduced"] .yachiyo-interactive-header .yachiyo-interactive-chrome-icon,
 html[data-yachiyo-liquid-glass-thermal="throttled"] .yachiyo-interactive-page .yachiyo-interactive-controls,
@@ -1953,8 +1895,6 @@ html[data-yachiyo-liquid-glass-thermal="throttled"] .yachiyo-interactive-respons
 html[data-yachiyo-liquid-glass-thermal="throttled"] .yachiyo-live-transcript,
 html[data-yachiyo-liquid-glass-thermal="throttled"] .yachiyo-interactive-notice,
 html[data-yachiyo-liquid-glass-thermal="throttled"] .yachiyo-live2d-error-panel,
-html[data-yachiyo-liquid-glass-thermal="throttled"] .yachiyo-live2d-action-toggle,
-html[data-yachiyo-liquid-glass-thermal="throttled"] .yachiyo-live2d-action-tray,
 html[data-yachiyo-liquid-glass-thermal="throttled"] .yachiyo-interactive-header .yachiyo-interactive-title,
 html[data-yachiyo-liquid-glass-thermal="throttled"] .yachiyo-interactive-header .yachiyo-interactive-chrome-icon {
   border: 1px solid var(--flow-divider, var(--yachiyo-border));
@@ -1986,16 +1926,12 @@ html[data-yachiyo-liquid-glass-thermal="throttled"] .yachiyo-interactive-header 
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-live-transcript,
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-notice,
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-live2d-error-panel,
-  html[data-yachiyo-appearance="flow-glass"] .yachiyo-live2d-action-toggle,
-  html[data-yachiyo-appearance="flow-glass"] .yachiyo-live2d-action-tray,
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-header .yachiyo-interactive-title,
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-header .yachiyo-interactive-chrome-icon,
   .yachiyo-interactive-response,
   .yachiyo-live-transcript,
   .yachiyo-interactive-notice,
   .yachiyo-live2d-error-panel,
-  .yachiyo-live2d-action-toggle,
-  .yachiyo-live2d-action-tray,
   .yachiyo-interactive-settings-group {
     border: 1px solid var(--flow-divider, var(--yachiyo-border));
     background: var(--chatbox-background-primary);
@@ -2010,16 +1946,12 @@ html[data-yachiyo-liquid-glass-thermal="throttled"] .yachiyo-interactive-header 
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-live-transcript,
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-notice,
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-live2d-error-panel,
-  html[data-yachiyo-appearance="flow-glass"] .yachiyo-live2d-action-toggle,
-  html[data-yachiyo-appearance="flow-glass"] .yachiyo-live2d-action-tray,
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-header .yachiyo-interactive-title,
   html[data-yachiyo-appearance="flow-glass"] .yachiyo-interactive-header .yachiyo-interactive-chrome-icon,
   .yachiyo-interactive-response,
   .yachiyo-live-transcript,
   .yachiyo-interactive-notice,
   .yachiyo-live2d-error-panel,
-  .yachiyo-live2d-action-toggle,
-  .yachiyo-live2d-action-tray,
   .yachiyo-live2d-preset-pill,
   .yachiyo-live2d-action-chip,
   .yachiyo-interactive-settings-group,

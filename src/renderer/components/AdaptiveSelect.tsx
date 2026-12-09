@@ -31,6 +31,30 @@ interface NormalizedGroup {
 
 const SEARCH_BAR_OPTION_THRESHOLD = 10
 
+// Hold Mantine Popover mounted during the 120ms exit window without applying a
+// second opacity fade on top of Framer Motion's inner exit animation (avoids opacity^2).
+const POPOVER_HOLD_TRANSITION = {
+  in: {},
+  out: {},
+  transitionProperty: 'none',
+} as const
+
+function predictInitialPosition(
+  preferred: NonNullable<PopoverProps['position']>,
+  triggerEl: HTMLElement | null
+): NonNullable<PopoverProps['position']> {
+  if (preferred.startsWith('top') || !triggerEl || typeof window === 'undefined') {
+    return preferred
+  }
+  const viewportHeight = window.innerHeight || 0
+  if (viewportHeight <= 0) return preferred
+  const rect = triggerEl.getBoundingClientRect()
+  if (rect.bottom > viewportHeight * 0.62) {
+    return preferred.replace(/^bottom/, 'top') as NonNullable<PopoverProps['position']>
+  }
+  return preferred
+}
+
 function toNormalizedOption(item: string | ComboboxItem): NormalizedOption | null {
   if (typeof item === 'string') {
     return { value: item, label: item, disabled: false }
@@ -208,6 +232,21 @@ export function AdaptiveSelect({
     }
   }
 
+  const preferredPosition = comboboxProps?.position ?? 'bottom-start'
+  const [popoverPosition, setPopoverPosition] = useState<NonNullable<PopoverProps['position']>>(preferredPosition)
+  const [resolvedPosition, setResolvedPosition] = useState<NonNullable<PopoverProps['position']>>(preferredPosition)
+  useEffect(() => {
+    setPopoverPosition(preferredPosition)
+    setResolvedPosition(preferredPosition)
+  }, [preferredPosition])
+
+  const openDropdown = () => {
+    const predicted = predictInitialPosition(preferredPosition, triggerRef.current)
+    setPopoverPosition(predicted)
+    setResolvedPosition(predicted)
+    setOpened(true)
+  }
+
   const handleKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     if (disabled) return
     if (event.key === 'Escape') {
@@ -219,13 +258,13 @@ export function AdaptiveSelect({
     }
     if (event.key === 'ArrowDown') {
       event.preventDefault()
-      if (!opened) setOpened(true)
+      if (!opened) openDropdown()
       else moveHighlight(1)
       return
     }
     if (event.key === 'ArrowUp') {
       event.preventDefault()
-      if (!opened) setOpened(true)
+      if (!opened) openDropdown()
       else moveHighlight(-1)
       return
     }
@@ -253,13 +292,7 @@ export function AdaptiveSelect({
 
   const withinPortal = comboboxProps?.withinPortal ?? true
   const zIndex = comboboxProps?.zIndex ?? 2400
-  const position = comboboxProps?.position ?? 'bottom-start'
   const popoverWidth = comboboxProps?.width ?? 'target'
-
-  const [resolvedPosition, setResolvedPosition] = useState<NonNullable<PopoverProps['position']>>(position)
-  useEffect(() => {
-    setResolvedPosition(position)
-  }, [position])
 
   const isOpened = opened && !disabled
   const isTopPlacement = resolvedPosition.startsWith('top')
@@ -285,9 +318,10 @@ export function AdaptiveSelect({
         opened={isOpened}
         onChange={(next) => {
           if (disabled) return
-          setOpened(next)
+          if (next) openDropdown()
+          else setOpened(false)
         }}
-        position={position}
+        position={popoverPosition}
         onPositionChange={setResolvedPosition}
         width={popoverWidth}
         offset={6}
@@ -296,10 +330,9 @@ export function AdaptiveSelect({
         trapFocus={false}
         returnFocus={false}
         transitionProps={{
-          transition: 'fade',
+          transition: POPOVER_HOLD_TRANSITION,
           duration: 0,
           exitDuration: reducedMotion ? 0 : 120,
-          timingFunction: 'ease-out',
         }}
         middlewares={{ flip: true, shift: { padding: 10 } }}
       >
@@ -322,7 +355,8 @@ export function AdaptiveSelect({
               data-size={typeof size === 'string' ? size : 'sm'}
               onClick={() => {
                 if (disabled) return
-                setOpened((prev) => !prev)
+                if (opened) setOpened(false)
+                else openDropdown()
               }}
               onKeyDown={handleKeyDown}
             >
@@ -359,6 +393,7 @@ export function AdaptiveSelect({
         >
           <motion.div
             className="yachiyo-select-panel"
+            data-position={resolvedPosition}
             initial={reducedMotion ? { opacity: 1 } : { opacity: 0, scale: 0.96, y: verticalOffset }}
             animate={
               isOpened

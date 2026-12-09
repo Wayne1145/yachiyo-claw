@@ -322,18 +322,23 @@ object LiquidGlassRegionValidator {
 
 /**
  * Fixed-capacity slot pool indexed by concurrent visible draw slot (`0 until capacity`) rather
- * than dynamic `regionId`. Because every region renders the identical AGSL source with per-draw
- * uniforms, pooling by visible slot eliminates mid-frame `RuntimeShader` recompilation across
- * tab switches and scrolling at 120Hz.
+ * than dynamic `regionId`. Supports per-frame compilation budgeting (`maxCompilesPerFrame`) so
+ * entering a dense screen (12-16 regions) spreads synchronous AGSL `RuntimeShader` compilation
+ * smoothly across vsyncs (<= 4 slots/frame) while uncompiled slots fall back cleanly to Canvas
+ * specular rims until warmed up on the following frame.
  */
 internal class LiquidGlassShaderSlotPool<T : Any>(
     val capacity: Int = LiquidGlassRegionValidator.MAX_REGIONS,
+    val maxCompilesPerFrame: Int = DEFAULT_MAX_COMPILES_PER_FRAME,
 ) {
     init {
         require(capacity > 0) { "capacity must be positive" }
+        require(maxCompilesPerFrame > 0) { "maxCompilesPerFrame must be positive" }
     }
 
     private val slots = arrayOfNulls<Any>(capacity)
+    private var compilesThisFrame = 0
+    private var deferredThisFrame = false
 
     val allocatedCount: Int
         get() {
@@ -343,6 +348,29 @@ internal class LiquidGlassShaderSlotPool<T : Any>(
             }
             return count
         }
+
+    val hasDeferredWarmup: Boolean
+        get() = deferredThisFrame
+
+    fun beginFrame() {
+        compilesThisFrame = 0
+        deferredThisFrame = false
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    fun getOrCreateWithinBudget(slotIndex: Int, factory: () -> T): T? {
+        val safeIndex = slotIndex.coerceIn(0, capacity - 1)
+        val existing = slots[safeIndex] as T?
+        if (existing != null) return existing
+        if (compilesThisFrame >= maxCompilesPerFrame) {
+            deferredThisFrame = true
+            return null
+        }
+        val created = factory()
+        slots[safeIndex] = created
+        compilesThisFrame += 1
+        return created
+    }
 
     @Suppress("UNCHECKED_CAST")
     fun getOrCreate(slotIndex: Int, factory: () -> T): T {
@@ -356,6 +384,55 @@ internal class LiquidGlassShaderSlotPool<T : Any>(
 
     fun clear() {
         slots.fill(null)
+        compilesThisFrame = 0
+        deferredThisFrame = false
+    }
+
+    companion object {
+        const val DEFAULT_MAX_COMPILES_PER_FRAME = 4
+    }
+}
+
+/**
+ * Pure-JVM translation-invariant, size-bucketed cache key for API 30-32 / fallback Canvas
+ * specular rim `LinearGradient` reuse. Drawing in local `(0, 0)` coordinates via `Canvas.translate`
+ * lets moving/scrolling regions reuse cached gradients with zero allocations and reduces resize
+ * animation churn to 8px quantization buckets.
+ */
+internal data class QuantizedRimGradientKey(
+    val widthBucketPx: Int,
+    val heightBucketPx: Int,
+    val color0: Int,
+    val color1: Int,
+    val color2: Int,
+    val color3: Int,
+) {
+    companion object {
+        const val SIZE_BUCKET_PX = 8
+
+        fun quantizeDimensionPx(sizePx: Float): Int {
+            val safe = if (sizePx.isFinite() && sizePx > 0f) sizePx else 1f
+            val rounded = ((safe + (SIZE_BUCKET_PX * 0.5f)) / SIZE_BUCKET_PX).toInt()
+            return max(1, rounded) * SIZE_BUCKET_PX
+        }
+
+        fun of(
+            widthPx: Float,
+            heightPx: Float,
+            color0: Int,
+            color1: Int,
+            color2: Int,
+            color3: Int,
+        ): QuantizedRimGradientKey {
+            return QuantizedRimGradientKey(
+                widthBucketPx = quantizeDimensionPx(widthPx),
+                heightBucketPx = quantizeDimensionPx(heightPx),
+                color0 = color0,
+                color1 = color1,
+                color2 = color2,
+                color3 = color3,
+            )
+        }
     }
 }
 
@@ -754,11 +831,6 @@ private class LiquidGlassOverlayView(
     context: Context,
     private val onShaderCompilationFailed: (() -> Unit)? = null,
 ) : FrameLayout(context) {
-    private data class CachedRimGradient(
-        val key: CanvasRimGradientKey,
-        val gradient: LinearGradient,
-    )
-
     private var anchorWebViewRef: WeakReference<View>? = null
     private var config: LiquidGlassOverlayConfig = LiquidGlassOverlayConfig()
     private var regions: List<LiquidGlassRegion> = emptyList()
@@ -788,14 +860,15 @@ private class LiquidGlassOverlayView(
         null
     }
 
-    // Bounded per-region Canvas gradient cache so steady-state frames perform zero LinearGradient allocations.
-    private val rimGradientCache = object : LinkedHashMap<String, CachedRimGradient>(
-        LiquidGlassRegionValidator.MAX_REGIONS,
+    // Translation-invariant, size-bucketed LRU gradient cache so API 30-32 / balanced tiers
+    // share immutable LinearGradient instances across identical sizes, translations, and 8px resize steps.
+    private val rimGradientCache = object : LinkedHashMap<QuantizedRimGradientKey, LinearGradient>(
+        RIM_GRADIENT_CACHE_CAPACITY,
         0.75f,
         true,
     ) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedRimGradient>?): Boolean {
-            return size > LiquidGlassRegionValidator.MAX_REGIONS
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<QuantizedRimGradientKey, LinearGradient>?): Boolean {
+            return size > RIM_GRADIENT_CACHE_CAPACITY
         }
     }
 
@@ -906,6 +979,11 @@ private class LiquidGlassOverlayView(
 
         val viewW = width.toFloat()
         val viewH = height.toFloat()
+        val agslEnabled = activeTier == LiquidGlassTier.HARDWARE_AGSL &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+        if (agslEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            (agslHost as? Api33AgslDrawHelper)?.beginFrame()
+        }
         var visibleSlotIndex = 0
 
         for (region in regions) {
@@ -923,18 +1001,27 @@ private class LiquidGlassOverlayView(
                 overrides = config.overrides,
             )
 
-            val drawnWithAgsl = activeTier == LiquidGlassTier.HARDWARE_AGSL &&
+            val drawnWithAgsl = agslEnabled &&
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                 (agslHost as? Api33AgslDrawHelper)?.drawRegion(canvas, slotIndex, uniforms) == true
 
             if (!drawnWithAgsl) {
-                drawCanvasSpecularRim(canvas, region.id, uniforms)
+                drawCanvasSpecularRim(canvas, uniforms)
             }
+        }
+
+        if (
+            agslEnabled &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            (agslHost as? Api33AgslDrawHelper)?.hasDeferredWarmup == true &&
+            !released
+        ) {
+            postInvalidateOnAnimation()
         }
     }
 
-    private fun drawCanvasSpecularRim(canvas: Canvas, regionId: String, uniforms: ClampedGlassUniforms) {
-        val rimWidthPx = max(1.15f, 1.38f * uniforms.density)
+    private fun drawCanvasSpecularRim(canvas: Canvas, uniforms: ClampedGlassUniforms) {
+        val rimWidthPx = max(0.85f, 0.90f * uniforms.density)
         val inset = rimWidthPx * 0.5f
         scratchRect.set(
             uniforms.leftPx + inset,
@@ -942,11 +1029,13 @@ private class LiquidGlassOverlayView(
             uniforms.rightPx - inset,
             uniforms.bottomPx - inset,
         )
-        if (scratchRect.width() <= 0f || scratchRect.height() <= 0f) return
+        val rectWidth = scratchRect.width()
+        val rectHeight = scratchRect.height()
+        if (rectWidth <= 0f || rectHeight <= 0f) return
         val radius = max(0f, uniforms.radiusPx - inset)
 
         // Cool-tinted refractive hairline contour separating glass edges cleanly in both light & dark modes.
-        val contourAlpha = (uniforms.outlineAlpha * 204f).roundToInt().coerceIn(0, 255)
+        val contourAlpha = (uniforms.outlineAlpha * 180f).roundToInt().coerceIn(0, 255)
         if (contourAlpha > 0) {
             val contourR = (uniforms.contourR * 255f).roundToInt().coerceIn(0, 255)
             val contourG = (uniforms.contourG * 255f).roundToInt().coerceIn(0, 255)
@@ -962,7 +1051,7 @@ private class LiquidGlassOverlayView(
 
         // Soft zero-FBO inner bevel echo with subtle cool chromatic lift on balanced/API 31-32 tiers.
         if (activeTier == LiquidGlassTier.HARDWARE_BLUR) {
-            val softAlpha = ((uniforms.topSheen * 135f) + (uniforms.dispersion * 48f)).roundToInt().coerceIn(0, 72)
+            val softAlpha = ((uniforms.topSheen * 110f) + (uniforms.dispersion * 36f)).roundToInt().coerceIn(0, 52)
             if (softAlpha > 0) {
                 val innerInset = rimWidthPx * 1.45f
                 val innerLeft = uniforms.leftPx + innerInset
@@ -989,52 +1078,53 @@ private class LiquidGlassOverlayView(
             }
         }
 
-        // Opposing 135-degree diagonal specular catchlight using cached per-region LinearGradient.
-        val peakAlpha = (uniforms.rimShine * 255f).roundToInt().coerceIn(0, 255)
-        val midAlpha = (uniforms.rimShine * 88f).roundToInt().coerceIn(0, 255)
-        val quietAlpha = (uniforms.rimShine * 36f).roundToInt().coerceIn(0, 255)
-        val echoAlpha = (uniforms.rimShine * 212f).roundToInt().coerceIn(0, 255)
+        // Opposing 135-degree diagonal specular catchlight using cached quantized LinearGradient.
+        val peakAlpha = (uniforms.rimShine * 224f).roundToInt().coerceIn(0, 224)
+        val midAlpha = (uniforms.rimShine * 72f).roundToInt().coerceIn(0, 224)
+        val quietAlpha = (uniforms.rimShine * 28f).roundToInt().coerceIn(0, 224)
+        val echoAlpha = (uniforms.rimShine * 176f).roundToInt().coerceIn(0, 224)
 
         val c0 = Color.argb(peakAlpha, rimR, rimG, rimB)
         val c1 = Color.argb(midAlpha, rimR, rimG, rimB)
         val c2 = Color.argb(quietAlpha, rimR, rimG, rimB)
         val c3 = Color.argb(echoAlpha, rimR, rimG, rimB)
 
-        val cacheKey = CanvasRimGradientKey.of(
-            scratchRect.left,
-            scratchRect.top,
-            scratchRect.right,
-            scratchRect.bottom,
+        val cacheKey = QuantizedRimGradientKey.of(
+            rectWidth,
+            rectHeight,
             c0,
             c1,
             c2,
             c3,
         )
-        val cached = rimGradientCache[regionId]
-        val gradient = if (cached != null && cached.key == cacheKey) {
-            cached.gradient
-        } else {
+        val gradient = rimGradientCache[cacheKey] ?: run {
             rimGradientColors[0] = c0
             rimGradientColors[1] = c1
             rimGradientColors[2] = c2
             rimGradientColors[3] = c3
             LinearGradient(
-                scratchRect.left,
-                scratchRect.top,
-                scratchRect.right,
-                scratchRect.bottom,
+                0f,
+                0f,
+                cacheKey.widthBucketPx.toFloat(),
+                cacheKey.heightBucketPx.toFloat(),
                 rimGradientColors,
                 rimGradientStops,
                 Shader.TileMode.CLAMP,
             ).also { created ->
-                rimGradientCache[regionId] = CachedRimGradient(cacheKey, created)
+                rimGradientCache[cacheKey] = created
             }
         }
 
-        strokePaint.strokeWidth = rimWidthPx
-        strokePaint.shader = gradient
-        canvas.drawRoundRect(scratchRect, radius, radius, strokePaint)
-        strokePaint.shader = null
+        val saveCount = canvas.save()
+        try {
+            canvas.translate(scratchRect.left, scratchRect.top)
+            strokePaint.strokeWidth = rimWidthPx
+            strokePaint.shader = gradient
+            canvas.drawRoundRect(0f, 0f, rectWidth, rectHeight, radius, radius, strokePaint)
+        } finally {
+            strokePaint.shader = null
+            canvas.restoreToCount(saveCount)
+        }
     }
 
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
@@ -1042,11 +1132,21 @@ private class LiquidGlassOverlayView(
         private val onShaderCompilationFailed: (() -> Unit)? = null,
     ) {
         // Fixed-capacity slot pool indexed by concurrent visible draw slot (0 until MAX_REGIONS)
-        // so switching tabs or scrolling across distinct region IDs never recompiles RuntimeShader
-        // mid-frame at 120Hz.
-        private val shaderPool = LiquidGlassShaderSlotPool<RuntimeShader>(LiquidGlassRegionValidator.MAX_REGIONS)
+        // with per-frame compilation budgeting (<= 4 cold compiles/frame) so both dense initial
+        // screens and subsequent tab switches stay within the 8.33ms 120Hz frame budget.
+        private val shaderPool = LiquidGlassShaderSlotPool<RuntimeShader>(
+            capacity = LiquidGlassRegionValidator.MAX_REGIONS,
+            maxCompilesPerFrame = LiquidGlassShaderSlotPool.DEFAULT_MAX_COMPILES_PER_FRAME,
+        )
         private val shaderPaint = Paint(Paint.ANTI_ALIAS_FLAG)
         private var shaderCompilationFailed = false
+
+        val hasDeferredWarmup: Boolean
+            get() = !shaderCompilationFailed && shaderPool.hasDeferredWarmup
+
+        fun beginFrame() {
+            shaderPool.beginFrame()
+        }
 
         fun clear() {
             shaderPool.clear()
@@ -1057,9 +1157,9 @@ private class LiquidGlassOverlayView(
             // fall back for this frame only without permanently disabling hardware AGSL.
             if (shaderCompilationFailed || !canvas.isHardwareAccelerated) return false
             return runCatching {
-                val shader = shaderPool.getOrCreate(slotIndex) {
+                val shader = shaderPool.getOrCreateWithinBudget(slotIndex) {
                     RuntimeShader(LiquidGlassAgslShaders.OVERLAY_SPECULAR_AGSL)
-                }
+                } ?: return@runCatching false
                 LiquidGlassAgslShaders.updateOverlaySpecularShader(shader, uniforms)
                 shaderPaint.shader = shader
                 canvas.drawRect(
@@ -1079,5 +1179,9 @@ private class LiquidGlassOverlayView(
                 false
             }
         }
+    }
+
+    private companion object {
+        const val RIM_GRADIENT_CACHE_CAPACITY = LiquidGlassRegionValidator.MAX_REGIONS * 2
     }
 }

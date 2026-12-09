@@ -23,6 +23,7 @@ export interface LiquidGlassCapabilities {
   nativeSupportsRenderEffect?: boolean
   nativePowerSaveMode?: boolean
   nativeThermalThrottled?: boolean
+  nativeDegraded?: boolean
   nativeShaderVersion?: string
 }
 
@@ -268,7 +269,9 @@ export function applyLiquidGlassQuality(
   const resolved = decision.quality
   const hardwareTier = capabilities.nativeHardwareTier ?? 'NOT_ANDROID'
   const thermalThrottled = capabilities.nativeThermalThrottled === true
-  const decisionKey = `${resolved}:${decision.reason}:${hardwareTier}:${thermalThrottled ? 'throttled' : 'nominal'}`
+  const thermalOrPowerDegraded =
+    thermalThrottled || capabilities.nativePowerSaveMode === true || capabilities.nativeDegraded === true
+  const decisionKey = `${resolved}:${decision.reason}:${hardwareTier}:${thermalOrPowerDegraded ? 'throttled' : 'nominal'}`
   currentPreference = preference
   const snapshot: LiquidGlassQualitySnapshot = {
     preference,
@@ -281,7 +284,7 @@ export function applyLiquidGlassQuality(
 
   if (decisionKey !== lastLoggedDecision) {
     lastLoggedDecision = decisionKey
-    log.info(`quality=${resolved} fallback=${decision.reason} hardware=${hardwareTier} thermal=${thermalThrottled ? 'throttled' : 'nominal'}`)
+    log.info(`quality=${resolved} fallback=${decision.reason} hardware=${hardwareTier} thermal=${thermalOrPowerDegraded ? 'throttled' : 'nominal'}`)
   }
 
   if (typeof document !== 'undefined') {
@@ -291,8 +294,11 @@ export function applyLiquidGlassQuality(
     const hardwareAttr = hardwareTierToDataAttribute(hardwareTier)
     if (hardwareAttr) document.documentElement.dataset.yachiyoLiquidGlassHardware = hardwareAttr
     else delete document.documentElement.dataset.yachiyoLiquidGlassHardware
-    // Note: `data-yachiyo-liquid-glass-thermal` is owned exclusively by `liquid-glass-regions.ts`
-    // (driven by live native `stateChanged` events) to prevent dual-writer races in power-save mode.
+    // Single global writer for `data-yachiyo-liquid-glass-thermal`: driven directly by global
+    // capability/state snapshots so region-tracker mount/unmount cycles (`stop()`) and cold-start
+    // power-save/thermal states can never race, miss, or wipe the fallback attribute.
+    if (thermalOrPowerDegraded) document.documentElement.dataset.yachiyoLiquidGlassThermal = 'throttled'
+    else delete document.documentElement.dataset.yachiyoLiquidGlassThermal
   }
 
   try {

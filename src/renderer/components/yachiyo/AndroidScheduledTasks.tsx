@@ -29,6 +29,7 @@ import {
   useScheduledAgentTasks,
 } from '@/mobile/scheduled-agent-tasks'
 import { router } from '@/router'
+import { useSettingsStore } from '@/stores/settingsStore'
 import { useAndroidRetainedState } from './android-retained-state'
 import { LAYOUT_GROUPS, LAYOUT_IDS, resolveMobileTransition, SPRING_SNAPPY } from './mobile-motion'
 import {
@@ -295,10 +296,17 @@ function ScheduleDetail({
     () => createSafeDateTimeFormatter(locale, { dateStyle: 'medium', timeStyle: 'short' }),
     [locale]
   )
+  const defaultChatModel = useSettingsStore((state) => state.defaultChatModel)
+  const providers = useSettingsStore((state) => state.providers)
+  const customProviders = useSettingsStore((state) => state.customProviders)
   const formattedResult = formatScheduleResult(task.lastResult)
   const errorDiagnosis = describeScheduleError(task.lastError)
-  const headlessAvailability =
-    typeof getHeadlessBackgroundAvailability === 'function' ? getHeadlessBackgroundAvailability() : 'supported'
+  const headlessAvailability = useMemo(() => {
+    void defaultChatModel
+    void providers
+    void customProviders
+    return typeof getHeadlessBackgroundAvailability === 'function' ? getHeadlessBackgroundAvailability() : 'supported'
+  }, [customProviders, defaultChatModel, providers])
   const showForegroundOnlyHint =
     task.nativeStatus === 'awaiting-foreground' ||
     (task.enabled && !isInactiveSchedule(task) && headlessAvailability !== 'supported')

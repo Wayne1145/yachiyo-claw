@@ -1,5 +1,5 @@
-import BrokenImageOutlinedIcon from '@mui/icons-material/BrokenImageOutlined'
-import CircularProgressIcon from '@mui/material/CircularProgress'
+import { Loader } from '@mantine/core'
+import { IconPhotoOff } from '@tabler/icons-react'
 import { useQuery } from '@tanstack/react-query'
 import type React from 'react'
 import { forwardRef, memo } from 'react'
@@ -30,9 +30,9 @@ export const ImageInStorage = memo(
         <div className={`bg-slate-300/50 w-full h-full ${props.className || ''}`}>
           <div className="w-full h-full flex items-center justify-center">
             {base64 === false ? (
-              <BrokenImageOutlinedIcon className="block max-w-full max-h-full opacity-50" />
+              <IconPhotoOff size={24} className="block max-w-full max-h-full opacity-50" />
             ) : (
-              <CircularProgressIcon className="block max-w-full max-h-full opacity-50" color="secondary" />
+              <Loader size="sm" color="chatbox-secondary" className="block max-w-full max-h-full opacity-50" />
             )}
           </div>
         </div>

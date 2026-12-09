@@ -1,6 +1,6 @@
 import { ModelProviderEnum, ModelProviderType } from '../../types'
+import { createLazyModel, isOpenAICompatibleToolUseSupported } from '../lazy-model'
 import { defineProvider } from '../registry'
-import Groq from './models/groq'
 
 export const groqProvider = defineProvider({
   id: ModelProviderEnum.Groq,
@@ -54,16 +54,27 @@ export const groqProvider = defineProvider({
     ],
   },
   createModel: (config) => {
-    return new Groq(
+    return createLazyModel(
       {
-        apiKey: config.effectiveApiKey,
+        name: 'Groq',
         model: config.model,
-        temperature: config.settings.temperature,
-        topP: config.settings.topP,
-        maxOutputTokens: config.settings.maxTokens,
-        stream: config.settings.stream,
+        apiHost: 'https://api.groq.com/openai/v1',
+        isSupportToolUse: (scope) => isOpenAICompatibleToolUseSupported(config.model, scope),
       },
-      config.dependencies
+      async () => {
+        const { default: Groq } = await import('./models/groq')
+        return new Groq(
+          {
+            apiKey: config.effectiveApiKey,
+            model: config.model,
+            temperature: config.settings.temperature,
+            topP: config.settings.topP,
+            maxOutputTokens: config.settings.maxTokens,
+            stream: config.settings.stream,
+          },
+          config.dependencies
+        )
+      }
     )
   },
   getDisplayName: (modelId, providerSettings) => {

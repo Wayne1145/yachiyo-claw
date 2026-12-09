@@ -63,6 +63,7 @@ import {
   getRustCoreStatus,
   isRustCoreAvailable,
   resetRustCoreStatusCache,
+  UNREADY_RUST_CORE_STATUS_TTL_MS,
 } from '@/platform/native/yachiyo_rust_core'
 
 const READY_STATUS = {
@@ -161,6 +162,66 @@ describe('yachiyo_rust_core bridge status & caching', () => {
 
     await getRustCoreStatus({ forceRefresh: true })
     expect(rustMocks.status).toHaveBeenCalledTimes(2)
+  })
+
+  it('never permanently caches uninitialized or locked-keystore states and self-heals after short TTL', async () => {
+    vi.useFakeTimers()
+    try {
+      rustMocks.isNativePlatform = true
+      rustMocks.status
+        .mockResolvedValueOnce({ ...READY_STATUS, initialized: false, keystoreHostAttached: false })
+        .mockResolvedValueOnce({ ...READY_STATUS, keystoreHostAttached: false })
+        .mockResolvedValueOnce(READY_STATUS)
+
+      // 1. Startup race (`initialized: false`) is cached briefly (3s), not forever.
+      const s1 = await getRustCoreStatus()
+      expect(s1.initialized).toBe(false)
+      expect(await getRustCoreStatus()).toEqual(s1)
+      expect(rustMocks.status).toHaveBeenCalledTimes(1)
+
+      // 2. After TTL expires, re-probes and sees initialized=true but Direct Boot locked keystore.
+      vi.advanceTimersByTime(UNREADY_RUST_CORE_STATUS_TTL_MS + 10)
+      const s2 = await getRustCoreStatus()
+      expect(s2.initialized).toBe(true)
+      expect(s2.keystoreHostAttached).toBe(false)
+      expect(rustMocks.status).toHaveBeenCalledTimes(2)
+
+      // 3. After device unlock + TTL expiry, automatically picks up keystoreHostAttached=true and caches permanently.
+      vi.advanceTimersByTime(UNREADY_RUST_CORE_STATUS_TTL_MS + 10)
+      const s3 = await getRustCoreStatus()
+      expect(s3.keystoreHostAttached).toBe(true)
+      expect(rustMocks.status).toHaveBeenCalledTimes(3)
+
+      // Once fully ready, stays cached across time without redundant JNI probes.
+      vi.advanceTimersByTime(UNREADY_RUST_CORE_STATUS_TTL_MS * 10)
+      const s4 = await getRustCoreStatus()
+      expect(s4.keystoreHostAttached).toBe(true)
+      expect(rustMocks.status).toHaveBeenCalledTimes(3)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('recovers automatically after a transient status() bridge error', async () => {
+    vi.useFakeTimers()
+    try {
+      rustMocks.isNativePlatform = true
+      rustMocks.status
+        .mockRejectedValueOnce(new Error('bridge_warming_up'))
+        .mockResolvedValueOnce(READY_STATUS)
+
+      const failed = await getRustCoreStatus()
+      expect(failed.available).toBe(false)
+      expect(rustMocks.status).toHaveBeenCalledTimes(1)
+
+      vi.advanceTimersByTime(UNREADY_RUST_CORE_STATUS_TTL_MS + 10)
+      const recovered = await getRustCoreStatus()
+      expect(recovered.available).toBe(true)
+      expect(recovered.keystoreHostAttached).toBe(true)
+      expect(rustMocks.status).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 

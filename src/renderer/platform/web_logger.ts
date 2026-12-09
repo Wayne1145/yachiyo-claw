@@ -1,5 +1,5 @@
 import dayjs from 'dayjs'
-import localforage from 'localforage'
+import { getLocalforage } from '@/storage/lazy-localforage'
 
 const LOG_STORAGE_KEY = 'chatbox-app-logs'
 const MAX_LOG_ENTRIES = 1000 // 最大日志条数
@@ -63,6 +63,7 @@ export class WebLogger {
       const trimmedLogs = filteredLogs.slice(-MAX_LOG_ENTRIES)
 
       if (trimmedLogs.length !== logs.length) {
+        const localforage = await getLocalforage()
         await localforage.setItem(LOG_STORAGE_KEY, trimmedLogs)
       }
     } catch (error) {
@@ -75,6 +76,7 @@ export class WebLogger {
    */
   private async getStoredLogs(): Promise<LogEntry[]> {
     try {
+      const localforage = await getLocalforage()
       const logs = await localforage.getItem<LogEntry[]>(LOG_STORAGE_KEY)
       return logs || []
     } catch (error) {
@@ -128,6 +130,7 @@ export class WebLogger {
       // 限制日志数量
       const trimmedLogs = allLogs.slice(-MAX_LOG_ENTRIES)
 
+      const localforage = await getLocalforage()
       await localforage.setItem(LOG_STORAGE_KEY, trimmedLogs)
     } catch (error) {
       console.error('Failed to save logs:', error)
@@ -173,6 +176,7 @@ export class WebLogger {
     }
 
     try {
+      const localforage = await getLocalforage()
       await localforage.removeItem(LOG_STORAGE_KEY)
     } catch (error) {
       console.error('Failed to clear logs:', error)

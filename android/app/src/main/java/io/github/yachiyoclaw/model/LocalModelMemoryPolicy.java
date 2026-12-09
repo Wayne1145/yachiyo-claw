@@ -5,13 +5,14 @@ final class LocalModelMemoryPolicy {
     private static final long KIB = 1024L;
     private static final long MIB = 1024L * 1024L;
     private static final long GIB = 1024L * 1024L * 1024L;
+    static final long MULTIMODAL_VISION_ENCODER_BYTES = 512L * MIB;
 
     record Decision(boolean runnable, boolean eager, long runtimeBytes, long eagerBytes, long systemReserveBytes) {}
 
     private LocalModelMemoryPolicy() {}
 
     static Decision decide(long totalRamBytes, long availableRamBytes, long modelBytes, boolean eagerRequested) {
-        return decide(totalRamBytes, availableRamBytes, modelBytes, eagerRequested, 0L);
+        return decide(totalRamBytes, availableRamBytes, modelBytes, eagerRequested, 0L, false);
     }
 
     static Decision decide(
@@ -21,12 +22,27 @@ final class LocalModelMemoryPolicy {
         boolean eagerRequested,
         long reusableProcessBytes
     ) {
+        return decide(totalRamBytes, availableRamBytes, modelBytes, eagerRequested, reusableProcessBytes, false);
+    }
+
+    static Decision decide(
+        long totalRamBytes,
+        long availableRamBytes,
+        long modelBytes,
+        boolean eagerRequested,
+        long reusableProcessBytes,
+        boolean multimodalRequested
+    ) {
         if (availableRamBytes < 0 || modelBytes <= 0) return new Decision(false, false, 0L, 0L, 0L);
         long effectiveAvailable = saturatedAdd(availableRamBytes, Math.max(0L, reusableProcessBytes));
         long reserve = AccelerationPolicy.requiredSystemHeadroom(totalRamBytes);
         // mmap keeps model pages evictable. This budget covers native metadata, a bounded KV cache,
         // token buffers, and the isolated service process without pretending every file byte is resident.
         long runtime = Math.max(512L * MIB, Math.addExact(384L * MIB, modelBytes / 16L));
+        if (multimodalRequested) {
+            // Vision/audio encoders allocate additional intermediate tensors and GPU/CPU scratch buffers.
+            runtime = saturatedAdd(runtime, MULTIMODAL_VISION_ENCODER_BYTES);
+        }
         boolean runnable = AccelerationPolicy.hasInferenceHeadroom(totalRamBytes, effectiveAvailable, runtime);
         long eagerBytes = saturatedAdd(modelBytes, runtime);
         boolean eager = eagerRequested

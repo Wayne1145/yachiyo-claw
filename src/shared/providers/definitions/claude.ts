@@ -1,7 +1,7 @@
 import { ModelProviderEnum, ModelProviderType } from '../../types'
 import { createBearerOAuthFetch, createOAuthCredentialManager } from '../../oauth'
+import { createLazyModel } from '../lazy-model'
 import { defineProvider } from '../registry'
-import Claude from './models/claude'
 
 export const claudeProvider = defineProvider({
   id: ModelProviderEnum.Claude,
@@ -68,24 +68,27 @@ export const claudeProvider = defineProvider({
         }
       : {}
 
-    return new Claude(
-      {
-        claudeApiKey: isOAuth ? '' : config.effectiveApiKey,
-        claudeApiHost: config.formattedApiHost,
-        model: config.model,
-        temperature: config.settings.temperature,
-        topP: config.settings.topP,
-        maxOutputTokens: config.settings.maxTokens,
-        stream: config.settings.stream,
-        extraHeaders: oauthHeaders,
-        customFetch:
-          isOAuth && credentialManager ? createBearerOAuthFetch(config.dependencies, credentialManager) : undefined,
-        // OAuth uses SDK's built-in authToken for Bearer auth instead of apiKey
-        authToken: isOAuth ? config.effectiveApiKey : undefined,
-        isOAuth,
-      },
-      config.dependencies
-    )
+    return createLazyModel({ name: 'Claude', model: config.model, apiHost: config.formattedApiHost }, async () => {
+      const { default: Claude } = await import('./models/claude')
+      return new Claude(
+        {
+          claudeApiKey: isOAuth ? '' : config.effectiveApiKey,
+          claudeApiHost: config.formattedApiHost,
+          model: config.model,
+          temperature: config.settings.temperature,
+          topP: config.settings.topP,
+          maxOutputTokens: config.settings.maxTokens,
+          stream: config.settings.stream,
+          extraHeaders: oauthHeaders,
+          customFetch:
+            isOAuth && credentialManager ? createBearerOAuthFetch(config.dependencies, credentialManager) : undefined,
+          // OAuth uses SDK's built-in authToken for Bearer auth instead of apiKey
+          authToken: isOAuth ? config.effectiveApiKey : undefined,
+          isOAuth,
+        },
+        config.dependencies
+      )
+    })
   },
   getDisplayName: (modelId, providerSettings) => {
     return `Claude API (${providerSettings?.models?.find((m) => m.modelId === modelId)?.nickname || modelId})`

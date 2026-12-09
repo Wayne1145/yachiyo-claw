@@ -1,6 +1,5 @@
 import NiceModal from '@ebay/nice-modal-react'
-import { ActionIcon, Badge, Flex, ScrollArea, Text } from '@mantine/core'
-import SwipeableDrawer from '@mui/material/SwipeableDrawer'
+import { ActionIcon, Badge, Drawer, Flex, ScrollArea, Text } from '@mantine/core'
 import type { Session, SessionThreadBrief } from '@shared/types'
 import { IconDots, IconEdit, IconSwitch, IconTrash, IconX } from '@tabler/icons-react'
 import { useAtom, useAtomValue } from 'jotai'
@@ -12,7 +11,6 @@ import { scrollToIndex } from '@/stores/scrollActions'
 import { removeCurrentThread, removeThread, switchThread as switchThreadAction } from '@/stores/session/threads'
 import { getAllMessageList, getCurrentThreadHistoryHash } from '@/stores/sessionHelpers'
 import { useLanguage } from '@/stores/settingsStore'
-import { CHATBOX_BUILD_PLATFORM } from '@/variables'
 import ActionMenu from '../ActionMenu'
 import { ScalableIcon } from '../common/ScalableIcon'
 
@@ -53,26 +51,31 @@ export default function ThreadHistoryDrawer({ session }: { session: Session }) {
   )
 
   return (
-    <SwipeableDrawer
-      anchor={language === 'ar' ? 'left' : 'right'}
-      variant="temporary"
-      open={!!showDrawer}
+    <Drawer
+      position={language === 'ar' ? 'left' : 'right'}
+      opened={!!showDrawer}
       onClose={() => setShowDrawer(false)}
-      onOpen={() => setShowDrawer(true)}
-      title={t('Thread History') || ''}
-      ModalProps={{
-        keepMounted: true, // Better open performance on mobile.
+      withCloseButton={false}
+      keepMounted
+      padding={0}
+      trapFocus={false}
+      styles={{
+        content: {
+          maxWidth: '75vw',
+          minWidth: 240,
+          width: 'auto',
+          borderRadius: 0,
+          direction: language === 'ar' ? 'rtl' : 'ltr',
+          paddingTop: 'var(--mobile-safe-area-inset-top, 0px)',
+          paddingBottom: 'var(--mobile-safe-area-inset-bottom, 0px)',
+        },
+        body: {
+          height: '100%',
+          display: 'flex',
+          flexDirection: 'column',
+          padding: 0,
+        },
       }}
-      classes={{
-        paper:
-          'bg-none box-border max-w-75vw min-w-[240px] flex flex-col gap-0 pt-[var(--mobile-safe-area-inset-top)] pb-[var(--mobile-safe-area-inset-bottom)]',
-      }}
-      SlideProps={language === 'ar' ? { direction: 'right' } : undefined}
-      PaperProps={
-        language === 'ar' ? { sx: { direction: 'rtl', overflowY: 'initial' } } : { sx: { overflowY: 'initial' } }
-      }
-      disableSwipeToOpen={CHATBOX_BUILD_PLATFORM !== 'ios'} // 只在iOS设备上启用SwipeToOpen
-      disableEnforceFocus={true} // 关闭 focus trap，避免在侧边栏打开时弹出的 modal 中 input 无法点击
     >
       <Flex align="center" justify="space-between" className="px-sm py-xs">
         <Text size="md" fw={600}>
@@ -94,7 +97,7 @@ export default function ThreadHistoryDrawer({ session }: { session: Session }) {
           />
         ))}
       </ScrollArea>
-    </SwipeableDrawer>
+    </Drawer>
   )
 }
 

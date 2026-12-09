@@ -45,6 +45,7 @@ public final class YachiyoSandboxDownloadWorker extends Worker {
             .setConstraints(YachiyoDownloadSettingsPlugin.constraints(context))
             .addTag("yachiyo-sandbox-download")
             .build();
+        DownloadTaskStore.claimActiveWorker(context, taskId(spec), request.getId().toString());
         WorkManager.getInstance(context).enqueueUniqueWork(workName(spec), ExistingWorkPolicy.REPLACE, request);
         return request.getId();
     }
@@ -105,13 +106,17 @@ public final class YachiyoSandboxDownloadWorker extends Worker {
         if (spec == null || arch == null || !arch.equals(spec.alpineArch())) return Result.failure();
         String taskId = taskId(spec);
         File archive = archiveFile(getApplicationContext(), spec);
+        String workerId = getId().toString();
         try {
+            // 1. Confirm task is active and not superseded BEFORE mutating state or promoting FGS.
+            if (isStopped() || DownloadTaskStore.shouldStop(getApplicationContext(), taskId)) return Result.success();
+            if (DownloadTaskStore.isSupersededWorker(getApplicationContext(), taskId, workerId)) return Result.success();
             File parent = archive.getParentFile();
             if (parent != null && !parent.isDirectory() && !parent.mkdirs()) throw new IllegalStateException("sandbox_download_storage_unavailable");
-            if (DownloadTaskStore.shouldStop(getApplicationContext(), taskId)) return Result.success();
-            DownloadTransfer.reconcileStalePart(archive, spec.size(), spec.sha256());
+            DownloadTaskStore.claimActiveWorker(getApplicationContext(), taskId, workerId);
             long existing = DownloadTransfer.resumableBytes(archive, spec.size());
             DownloadTaskStore.update(getApplicationContext(), taskId, "sandbox", "Linux 沙箱基础环境", "downloading", existing, spec.size(), 0, null);
+            // 2. Promote FGS before potentially slow SHA-256 stale-part verification.
             DownloadNotifications.promoteForeground(
                 this,
                 getApplicationContext(),
@@ -120,6 +125,12 @@ public final class YachiyoSandboxDownloadWorker extends Worker {
                 existing,
                 spec.size()
             );
+            // 3. Reconcile stale .part abortably before transfer.
+            DownloadTransfer.StopSignal stopSignal = () -> isStopped() || DownloadTaskStore.shouldStop(getApplicationContext(), taskId);
+            if (DownloadTransfer.reconcileStalePart(archive, spec.size(), spec.sha256(), stopSignal)) {
+                DownloadTaskStore.update(getApplicationContext(), taskId, "sandbox", "Linux 沙箱基础环境", "downloading", spec.size(), spec.size(), 0, null);
+            }
+            if (stopSignal.stopped()) throw new InterruptedException("sandbox_download_paused");
             DownloadTransfer.download(
                 archive,
                 spec.size(),
@@ -131,25 +142,30 @@ public final class YachiyoSandboxDownloadWorker extends Worker {
                     DownloadTaskStore.update(getApplicationContext(), taskId, "sandbox", "Linux 沙箱基础环境", "downloading", bytes, total, speed, null);
                     DownloadNotifications.show(getApplicationContext(), taskId, "正在下载 Linux 沙箱基础环境", bytes, total, speed);
                 },
-                () -> isStopped() || DownloadTaskStore.shouldStop(getApplicationContext(), taskId)
+                stopSignal
             );
             DownloadTaskStore.update(getApplicationContext(), taskId, "sandbox", "Linux 沙箱基础环境", "completed", spec.size(), spec.size(), 0, null);
+            DownloadTaskStore.releaseActiveWorker(getApplicationContext(), taskId, workerId);
             DownloadNotifications.complete(getApplicationContext(), taskId, "Linux 沙箱基础环境");
             return Result.success();
         } catch (Exception error) {
+            boolean superseded = DownloadTaskStore.isSupersededWorker(getApplicationContext(), taskId, workerId);
             String stored = DownloadTaskStore.status(getApplicationContext(), taskId);
             int stopReason = DownloadTaskStore.stopReasonOf(this);
-            if (DownloadTaskStore.shouldRetrySystemStop(stored, isStopped(), stopReason)) {
+            if (DownloadTaskStore.shouldRetrySystemStop(stored, isStopped(), stopReason, superseded)) {
                 long bytes = DownloadTransfer.resumableBytes(archive, spec.size());
                 DownloadTaskStore.update(getApplicationContext(), taskId, "sandbox", "Linux 沙箱基础环境", "queued", bytes, spec.size(), 0, null);
+                DownloadTaskStore.releaseActiveWorker(getApplicationContext(), taskId, workerId);
                 DownloadNotifications.cancel(getApplicationContext(), taskId);
                 return Result.retry();
             }
-            if (DownloadTaskStore.shouldIgnoreReplacedWorker(stored, isStopped(), stopReason)) return Result.success();
+            if (DownloadTaskStore.shouldIgnoreReplacedWorker(stored, isStopped(), stopReason, superseded)) return Result.success();
+            if (superseded) return Result.success();
             String status = "paused".equals(stored) || "cancelled".equals(stored) ? stored : (isStopped() ? "paused" : "failed");
             long bytes = DownloadTransfer.resumableBytes(archive, spec.size());
             String reason = safe(error);
             DownloadTaskStore.update(getApplicationContext(), taskId, "sandbox", "Linux 沙箱基础环境", status, bytes, spec.size(), 0, reason);
+            DownloadTaskStore.releaseActiveWorker(getApplicationContext(), taskId, workerId);
             if ("failed".equals(status)) DownloadNotifications.failed(getApplicationContext(), taskId, "Linux 沙箱基础环境下载失败");
             else DownloadNotifications.cancel(getApplicationContext(), taskId);
             return "failed".equals(status) ? Result.failure() : Result.success();

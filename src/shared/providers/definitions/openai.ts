@@ -1,8 +1,7 @@
 import { ModelProviderEnum, ModelProviderType } from '../../types'
 import { createOAuthCredentialManager, createOpenAIOAuthFetch } from '../../oauth'
+import { createLazyModel } from '../lazy-model'
 import { defineProvider } from '../registry'
-import OpenAI from './models/openai'
-import OpenAIResponses from './models/openai-responses'
 
 export const openaiProvider = defineProvider({
   id: ModelProviderEnum.OpenAI,
@@ -122,41 +121,50 @@ export const openaiProvider = defineProvider({
       isOAuth && credentialManager ? createOpenAIOAuthFetch(config.dependencies, credentialManager) : undefined
 
     if (isOAuth) {
-      return new OpenAIResponses(
-        {
-          apiKey: 'oauth-placeholder',
-          apiHost: config.formattedApiHost,
-          apiPath: '/responses',
-          model: config.model,
-          temperature: config.settings.temperature,
-          topP: config.settings.topP,
-          maxOutputTokens: config.settings.maxTokens,
-          stream: config.settings.stream,
-          useProxy: false,
-          customFetch: oauthFetch,
-          listModelsFallback: config.providerSetting.models || openaiProvider.defaultSettings?.models,
-          skipRemoteModelList: true,
-          forceStatelessResponses: true,
-        },
-        config.dependencies
+      return createLazyModel(
+        { name: 'OpenAI Responses', model: config.model, apiHost: config.formattedApiHost },
+        async () => {
+          const { default: OpenAIResponses } = await import('./models/openai-responses')
+          return new OpenAIResponses(
+            {
+              apiKey: 'oauth-placeholder',
+              apiHost: config.formattedApiHost,
+              apiPath: '/responses',
+              model: config.model,
+              temperature: config.settings.temperature,
+              topP: config.settings.topP,
+              maxOutputTokens: config.settings.maxTokens,
+              stream: config.settings.stream,
+              useProxy: false,
+              customFetch: oauthFetch,
+              listModelsFallback: config.providerSetting.models || openaiProvider.defaultSettings?.models,
+              skipRemoteModelList: true,
+              forceStatelessResponses: true,
+            },
+            config.dependencies
+          )
+        }
       )
     }
 
-    return new OpenAI(
-      {
-        apiKey: config.effectiveApiKey,
-        apiHost: config.formattedApiHost,
-        model: config.model,
-        dalleStyle: config.settings.dalleStyle || 'vivid',
-        temperature: config.settings.temperature,
-        topP: config.settings.topP,
-        maxOutputTokens: config.settings.maxTokens,
-        injectDefaultMetadata: config.globalSettings.injectDefaultMetadata,
-        useProxy: false,
-        stream: config.settings.stream,
-      },
-      config.dependencies
-    )
+    return createLazyModel({ name: 'OpenAI', model: config.model, apiHost: config.formattedApiHost }, async () => {
+      const { default: OpenAI } = await import('./models/openai')
+      return new OpenAI(
+        {
+          apiKey: config.effectiveApiKey,
+          apiHost: config.formattedApiHost,
+          model: config.model,
+          dalleStyle: config.settings.dalleStyle || 'vivid',
+          temperature: config.settings.temperature,
+          topP: config.settings.topP,
+          maxOutputTokens: config.settings.maxTokens,
+          injectDefaultMetadata: config.globalSettings.injectDefaultMetadata,
+          useProxy: false,
+          stream: config.settings.stream,
+        },
+        config.dependencies
+      )
+    })
   },
   getDisplayName: (modelId, providerSettings, sessionType) => {
     if (sessionType === 'picture') {

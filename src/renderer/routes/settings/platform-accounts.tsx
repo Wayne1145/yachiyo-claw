@@ -9,6 +9,7 @@ import { AdaptiveSelect } from '@/components/AdaptiveSelect'
 import { OAuthCallbackForm } from '@/components/settings/OAuthCallbackForm'
 import { SettingsPage, SettingsSection } from '@/components/settings/SettingsPage'
 import { Sub2ApiAccountsSection } from '@/components/settings/Sub2ApiAccountsSection'
+import { useSettingsConfirmation } from '@/components/settings/useSettingsConfirmation'
 import { listChatGptModels, testChatGptAccountModel } from '@/mobile/chatgpt-account'
 import {
   type ChatGptAccountProfile,
@@ -193,6 +194,7 @@ function PlatformAccountsPage() {
 
 function ChatGptSection() {
   const { t } = useTranslation()
+  const { confirm, confirmation } = useSettingsConfirmation()
   const supported = hasChatGptAccountBridge()
   const { providerSettings, setProviderSettings } = useProviderSettings(ModelProviderEnum.ChatGPTAccount)
   const updateProvider = useRef(setProviderSettings)
@@ -221,6 +223,7 @@ function ChatGptSection() {
   const mountedRef = useRef(true)
   const actionLockRef = useRef(false)
   const testAbortRef = useRef<AbortController | null>(null)
+  const modelsAbortRef = useRef<AbortController | null>(null)
   const statusReadingRef = useRef(false)
   const wasPendingRef = useRef(false)
 
@@ -230,6 +233,8 @@ function ChatGptSection() {
       mountedRef.current = false
       testAbortRef.current?.abort()
       testAbortRef.current = null
+      modelsAbortRef.current?.abort()
+      modelsAbortRef.current = null
     }
   }, [])
 
@@ -296,7 +301,9 @@ function ChatGptSection() {
 
   useEffect(() => {
     if (!supported || connected === undefined || !catalogTrigger) return
+    modelsAbortRef.current?.abort()
     if (!connected) {
+      modelsAbortRef.current = null
       setModelsLoading(false)
       setTestModel(null)
       if (settingsStore.getState().providers?.[ModelProviderEnum.ChatGPTAccount]?.models?.length) {
@@ -304,12 +311,13 @@ function ChatGptSection() {
       }
       return
     }
-    let disposed = false
+    const controller = new AbortController()
+    modelsAbortRef.current = controller
     setModelsLoading(true)
     void listChatGptModels()
       .then(
         (available) => {
-          if (!disposed) {
+          if (!controller.signal.aborted && mountedRef.current) {
             updateProvider.current({ models: available })
             setMessage((prev) =>
               prev?.error && prev.key === '已登录，但无法读取此账号的模型列表' ? undefined : prev
@@ -317,16 +325,16 @@ function ChatGptSection() {
           }
         },
         (error: unknown) => {
-          if (!disposed && !isAbortError(error)) {
+          if (!controller.signal.aborted && mountedRef.current && !isAbortError(error)) {
             setMessage({ key: accountModelError(error, '已登录，但无法读取此账号的模型列表'), error: true })
           }
         }
       )
       .finally(() => {
-        if (!disposed) setModelsLoading(false)
+        if (!controller.signal.aborted && mountedRef.current) setModelsLoading(false)
       })
     return () => {
-      disposed = true
+      controller.abort()
     }
   }, [supported, connected, catalogTrigger])
 
@@ -513,7 +521,6 @@ function ChatGptSection() {
                 setTestModel(null)
                 void action('select', async () => {
                   await chatGptAccountNative.select({ profileId: id })
-                  setProviderSettings({ models: [] })
                 })
               }}
             />
@@ -544,13 +551,19 @@ function ChatGptSection() {
                 loading={activeAction === 'signOut'}
                 disabled={(busy && activeAction !== 'signOut') || isPending}
                 onClick={() => {
-                  testAbortRef.current?.abort()
-                  setTestModel(null)
-                  void action('signOut', async () => {
-                    const result = await chatGptAccountNative.signOut({ profileId: selection })
-                    setProviderSettings({ models: [] })
-                    if (!result.revoked) setMessage({ key: '已退出本机，平台撤销状态未确认', error: true })
-                  })
+                  void (async () => {
+                    const approved = await confirm(
+                      String(t('确定退出当前账号吗？退出后将清除本机登录会话，可随时重新授权。'))
+                    )
+                    if (!approved || !mountedRef.current) return
+                    testAbortRef.current?.abort()
+                    setTestModel(null)
+                    await action('signOut', async () => {
+                      const result = await chatGptAccountNative.signOut({ profileId: selection })
+                      setProviderSettings({ models: [] })
+                      if (!result.revoked) setMessage({ key: '已退出本机，平台撤销状态未确认', error: true })
+                    })
+                  })()
                 }}
               >
                 {t('退出账号')}
@@ -562,12 +575,18 @@ function ChatGptSection() {
                 color="red"
                 loading={activeAction === 'remove'}
                 disabled={(busy && activeAction !== 'remove') || isPending}
-                onClick={() =>
-                  void action('remove', async () => {
-                    await chatGptAccountNative.removeProfile({ profileId: reconnectTarget.id })
-                    setReconnectProfile(undefined)
-                  })
-                }
+                onClick={() => {
+                  void (async () => {
+                    const approved = await confirm(
+                      String(t('确定移除此账号记录吗？移除后需重新授权才能再次使用。'))
+                    )
+                    if (!approved || !mountedRef.current) return
+                    await action('remove', async () => {
+                      await chatGptAccountNative.removeProfile({ profileId: reconnectTarget.id })
+                      setReconnectProfile(undefined)
+                    })
+                  })()
+                }}
               >
                 {t('移除账号')}
               </Button>
@@ -587,7 +606,10 @@ function ChatGptSection() {
               onCancel={() => void action('cancel', () => chatGptAccountNative.cancel())}
               onRegenerate={() => {
                 void action('regenerate', async () => {
-                  await chatGptAccountNative.start({ replacesAuthorizationUrl: status.authorizationUrl })
+                  await chatGptAccountNative.start({
+                    mode: pendingMode,
+                    replacesAuthorizationUrl: status.authorizationUrl,
+                  })
                 })
               }}
               onSubmit={submitOAuthCallback}
@@ -681,6 +703,7 @@ function ChatGptSection() {
           )}
         </Stack>
       )}
+      {confirmation}
     </SettingsSection>
   )
 }
