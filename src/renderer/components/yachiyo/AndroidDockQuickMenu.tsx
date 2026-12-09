@@ -47,6 +47,7 @@ export function AndroidDockQuickMenu({
   onClose,
   onSelectAction,
   onTransitionStateChange,
+  onSettled,
 }: {
   menu: DockQuickMenuState | null
   vertical: boolean
@@ -56,6 +57,7 @@ export function AndroidDockQuickMenu({
   onClose: () => void
   onSelectAction: (action: DockQuickAction) => void
   onTransitionStateChange?: (transitioning: boolean) => void
+  onSettled?: () => void
 }) {
   useEffect(() => {
     if (!menu) return
@@ -128,7 +130,7 @@ export function AndroidDockQuickMenu({
   const openTransition = resolveMobileTransition(SPRING_DOCK_MENU, reducedMotion)
   const exitTransition = reducedMotion
     ? REDUCED_TRANSITION
-    : { duration: 0.16, ease: [0.22, 1, 0.36, 1] as const }
+    : { type: 'spring' as const, stiffness: 520, damping: 42, mass: 0.85 }
 
   const initialVariant = reducedMotion
     ? { opacity: 0 }
@@ -204,7 +206,10 @@ export function AndroidDockQuickMenu({
             exit={exitVariant}
             transition={openTransition}
             onAnimationStart={() => onTransitionStateChange?.(true)}
-            onAnimationComplete={() => onTransitionStateChange?.(false)}
+            onAnimationComplete={() => {
+              onTransitionStateChange?.(false)
+              onSettled?.()
+            }}
           >
             <div className="yachiyo-dock-quick-menu-header">{menu.tabLabel}</div>
             <LayoutGroup id="yachiyo-dock-quick-menu">

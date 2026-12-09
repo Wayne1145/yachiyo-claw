@@ -21,6 +21,8 @@ export interface InteractiveCameraPiPProps {
   active: boolean
   activityRef: MutableRefObject<AndroidTabPageActivity>
   sceneRef: RefObject<HTMLElement | null>
+  topInset?: number
+  bottomInset?: number
   sessionId?: string
   taskId?: string
   onCaptureProviderChange: (provider: () => Promise<CameraCapture>) => void
@@ -37,6 +39,8 @@ export function InteractiveCameraPiP({
   active,
   activityRef,
   sceneRef,
+  topInset,
+  bottomInset,
   sessionId,
   taskId,
   onCaptureProviderChange,
@@ -170,18 +174,27 @@ export function InteractiveCameraPiP({
         setPosition(clamped)
       }
     }
+    // Immediately reclamp whenever stage top/bottom safe insets change (e.g. composer growth or realtime controls).
+    reclamp()
     const scene = sceneRef.current
     let observer: ResizeObserver | undefined
     if (scene && typeof ResizeObserver !== 'undefined') {
       observer = new ResizeObserver(reclamp)
       observer.observe(scene)
     }
+    let styleObserver: MutationObserver | undefined
+    const pageHost = scene?.closest<HTMLElement>('.yachiyo-interactive-page')
+    if (pageHost && typeof MutationObserver !== 'undefined') {
+      styleObserver = new MutationObserver(reclamp)
+      styleObserver.observe(pageHost, { attributes: true, attributeFilter: ['style'] })
+    }
     window.addEventListener('resize', reclamp)
     return () => {
       observer?.disconnect()
+      styleObserver?.disconnect()
       window.removeEventListener('resize', reclamp)
     }
-  }, [active, applyTransformDom, clampOffsetToScene, sceneRef])
+  }, [active, applyTransformDom, bottomInset, clampOffsetToScene, sceneRef, topInset])
 
   useEffect(() => {
     const video = videoRef.current

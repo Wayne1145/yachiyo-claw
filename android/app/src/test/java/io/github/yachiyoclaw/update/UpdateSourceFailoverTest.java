@@ -31,6 +31,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.After;
@@ -574,6 +576,195 @@ public class UpdateSourceFailoverTest {
         assertEquals("v0.0.31", officialUpToDate.tagName);
         assertTrue(officialUpToDate.officialSource);
         assertFalse(officialUpToDate.needsOfficialCrossCheck);
+    }
+
+    @Test
+    public void watchdogDisarmsAt100PercentSoSlowVerificationNeverGetsKilled() throws Exception {
+        MockMirrorServer server = startServer(MockMirrorServer.Mode.RANGE_206, validPayload, 0);
+        Map<String, MockMirrorServer> hostMap = new HashMap<>();
+        hostMap.put("github.com", server);
+
+        URL official = new URL("https://github.com/Wayne1145/yachiyo-claw/releases/download/v0.0.34/app.apk");
+        File partial = new File(folder.getRoot(), "update-slow-verify.apk.partial");
+        AtomicInteger cancelCount = new AtomicInteger(0);
+        AtomicInteger cancelsDuringVerify = new AtomicInteger(-1);
+
+        URL winner = YachiyoUpdateWorker.downloadWithFailoverDetailed(
+            Collections.singletonList(new YachiyoUpdateWorker.RankedCandidate(official, null, Boolean.TRUE, 0L, true)),
+            partial,
+            validPayload.length,
+            validSha256,
+            4,
+            0,
+            false,
+            0L,
+            0L,
+            0L,
+            200L,
+            (candidate, start, end, resolvedFinalUrl) ->
+                DownloadTransfer.fromHttpUrlConnection(routedOpener(hostMap).open(candidate, start, end)),
+            cancelCount::incrementAndGet,
+            null,
+            file -> {
+                // Sleep past WATCHDOG_TICK_MS (500ms) and zeroByteStallMs (200ms) to simulate slow eMMC verify.
+                Thread.sleep(750L);
+                cancelsDuringVerify.set(cancelCount.get());
+            },
+            () -> false
+        );
+
+        assertEquals("github.com", winner.getHost());
+        assertEquals("watchdog must not fire during post-transfer verification", 0, cancelsDuringVerify.get());
+        assertArrayEquals(validPayload, Files.readAllBytes(partial.toPath()));
+    }
+
+    @Test
+    public void finalSourceZeroByteStallRetriesOnceThenThrowsUpdateSourceStalled() throws Exception {
+        URL official = new URL("https://github.com/Wayne1145/yachiyo-claw/releases/download/v0.0.34/app.apk");
+        File partial = new File(folder.getRoot(), "update-final-stall.apk.partial");
+        AtomicInteger selectedAttempts = new AtomicInteger(0);
+        AtomicReference<CountDownLatch> currentGate = new AtomicReference<>();
+
+        YachiyoUpdateWorker.SourceResponseFactory stallingOpener = (candidate, start, end, resolvedFinalUrl) -> {
+            CountDownLatch gate = new CountDownLatch(1);
+            currentGate.set(gate);
+            return new DownloadTransfer.TransferResponse() {
+                @Override public int statusCode() { return 206; }
+                @Override public String header(String name) {
+                    return "Content-Range".equalsIgnoreCase(name)
+                        ? "bytes " + start + "-" + end + "/" + validPayload.length
+                        : null;
+                }
+                @Override public long contentLength() { return end - start + 1L; }
+                @Override public InputStream body() {
+                    return new InputStream() {
+                        @Override public int read() throws IOException {
+                            try { gate.await(5, TimeUnit.SECONDS); } catch (InterruptedException ignored) {}
+                            throw new IOException("canceled");
+                        }
+                        @Override public int read(byte[] b, int off, int len) throws IOException {
+                            return read();
+                        }
+                    };
+                }
+                @Override public void close() { gate.countDown(); }
+            };
+        };
+
+        IOException thrown = assertThrows(IOException.class, () -> YachiyoUpdateWorker.downloadWithFailoverDetailed(
+            Collections.singletonList(new YachiyoUpdateWorker.RankedCandidate(official, null, Boolean.TRUE, 0L, true)),
+            partial,
+            validPayload.length,
+            validSha256,
+            1,
+            0,
+            false,
+            0L,
+            0L,
+            0L,
+            250L,
+            stallingOpener,
+            () -> {
+                CountDownLatch gate = currentGate.get();
+                if (gate != null) gate.countDown();
+            },
+            new YachiyoUpdateWorker.SourceLifecycleListener() {
+                @Override public void onSourceSelected(URL candidate, int attemptIndex, int totalCandidates) {
+                    selectedAttempts.incrementAndGet();
+                }
+                @Override public void onProgress(long bytes, long total, long bytesPerSecond) {}
+            },
+            file -> {},
+            () -> false
+        ));
+
+        assertEquals("update_source_stalled", thrown.getMessage());
+        assertEquals("final source must retry once before failing with update_source_stalled", 2, selectedAttempts.get());
+    }
+
+    @Test
+    public void sidecarFetchHonorsStopSignalWithoutOpeningNetwork() throws Exception {
+        List<URL> sidecarCandidates = Arrays.asList(
+            new URL("https://ghfast.top/https://github.com/Wayne1145/yachiyo-claw/releases/download/v0.0.34/app.apk.sha256"),
+            new URL("https://github.com/Wayne1145/yachiyo-claw/releases/download/v0.0.34/app.apk.sha256")
+        );
+        AtomicInteger opened = new AtomicInteger(0);
+        YachiyoUpdateWorker.SourceConnectionFactory countingOpener = (candidate, start, end) -> {
+            opened.incrementAndGet();
+            throw new IOException("should_not_open");
+        };
+
+        InterruptedException err = assertThrows(
+            InterruptedException.class,
+            () -> YachiyoUpdateWorker.fetchSidecarDigest(sidecarCandidates, countingOpener, () -> true)
+        );
+        assertEquals("download_paused", err.getMessage());
+        assertEquals(0, opened.get());
+    }
+
+    @Test
+    public void cleanupStaleUpdatePartialsRemovesOlderVersionsWhilePreservingCurrentAndVerifiedApk() throws Exception {
+        File dir = folder.newFolder("verified-updates");
+        File oldPartial = new File(dir, "update-0.0.32.apk.partial");
+        File oldPart = new File(dir, "update-0.0.32.apk.partial.part");
+        File oldSegments = new File(dir, "update-0.0.32.apk.partial.segments");
+        assertTrue(oldSegments.mkdirs());
+        File oldData = new File(oldSegments, "data.part");
+        Files.write(oldPartial.toPath(), new byte[] { 1, 2, 3 });
+        Files.write(oldPart.toPath(), new byte[] { 4, 5, 6 });
+        Files.write(oldData.toPath(), new byte[] { 7, 8, 9 });
+
+        File currentPartial = new File(dir, "update-0.0.34.apk.partial");
+        File currentSegments = new File(dir, "update-0.0.34.apk.partial.segments");
+        assertTrue(currentSegments.mkdirs());
+        File currentChunks = new File(currentSegments, "chunks.properties");
+        File verifiedApk = new File(dir, "update-0.0.34.apk");
+        Files.write(currentPartial.toPath(), new byte[] { 10, 11 });
+        Files.write(currentChunks.toPath(), new byte[] { 12, 13 });
+        Files.write(verifiedApk.toPath(), new byte[] { 14, 15 });
+
+        YachiyoUpdateWorker.cleanupStaleUpdatePartials(dir, "0.0.34");
+
+        assertFalse(oldPartial.exists());
+        assertFalse(oldPart.exists());
+        assertFalse(oldSegments.exists());
+        assertTrue(currentPartial.isFile());
+        assertTrue(currentChunks.isFile());
+        assertTrue(verifiedApk.isFile());
+    }
+
+    @Test
+    public void manifestRaceFastExitsOnMultiMirrorConsensusAndCancelsSlowOfficialCall() throws Exception {
+        List<URL> endpoints = Arrays.asList(
+            new URL("https://ghfast.top/https://github.com/Wayne1145/yachiyo-claw/releases/latest/download/update-manifest.json"),
+            new URL("https://gh-proxy.com/https://github.com/Wayne1145/yachiyo-claw/releases/latest/download/update-manifest.json"),
+            new URL("https://github.com/Wayne1145/yachiyo-claw/releases/latest/download/update-manifest.json")
+        );
+        AtomicInteger cancelInvoked = new AtomicInteger(0);
+        long startNs = System.nanoTime();
+        YachiyoUpdatePlugin.ReleaseFetchOutcome winner = YachiyoUpdatePlugin.raceManifestEndpoints(
+            endpoints,
+            "0.0.34",
+            5_000L,
+            200L,
+            150L,
+            endpoint -> {
+                String host = endpoint.getHost();
+                if ("github.com".equals(host)) {
+                    Thread.sleep(10_000L);
+                    return new YachiyoUpdatePlugin.ReleaseFetchOutcome(false, "{\"tagName\":\"v0.0.34\"}", host, "v0.0.34", true, false);
+                }
+                Thread.sleep("ghfast.top".equals(host) ? 5L : 15L);
+                return new YachiyoUpdatePlugin.ReleaseFetchOutcome(false, "{\"tagName\":\"v0.0.34\"}", host, "v0.0.34", false, false);
+            },
+            cancelInvoked::incrementAndGet
+        );
+        long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs);
+
+        assertEquals("v0.0.34", winner.tagName);
+        assertTrue(winner.needsOfficialCrossCheck);
+        assertTrue("2-mirror consensus must fast-exit well before 5s hard deadline (was " + elapsedMs + "ms)", elapsedMs < 1_500L);
+        assertTrue("slow official call must be cancelled in finally", cancelInvoked.get() >= 1);
     }
 
     private MockMirrorServer startServer(MockMirrorServer.Mode mode, byte[] body, long delayMs) throws Exception {

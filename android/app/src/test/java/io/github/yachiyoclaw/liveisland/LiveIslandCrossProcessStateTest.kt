@@ -64,4 +64,45 @@ class LiveIslandCrossProcessStateTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun blocksPostingWhenNotificationsDisabledOrApi33RuntimePermissionDenied() {
+        // Android 11-12 (API 30-32): only app-level notification toggle matters.
+        assertTrue(
+            YachiyoLiveIslandPlugin.canPostLiveIslandNotifications(
+                apiLevel = 32,
+                notificationsEnabled = true,
+                postNotificationsGranted = false,
+            ),
+        )
+        assertFalse(
+            YachiyoLiveIslandPlugin.canPostLiveIslandNotifications(
+                apiLevel = 32,
+                notificationsEnabled = false,
+                postNotificationsGranted = true,
+            ),
+        )
+        // Android 13+ (API 33+): requires BOTH notificationsEnabled AND POST_NOTIFICATIONS permission.
+        assertFalse(
+            YachiyoLiveIslandPlugin.canPostLiveIslandNotifications(
+                apiLevel = 33,
+                notificationsEnabled = true,
+                postNotificationsGranted = false,
+            ),
+        )
+        assertTrue(
+            YachiyoLiveIslandPlugin.canPostLiveIslandNotifications(
+                apiLevel = 33,
+                notificationsEnabled = true,
+                postNotificationsGranted = true,
+            ),
+        )
+        assertFalse(
+            YachiyoLiveIslandPlugin.canPostLiveIslandNotifications(
+                apiLevel = 35,
+                notificationsEnabled = false,
+                postNotificationsGranted = true,
+            ),
+        )
+    }
 }

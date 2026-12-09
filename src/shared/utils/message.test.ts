@@ -125,6 +125,60 @@ describe('getMessageText', () => {
     expect(getMessageText(msg, true, false)).toBe('intro\n[image]')
     expect(getMessageText(msg, false, true)).toBe('intro\nhidden reasoning\nshown reasoning')
   })
+
+  it('falls back to completed agent_complete and agent_blocked summaries when no post-tool text exists', () => {
+    const completeMsg = createMessage({
+      role: 'assistant',
+      contentParts: [
+        { type: 'tool-call', state: 'result', toolCallId: 'tc-1', toolName: 'sandbox_bash', args: {}, result: {} },
+        {
+          type: 'tool-call',
+          state: 'result',
+          toolCallId: 'tc-2',
+          toolName: 'agent_complete',
+          args: { summary: '已完成检查。', evidence: ['service: active', '已完成检查。'] },
+          result: { ok: true, summary: '已完成检查。', evidence: ['service: active', '已完成检查。'] },
+        },
+      ],
+    })
+    expect(getMessageText(completeMsg)).toBe('已完成检查。\n\n- service: active')
+
+    const blockedMsg = createMessage({
+      role: 'assistant',
+      contentParts: [
+        textPart('正在排查权限问题。'),
+        { type: 'tool-call', state: 'result', toolCallId: 'tc-3', toolName: 'sandbox_bash', args: {}, result: {} },
+        {
+          type: 'tool-call',
+          state: 'result',
+          toolCallId: 'tc-4',
+          toolName: 'agent_blocked',
+          args: { summary: '缺少存储权限。', user_action: '请前往系统设置开启文件访问权限。' },
+          result: { ok: false, summary: '缺少存储权限。', nextHint: '请前往系统设置开启文件访问权限。' },
+        },
+      ],
+    })
+    expect(getMessageText(blockedMsg)).toBe(
+      '正在排查权限问题。\n\n缺少存储权限。\n\n**需要你配合的操作**\n请前往系统设置开启文件访问权限。'
+    )
+
+    // Once visible post-tool text is already present, do not duplicate the terminal summary.
+    const materializedMsg = createMessage({
+      role: 'assistant',
+      contentParts: [
+        {
+          type: 'tool-call',
+          state: 'result',
+          toolCallId: 'tc-5',
+          toolName: 'agent_complete',
+          args: { summary: 'Done.' },
+          result: { ok: true, summary: 'Done.' },
+        },
+        textPart('Done.'),
+      ],
+    })
+    expect(getMessageText(materializedMsg)).toBe('\nDone.')
+  })
 })
 
 describe('migrateMessage', () => {

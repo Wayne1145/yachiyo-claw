@@ -18,9 +18,11 @@ import { useTranslation } from 'react-i18next'
 import { validateWorkspaceRelativePath } from '@shared/agent/workspace'
 import type { CodingProjectRecord } from '@shared/types'
 import { AdaptiveModal } from '@/components/common/AdaptiveModal'
+import { triggerHaptic } from '@/mobile/haptics'
 import platform from '@/platform'
 import { codingProjectStorage } from '@/storage/CodingProjectStorage'
 import { invalidateCodingProject } from '@/stores/codingProjectStore'
+import { useAppleRubberBand } from '../useAppleRubberBand'
 import { CodingFileExplorerBody, CodingFileExplorerSheet } from './CodingFileExplorerSheet'
 import {
   copyTextToClipboard,
@@ -33,8 +35,47 @@ import {
   parseSandboxLsOutput,
   pickEntryFile,
 } from './coding-utils'
-import { highlightCodeLines } from './highlightCodeLine'
+import { highlightCodeLinesSlice } from './highlightCodeLine'
 import { useEditorHistory } from './useEditorHistory'
+
+const EDITOR_LINE_HEIGHT_PX = 22
+const READONLY_LINE_HEIGHT_PX = 21.6
+const WINDOW_SCROLL_BUCKET_ROWS = 6
+const WINDOW_OVERSCAN_ROWS = 28
+const MAX_DISCOVERED_FILES = 1_000
+
+export interface VisibleLineWindow {
+  start: number
+  end: number
+  topSpacerPx: number
+  bottomSpacerPx: number
+}
+
+/** Computes a fixed-row-height viewport slice with overscan for 10k+ line files without DOM node explosion. */
+export function computeVisibleLineWindow(
+  scrollTop: number,
+  viewportHeight: number,
+  totalLines: number,
+  rowHeight: number,
+  overscan = WINDOW_OVERSCAN_ROWS
+): VisibleLineWindow {
+  if (totalLines <= 0) {
+    return { start: 0, end: 0, topSpacerPx: 0, bottomSpacerPx: 0 }
+  }
+  const safeRowHeight = rowHeight > 0 ? rowHeight : 22
+  const safeViewport = viewportHeight > 0 ? viewportHeight : 640
+  const safeScrollTop = Math.max(0, scrollTop)
+  const firstVisible = Math.floor(safeScrollTop / safeRowHeight)
+  const visibleCount = Math.ceil(safeViewport / safeRowHeight) + 2
+  const start = Math.max(0, firstVisible - overscan)
+  const end = Math.min(totalLines, firstVisible + visibleCount + overscan)
+  return {
+    start,
+    end,
+    topSpacerPx: Math.round(start * safeRowHeight),
+    bottomSpacerPx: Math.max(0, Math.round((totalLines - end) * safeRowHeight)),
+  }
+}
 
 function lineStartOffset(text: string, zeroBasedLine: number): number {
   if (zeroBasedLine <= 0 || !text) return 0
@@ -69,6 +110,7 @@ export function CodingCodeView({
   const [treeEntries, setTreeEntries] = useState<Record<string, DirectoryEntry[]>>({})
   const [expandedDirs, setExpandedDirs] = useState<Record<string, boolean>>({})
   const [flatFiles, setFlatFiles] = useState<string[]>([])
+  const [filesTruncated, setFilesTruncated] = useState(false)
   const [loadingFiles, setLoadingFiles] = useState(true)
   const [listMode, setListMode] = useState<'tree' | 'flat'>('flat')
   const [listError, setListError] = useState('')
@@ -78,6 +120,7 @@ export function CodingCodeView({
   const [selectedIsBinary, setSelectedIsBinary] = useState(false)
   const [savedContent, setSavedContent] = useState('')
   const [editing, setEditing] = useState(false)
+  const [composingDirty, setComposingDirty] = useState(false)
   const [softWrap, setSoftWrap] = useState(false)
   const [saving, setSaving] = useState(false)
   const [copied, setCopied] = useState(false)
@@ -94,10 +137,19 @@ export function CodingCodeView({
   const [creatingFile, setCreatingFile] = useState(false)
   const [deleteFileTarget, setDeleteFileTarget] = useState<string | null>(null)
   const [deletingFile, setDeletingFile] = useState(false)
+  const [editorWindowAnchor, setEditorWindowAnchor] = useState({ scrollTop: 0, viewportHeight: 640 })
+  const [readonlyWindowAnchor, setReadonlyWindowAnchor] = useState({ scrollTop: 0, viewportHeight: 640 })
   const gutterRef = useRef<HTMLDivElement>(null)
+  const codeFrameInnerRef = useRef<HTMLDivElement>(null)
   const editorTextareaRef = useRef<HTMLTextAreaElement>(null)
   const readonlyScrollRef = useRef<HTMLDivElement>(null)
+  const readonlyContentRef = useRef<HTMLDivElement>(null)
   const pendingScrollLineRef = useRef<number | null>(null)
+  const isComposingDomRef = useRef(false)
+  const composingDirtyRef = useRef(false)
+  composingDirtyRef.current = composingDirty
+  const editorScrollBucketRef = useRef(0)
+  const readonlyScrollBucketRef = useRef(0)
   const openReqSeqRef = useRef(0)
   const mountedRef = useRef(true)
   const expandedDirsRef = useRef<Record<string, boolean>>({})
@@ -111,6 +163,10 @@ export function CodingCodeView({
   savedContentRef.current = savedContent
   const lastRevisionRef = useRef(workspaceRevision)
 
+  // Vertical Apple rubber-band overscroll for both Edit (gutter + textarea lockstep) and Readonly canvases.
+  useAppleRubberBand(editorTextareaRef, codeFrameInnerRef, { alwaysBounce: true })
+  useAppleRubberBand(readonlyScrollRef, readonlyContentRef, { alwaysBounce: true })
+
   useEffect(() => {
     mountedRef.current = true
     return () => {
@@ -119,7 +175,7 @@ export function CodingCodeView({
     }
   }, [])
 
-  const isDirty = editing && content !== savedContent
+  const isDirty = editing && (composingDirty || content !== savedContent)
   const isDirtyRef = useRef(false)
   isDirtyRef.current = isDirty
 
@@ -135,6 +191,8 @@ export function CodingCodeView({
 
   useEffect(() => {
     if (discardSignal <= 0) return
+    isComposingDomRef.current = false
+    setComposingDirty(false)
     editorHistory.reset(savedContentRef.current, 0, 0)
     setEditing(false)
     setFeedback(null)
@@ -145,14 +203,14 @@ export function CodingCodeView({
     const container = readonlyScrollRef.current
     if (!container || container.scrollTop <= 0) return 0
     const firstRow = container.querySelector<HTMLElement>('.coding-code-line')
-    const rowHeight = firstRow && firstRow.offsetHeight > 0 ? firstRow.offsetHeight : 21.6
+    const rowHeight = firstRow && firstRow.offsetHeight > 0 ? firstRow.offsetHeight : READONLY_LINE_HEIGHT_PX
     return Math.max(0, Math.floor(container.scrollTop / rowHeight))
   }, [])
 
   const captureEditorTopLine = useCallback((): number => {
     const el = editorTextareaRef.current
     if (!el || el.scrollTop <= 0) return 0
-    return Math.max(0, Math.floor(el.scrollTop / 22))
+    return Math.max(0, Math.floor(el.scrollTop / EDITOR_LINE_HEIGHT_PX))
   }, [])
 
   const openFileNow = useCallback(
@@ -161,6 +219,12 @@ export function CodingCodeView({
       setDrawerOpen(false)
       setExternalDiskUpdate(null)
       pendingScrollLineRef.current = 0
+      isComposingDomRef.current = false
+      setComposingDirty(false)
+      editorScrollBucketRef.current = 0
+      readonlyScrollBucketRef.current = 0
+      setEditorWindowAnchor({ scrollTop: 0, viewportHeight: 640 })
+      setReadonlyWindowAnchor({ scrollTop: 0, viewportHeight: 640 })
       if (isBinaryFilePath(path)) {
         setSelected(path)
         setSelectedIsBinary(true)
@@ -241,14 +305,16 @@ export function CodingCodeView({
             ?.({ dirPath: '.', pattern: '*', workingDirectory: project.workspaceKey })
             .catch(() => null)
           if (findResult?.success) {
-            discoveredFiles = (findResult.content || '')
+            const rawList = (findResult.content || '')
               .split('\n')
               .map((item) => item.trim().replace(/^\.\//, ''))
               .filter(Boolean)
               .sort((a, b) => a.localeCompare(b))
-              .slice(0, 1000)
+            setFilesTruncated(rawList.length > MAX_DISCOVERED_FILES)
+            discoveredFiles = rawList.slice(0, MAX_DISCOVERED_FILES)
             setFlatFiles(discoveredFiles)
           } else {
+            setFilesTruncated(false)
             discoveredFiles = rootEntries.filter((entry) => !entry.isDir).map((entry) => entry.path)
           }
           if (!autoOpenedRef.current && !selectedRef.current) {
@@ -269,17 +335,19 @@ export function CodingCodeView({
       if (result && !result.success) {
         setListError(result.error || String(t('文件列表加载失败。')))
         setFlatFiles([])
+        setFilesTruncated(false)
         return
       }
       setListMode('flat')
-      discoveredFiles = result?.success
+      const rawFound = result?.success
         ? (result.content || '')
             .split('\n')
             .map((item) => item.trim().replace(/^\.\//, ''))
             .filter(Boolean)
             .sort((a, b) => a.localeCompare(b))
-            .slice(0, 1000)
         : []
+      setFilesTruncated(rawFound.length > MAX_DISCOVERED_FILES)
+      discoveredFiles = rawFound.slice(0, MAX_DISCOVERED_FILES)
       setFlatFiles(discoveredFiles)
       if (!autoOpenedRef.current && !selectedRef.current) {
         const entryFile = pickEntryFile(discoveredFiles)
@@ -402,24 +470,31 @@ export function CodingCodeView({
 
   const save = useCallback(async () => {
     if (!selected || selectedIsBinary || saving) return
-    const topLine = captureEditorTopLine()
+    const el = editorTextareaRef.current
+    if (isComposingDomRef.current && el) {
+      isComposingDomRef.current = false
+      setComposingDirty(false)
+      editorHistory.endComposition(el)
+    }
+    const liveContent = el ? el.value : content
     setSaving(true)
     setFeedback(null)
     try {
       await platform.sandboxInit?.({ workingDirectory: project.workspaceKey })
       const result = await platform.sandboxWrite?.({
         filePath: selected,
-        content,
+        content: liveContent,
         workingDirectory: project.workspaceKey,
       })
-      if (!result?.success) throw new Error(result?.error || String(t('文件保存失败。')))
+      if (!result?.success) {
+        throw new Error(formatCodingError(result?.error, t) || String(t('文件保存失败。')))
+      }
       await markSafDirtyIfNeeded()
-      const caretOffset = lineStartOffset(content, topLine)
-      pendingScrollLineRef.current = topLine
-      setSavedContent(content)
-      editorHistory.reset(content, caretOffset, caretOffset)
+      // Preserve edit mode, cursor, scroll position, and full undo/redo stack across saves.
+      setSavedContent(liveContent)
+      setComposingDirty(false)
       setExternalDiskUpdate(null)
-      setEditing(false)
+      triggerHaptic('confirm')
       setFeedback({ kind: 'ok', text: String(t('文件已保存。')) })
     } catch (reason) {
       setFeedback({
@@ -430,9 +505,8 @@ export function CodingCodeView({
       setSaving(false)
     }
   }, [
-    captureEditorTopLine,
     content,
-    editorHistory.reset,
+    editorHistory.endComposition,
     markSafDirtyIfNeeded,
     project.workspaceKey,
     saving,
@@ -450,16 +524,24 @@ export function CodingCodeView({
       setNewFileError(String(t('请输入合法的相对文件路径（不能包含 .. 或以 / 开头）。')))
       return
     }
+    if (flatFiles.includes(validated)) {
+      setNewFileError(String(t('文件已存在，请使用其他路径或直接打开编辑。')))
+      return
+    }
     setCreatingFile(true)
     setNewFileError('')
     try {
       await platform.sandboxInit?.({ workingDirectory: project.workspaceKey })
-      const result = await platform.sandboxWrite?.({
+      const writeParams: Parameters<NonNullable<typeof platform.sandboxWrite>>[0] & { createOnly?: boolean } = {
         filePath: validated,
         content: '',
         workingDirectory: project.workspaceKey,
-      })
-      if (!result?.success) throw new Error(result?.error || String(t('创建文件失败。')))
+        createOnly: true,
+      }
+      const result = await platform.sandboxWrite?.(writeParams)
+      if (!result?.success) {
+        throw new Error(formatCodingError(result?.error, t) || String(t('创建文件失败。')))
+      }
       await markSafDirtyIfNeeded()
       setNewFileOpen(false)
       setNewFilePath('')
@@ -485,6 +567,8 @@ export function CodingCodeView({
       setDeleteFileTarget(null)
       if (selected === target) {
         openReqSeqRef.current += 1
+        isComposingDomRef.current = false
+        setComposingDirty(false)
         setSelected('')
         setSelectedIsBinary(false)
         editorHistory.reset('', 0, 0)
@@ -506,7 +590,8 @@ export function CodingCodeView({
   }
 
   const handleCopyContent = async () => {
-    const ok = await copyTextToClipboard(content)
+    const copySource = editing && editorTextareaRef.current ? editorTextareaRef.current.value : content
+    const ok = await copyTextToClipboard(copySource)
     if (ok) {
       setCopied(true)
       window.setTimeout(() => setCopied(false), 1600)
@@ -517,12 +602,31 @@ export function CodingCodeView({
 
   const insertSnippet = useCallback(
     (snippet: string) => {
+      isComposingDomRef.current = false
+      setComposingDirty(false)
+      triggerHaptic('impact-light')
       const pairCenterOffset = snippet === '{ }' || snippet === '( )' || snippet === '[ ]' ? 1 : snippet.length
       const inserted = snippet === '{ }' ? '{}' : snippet === '( )' ? '()' : snippet === '[ ]' ? '[]' : snippet
       editorHistory.insertAtSelection(editorTextareaRef.current, inserted, pairCenterOffset)
     },
     [editorHistory.insertAtSelection]
   )
+
+  const handleUndo = useCallback(() => {
+    isComposingDomRef.current = false
+    setComposingDirty(false)
+    if (editorHistory.undo(editorTextareaRef.current)) {
+      triggerHaptic('impact-light')
+    }
+  }, [editorHistory.undo])
+
+  const handleRedo = useCallback(() => {
+    isComposingDomRef.current = false
+    setComposingDirty(false)
+    if (editorHistory.redo(editorTextareaRef.current)) {
+      triggerHaptic('impact-light')
+    }
+  }, [editorHistory.redo])
 
   const handleEditorKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     const mod = event.metaKey || event.ctrlKey
@@ -533,12 +637,12 @@ export function CodingCodeView({
     }
     if (mod && !event.shiftKey && event.key.toLowerCase() === 'z') {
       event.preventDefault()
-      editorHistory.undo(editorTextareaRef.current)
+      handleUndo()
       return
     }
     if (mod && (event.key.toLowerCase() === 'y' || (event.shiftKey && event.key.toLowerCase() === 'z'))) {
       event.preventDefault()
-      editorHistory.redo(editorTextareaRef.current)
+      handleRedo()
       return
     }
     if (event.key === 'Tab') {
@@ -546,7 +650,7 @@ export function CodingCodeView({
       insertSnippet('  ')
       return
     }
-    if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+    if (event.key === 'Enter' && !event.nativeEvent.isComposing && !isComposingDomRef.current) {
       const el = event.currentTarget
       const start = el.selectionStart ?? 0
       const lineStart = el.value.lastIndexOf('\n', start - 1) + 1
@@ -561,6 +665,15 @@ export function CodingCodeView({
     }
   }
 
+  // Keep uncontrolled <textarea> DOM synced with programmatic history updates (undo/redo/reload)
+  // while NEVER touching `el.value` during an active Android IME composing span.
+  useLayoutEffect(() => {
+    if (!editing || !selected || isComposingDomRef.current) return
+    const el = editorTextareaRef.current
+    if (!el || el.value === content) return
+    el.value = content
+  }, [content, editing, selected])
+
   // Restore viewport scroll line across Read <-> Edit transitions and focus editor at top visible line.
   useLayoutEffect(() => {
     if (!selected) return
@@ -571,7 +684,7 @@ export function CodingCodeView({
       const el = editorTextareaRef.current
       if (!el) return
       const offset = lineStartOffset(el.value, targetLine)
-      const targetTop = targetLine * 22
+      const targetTop = targetLine * EDITOR_LINE_HEIGHT_PX
       try {
         el.focus({ preventScroll: true })
       } catch {
@@ -585,25 +698,33 @@ export function CodingCodeView({
       editorHistory.syncSelection(el)
       el.scrollTop = targetTop
       if (gutterRef.current) gutterRef.current.scrollTop = targetTop
+      editorScrollBucketRef.current = Math.floor(targetTop / (EDITOR_LINE_HEIGHT_PX * WINDOW_SCROLL_BUCKET_ROWS))
+      setEditorWindowAnchor({ scrollTop: targetTop, viewportHeight: el.clientHeight || 640 })
       return
     }
     const container = readonlyScrollRef.current
     if (!container) return
     const firstRow = container.querySelector<HTMLElement>('.coding-code-line')
-    const rowHeight = firstRow && firstRow.offsetHeight > 0 ? firstRow.offsetHeight : 21.6
-    container.scrollTop = Math.round(targetLine * rowHeight)
+    const rowHeight = firstRow && firstRow.offsetHeight > 0 ? firstRow.offsetHeight : READONLY_LINE_HEIGHT_PX
+    const targetTop = Math.round(targetLine * rowHeight)
+    container.scrollTop = targetTop
+    readonlyScrollBucketRef.current = Math.floor(targetTop / (READONLY_LINE_HEIGHT_PX * WINDOW_SCROLL_BUCKET_ROWS))
+    setReadonlyWindowAnchor({ scrollTop: targetTop, viewportHeight: container.clientHeight || 640 })
   }, [editing, editorHistory.syncSelection, selected])
 
   // Keep line-number gutter scroll position aligned when toggling softWrap off -> on -> off.
   useLayoutEffect(() => {
     if (!selected || !editing || softWrap) return
     if (gutterRef.current && editorTextareaRef.current) {
-      gutterRef.current.scrollTop = editorTextareaRef.current.scrollTop
+      const top = editorTextareaRef.current.scrollTop
+      gutterRef.current.scrollTop = top
+      editorScrollBucketRef.current = Math.floor(top / (EDITOR_LINE_HEIGHT_PX * WINDOW_SCROLL_BUCKET_ROWS))
+      setEditorWindowAnchor({ scrollTop: top, viewportHeight: editorTextareaRef.current.clientHeight || 640 })
     }
   }, [editing, selected, softWrap])
 
   const currentLang = useMemo(() => detectFileLanguage(selected), [selected])
-  // Fast integer newline count avoids splitting & rebuilding all gutter DOM nodes on 95% of typing keystrokes.
+  // Fast integer newline count avoids splitting & rebuilding all gutter DOM nodes on typing keystrokes.
   const lineCount = useMemo(() => {
     let count = 1
     for (let i = 0; i < content.length; i += 1) {
@@ -611,28 +732,57 @@ export function CodingCodeView({
     }
     return count
   }, [content])
+  // Windowed line-number gutter renders only viewport + overscan rows (prevents 10k+ DOM node freeze on Android).
+  const gutterWindow = useMemo(
+    () =>
+      computeVisibleLineWindow(
+        editorWindowAnchor.scrollTop,
+        editorWindowAnchor.viewportHeight,
+        lineCount,
+        EDITOR_LINE_HEIGHT_PX,
+        WINDOW_OVERSCAN_ROWS
+      ),
+    [editorWindowAnchor.scrollTop, editorWindowAnchor.viewportHeight, lineCount]
+  )
   const gutterItems = useMemo(
-    () => Array.from({ length: lineCount }, (_, idx) => <span key={`ln-${idx + 1}`}>{idx + 1}</span>),
-    [lineCount]
+    () =>
+      Array.from({ length: gutterWindow.end - gutterWindow.start }, (_, idx) => {
+        const lineNo = gutterWindow.start + idx + 1
+        return <span key={`ln-${lineNo}`}>{lineNo}</span>
+      }),
+    [gutterWindow.end, gutterWindow.start]
   )
   const readonlyLines = useMemo(() => (editing ? [] : content.split('\n')), [content, editing])
-  const visibleReadonlyLines = useMemo(
-    () => (readonlyLines.length > MAX_READONLY_RENDER_LINES ? readonlyLines.slice(0, MAX_READONLY_RENDER_LINES) : readonlyLines),
-    [readonlyLines]
-  )
-  // Short-circuit readonly syntax tokenization while editing so keystrokes never trigger 1,500-line regex scans.
+  const readonlyWindow = useMemo(() => {
+    if (editing) return { start: 0, end: 0, topSpacerPx: 0, bottomSpacerPx: 0 }
+    if (softWrap) {
+      const end = Math.min(readonlyLines.length, MAX_READONLY_RENDER_LINES)
+      return { start: 0, end, topSpacerPx: 0, bottomSpacerPx: 0 }
+    }
+    return computeVisibleLineWindow(
+      readonlyWindowAnchor.scrollTop,
+      readonlyWindowAnchor.viewportHeight,
+      readonlyLines.length,
+      READONLY_LINE_HEIGHT_PX,
+      WINDOW_OVERSCAN_ROWS
+    )
+  }, [editing, readonlyLines.length, readonlyWindowAnchor.scrollTop, readonlyWindowAnchor.viewportHeight, softWrap])
+  // Short-circuit readonly syntax tokenization while editing and tokenize ONLY the visible viewport window.
   const highlightedReadonlyLines = useMemo(() => {
     if (editing) return []
-    return highlightCodeLines(visibleReadonlyLines, currentLang.ext).map((rawTokens, lineIdx) => {
-      let offset = 0
-      const tokens = rawTokens.map((token) => {
-        const entry = { ...token, key: `${lineIdx}:${offset}` }
-        offset += token.text.length
-        return entry
-      })
-      return { lineNo: lineIdx + 1, tokens }
-    })
-  }, [currentLang.ext, editing, visibleReadonlyLines])
+    return highlightCodeLinesSlice(readonlyLines, readonlyWindow.start, readonlyWindow.end, currentLang.ext).map(
+      (rawTokens, sliceIdx) => {
+        const lineIdx = readonlyWindow.start + sliceIdx
+        let offset = 0
+        const tokens = rawTokens.map((token) => {
+          const entry = { ...token, key: `${lineIdx}:${offset}` }
+          offset += token.text.length
+          return entry
+        })
+        return { lineNo: lineIdx + 1, tokens }
+      }
+    )
+  }, [currentLang.ext, editing, readonlyLines, readonlyWindow.end, readonlyWindow.start])
   const rootEntriesCount = listMode === 'tree' ? (treeEntries['.']?.length ?? 0) : flatFiles.length
   const totalCountBadge = flatFiles.length > 0 ? flatFiles.length : rootEntriesCount
 
@@ -646,6 +796,7 @@ export function CodingCodeView({
     expandedDirs,
     flatFiles,
     filteredFiles,
+    filesTruncated,
     selected,
     totalCountBadge,
     onToggleDirectory: (dirPath: string) => void toggleDirectory(dirPath),
@@ -700,7 +851,7 @@ export function CodingCodeView({
                 disabled={saving}
                 onClick={requestExitEdit}
               >
-                {t('取消')}
+                {t(isDirty ? '取消' : '完成')}
               </button>
             )}
             {selected && !selectedIsBinary && (
@@ -746,6 +897,8 @@ export function CodingCodeView({
                   <Menu.Item
                     leftSection={<IconArrowBackUp size={15} />}
                     onClick={() => {
+                      isComposingDomRef.current = false
+                      setComposingDirty(false)
                       editorHistory.reset(savedContent, 0, 0)
                       setEditing(false)
                       setFeedback(null)
@@ -792,6 +945,8 @@ export function CodingCodeView({
                     type="button"
                     className="coding-disk-conflict-btn"
                     onClick={() => {
+                      isComposingDomRef.current = false
+                      setComposingDirty(false)
                       setSelected('')
                       setSelectedIsBinary(false)
                       editorHistory.reset('', 0, 0)
@@ -810,6 +965,8 @@ export function CodingCodeView({
                     className="coding-disk-conflict-btn coding-disk-conflict-btn-primary coding-disk-conflict-reload"
                     onClick={() => {
                       const nextText = externalDiskUpdate.diskContent
+                      isComposingDomRef.current = false
+                      setComposingDirty(false)
                       setSavedContent(nextText)
                       editorHistory.reset(nextText, 0, 0)
                       setExternalDiskUpdate(null)
@@ -855,38 +1012,109 @@ export function CodingCodeView({
                 data-wrap={softWrap ? 'true' : 'false'}
                 data-yachiyo-tab-swipe="block"
               >
-                {!softWrap && (
-                  <div className="coding-code-gutter coding-tabular" ref={gutterRef} aria-hidden="true">
-                    {gutterItems}
-                  </div>
-                )}
-                <textarea
-                  ref={editorTextareaRef}
-                  value={content}
-                  onChange={(event) => {
-                    const el = event.currentTarget
-                    editorHistory.recordChange({
-                      value: el.value,
-                      selectionStart: el.selectionStart ?? el.value.length,
-                      selectionEnd: el.selectionEnd ?? el.value.length,
-                    })
-                  }}
-                  onSelect={(event) => editorHistory.syncSelection(event.currentTarget)}
-                  onKeyUp={(event) => editorHistory.syncSelection(event.currentTarget)}
-                  onPointerUp={(event) => editorHistory.syncSelection(event.currentTarget)}
-                  onCompositionStart={(event) => editorHistory.beginComposition(event.currentTarget)}
-                  onCompositionEnd={(event) => editorHistory.endComposition(event.currentTarget)}
-                  onKeyDown={handleEditorKeyDown}
-                  onScroll={(event) => {
-                    if (gutterRef.current) gutterRef.current.scrollTop = event.currentTarget.scrollTop
-                  }}
-                  className="coding-code-textarea"
-                  spellCheck={false}
-                  autoCapitalize="off"
-                  autoCorrect="off"
-                  wrap={softWrap ? 'soft' : 'off'}
-                  aria-label={selected}
-                />
+                <div
+                  ref={codeFrameInnerRef}
+                  style={{ display: 'flex', flex: 1, minHeight: 0, minWidth: 0 }}
+                >
+                  {!softWrap && (
+                    <div className="coding-code-gutter coding-tabular" ref={gutterRef} aria-hidden="true">
+                      {gutterWindow.topSpacerPx > 0 && (
+                        <div style={{ height: gutterWindow.topSpacerPx, flexShrink: 0 }} />
+                      )}
+                      {gutterItems}
+                      {gutterWindow.bottomSpacerPx > 0 && (
+                        <div style={{ height: gutterWindow.bottomSpacerPx, flexShrink: 0 }} />
+                      )}
+                    </div>
+                  )}
+                  <textarea
+                    key={selected}
+                    ref={editorTextareaRef}
+                    defaultValue={content}
+                    onChange={(event) => {
+                      const el = event.currentTarget
+                      const nativeEvent = event.nativeEvent as InputEvent | undefined
+                      if (isComposingDomRef.current || nativeEvent?.isComposing) {
+                        editorHistory.recordChange({
+                          value: el.value,
+                          selectionStart: el.selectionStart ?? el.value.length,
+                          selectionEnd: el.selectionEnd ?? el.value.length,
+                        })
+                        if (!composingDirtyRef.current && el.value !== savedContentRef.current) {
+                          setComposingDirty(true)
+                        }
+                        return
+                      }
+                      // Android soft keyboards emit `keydown` with key='Unidentified'/229 on Enter, so handle
+                      // smart auto-indent on the resulting `insertLineBreak` input event as well.
+                      if (nativeEvent?.inputType === 'insertLineBreak') {
+                        const caret = el.selectionStart ?? el.value.length
+                        const selEnd = el.selectionEnd ?? caret
+                        if (caret === selEnd && caret > 0 && el.value.charCodeAt(caret - 1) === 10) {
+                          const prevLineStart = el.value.lastIndexOf('\n', caret - 2) + 1
+                          const prevLine = el.value.slice(prevLineStart, caret - 1)
+                          const baseIndent = prevLine.match(/^\s*/)?.[0] || ''
+                          const extraIndent = /[{:([]\s*$/.test(prevLine) ? '  ' : ''
+                          const indent = `${baseIndent}${extraIndent}`
+                          if (indent.length > 0) {
+                            const nextVal = `${el.value.slice(0, caret)}${indent}${el.value.slice(caret)}`
+                            const nextCaret = caret + indent.length
+                            el.value = nextVal
+                            try {
+                              el.setSelectionRange(nextCaret, nextCaret)
+                            } catch {
+                              // Ignore selection errors on detached controls.
+                            }
+                            editorHistory.recordChange(
+                              { value: nextVal, selectionStart: nextCaret, selectionEnd: nextCaret },
+                              { immediate: true }
+                            )
+                            return
+                          }
+                        }
+                      }
+                      editorHistory.recordChange({
+                        value: el.value,
+                        selectionStart: el.selectionStart ?? el.value.length,
+                        selectionEnd: el.selectionEnd ?? el.value.length,
+                      })
+                    }}
+                    onSelect={(event) => editorHistory.syncSelection(event.currentTarget)}
+                    onKeyUp={(event) => editorHistory.syncSelection(event.currentTarget)}
+                    onPointerUp={(event) => editorHistory.syncSelection(event.currentTarget)}
+                    onCompositionStart={(event) => {
+                      isComposingDomRef.current = true
+                      editorHistory.beginComposition(event.currentTarget)
+                    }}
+                    onCompositionEnd={(event) => {
+                      isComposingDomRef.current = false
+                      setComposingDirty(false)
+                      editorHistory.endComposition(event.currentTarget)
+                    }}
+                    onKeyDown={handleEditorKeyDown}
+                    onScroll={(event) => {
+                      const el = event.currentTarget
+                      const top = el.scrollTop
+                      if (gutterRef.current) gutterRef.current.scrollTop = top
+                      if (softWrap) return
+                      const bucket = Math.floor(top / (EDITOR_LINE_HEIGHT_PX * WINDOW_SCROLL_BUCKET_ROWS))
+                      const height = el.clientHeight || 640
+                      if (
+                        bucket !== editorScrollBucketRef.current ||
+                        Math.abs(height - editorWindowAnchor.viewportHeight) >= 64
+                      ) {
+                        editorScrollBucketRef.current = bucket
+                        setEditorWindowAnchor({ scrollTop: top, viewportHeight: height })
+                      }
+                    }}
+                    className="coding-code-textarea"
+                    spellCheck={false}
+                    autoCapitalize="off"
+                    autoCorrect="off"
+                    wrap={softWrap ? 'soft' : 'off'}
+                    aria-label={selected}
+                  />
+                </div>
               </div>
 
               {/* Bottom thumb-zone Liquid Glass symbol toolbar with deterministic JS Undo/Redo */}
@@ -904,7 +1132,7 @@ export function CodingCodeView({
                   disabled={!editorHistory.canUndo}
                   onPointerDown={(event) => event.preventDefault()}
                   onMouseDown={(event) => event.preventDefault()}
-                  onClick={() => editorHistory.undo(editorTextareaRef.current)}
+                  onClick={handleUndo}
                 >
                   <IconArrowBackUp size={17} aria-hidden="true" />
                 </button>
@@ -915,7 +1143,7 @@ export function CodingCodeView({
                   disabled={!editorHistory.canRedo}
                   onPointerDown={(event) => event.preventDefault()}
                   onMouseDown={(event) => event.preventDefault()}
-                  onClick={() => editorHistory.redo(editorTextareaRef.current)}
+                  onClick={handleRedo}
                 >
                   <IconArrowForwardUp size={17} aria-hidden="true" />
                 </button>
@@ -945,7 +1173,7 @@ export function CodingCodeView({
             </div>
           ) : (
             <div className="coding-readonly-wrap">
-              {lineCount > MAX_READONLY_RENDER_LINES && (
+              {softWrap && lineCount > MAX_READONLY_RENDER_LINES && (
                 <Alert color="yellow" className="coding-inline-alert">
                   {t('文件较大（{{lines}} 行），仅预览前 {{limit}} 行以保持流畅。', {
                     lines: lineCount,
@@ -958,27 +1186,50 @@ export function CodingCodeView({
                 className="coding-code-readonly"
                 data-wrap={softWrap ? 'true' : 'false'}
                 data-yachiyo-tab-swipe="block"
+                onScroll={(event) => {
+                  if (softWrap) return
+                  const el = event.currentTarget
+                  const top = el.scrollTop
+                  const bucket = Math.floor(top / (READONLY_LINE_HEIGHT_PX * WINDOW_SCROLL_BUCKET_ROWS))
+                  const height = el.clientHeight || 640
+                  if (
+                    bucket !== readonlyScrollBucketRef.current ||
+                    Math.abs(height - readonlyWindowAnchor.viewportHeight) >= 64
+                  ) {
+                    readonlyScrollBucketRef.current = bucket
+                    setReadonlyWindowAnchor({ scrollTop: top, viewportHeight: height })
+                  }
+                }}
               >
-                {highlightedReadonlyLines.map((entry) => (
-                  <div className="coding-code-line" key={`ro-${entry.lineNo}`}>
-                    <span className="coding-code-line-no coding-tabular" aria-hidden="true">
-                      {entry.lineNo}
-                    </span>
-                    <span className="coding-code-line-text">
-                      {entry.tokens.length === 1 && !entry.tokens[0].text
-                        ? ' '
-                        : entry.tokens.map((token) =>
-                            token.kind === 'plain' ? (
-                              token.text
-                            ) : (
-                              <span key={token.key} className={`coding-tok-${token.kind}`}>
-                                {token.text}
-                              </span>
-                            )
-                          )}
-                    </span>
-                  </div>
-                ))}
+                <div
+                  ref={readonlyContentRef}
+                  style={{
+                    paddingTop: readonlyWindow.topSpacerPx,
+                    paddingBottom: readonlyWindow.bottomSpacerPx,
+                    minWidth: softWrap ? 0 : 'max-content',
+                  }}
+                >
+                  {highlightedReadonlyLines.map((entry) => (
+                    <div className="coding-code-line" key={`ro-${entry.lineNo}`}>
+                      <span className="coding-code-line-no coding-tabular" aria-hidden="true">
+                        {entry.lineNo}
+                      </span>
+                      <span className="coding-code-line-text">
+                        {entry.tokens.length === 1 && !entry.tokens[0].text
+                          ? ' '
+                          : entry.tokens.map((token) =>
+                              token.kind === 'plain' ? (
+                                token.text
+                              ) : (
+                                <span key={token.key} className={`coding-tok-${token.kind}`}>
+                                  {token.text}
+                                </span>
+                              )
+                            )}
+                      </span>
+                    </div>
+                  ))}
+                </div>
               </div>
             </div>
           )
@@ -1085,11 +1336,15 @@ export function CodingCodeView({
                 if (action.kind === 'open') {
                   void openFileNow(action.path)
                 } else if (action.kind === 'discard-edit') {
+                  isComposingDomRef.current = false
+                  setComposingDirty(false)
                   pendingScrollLineRef.current = captureEditorTopLine()
                   editorHistory.reset(savedContent, 0, 0)
                   setEditing(false)
                   setFeedback(null)
                 } else {
+                  isComposingDomRef.current = false
+                  setComposingDirty(false)
                   editorHistory.reset(savedContent, 0, 0)
                   setEditing(false)
                   setNewFileError('')

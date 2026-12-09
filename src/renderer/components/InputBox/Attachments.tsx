@@ -458,7 +458,8 @@ export function LinkMiniCard(props: {
   const isSmallScreen = useIsSmallScreen()
   const label = url.replace(/^https?:\/\//, '')
 
-  const handleClick = () => {
+  const handleClick = (e: MouseEvent<HTMLDivElement>) => {
+    e.stopPropagation()
     if (status === 'error' && onErrorClick) {
       onErrorClick()
     }

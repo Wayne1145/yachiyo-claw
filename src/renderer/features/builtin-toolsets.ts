@@ -4,6 +4,8 @@ import { ANDROID_TOOL_STAGE_INITIAL } from '@shared/agent/android-tool-stages'
 import type { KnowledgeBase, Message } from '@shared/types'
 import type { SkillInfo } from '@shared/types/skills'
 import { createCameraCaptureTool } from '@/mobile/camera-tool'
+import { getDevEnvironmentMode, isAlpineDevEnvironmentEnabled } from '@/mobile/dev-environment-mode'
+import { yachiyoSandboxNative } from '@/platform/native/yachiyo_sandbox'
 import { mcpController } from '@/packages/mcp/controller'
 import { createAndroidDeviceToolSet } from '@/packages/model-calls/toolsets/android-device'
 import fileToolSet from '@/packages/model-calls/toolsets/file'
@@ -81,8 +83,14 @@ const coreAgentFactory: FeatureToolsetFactory = async (context) => {
         description: 'Inspect the live Yachiyo Agent runtime, Linux sandbox, workspace, browser, and enabled feature state before choosing tools.',
         inputSchema: z.object({}),
         execute: async () => {
-          const [sandbox, externalWorkspace] = await Promise.all([
+          const devEnvironmentMode = getDevEnvironmentMode()
+          const [sandbox, ubuntu, externalWorkspace] = await Promise.all([
             platform.sandboxStatus?.().catch((error) => ({ state: 'error', error: String(error) })),
+            typeof yachiyoSandboxNative.ubuntuStatus === 'function'
+              ? yachiyoSandboxNative
+                  .ubuntuStatus()
+                  .catch((error) => ({ available: false, state: 'error', error: String(error) }))
+              : Promise.resolve(null),
             platform.externalWorkspaceStatus?.().catch((error) => ({ available: false, error: String(error) })),
           ])
           return agentResult(true, 'environment_observed', 'Live Agent environment inspected.', {
@@ -90,7 +98,9 @@ const coreAgentFactory: FeatureToolsetFactory = async (context) => {
               platform: context.platformType,
               agentRunId: context.agentRunId ?? null,
               enabledFeatures: [...(context.enabledFeatureIds ?? [])],
+              devEnvironmentMode,
               sandbox: sandbox ?? { state: 'unavailable' },
+              ubuntu: ubuntu ?? { available: false, state: 'unavailable' },
               externalWorkspace: externalWorkspace ?? { available: false },
               controlledBrowserAvailable: Boolean(platform.controlledBrowserNavigate && platform.controlledBrowserSnapshot),
             },
@@ -195,6 +205,13 @@ const webSearchFactory: FeatureToolsetFactory = async (context) => {
 
 const sandboxFactory: FeatureToolsetFactory = async (context) => {
   if (!options(context, 'sandbox')?.sandboxEnabled) return null
+  if (!options(context, 'coding')?.projectId && !isAlpineDevEnvironmentEnabled()) {
+    return {
+      instructions:
+        '\n<dev_environment_mode>The user selected Ubuntu 24.04-only mode. Built-in Alpine sandbox tools are disabled; use ubuntu-runtime_* tools and call ubuntu-runtime_status first. If Ubuntu 24.04 has not been manually downloaded yet, instruct the user to download it in Settings -> Developer Environment or switch the development environment mode to Alpine or Both.</dev_environment_mode>\n',
+      tools: {},
+    }
+  }
   if (!options(context, 'coding')?.projectId) return { instructions: sandboxToolSet.description, tools: { ...sandboxToolSet.tools } }
   const readOnlyNames = ['sandbox_read', 'sandbox_grep', 'sandbox_ls', 'sandbox_find', 'sandbox_job_status', 'sandbox_job_output']
   const sandboxTools: ToolSet = sandboxToolSet.tools

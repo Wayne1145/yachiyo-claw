@@ -256,6 +256,21 @@ export function finalizeReasoningDuration(part: MessageReasoningPart | undefined
   }
 }
 
+function finalizeReasoningPartImmutable(
+  contentParts: MessageContentParts,
+  currentReasoningPart: MessageReasoningPart | undefined
+): void {
+  if (!currentReasoningPart?.startTime || currentReasoningPart.duration) return
+  const idx = contentParts.lastIndexOf(currentReasoningPart)
+  const finalized: MessageReasoningPart = {
+    ...currentReasoningPart,
+    duration: Date.now() - currentReasoningPart.startTime,
+  }
+  if (idx !== -1) {
+    contentParts[idx] = finalized
+  }
+}
+
 export async function processStreamChunk(
   chunk: ModelStreamPart<ToolSet>,
   state: StreamProcessorState,
@@ -266,10 +281,17 @@ export async function processStreamChunk(
 
   switch (chunk.type) {
     case 'text-delta': {
-      finalizeReasoningDuration(currentReasoningPart)
+      finalizeReasoningPartImmutable(contentParts, currentReasoningPart)
       currentReasoningPart = undefined
       if (currentTextPart) {
-        currentTextPart.text += chunk.text
+        const idx = contentParts.lastIndexOf(currentTextPart)
+        const nextTextPart: MessageTextPart = { ...currentTextPart, text: currentTextPart.text + chunk.text }
+        if (idx !== -1) {
+          contentParts[idx] = nextTextPart
+        } else {
+          contentParts.push(nextTextPart)
+        }
+        currentTextPart = nextTextPart
       } else {
         currentTextPart = { type: 'text', text: chunk.text }
         contentParts.push(currentTextPart)
@@ -283,7 +305,17 @@ export async function processStreamChunk(
       if (currentReasoningPart || chunk.text.trim()) {
         currentTextPart = undefined
         if (currentReasoningPart) {
-          currentReasoningPart.text += chunk.text
+          const idx = contentParts.lastIndexOf(currentReasoningPart)
+          const nextReasoningPart: MessageReasoningPart = {
+            ...currentReasoningPart,
+            text: currentReasoningPart.text + chunk.text,
+          }
+          if (idx !== -1) {
+            contentParts[idx] = nextReasoningPart
+          } else {
+            contentParts.push(nextReasoningPart)
+          }
+          currentReasoningPart = nextReasoningPart
         } else {
           currentReasoningPart = {
             type: 'reasoning',
@@ -296,7 +328,7 @@ export async function processStreamChunk(
       break
     }
     case 'tool-call': {
-      finalizeReasoningDuration(currentReasoningPart)
+      finalizeReasoningPartImmutable(contentParts, currentReasoningPart)
       currentTextPart = undefined
       currentReasoningPart = undefined
       const args = 'args' in chunk ? chunk.args : chunk.input
@@ -311,15 +343,22 @@ export async function processStreamChunk(
       break
     }
     case 'tool-result': {
-      const existing = contentParts.find((part) => part.type === 'tool-call' && part.toolCallId === chunk.toolCallId) as
-        | MessageToolCallPart
-        | undefined
-      if (existing) {
-        existing.state = 'result'
-        existing.result = 'result' in chunk ? chunk.result : chunk.output
-        if (isAgentTerminalTool(existing.toolName)) {
+      const existingIdx = contentParts.findIndex(
+        (part) => part.type === 'tool-call' && part.toolCallId === chunk.toolCallId
+      )
+      if (existingIdx !== -1) {
+        const existing = contentParts[existingIdx] as MessageToolCallPart
+        // Replace with a fresh object reference so React.memo(ToolCallPartUI) always re-renders
+        // immediately when a tool transitions from spinning `call` to `result`.
+        const updatedToolCall: MessageToolCallPart = {
+          ...existing,
+          state: 'result',
+          result: 'result' in chunk ? chunk.result : chunk.output,
+        }
+        contentParts[existingIdx] = updatedToolCall
+        if (isAgentTerminalTool(updatedToolCall.toolName)) {
           const fallbackMarkdown = buildMissingAgentTerminalMarkdown(
-            existing,
+            updatedToolCall,
             getTrailingVisibleTextAfterLastWorkTool(contentParts)
           )
           if (fallbackMarkdown) {
@@ -346,24 +385,29 @@ export async function processStreamChunk(
       break
     }
     case 'tool-error': {
-      finalizeReasoningDuration(currentReasoningPart)
-      const existing = contentParts.find((part) => part.type === 'tool-call' && part.toolCallId === chunk.toolCallId) as
-        | MessageToolCallPart
-        | undefined
-      if (existing) {
-        existing.state = 'error'
-        existing.result = {
-          error: chunk.error instanceof Error ? chunk.error.message : String(chunk.error),
-          errorCode: chunk.error instanceof BaseError ? chunk.error.code : undefined,
-          input: chunk.input,
-          toolName: chunk.toolName,
+      finalizeReasoningPartImmutable(contentParts, currentReasoningPart)
+      currentReasoningPart = undefined
+      const existingIdx = contentParts.findIndex(
+        (part) => part.type === 'tool-call' && part.toolCallId === chunk.toolCallId
+      )
+      if (existingIdx !== -1) {
+        const existing = contentParts[existingIdx] as MessageToolCallPart
+        contentParts[existingIdx] = {
+          ...existing,
+          state: 'error',
+          result: {
+            error: chunk.error instanceof Error ? chunk.error.message : String(chunk.error),
+            errorCode: chunk.error instanceof BaseError ? chunk.error.code : undefined,
+            input: chunk.input,
+            toolName: chunk.toolName,
+          },
         }
       }
       break
     }
     case 'file': {
       if (chunk.file.mediaType?.startsWith('image/') && chunk.file.base64) {
-        finalizeReasoningDuration(currentReasoningPart)
+        finalizeReasoningPartImmutable(contentParts, currentReasoningPart)
         const storageKey = await callbacks.onFileReceived(chunk.file.mediaType, chunk.file.base64)
         contentParts.push({ type: 'image', storageKey })
         currentTextPart = undefined

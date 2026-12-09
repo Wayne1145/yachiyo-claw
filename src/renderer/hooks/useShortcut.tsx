@@ -6,7 +6,7 @@ import { uiStore } from '@/stores/uiStore'
 import { getOS } from '../packages/navigator'
 import platform from '../platform'
 import { currentSessionIdAtom } from '../stores/atoms'
-import { switchToIndex, switchToNext } from '../stores/sessionActions'
+import { switchToIndex, switchToNext } from '../stores/session/crud'
 import * as dom from './dom'
 import { useIsSmallScreen } from './useScreenChange'
 

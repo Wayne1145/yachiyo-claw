@@ -95,11 +95,15 @@ function SpeechSettingsPage() {
         if (!mountedRef.current || loadSeqRef.current !== seq) return
         // Versions before 0.0.11 stored custom headers in plaintext settings. Keep them visible until
         // the next save, which moves them into the context-bound Keystore envelope.
+        const nextAsrHeaders = stored.asrHeaders || legacyHeadersRef.current.asrHeaders
+        const nextTtsHeaders = stored.ttsHeaders || legacyHeadersRef.current.ttsHeaders
         setCredentials({
           ...stored,
-          asrHeaders: stored.asrHeaders || legacyHeadersRef.current.asrHeaders,
-          ttsHeaders: stored.ttsHeaders || legacyHeadersRef.current.ttsHeaders,
+          asrHeaders: nextAsrHeaders,
+          ttsHeaders: nextTtsHeaders,
         })
+        setAsrHeadersOpen((current) => current || Boolean(nextAsrHeaders.trim()))
+        setTtsHeadersOpen((current) => current || Boolean(nextTtsHeaders.trim()))
         setCredentialsState('ready')
       })
       .catch((cause) => {
@@ -210,7 +214,7 @@ function SpeechSettingsPage() {
             </div>
             <details
               className="settings-inline-disclosure"
-              open={asrHeadersOpen || Boolean(credentials.asrHeaders.trim())}
+              open={asrHeadersOpen}
               onToggle={(event) => setAsrHeadersOpen(event.currentTarget.open)}
             >
               <summary>
@@ -294,7 +298,7 @@ function SpeechSettingsPage() {
         {remoteTts && (
           <details
             className="settings-inline-disclosure"
-            open={ttsHeadersOpen || Boolean(credentials.ttsHeaders.trim())}
+            open={ttsHeadersOpen}
             onToggle={(event) => setTtsHeadersOpen(event.currentTarget.open)}
           >
             <summary>

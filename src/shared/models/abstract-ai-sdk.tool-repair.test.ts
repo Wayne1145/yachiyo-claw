@@ -2,7 +2,12 @@ import type { JSONSchema7, LanguageModelV3ToolCall } from '@ai-sdk/provider'
 import { type ModelMessage, pruneMessages, tool } from 'ai'
 import { describe, expect, it } from 'vitest'
 import { z } from 'zod'
-import { pruneOrphanedReasoningMessages, repairWrappedToolCall } from './abstract-ai-sdk'
+import {
+  createAgentStepHook,
+  isThinkingIncompatibleWithForcedToolChoice,
+  pruneOrphanedReasoningMessages,
+  repairWrappedToolCall,
+} from './abstract-ai-sdk'
 
 const tools = {
   sandbox_write: tool({
@@ -165,5 +170,56 @@ describe('pruneOrphanedReasoningMessages', () => {
       { type: 'reasoning', text: 'paired-with-text' },
       { type: 'text', text: 'All set.' },
     ])
+  })
+})
+
+describe('Anthropic thinking + Agent forced toolChoice compatibility', () => {
+  it('detects Anthropic thinking enabled via providerOptions or OpenRouter Claude reasoning', () => {
+    expect(
+      isThinkingIncompatibleWithForcedToolChoice(
+        { providerOptions: { anthropic: { thinking: { type: 'enabled', budgetTokens: 4096 } } } },
+        undefined,
+        'claude-sonnet-4-5'
+      )
+    ).toBe(true)
+
+    expect(
+      isThinkingIncompatibleWithForcedToolChoice(
+        { providerOptions: { anthropic: { thinking: { type: 'disabled' } } } },
+        undefined,
+        'claude-sonnet-4-5'
+      )
+    ).toBe(false)
+
+    expect(
+      isThinkingIncompatibleWithForcedToolChoice(
+        undefined,
+        { providerOptions: { openrouter: { reasoning: { effort: 'high' } } } },
+        'anthropic/claude-sonnet-4'
+      )
+    ).toBe(true)
+
+    expect(
+      isThinkingIncompatibleWithForcedToolChoice(
+        undefined,
+        { providerOptions: { openrouter: { reasoning: { effort: 'high' } } } },
+        'openai/gpt-5'
+      )
+    ).toBe(false)
+  })
+
+  it('downgrades Agent step toolChoice from required to auto when forced tool choice is disabled', async () => {
+    const baseHook = createAgentStepHook({ agentMode: true, tools })
+    const thinkingHook = createAgentStepHook({ agentMode: true, tools, disableForcedToolChoice: true })
+    const stepInput = {
+      stepNumber: 0,
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'run check' }] }] as ModelMessage[],
+    }
+
+    const baseResult = await baseHook?.(stepInput)
+    const thinkingResult = await thinkingHook?.(stepInput)
+
+    expect(baseResult?.toolChoice).toBe('required')
+    expect(thinkingResult?.toolChoice).toBe('auto')
   })
 })

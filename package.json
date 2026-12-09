@@ -1,7 +1,7 @@
 {
   "name": "yachiyo-claw",
   "productName": "Yachiyo Claw",
-  "version": "0.0.33",
+  "version": "0.0.34",
   "license": "GPL-3.0-only",
   "engines": {
     "node": ">=22.12.0",

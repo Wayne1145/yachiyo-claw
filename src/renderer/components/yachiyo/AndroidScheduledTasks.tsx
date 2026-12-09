@@ -94,15 +94,37 @@ const DAY_SHORTCUT_OFFSETS = [
   { offset: 7, label: '7天后' },
 ] as const
 
-const HOUR_OPTIONS = Array.from({ length: 24 }, (_, hour) => {
-  const padded = String(hour).padStart(2, '0')
-  return { value: padded, label: `${padded} 时` }
-})
+function buildHourOptions(locale: string) {
+  const isZh = locale.toLowerCase().startsWith('zh')
+  return Array.from({ length: 24 }, (_, hour) => {
+    const padded = String(hour).padStart(2, '0')
+    return { value: padded, label: isZh ? `${padded} 时` : padded }
+  })
+}
 
-const MINUTE_OPTIONS = Array.from({ length: 60 }, (_, minute) => {
-  const padded = String(minute).padStart(2, '0')
-  return { value: padded, label: `${padded} 分` }
-})
+function buildMinuteOptions(locale: string) {
+  const isZh = locale.toLowerCase().startsWith('zh')
+  return Array.from({ length: 60 }, (_, minute) => {
+    const padded = String(minute).padStart(2, '0')
+    return { value: padded, label: isZh ? `${padded} 分` : padded }
+  })
+}
+
+function readDeepLinkedScheduleId(): string | null {
+  if (typeof window === 'undefined') return null
+  try {
+    const fromSearch = new URLSearchParams(window.location.search).get('id')
+    if (fromSearch?.trim()) return fromSearch.trim()
+    const hashQuery = window.location.hash.includes('?') ? window.location.hash.split('?')[1] : ''
+    if (hashQuery) {
+      const fromHash = new URLSearchParams(hashQuery).get('id')
+      if (fromHash?.trim()) return fromHash.trim()
+    }
+  } catch {
+    // Ignore malformed query strings.
+  }
+  return null
+}
 
 function startOfLocalDayMs(timestamp: number): number {
   const date = new Date(timestamp)
@@ -203,6 +225,9 @@ function ScheduleForm({
   const [runAtMs, setRunAtMs] = useState(() => Date.now() + 5 * 60_000)
   const [repeat, setRepeat] = useState<ScheduledTaskRepeat>('once')
   const [error, setError] = useState('')
+  const [saving, setSaving] = useState(false)
+  const hourOptions = useMemo(() => buildHourOptions(locale), [locale])
+  const minuteOptions = useMemo(() => buildMinuteOptions(locale), [locale])
 
   useEffect(() => {
     if (!opened) return
@@ -290,7 +315,8 @@ function ScheduleForm({
     setRunAtMs(buildLocalTimestamp(selectedDayStartMs, selectedDate.getHours(), nextMinute))
   }
 
-  const handleSave = () => {
+  const handleSave = async () => {
+    if (saving) return
     setError('')
     try {
       const trimmedPrompt = prompt.trim()
@@ -301,7 +327,7 @@ function ScheduleForm({
       }
       triggerHaptic('confirm')
       if (editingTask) {
-        updateScheduledAgentTask(editingTask.id, {
+        const updated = updateScheduledAgentTask(editingTask.id, {
           title: title.trim() || editingTask.title,
           prompt: trimmedPrompt,
           runAt: timestamp,
@@ -309,15 +335,31 @@ function ScheduleForm({
           enabled: true,
           status: 'scheduled',
         })
+        const syncPromise =
+          updated && typeof (updated as unknown as PromiseLike<unknown>).then === 'function'
+            ? (updated as unknown as Promise<unknown>)
+            : updated?.nativeSync
+        if (syncPromise) {
+          setSaving(true)
+          await syncPromise
+        }
         onSaved(editingTask.id)
         return
       }
-      const task = createScheduledAgentTask({ title, prompt, runAt: timestamp, repeat })
+      const created = createScheduledAgentTask({ title, prompt, runAt: timestamp, repeat })
+      let resolvedTask = created
+      if (created && typeof (created as unknown as PromiseLike<ScheduledAgentTask>).then === 'function') {
+        setSaving(true)
+        resolvedTask = await (created as unknown as Promise<ScheduledAgentTask>)
+      } else if (created?.nativeSync) {
+        setSaving(true)
+        await created.nativeSync
+      }
       setTitle('')
       setPrompt('')
       setRunAtMs(Date.now() + 5 * 60_000)
       setRepeat('once')
-      onSaved(task.id)
+      onSaved(resolvedTask.id)
     } catch (reason) {
       triggerHaptic('reject')
       const message = reason instanceof Error ? reason.message : String(reason)
@@ -328,6 +370,8 @@ function ScheduleForm({
             ? String(t('执行时间必须晚于当前时间'))
             : message
       )
+    } finally {
+      setSaving(false)
     }
   }
 
@@ -400,7 +444,7 @@ function ScheduleForm({
                   >
                     {active && (
                       <motion.span
-                        layoutId="tasks-day-pill"
+                        layoutId={reducedMotion ? undefined : 'tasks-day-pill'}
                         className="schedule-repeat-pill"
                         transition={springTransition}
                         aria-hidden="true"
@@ -442,14 +486,14 @@ function ScheduleForm({
             <AdaptiveSelect
               label={t('小时')}
               value={selectedHour}
-              data={HOUR_OPTIONS}
+              data={hourOptions}
               allowDeselect={false}
               onChange={selectHour}
             />
             <AdaptiveSelect
               label={t('分钟')}
               value={selectedMinute}
-              data={MINUTE_OPTIONS}
+              data={minuteOptions}
               allowDeselect={false}
               onChange={selectMinute}
             />
@@ -480,7 +524,7 @@ function ScheduleForm({
                   >
                     {active && (
                       <motion.span
-                        layoutId="tasks-repeat-pill"
+                        layoutId={reducedMotion ? undefined : 'tasks-repeat-pill'}
                         className="schedule-repeat-pill"
                         transition={springTransition}
                         aria-hidden="true"
@@ -499,10 +543,10 @@ function ScheduleForm({
           </Alert>
         )}
         <AdaptiveModal.Actions>
-          <Button variant="subtle" color="gray" onClick={onClose}>
+          <Button variant="subtle" color="gray" disabled={saving} onClick={onClose}>
             {t('取消')}
           </Button>
-          <Button className="yachiyo-primary-button" onClick={handleSave}>
+          <Button className="yachiyo-primary-button" loading={saving} onClick={() => void handleSave()}>
             {t('保存任务')}
           </Button>
         </AdaptiveModal.Actions>
@@ -752,13 +796,54 @@ function AndroidScheduledTasksContent() {
   const [runningId, setRunningId] = useState<string | null>(null)
   const [error, setError] = useState<{ id: string; text: string } | null>(null)
   const [dayClockTick, setDayClockTick] = useState(() => Date.now())
+  const [deepLinkTargetId, setDeepLinkTargetId] = useState<string | null>(() => readDeepLinkedScheduleId())
+  const layoutRef = useRef<HTMLDivElement>(null)
+  const portraitScrollerRef = useRef<HTMLElement | null>(null)
   const detailRef = useRef<HTMLElement>(null)
   const detailBody = useRef<HTMLDivElement>(null)
+  const detailBodyInnerRef = useRef<HTMLDivElement>(null)
   const agendaRef = useRef<HTMLElement>(null)
+  const agendaInnerRef = useRef<HTMLDivElement>(null)
   const detailId = useId()
 
-  useAppleRubberBand(agendaRef, { disabled: !isWideLayout, alwaysBounce: false })
-  useAppleRubberBand(detailBody, { disabled: !isWideLayout, alwaysBounce: false })
+  // Resolve the outer portrait scroll host (.yachiyo-schedule-workspace) and bounce its inner .schedule-layout
+  // instead of transforming the scroll viewport itself (avoids sticky breakage and glass seam gaps).
+  useEffect(() => {
+    const layoutEl = layoutRef.current
+    if (!layoutEl) return
+    const host = layoutEl.closest('.yachiyo-schedule-workspace')
+    portraitScrollerRef.current = host instanceof HTMLElement ? host : null
+  })
+
+  useAppleRubberBand(portraitScrollerRef, layoutRef, { disabled: isWideLayout, alwaysBounce: true })
+  useAppleRubberBand(agendaRef, agendaInnerRef, { alwaysBounce: isWideLayout })
+  useAppleRubberBand(detailBody, detailBodyInnerRef, { alwaysBounce: true })
+
+  // Consume deep-link query param `/tasks?id=<scheduleId>` from scheduler notifications.
+  useEffect(() => {
+    const syncFromLocation = () => {
+      const next = readDeepLinkedScheduleId()
+      if (next) setDeepLinkTargetId(next)
+    }
+    window.addEventListener('popstate', syncFromLocation)
+    window.addEventListener('hashchange', syncFromLocation)
+    return () => {
+      window.removeEventListener('popstate', syncFromLocation)
+      window.removeEventListener('hashchange', syncFromLocation)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!deepLinkTargetId) return
+    const matched = tasks.find((task) => task.id === deepLinkTargetId)
+    if (!matched) return
+    setFilterMode('all')
+    setSelectedId(matched.id)
+    if (!isWideLayout) {
+      setDetailSheetOpen(true)
+    }
+    setDeepLinkTargetId(null)
+  }, [deepLinkTargetId, isWideLayout, setSelectedId, tasks])
 
   // Keep relative day headings ("今天 / 明天") fresh across midnight and app resume on retained tabs.
   useEffect(() => {
@@ -881,7 +966,7 @@ function AndroidScheduledTasksContent() {
 
   return (
     <>
-      <div className="schedule-layout" data-has-tasks={Boolean(tasks.length > 0)}>
+      <div ref={layoutRef} className="schedule-layout" data-has-tasks={Boolean(tasks.length > 0)}>
         <section className="schedule-plan" data-glass="card" aria-label={String(t('执行计划'))}>
           <header className="schedule-plan-heading">
             <div className="schedule-overview-copy">
@@ -927,7 +1012,7 @@ function AndroidScheduledTasksContent() {
                       >
                         {active && (
                           <motion.span
-                            layoutId={LAYOUT_IDS.tasksFilterPill}
+                            layoutId={reducedMotion ? undefined : LAYOUT_IDS.tasksFilterPill}
                             className="schedule-filter-pill"
                             transition={springTransition}
                             aria-hidden="true"
@@ -946,44 +1031,46 @@ function AndroidScheduledTasksContent() {
           {tasks.length > 0 ? (
             groups.length > 0 ? (
               <section ref={agendaRef} className="schedule-agenda" aria-label={String(t('定时任务列表'))}>
-                {groups.map((group) => (
-                  <section className="schedule-day" key={group.day ?? 'inactive'}>
-                    <h2>{group.day === null ? t('已暂停或结束') : groupHeading(group.day, now, locale)}</h2>
-                    <ul>
-                      {group.tasks.map((task) => {
-                        const runAtIso = safeTimestampToIso(task.runAt)
-                        return (
-                          <li key={task.id}>
-                            <button
-                              type="button"
-                              className="schedule-row"
-                              aria-current={selected?.id === task.id ? 'true' : undefined}
-                              aria-controls={isWideLayout ? detailId : undefined}
-                              onClick={() => {
-                                triggerHaptic('selection')
-                                selectTask(task.id, { openSheetInPortrait: true })
-                              }}
-                            >
-                              <time dateTime={runAtIso}>{clock.format(task.runAt)}</time>
-                              <span aria-hidden="true" className="schedule-row-dot" />
-                              <span className="schedule-row-copy">
-                                <strong>{task.title}</strong>
-                                <small>
-                                  {t(
-                                    task.status === 'scheduled' && !isInactiveSchedule(task) && !task.needsForeground
-                                      ? repeatLabel[task.repeat] || repeatLabel.once
-                                      : scheduleStatusLabel(task)
-                                  )}
-                                </small>
-                              </span>
-                              <IconChevronRight className="schedule-chevron" size={17} aria-hidden="true" />
-                            </button>
-                          </li>
-                        )
-                      })}
-                    </ul>
-                  </section>
-                ))}
+                <div ref={agendaInnerRef} className="schedule-agenda-inner">
+                  {groups.map((group) => (
+                    <section className="schedule-day" key={group.day ?? 'inactive'}>
+                      <h2>{group.day === null ? t('已暂停或结束') : groupHeading(group.day, now, locale)}</h2>
+                      <ul>
+                        {group.tasks.map((task) => {
+                          const runAtIso = safeTimestampToIso(task.runAt)
+                          return (
+                            <li key={task.id}>
+                              <button
+                                type="button"
+                                className="schedule-row"
+                                aria-current={selected?.id === task.id ? 'true' : undefined}
+                                aria-controls={isWideLayout ? detailId : undefined}
+                                onClick={() => {
+                                  triggerHaptic('selection')
+                                  selectTask(task.id, { openSheetInPortrait: true })
+                                }}
+                              >
+                                <time dateTime={runAtIso}>{clock.format(task.runAt)}</time>
+                                <span aria-hidden="true" className="schedule-row-dot" />
+                                <span className="schedule-row-copy">
+                                  <strong>{task.title}</strong>
+                                  <small>
+                                    {t(
+                                      task.status === 'scheduled' && !isInactiveSchedule(task) && !task.needsForeground
+                                        ? repeatLabel[task.repeat] || repeatLabel.once
+                                        : scheduleStatusLabel(task)
+                                    )}
+                                  </small>
+                                </span>
+                                <IconChevronRight className="schedule-chevron" size={17} aria-hidden="true" />
+                              </button>
+                            </li>
+                          )
+                        })}
+                      </ul>
+                    </section>
+                  ))}
+                </div>
               </section>
             ) : (
               <div className="schedule-filter-empty">
@@ -1026,19 +1113,21 @@ function AndroidScheduledTasksContent() {
             aria-label={String(t('任务详情'))}
           >
             <div className="schedule-detail-body" ref={detailBody}>
-              {error?.id === selected.id && (
-                <Alert role="alert" color="red" icon={<IconAlertTriangle size={18} />}>
-                  {error.text}
-                </Alert>
-              )}
-              <ScheduleDetail
-                task={selected}
-                locale={locale}
-                onEdit={() => openEditTask(selected)}
-                onRun={() => void handleRun(selected.id)}
-                onDelete={() => openDeleteTask(selected.id)}
-                busy={runningId}
-              />
+              <div ref={detailBodyInnerRef} className="schedule-detail-inner">
+                {error?.id === selected.id && (
+                  <Alert role="alert" color="red" icon={<IconAlertTriangle size={18} />}>
+                    {error.text}
+                  </Alert>
+                )}
+                <ScheduleDetail
+                  task={selected}
+                  locale={locale}
+                  onEdit={() => openEditTask(selected)}
+                  onRun={() => void handleRun(selected.id)}
+                  onDelete={() => openDeleteTask(selected.id)}
+                  busy={runningId}
+                />
+              </div>
             </div>
           </section>
         )}

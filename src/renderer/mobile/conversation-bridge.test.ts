@@ -30,7 +30,7 @@ vi.mock('@/stores/chatStore', () => ({
   createSession: mocks.createSession,
 }))
 
-vi.mock('@/stores/sessionActions', () => ({
+vi.mock('@/stores/session/crud', () => ({
   switchCurrentSession: mocks.switchCurrentSession,
 }))
 

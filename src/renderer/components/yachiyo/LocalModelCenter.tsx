@@ -1608,18 +1608,16 @@ export function LocalModelCenter() {
       <>
         <main className="settings-surface local-model-center local-model-detail">
           <div className="local-model-detail-header">
-            {!inAndroidAppShell && (
-              <ActionIcon
-                variant="subtle"
-                color="gray"
-                size={44}
-                radius="xl"
-                aria-label={t('返回模型列表')}
-                onClick={closeDetail}
-              >
-                <IconArrowLeft size={21} />
-              </ActionIcon>
-            )}
+            <ActionIcon
+              variant="subtle"
+              color="gray"
+              size={44}
+              radius="xl"
+              aria-label={t('返回模型列表')}
+              onClick={closeDetail}
+            >
+              <IconArrowLeft size={21} />
+            </ActionIcon>
             <div className="local-model-detail-title">
               <Title order={2}>{activeModel.displayName || activeModel.name}</Title>
               <Text c="dimmed" size="sm">

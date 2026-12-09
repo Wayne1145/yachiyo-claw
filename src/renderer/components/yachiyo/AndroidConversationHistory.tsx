@@ -25,6 +25,7 @@ import {
   openTaskSessionAsChat,
 } from '@/mobile/conversation-bridge'
 import { copyAgentSessionConfig, deleteAgentSessionConfig } from '@/mobile/agent-session-config'
+import { triggerHaptic } from '@/mobile/haptics'
 import {
   createSession,
   deleteSession,
@@ -35,7 +36,7 @@ import {
   useSessionList,
 } from '@/stores/chatStore'
 import queryClient from '@/stores/queryClient'
-import { createEmpty, switchCurrentSession } from '@/stores/sessionActions'
+import { createEmpty, switchCurrentSession } from '@/stores/session/crud'
 import { initEmptyChatSession } from '@/stores/sessionHelpers'
 import {
   deleteTaskSession,
@@ -60,6 +61,7 @@ import {
   type AndroidHistorySwipeSample,
 } from './android-conversation-swipe-physics'
 import { REDUCED_TRANSITION, SPRING_SNAPPY } from './mobile-motion'
+import { attachAppleRubberBand } from './useAppleRubberBand'
 import './android-conversation-history.css'
 
 type ConversationMode = 'chat' | 'agent'
@@ -87,9 +89,20 @@ export function AndroidConversationHistory({
   const [renameValue, setRenameValue] = useState('')
   const [renaming, setRenaming] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<HistoryRecord | null>(null)
+  const [listScrollerEl, setListScrollerEl] = useState<HTMLDivElement | null>(null)
+  const [listContentEl, setListContentEl] = useState<HTMLDivElement | null>(null)
   const chats = useSessionList()
   const tasks = useTaskSessionHistory(50)
   const taskItems = useMemo(() => tasks.data?.pages.flatMap((page) => page.items) || [], [tasks.data?.pages])
+
+  useEffect(() => {
+    if (!opened || !listScrollerEl || !listContentEl) return
+    return attachAppleRubberBand(listScrollerEl, listContentEl, {
+      allowTop: Boolean(dock),
+      allowBottom: true,
+      alwaysBounce: true,
+    })
+  }, [opened, dock, listScrollerEl, listContentEl])
 
   useEffect(() => {
     if (!opened) {
@@ -118,12 +131,27 @@ export function AndroidConversationHistory({
       const cachedSession = queryClient.getQueryData<Session>(QueryKeys.ChatSession(session.id))
       const rawMessages = cachedSession?.messages ?? linkedTask?.messages
       const visibleCount = rawMessages ? rawMessages.filter((message) => message.role !== 'system').length : 0
+      let latestMessageTs = 0
+      if (rawMessages) {
+        for (const message of rawMessages) {
+          if (typeof message.timestamp === 'number' && message.timestamp > latestMessageTs) {
+            latestMessageTs = message.timestamp
+          }
+        }
+      }
+      const sessionUpdatedAt = (session as { updatedAt?: number }).updatedAt ?? 0
+      const effectiveTimestamp = Math.max(
+        session.createdAt || 0,
+        sessionUpdatedAt,
+        linkedTask?.updatedAt || 0,
+        latestMessageTs
+      )
       const modelLabel = formatCompactModelLabel(cachedSession?.settings?.modelId ?? linkedTask?.settings?.modelId)
       return {
         id: session.id,
         kind: 'chat' as const,
         name: session.name || String(t('新对话')),
-        timestamp: linkedTask?.updatedAt && linkedTask.updatedAt > session.createdAt ? linkedTask.updatedAt : session.createdAt,
+        timestamp: effectiveTimestamp,
         shared: Boolean(linkedTask),
         linkedTaskId: linkedTask?.id,
         starred: Boolean(session.starred),
@@ -135,11 +163,17 @@ export function AndroidConversationHistory({
       .filter((task) => !task.linkedSessionId)
       .map((task) => {
         const visibleCount = task.messages.filter((message) => message.role !== 'system').length
+        let latestMessageTs = 0
+        for (const message of task.messages) {
+          if (typeof message.timestamp === 'number' && message.timestamp > latestMessageTs) {
+            latestMessageTs = message.timestamp
+          }
+        }
         return {
           id: task.id,
           kind: 'task' as const,
           name: task.name || String(t('Agent 对话')),
-          timestamp: task.updatedAt || task.createdAt,
+          timestamp: Math.max(task.updatedAt || 0, task.createdAt || 0, latestMessageTs),
           shared: false,
           starred: false,
           linkedTaskId: undefined,
@@ -167,6 +201,7 @@ export function AndroidConversationHistory({
   }, [records])
 
   const openRecord = async (record: (typeof records)[number]) => {
+    triggerHaptic('selection')
     setOpeningId(record.id)
     try {
       if (onSelectSession) {
@@ -195,6 +230,7 @@ export function AndroidConversationHistory({
   }
 
   const createConversation = async () => {
+    triggerHaptic('impact-light')
     setOpeningId('new')
     try {
       const protectedIds = new Set(
@@ -215,6 +251,7 @@ export function AndroidConversationHistory({
   }
 
   const favoriteRecord = async (record: (typeof records)[number]) => {
+    triggerHaptic('selection')
     const sessionId = record.kind === 'task' ? await ensureChatSessionForTask(record.id) : record.id
     await updateSession(sessionId, { starred: !record.starred })
   }
@@ -375,33 +412,35 @@ export function AndroidConversationHistory({
           )}
         </div>
       ) : (
-        <div className="yachiyo-history-list">
-          {groupedRecords.map((group) => (
-            <section key={group.key} className="yachiyo-history-group" aria-label={String(t(group.labelKey))}>
-              <div className="yachiyo-history-group-header">
-                <span>{t(group.labelKey)}</span>
-                <span className="yachiyo-history-group-count">{group.items.length}</span>
-              </div>
-              {group.items.map((record) => (
-                <SwipeHistoryItem
-                  key={`${record.kind}:${record.id}`}
-                  record={record}
-                  now={now}
-                  opened={opened}
-                  docked={Boolean(dock)}
-                  active={record.id === currentId || record.linkedTaskId === currentId}
-                  loading={openingId === record.id}
-                  disabled={Boolean(openingId)}
-                  onOpen={() => void openRecord(record)}
-                  onFavorite={() => void favoriteRecord(record)}
-                  onRename={() => openRename(record)}
-                  onFork={() => void forkRecord(record)}
-                  onDelete={() => setDeleteTarget(record)}
-                  locale={i18n.resolvedLanguage || i18n.language}
-                />
-              ))}
-            </section>
-          ))}
+        <div ref={setListScrollerEl} className="yachiyo-history-list">
+          <div ref={setListContentEl}>
+            {groupedRecords.map((group) => (
+              <section key={group.key} className="yachiyo-history-group" aria-label={String(t(group.labelKey))}>
+                <div className="yachiyo-history-group-header">
+                  <span>{t(group.labelKey)}</span>
+                  <span className="yachiyo-history-group-count">{group.items.length}</span>
+                </div>
+                {group.items.map((record) => (
+                  <SwipeHistoryItem
+                    key={`${record.kind}:${record.id}`}
+                    record={record}
+                    now={now}
+                    opened={opened}
+                    docked={Boolean(dock)}
+                    active={record.id === currentId || record.linkedTaskId === currentId}
+                    loading={openingId === record.id}
+                    disabled={Boolean(openingId)}
+                    onOpen={() => void openRecord(record)}
+                    onFavorite={() => void favoriteRecord(record)}
+                    onRename={() => openRename(record)}
+                    onFork={() => void forkRecord(record)}
+                    onDelete={() => setDeleteTarget(record)}
+                    locale={i18n.resolvedLanguage || i18n.language}
+                  />
+                ))}
+              </section>
+            ))}
+          </div>
         </div>
       )}
 
@@ -459,6 +498,7 @@ export function AndroidConversationHistory({
         <Button
           color="red"
           onClick={() => {
+            triggerHaptic('confirm')
             if (deleteTarget) void deleteRecord(deleteTarget)
             setDeleteTarget(null)
           }}
@@ -766,7 +806,11 @@ function SwipeHistoryItem({
       velocity,
       actionWidth,
     })
-    settleTo(toggle ? !currentDrag.sourceOpen : currentDrag.sourceOpen, velocity)
+    const nextOpen = toggle ? !currentDrag.sourceOpen : currentDrag.sourceOpen
+    if (toggle) {
+      triggerHaptic('selection')
+    }
+    settleTo(nextOpen, velocity)
   }
 
   const runAction = (action: () => void) => {

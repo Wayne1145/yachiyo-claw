@@ -491,6 +491,144 @@ public class DownloadTransferTest {
         assertArrayEquals(payload, Files.readAllBytes(target.toPath()));
     }
 
+    @Test public void isRetryableRejectsNonRetryableArgumentAndSecurityErrors() {
+        assertFalse(DownloadTransfer.isRetryable(new IllegalArgumentException("download_host_private"), 0, 3, noStop));
+        assertFalse(DownloadTransfer.isRetryable(new SecurityException("download_integrity_failed"), 0, 3, noStop));
+        assertFalse(DownloadTransfer.isRetryable(new InterruptedException("download_paused"), 0, 3, noStop));
+        assertTrue(DownloadTransfer.isRetryable(new IOException("connection reset"), 0, 3, noStop));
+    }
+
+    @Test public void singleThreadChunkedTransferStillProbesRangeAndResumesAcrossPause() throws Exception {
+        File target = new File(folder.getRoot(), "single-thread-chunked.bin");
+        long chunkSize = 128L * 1024L;
+        DownloadTransfer.StopSignal stopAfterTwoChunks =
+            () -> DownloadTransfer.resumableBytes(target, payload.length) >= 2L * chunkSize;
+
+        assertThrows(Exception.class, () -> DownloadTransfer.download(
+            target,
+            payload.length,
+            sha,
+            1,
+            0,
+            chunkSize,
+            null,
+            factory(),
+            noProgress,
+            stopAfterTwoChunks
+        ));
+        File chunkPlan = new File(new File(target.getPath() + ".segments"), "chunks.properties");
+        assertTrue("1-thread chunked download must persist chunks.properties for Range resume", chunkPlan.isFile());
+        long resumableAfterStop = DownloadTransfer.resumableBytes(target, payload.length);
+        assertTrue(resumableAfterStop >= 2L * chunkSize);
+
+        server.servedBytes.set(0);
+        DownloadTransfer.download(
+            target,
+            payload.length,
+            sha,
+            1,
+            0,
+            chunkSize,
+            null,
+            factory(),
+            noProgress,
+            noStop
+        );
+        assertArrayEquals(payload, Files.readAllBytes(target.toPath()));
+        assertTrue(
+            "1-thread resume must skip already-completed chunks",
+            server.servedBytes.get() <= payload.length - resumableAfterStop + 1L
+        );
+    }
+
+    @Test public void singleStreamFallbackClearsStaleChunkPlanBeforeTruncating() throws Exception {
+        File target = new File(folder.getRoot(), "fallback-clears-plan.bin");
+        long chunkSize = 128L * 1024L;
+        DownloadTransfer.StopSignal stopAfterTwoChunks =
+            () -> DownloadTransfer.resumableBytes(target, payload.length) >= 2L * chunkSize;
+
+        assertThrows(Exception.class, () -> DownloadTransfer.download(
+            target,
+            payload.length,
+            sha,
+            2,
+            0,
+            chunkSize,
+            Boolean.TRUE,
+            factory(),
+            noProgress,
+            stopAfterTwoChunks
+        ));
+        File chunkPlan = new File(new File(target.getPath() + ".segments"), "chunks.properties");
+        assertTrue(chunkPlan.isFile());
+
+        // Now force single-stream 200 fallback and abort early once stream starts writing.
+        server.supportRange = false;
+        File dataPart = new File(new File(target.getPath() + ".segments"), "data.part");
+        DownloadTransfer.StopSignal stopMidSingleStream = () -> !chunkPlan.exists() && dataPart.isFile();
+        assertThrows(Exception.class, () -> DownloadTransfer.download(
+            target,
+            payload.length,
+            sha,
+            2,
+            0,
+            chunkSize,
+            Boolean.FALSE,
+            factory(),
+            noProgress,
+            stopMidSingleStream
+        ));
+        assertFalse("stale chunks.properties must be deleted before truncating data.part", chunkPlan.exists());
+        assertEquals(0L, DownloadTransfer.resumableBytes(target, payload.length));
+
+        DownloadTransfer.download(
+            target,
+            payload.length,
+            sha,
+            2,
+            0,
+            chunkSize,
+            Boolean.FALSE,
+            factory(),
+            noProgress,
+            noStop
+        );
+        assertArrayEquals(payload, Files.readAllBytes(target.toPath()));
+    }
+
+    @Test public void onAbortRunsImmediatelyOnFatalErrorAndDiscardCleansArtifacts() throws Exception {
+        File target = new File(folder.getRoot(), "on-abort-fatal.bin");
+        long chunkSize = 128L * 1024L;
+        AtomicInteger abortCount = new AtomicInteger(0);
+        DownloadTransfer.ResponseFactory failingFactory = (start, end) -> new DownloadTransfer.TransferResponse() {
+            @Override public int statusCode() { return 404; }
+            @Override public String header(String name) { return null; }
+            @Override public long contentLength() { return 0L; }
+            @Override public InputStream body() { return new java.io.ByteArrayInputStream(new byte[0]); }
+            @Override public void close() {}
+        };
+
+        assertThrows(Exception.class, () -> DownloadTransfer.download(
+            target,
+            payload.length,
+            sha,
+            3,
+            0,
+            chunkSize,
+            Boolean.TRUE,
+            failingFactory,
+            noProgress,
+            noStop,
+            abortCount::incrementAndGet
+        ));
+        assertTrue("onAbort must fire immediately on fatal chunk error", abortCount.get() >= 1);
+
+        DownloadTransfer.discard(target);
+        assertFalse(new File(target.getPath() + ".segments").exists());
+        assertFalse(new File(target.getPath() + ".part").exists());
+        assertFalse(target.exists());
+    }
+
     private static DownloadTransfer.TransferResponse sliceResponse(
         int status,
         long start,

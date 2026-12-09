@@ -71,7 +71,7 @@ html .yachiyo-mobile-shell:not([data-shell-layout='portrait']) .yachiyo-bottom-n
   grid-template-rows: repeat(var(--yachiyo-tab-count), minmax(44px, min(12vh, 58px)));
   grid-auto-flow: row;
   gap: 0;
-  border-radius: var(--yachiyo-r-surface, 20px);
+  border-radius: var(--yachiyo-r-surface, 22px);
 }
 html .yachiyo-mobile-shell:not([data-shell-layout='portrait']) .yachiyo-bottom-nav-item {
   padding: 1px;
@@ -79,7 +79,9 @@ html .yachiyo-mobile-shell:not([data-shell-layout='portrait']) .yachiyo-bottom-n
   min-height: 44px;
   min-width: 0;
 }
-html .yachiyo-mobile-shell:not([data-shell-layout='portrait']) .yachiyo-bottom-nav-item-content { gap: 2px; }
+html .yachiyo-mobile-shell:not([data-shell-layout='portrait']) .yachiyo-bottom-nav-item > .yachiyo-bottom-nav-lens {
+  border-radius: calc(var(--yachiyo-r-surface, 22px) - 6px);
+}
 html .yachiyo-mobile-shell:not([data-shell-layout='portrait']) .yachiyo-mobile-input-box-root {
   width: min(100%, clamp(300px, 58vw, 650px));
   margin-left: auto;

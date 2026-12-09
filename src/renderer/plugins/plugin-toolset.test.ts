@@ -8,6 +8,7 @@ import {
   registerFeatureToolset,
   resetFeatureToolsetRegistry,
 } from '@/features/toolset-registry'
+import { setDevEnvironmentMode } from '@/mobile/dev-environment-mode'
 import type { InstalledPluginRecord } from './installer'
 import {
   buildPluginToolset,
@@ -84,6 +85,7 @@ const run = async (sources: PluginToolsetSources, name: string, args: unknown = 
 
 afterEach(() => {
   approvals.length = 0
+  setDevEnvironmentMode('both')
   resetFeatureToolsetRegistry()
 })
 
@@ -270,5 +272,42 @@ describe('buildPluginToolset execution policy', () => {
     registerFeatureToolset('plugin-tools', buildPluginToolset(sources))
     const result = await buildRegisteredToolsets(context)
     expect(result.activeTools).toContain('demo_echo')
+  })
+
+  it('hides ubuntu-runtime tools in alpine-only mode while keeping other plugins and exposes them in both/ubuntu modes', async () => {
+    const ubuntu = record({ id: 'ubuntu-runtime' })
+    const other = record({ id: 'demo' })
+    const { sources } = makeSources({ records: [ubuntu, other] })
+
+    setDevEnvironmentMode('both')
+    const bothContribution = await buildPluginToolset(sources)(context)
+    expect(Object.keys(bothContribution?.tools ?? {})).toEqual(['ubuntu-runtime_echo', 'demo_echo'])
+
+    setDevEnvironmentMode('alpine')
+    const alpineContribution = await buildPluginToolset(sources)(context)
+    expect(Object.keys(alpineContribution?.tools ?? {})).toEqual(['demo_echo'])
+    expect(pluginToolRejections).toContainEqual({
+      pluginId: 'ubuntu-runtime',
+      toolName: 'ubuntu-runtime_echo',
+      reason: 'dev_environment_mode_alpine',
+    })
+
+    setDevEnvironmentMode('ubuntu')
+    const ubuntuContribution = await buildPluginToolset(sources)(context)
+    expect(Object.keys(ubuntuContribution?.tools ?? {})).toEqual(['ubuntu-runtime_echo', 'demo_echo'])
+  })
+
+  it('denies an already-registered ubuntu-runtime tool at call time if switched to alpine-only mode mid-session', async () => {
+    const ubuntu = record({ id: 'ubuntu-runtime' })
+    const { sources, audits } = makeSources({ records: [ubuntu] })
+    setDevEnvironmentMode('both')
+    const contribution = await buildPluginToolset(sources)(context)
+    const impl = contribution?.tools['ubuntu-runtime_echo']
+
+    setDevEnvironmentMode('alpine')
+    expect(await impl?.execute?.({} as never, {} as ToolExecutionOptions)).toEqual({
+      error: 'dev_environment_mode_alpine',
+    })
+    expect(audits.at(-1)).toEqual({ toolName: 'ubuntu-runtime_echo', status: 'denied' })
   })
 })

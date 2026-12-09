@@ -35,7 +35,6 @@ import {
   appendAndroidPagerSample,
   type AndroidPagerAxisDecision,
   type AndroidPagerPositionSample,
-  clampAndroidPagerVisualOffset,
   estimateAndroidPagerVelocity,
   resolveAndroidPagerAxis,
   resolveAndroidPagerTargetIndex,
@@ -230,22 +229,56 @@ const BLOCKED_GESTURE_SELECTOR = [
 ].join(',')
 
 // Apple WWDC23 `.smooth` (ζ ≈ 1.0, zero full-page overshoot) + velocity inheritance on flick release.
-const TAP_SPRING = { type: 'spring' as const, mass: 0.95, stiffness: 420, damping: 40 }
-const FLICK_SPRING = { type: 'spring' as const, mass: 0.95, stiffness: 380, damping: 38 }
+const TAP_SPRING = { type: 'spring' as const, mass: 0.9, stiffness: 480, damping: 42 }
+const FLICK_SPRING = { type: 'spring' as const, mass: 0.92, stiffness: 420, damping: 40 }
+
+const INLINE_NON_SCROLLABLE_TAGS = new Set([
+  'SPAN',
+  'STRONG',
+  'EM',
+  'B',
+  'I',
+  'U',
+  'SMALL',
+  'MARK',
+  'CODE',
+  'A',
+  'IMG',
+  'SVG',
+  'PATH',
+  'CIRCLE',
+  'RECT',
+  'LINE',
+  'POLYLINE',
+  'POLYGON',
+  'G',
+  'BR',
+  'LABEL',
+])
 
 function gestureStartsInBlockedElement(event: ReactPointerEvent<HTMLElement>): boolean {
-  return event.nativeEvent.composedPath().some((target) => {
-    if (!(target instanceof Element)) return false
+  const stopAt = event.currentTarget
+  const path = event.nativeEvent.composedPath()
+  for (let i = 0; i < path.length; i += 1) {
+    const target = path[i]
+    if (target === stopAt) break
+    if (!(target instanceof Element)) continue
     if (target.matches(BLOCKED_GESTURE_SELECTOR)) return true
-    if (!(target instanceof HTMLElement)) return false
+    if (!(target instanceof HTMLElement)) continue
     if (target.matches('pre, table')) return true
-    const overflowX = getComputedStyle(target).overflowX
-    return (overflowX === 'auto' || overflowX === 'scroll') && target.scrollWidth > target.clientWidth
-  })
-}
-
-function isRtl(element: HTMLElement): boolean {
-  return getComputedStyle(element).direction === 'rtl'
+    if (INLINE_NON_SCROLLABLE_TAGS.has(target.tagName)) continue
+    if (target.scrollLeft > 0) return true
+    const inlineOverflowX = target.style.overflowX
+    if (inlineOverflowX === 'auto' || inlineOverflowX === 'scroll') {
+      if (target.scrollWidth > target.clientWidth + 1) return true
+      continue
+    }
+    if (target.scrollWidth > target.clientWidth + 1) {
+      const overflowX = getComputedStyle(target).overflowX
+      if (overflowX === 'auto' || overflowX === 'scroll') return true
+    }
+  }
+  return false
 }
 
 function isKeyboardInput(element: Element | null): element is HTMLElement {
@@ -283,6 +316,7 @@ export function AndroidMainTabPager({
   renderSource,
   renderPreview,
   onChange,
+  onPreloadTab,
   beforeChange,
   onReselectTab,
   onTransitionChange,
@@ -299,6 +333,7 @@ export function AndroidMainTabPager({
   renderSource?: (activity: AndroidTabPageActivity) => ReactNode
   renderPreview: (tab: AndroidShellTab) => ReactNode
   onChange: (tab: AndroidShellTab) => Promise<void> | void
+  onPreloadTab?: (tab: AndroidShellTab) => void
   beforeChange?: (targetTab: AndroidShellTab) => Promise<boolean> | boolean
   onReselectTab?: (tab: AndroidShellTab) => Promise<void> | void
   onTransitionChange?: (snapshot: AndroidTabTransitionSnapshot | undefined) => void
@@ -309,11 +344,12 @@ export function AndroidMainTabPager({
   getQuickActions?: (tab: AndroidShellTab) => readonly DockQuickAction[]
   onQuickMenuStateChange?: (state: DockQuickMenuVisibilityState) => void
 }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const reducedMotion = Boolean(useReducedMotion())
   const gesturesLocked = useAndroidPagerGesturesLocked()
   const trackRef = useRef<HTMLDivElement>(null)
   const sourcePageRef = useRef<HTMLDivElement>(null)
+  const rtlRef = useRef(false)
   const pointerRef = useRef<ActivePointerGesture>()
   const animationRef = useRef<Array<ReturnType<typeof animate>>>([])
   const keyboardCleanupRef = useRef<() => void>()
@@ -335,13 +371,30 @@ export function AndroidMainTabPager({
   const releaseVelocity = useMotionValue(0)
   const targetBase = useMotionValue(0)
 
-  const clampVisualOffset = useCallback((value: number) => {
+  // Cache RTL direction on mount and language change so 120Hz pointermove never calls getComputedStyle.
+  useLayoutEffect(() => {
+    const node = trackRef.current
+    const docRtl = typeof document !== 'undefined' && (document.documentElement.dir === 'rtl' || document.dir === 'rtl')
+    rtlRef.current = i18n.dir() === 'rtl' || docRtl || (node ? getComputedStyle(node).direction === 'rtl' : false)
+  }, [i18n, i18n.language])
+
+  // Soft rubber-band damping beyond the target bounds instead of a hard 2px flat clamp on high-velocity flicks.
+  const resolveVisualOffset = useCallback((value: number) => {
     if (targetIndexRef.current === undefined) return value
-    return clampAndroidPagerVisualOffset(value, -targetBaseRef.current)
+    const targetOffset = -targetBaseRef.current
+    const lower = Math.min(0, targetOffset)
+    const upper = Math.max(0, targetOffset)
+    if (value < lower) {
+      return lower + rubberBandAndroidPagerOffset(value - lower, Math.max(120, widthRef.current))
+    }
+    if (value > upper) {
+      return upper + rubberBandAndroidPagerOffset(value - upper, Math.max(120, widthRef.current))
+    }
+    return value
   }, [])
 
   const targetTransform = useTransform([offset, targetBase], (values) => {
-    const currentOffset = clampVisualOffset(Number(values[0]))
+    const currentOffset = resolveVisualOffset(Number(values[0]))
     const currentTargetBase = Number(values[1])
     return reducedMotion ? 'translate3d(0, 0, 0)' : `translate3d(${currentOffset + currentTargetBase}px, 0, 0)`
   })
@@ -378,12 +431,12 @@ export function AndroidMainTabPager({
         node.style.transform = 'translate3d(0, 0, 0)'
         node.style.opacity = String(Math.max(0, Math.min(1, 1 - progressValue)))
       } else {
-        const visualOffset = clampVisualOffset(offsetValue)
+        const visualOffset = resolveVisualOffset(offsetValue)
         node.style.transform = `translate3d(${visualOffset}px, 0, 0)`
         node.style.removeProperty('opacity')
       }
     },
-    [clampVisualOffset, reducedMotion]
+    [reducedMotion, resolveVisualOffset]
   )
 
   const updatePhase = useCallback((nextPhase: AndroidPagerPhase) => {
@@ -571,16 +624,18 @@ export function AndroidMainTabPager({
       const sourceIndex = sourceIndexRef.current
       const targetTab = items[targetIndex]?.id
       if (!targetTab || targetIndex === sourceIndex) return false
-      const rtl = trackRef.current ? isRtl(trackRef.current) : false
+      const rtl = rtlRef.current
       const logicalDirection = Math.sign(targetIndex - sourceIndex) || 1
       const visualDirection = rtl ? -logicalDirection : logicalDirection
       targetIndexRef.current = targetIndex
       targetBaseRef.current = visualDirection * width
       targetBase.set(targetBaseRef.current)
       setTransition({ sourceIndex, targetIndex, targetTab, source })
+      // Immediately start chunk/route preloading as soon as a target tab is engaged (zero wait for slide settle).
+      onPreloadTab?.(targetTab)
       return true
     },
-    [items, targetBase]
+    [items, onPreloadTab, targetBase]
   )
 
   const settle = useCallback(
@@ -623,6 +678,8 @@ export function AndroidMainTabPager({
       }
 
       const targetOffset = -targetBaseRef.current
+      // Trigger target chunk/route preload in parallel with the slide animation so mount is instantaneous.
+      onPreloadTab?.(targetTab)
       const keyboardDismissal = dismissKeyboardForCommit()
       if (reducedMotion) {
         driveProgressFromOffsetRef.current = false
@@ -671,6 +728,7 @@ export function AndroidMainTabPager({
       items,
       offset,
       onChange,
+      onPreloadTab,
       presentationIndex,
       progress,
       reducedMotion,
@@ -800,7 +858,7 @@ export function AndroidMainTabPager({
       }
 
       const rawOffset = gesture.baseOffset + dx
-      const rtl = isRtl(event.currentTarget)
+      const rtl = rtlRef.current
       const targetIndex = resolveAndroidPagerTargetIndex({
         sourceIndex: sourceIndexRef.current,
         offset: rawOffset,

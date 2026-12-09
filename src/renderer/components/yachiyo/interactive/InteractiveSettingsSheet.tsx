@@ -13,7 +13,7 @@ import {
   IconVolumeOff,
   IconX,
 } from '@tabler/icons-react'
-import { LayoutGroup, motion, type Transition } from 'framer-motion'
+import { LayoutGroup, motion, type Transition, useReducedMotion } from 'framer-motion'
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AdaptiveModal } from '@/components/common/AdaptiveModal'
@@ -96,6 +96,7 @@ export function InteractiveSettingsSheet({
   springTransition,
 }: InteractiveSettingsSheetProps) {
   const { t } = useTranslation()
+  const reducedMotion = useReducedMotion()
   const hasQuickActions = modelExpressions.length > 0 || modelMotions.length > 0
   const [previewingLive2D, setPreviewingLive2D] = useState(false)
   const previewTimerRef = useRef<number>()
@@ -133,10 +134,11 @@ export function InteractiveSettingsSheet({
     triggerHaptic('selection')
     setPreviewingLive2D(true)
     if (previewTimerRef.current !== undefined) window.clearTimeout(previewTimerRef.current)
+    // Keep preview pane steady across rapid chip taps; relax back only after sustained inactivity.
     previewTimerRef.current = window.setTimeout(() => {
       previewTimerRef.current = undefined
       setPreviewingLive2D(false)
-    }, action.kind === 'motion' ? 2200 : 1800)
+    }, action.kind === 'motion' ? 4200 : 3400)
     onTriggerQuickAction(action)
   }
 
@@ -322,7 +324,7 @@ export function InteractiveSettingsSheet({
                     >
                       {active && (
                         <motion.span
-                          layoutId="interactive-expression-pill"
+                          layoutId={reducedMotion ? undefined : 'interactive-expression-pill'}
                           className="yachiyo-live2d-action-chip-pill"
                           transition={springTransition}
                           aria-hidden="true"

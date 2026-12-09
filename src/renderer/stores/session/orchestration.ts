@@ -1,5 +1,5 @@
 import { buildContext } from '@shared/context'
-import { ChatboxAIAPIError, OCRError } from '@shared/models/errors'
+import { ChatboxAIAPIError, NetworkError, OCRError } from '@shared/models/errors'
 import type { ChatStreamOptions, ModelStreamPart } from '@shared/models/types'
 import { type Message, type MessageContentParts, ModelProviderEnum } from '@shared/types'
 import { getMessageText, sequenceMessages } from '@shared/utils/message'
@@ -10,6 +10,11 @@ import { t } from 'i18next'
 import { createModel, createModelDependencies } from '@/adapters'
 import { getLogger } from '@/lib/utils'
 import { getDisabledAgentCapabilityPrompt } from '@/mobile/agent-disabled-prompt'
+import {
+  isStreamIdleTimeoutError,
+  LLM_STREAM_IDLE_TIMEOUT_MS,
+  nextAgentStreamPart,
+} from '@/mobile/agent-stream-watchdog'
 import { buildRelevantLongTermMemoryPrompt, rememberDurableUserStatements } from '@/mobile/automatic-memory'
 import { type ChatLiveIslandTracker, createChatLiveIslandTracker } from '@/mobile/live-island-controller'
 import { buildSharedUserContextPrompt } from '@/mobile/shared-user-context'
@@ -40,6 +45,19 @@ import {
 } from './utils'
 
 const log = getLogger('session-orchestration')
+
+function finalizeReasoningDurationsImmutable(contentParts: MessageContentParts): MessageContentParts {
+  const now = Date.now()
+  let changed = false
+  const next = contentParts.map((part) => {
+    if (part.type === 'reasoning' && part.startTime && !part.duration) {
+      changed = true
+      return { ...part, duration: now - part.startTime }
+    }
+    return part
+  })
+  return changed ? next : contentParts
+}
 
 async function refreshSessionAttachmentStatuses(messages: Message[]): Promise<Message[]> {
   if (platform.type !== 'mobile') {
@@ -123,6 +141,7 @@ export async function orchestrateGeneration(
   const persistInterval = 2000
 
   const controller = new AbortController()
+  let idleTimedOut = false
   let streamFlusher: StreamingPersistenceController<Message> | undefined
   let liveIslandTracker: ChatLiveIslandTracker | undefined
   let liveIslandFinished = false
@@ -300,7 +319,25 @@ export async function orchestrateGeneration(
       },
     })
 
-    for await (const chunk of stream) {
+    const pendingToolCallIds = new Set<string>()
+    const iterator = stream[Symbol.asyncIterator]()
+    while (true) {
+      const idleTimeoutMs = pendingToolCallIds.size > 0 ? 0 : LLM_STREAM_IDLE_TIMEOUT_MS
+      const next = await nextAgentStreamPart(iterator, idleTimeoutMs, () => {
+        idleTimedOut = true
+        controller.abort()
+      })
+      if (next.done) break
+      const chunk = next.value
+
+      if (chunk.type === 'tool-call') {
+        pendingToolCallIds.add(chunk.toolCallId)
+      } else if (chunk.type === 'tool-result' || chunk.type === 'tool-error') {
+        pendingToolCallIds.delete(chunk.toolCallId)
+      } else if (chunk.type === 'reset') {
+        pendingToolCallIds.clear()
+      }
+
       trackUsage(chunk)
       if (chunk.type === 'text-delta' || chunk.type === 'reasoning-delta') {
         liveIslandChars += chunk.text.length
@@ -350,23 +387,20 @@ export async function orchestrateGeneration(
         chunk.type === 'tool-call' ||
         chunk.type === 'tool-result' ||
         chunk.type === 'tool-error' ||
-        chunk.type === 'file'
+        chunk.type === 'file' ||
+        chunk.type === 'reset'
       // Emit the first visible token and structural chunks immediately (0ms TTFT overhead),
       // and coalesce steady-state text/reasoning bursts through a single animation frame.
       streamFlusher.push(targetMsg, isStructuralChunk ? { immediateUi: true } : undefined)
     }
 
-    for (const part of processorState.contentParts) {
-      if (part.type === 'reasoning' && part.startTime && !part.duration) {
-        part.duration = Date.now() - part.startTime
-      }
-    }
+    const completedParts = finalizeReasoningDurationsImmutable([...infoParts, ...processorState.contentParts])
 
     targetMsg = {
       ...targetMsg,
       generating: false,
       cancel: undefined,
-      contentParts: finalizePendingToolCalls([...infoParts, ...processorState.contentParts], 'Tool call did not complete'),
+      contentParts: finalizePendingToolCalls(completedParts, 'Tool call did not complete'),
       tokensUsed: targetMsg.tokensUsed ?? estimateTokensFromMessages([...promptMsgs, targetMsg]),
       status: [],
       finishReason: processorState.finishReason,
@@ -380,20 +414,17 @@ export async function orchestrateGeneration(
   } catch (err: unknown) {
     const runFinalPersist = (persistFn: () => Promise<void>) =>
       streamFlusher ? streamFlusher.finalize(persistFn) : persistFn()
+    const isIdleTimeout = idleTimedOut || isStreamIdleTimeoutError(err)
 
-    if (controller.signal.aborted) {
+    if (controller.signal.aborted && !isIdleTimeout) {
       liveIslandFinished = true
       liveIslandTracker?.finish({ aborted: true })
-      for (const part of targetMsg.contentParts) {
-        if (part.type === 'reasoning' && part.startTime && !part.duration) {
-          part.duration = Date.now() - part.startTime
-        }
-      }
+      const abortedParts = finalizeReasoningDurationsImmutable(targetMsg.contentParts || [])
       targetMsg = {
         ...targetMsg,
         generating: false,
         cancel: undefined,
-        contentParts: finalizePendingToolCalls(targetMsg.contentParts || [], 'Generation stopped'),
+        contentParts: finalizePendingToolCalls(abortedParts, 'Generation stopped'),
         status: [],
       }
       const abortedMsg = targetMsg
@@ -403,7 +434,17 @@ export async function orchestrateGeneration(
 
     liveIslandFinished = true
     liveIslandTracker?.finish({ failed: true })
-    targetMsg = handleGenerationError(err, targetMsg, settings)
+    const effectiveError = isIdleTimeout
+      ? new NetworkError('流式响应超时：模型长时间未返回数据，请点击重试。', '')
+      : err
+    targetMsg = handleGenerationError(
+      effectiveError,
+      {
+        ...targetMsg,
+        contentParts: finalizeReasoningDurationsImmutable(targetMsg.contentParts || []),
+      },
+      settings
+    )
     const errorMsg = targetMsg
     await runFinalPersist(() => persistStreamingMessage(sessionId, errorMsg, { refreshCounting: true }))
   } finally {

@@ -6,6 +6,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import java.net.InetAddress;
+import java.util.List;
 import org.junit.Test;
 
 public final class GenericDownloadWorkerTest {
@@ -23,6 +24,29 @@ public final class GenericDownloadWorkerTest {
         assertThrows(IllegalArgumentException.class, () -> GenericDownloadWorker.requirePublicHttps("https://[::1]/file"));
     }
 
+    @Test public void requireHttpsSyntaxBlocksIpLiteralsAndLocalHostnamesEvenUnderProxy() throws Exception {
+        String[] blockedUrls = new String[] {
+            "https://127.0.0.1/file",
+            "https://192.168.1.1/file",
+            "https://10.0.0.1/file",
+            "https://198.18.0.1/file",
+            "https://[::1]/file",
+            "https://[fc00::1]/file",
+            "https://localhost/file",
+            "https://localhost./file",
+            "https://admin.localhost/file",
+            "https://printer.local/file",
+            "https://metadata.internal/file",
+            "https://router.lan/file",
+            "https://1.0.0.127.in-addr.arpa/file"
+        };
+        for (String url : blockedUrls) {
+            assertThrows("must reject proxy SSRF host: " + url, IllegalArgumentException.class, () -> GenericDownloadWorker.requireHttpsSyntax(url));
+        }
+        assertEquals("github.com", GenericDownloadWorker.requireHttpsSyntax("https://github.com/Wayne1145/yachiyo-claw/releases/download/v0.0.34/app.apk").getHost());
+        assertEquals("github.com", GenericDownloadWorker.requireHttpsSyntax("https://github.com:443/file").getHost());
+    }
+
     @Test public void rejectsCredentialsFragmentsAndCustomPorts() {
         assertThrows(IllegalArgumentException.class, () -> GenericDownloadWorker.requirePublicHttps("https://user@example.com/file"));
         assertThrows(IllegalArgumentException.class, () -> GenericDownloadWorker.requirePublicHttps("https://example.com:8443/file"));
@@ -36,11 +60,43 @@ public final class GenericDownloadWorkerTest {
         assertThrows(IllegalStateException.class, () -> GenericDownloadWorker.parseContentRangeTotal("garbage"));
     }
 
+    @Test public void filtersDualStackAddressesAndAllowsClashIpv6FakeIpWithoutVpn() throws Exception {
+        List<InetAddress> dualStack = GenericDownloadWorker.filterAllowedAddresses(
+            "github.com",
+            new InetAddress[] {
+                InetAddress.getByName("8.8.8.8"),
+                InetAddress.getByName("::"),
+                InetAddress.getByName("::1")
+            },
+            false
+        );
+        assertEquals(1, dualStack.size());
+        assertEquals("8.8.8.8", dualStack.get(0).getHostAddress());
+
+        List<InetAddress> clashDualStack = GenericDownloadWorker.filterAllowedAddresses(
+            "github.com",
+            new InetAddress[] {
+                InetAddress.getByName("198.18.0.1"),
+                InetAddress.getByName("fdfe:dcba:9876::1"),
+                InetAddress.getByName("::1")
+            },
+            false
+        );
+        assertEquals(2, clashDualStack.size());
+
+        assertThrows(IllegalArgumentException.class, () -> GenericDownloadWorker.filterAllowedAddresses(
+            "github.com",
+            new InetAddress[] { InetAddress.getByName("127.0.0.1"), InetAddress.getByName("::1") },
+            true
+        ));
+    }
+
     @Test public void allowsClashFakeIpForDomainsWhileRejectingRealPrivateIpsAndBareIpLiterals() throws Exception {
-        // Domain-resolved standard Fake-IP allowed even without TRANSPORT_VPN (OpenClash / TProxy).
+        // Domain-resolved standard Fake-IP allowed even without TRANSPORT_VPN (OpenClash / TProxy / Box4).
         assertTrue(GenericDownloadWorker.isPublic(InetAddress.getByName("198.18.0.1"), true, false));
         assertTrue(GenericDownloadWorker.isPublic(InetAddress.getByName("fc00::1"), true, false));
         assertTrue(GenericDownloadWorker.isPublic(InetAddress.getByName("2001:2::1"), true, false));
+        assertTrue(GenericDownloadWorker.isPublic(InetAddress.getByName("fdfe:dcba:9876::1"), true, false));
 
         // VPN-only pools (fd00::/8, 100.64.0.0/10) allowed only when vpnActive == true.
         assertFalse(GenericDownloadWorker.isPublic(InetAddress.getByName("fd00::1"), true, false));

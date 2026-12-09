@@ -3,7 +3,6 @@ import {
   Button,
   Flex,
   SegmentedControl,
-  Select,
   Stack,
   Text,
   Textarea,
@@ -165,10 +164,10 @@ export function AgentConfigurationPanel({
       >
         <Stack gap="md">
           <Flex gap="xs" align="flex-end" wrap="wrap">
-            <Select
+            <AdaptiveSelect
               className="yachiyo-agent-profile-picker"
               label={t('人格')}
-              flex={1}
+              style={{ flex: 1, minWidth: 0 }}
               allowDeselect={false}
               value={profileState.activeProfileId}
               data={profileState.profiles.map((profile) => ({ value: profile.id, label: profile.name }))}

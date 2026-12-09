@@ -489,34 +489,36 @@ export const WebSearchGroupUI: FC<{ parts: MessageToolCallPart[] }> = memo(({ pa
       </button>
 
       <Collapse in={expanded && canExpand}>
-        <div className="yachiyo-tool-panel">
-          {queries.length > 0 && (
-            <div className="yachiyo-tool-query-list">
-              {queries.map((query, index) => (
-                <Text
-                  key={`${index}-${query}`}
-                  size="xs"
-                  c="chatbox-secondary"
-                  className="yachiyo-tool-query-chip px-2 py-0.5 rounded-full bg-chatbox-background-secondary border border-solid border-[var(--flow-divider,var(--chatbox-border-primary))]"
-                >
-                  “{query}”
-                </Text>
-              ))}
-            </div>
-          )}
-          {allResults.length > 0 && (
-            <div className="yachiyo-tool-search-strip">
-              {allResults.map((result, index) => (
-                <SearchResultCard key={`${index}-${result.link}`} index={index} result={result} />
-              ))}
-            </div>
-          )}
-          {errorPart && (
-            <Box pl="sm" style={{ borderLeft: '2px solid var(--chatbox-tint-error)' }}>
-              <ToolCallErrorDetails part={errorPart} />
-            </Box>
-          )}
-        </div>
+        {expanded && canExpand && (
+          <div className="yachiyo-tool-panel">
+            {queries.length > 0 && (
+              <div className="yachiyo-tool-query-list">
+                {queries.map((query, index) => (
+                  <Text
+                    key={`${index}-${query}`}
+                    size="xs"
+                    c="chatbox-secondary"
+                    className="yachiyo-tool-query-chip px-2 py-0.5 rounded-full bg-chatbox-background-secondary border border-solid border-[var(--flow-divider,var(--chatbox-border-primary))]"
+                  >
+                    “{query}”
+                  </Text>
+                ))}
+              </div>
+            )}
+            {allResults.length > 0 && (
+              <div className="yachiyo-tool-search-strip">
+                {allResults.map((result, index) => (
+                  <SearchResultCard key={`${index}-${result.link}`} index={index} result={result} />
+                ))}
+              </div>
+            )}
+            {errorPart && (
+              <Box pl="sm" style={{ borderLeft: '2px solid var(--chatbox-tint-error)' }}>
+                <ToolCallErrorDetails part={errorPart} />
+              </Box>
+            )}
+          </div>
+        )}
       </Collapse>
     </div>
   )
@@ -525,9 +527,11 @@ export const WebSearchGroupUI: FC<{ parts: MessageToolCallPart[] }> = memo(({ pa
 // ─── Parse Link ─────────────────────────────────────────────────────
 
 const ParseLinkUI: FC<{ part: MessageToolCallPart }> = memo(({ part }) => {
+  const { t } = useTranslation()
   const isLoading = part.state === 'call'
   const isError = part.state === 'error'
   const [expanded, setExpanded] = useAutoExpandOnError(isError)
+  const [showFullContent, setShowFullContent] = useState(false)
   const result = part.result as Record<string, unknown> | undefined
   const title = typeof result?.title === 'string' ? result.title : ''
   const content = typeof result?.content === 'string' ? result.content : ''
@@ -586,29 +590,48 @@ const ParseLinkUI: FC<{ part: MessageToolCallPart }> = memo(({ part }) => {
       </button>
 
       <Collapse in={expanded && canExpand}>
-        <div className="yachiyo-tool-panel">
-          {url &&
-            (safeHref ? (
-              <a
-                href={safeHref}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-xs text-chatbox-tint-brand break-all underline"
-                onClick={(event) => event.stopPropagation()}
-              >
-                {url}
-              </a>
+        {expanded && canExpand && (
+          <div className="yachiyo-tool-panel">
+            {url &&
+              (safeHref ? (
+                <a
+                  href={safeHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-xs text-chatbox-tint-brand break-all underline"
+                  onClick={(event) => event.stopPropagation()}
+                >
+                  {url}
+                </a>
+              ) : (
+                <Text size="xs" c="chatbox-tertiary" className="break-all">
+                  {url}
+                </Text>
+              ))}
+            {isError ? (
+              <ToolCallErrorDetails part={part} />
             ) : (
-              <Text size="xs" c="chatbox-tertiary" className="break-all">
-                {url}
-              </Text>
-            ))}
-          {isError ? (
-            <ToolCallErrorDetails part={part} />
-          ) : (
-            content && <pre className="yachiyo-tool-pre">{content}</pre>
-          )}
-        </div>
+              content && (
+                <>
+                  <pre className="yachiyo-tool-pre">
+                    {!showFullContent && content.length > MAX_OUTPUT_CHARS
+                      ? `${content.slice(0, MAX_OUTPUT_CHARS)}…`
+                      : content}
+                  </pre>
+                  {content.length > MAX_OUTPUT_CHARS && (
+                    <button
+                      type="button"
+                      className="yachiyo-tool-more-btn"
+                      onClick={() => setShowFullContent((prev) => !prev)}
+                    >
+                      {showFullContent ? t('Collapse') : t('Show full output')}
+                    </button>
+                  )}
+                </>
+              )
+            )}
+          </div>
+        )}
       </Collapse>
     </div>
   )
@@ -667,19 +690,21 @@ const GeneralToolCallUI: FC<{ part: MessageToolCallPart }> = memo(({ part }) => 
       </button>
 
       <Collapse in={expanded}>
-        <div className="yachiyo-tool-panel">
-          {part.args !== undefined && <StructuredValuePanel label={t('Arguments')} value={part.args} />}
-          {isError ? (
-            <div className="yachiyo-tool-section">
-              <span className="yachiyo-tool-section-label">{t('Error')}</span>
-              <Box pl="sm" style={{ borderLeft: '2px solid var(--chatbox-tint-error)' }}>
-                <ToolCallErrorDetails part={part} />
-              </Box>
-            </div>
-          ) : (
-            part.result !== undefined && <StructuredValuePanel label={t('Result')} value={part.result} />
-          )}
-        </div>
+        {expanded && (
+          <div className="yachiyo-tool-panel">
+            {part.args !== undefined && <StructuredValuePanel label={t('Arguments')} value={part.args} />}
+            {isError ? (
+              <div className="yachiyo-tool-section">
+                <span className="yachiyo-tool-section-label">{t('Error')}</span>
+                <Box pl="sm" style={{ borderLeft: '2px solid var(--chatbox-tint-error)' }}>
+                  <ToolCallErrorDetails part={part} />
+                </Box>
+              </div>
+            ) : (
+              part.result !== undefined && <StructuredValuePanel label={t('Result')} value={part.result} />
+            )}
+          </div>
+        )}
       </Collapse>
     </div>
   )
@@ -862,11 +887,13 @@ export const ReasoningContentUI: FC<{
 
       {hasContent && (
         <Collapse in={isExpanded}>
-          <div className="yachiyo-thinking-body">
-            <div className="yachiyo-thinking-rail">
-              <p className="yachiyo-thinking-text">{reasoningContent}</p>
+          {isExpanded && (
+            <div className="yachiyo-thinking-body">
+              <div className="yachiyo-thinking-rail">
+                <p className="yachiyo-thinking-text">{reasoningContent}</p>
+              </div>
             </div>
-          </div>
+          )}
         </Collapse>
       )}
     </div>

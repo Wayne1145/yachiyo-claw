@@ -31,7 +31,6 @@ import {
   IconFilePencil,
   IconFolder,
   IconHammer,
-  IconLink,
   IconMicrophone,
   IconPhoto,
   IconPlayerStopFilled,
@@ -45,7 +44,7 @@ import {
 import { useQuery } from '@tanstack/react-query'
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
 import { useAtom, useAtomValue } from 'jotai'
-import _, { pick } from 'lodash'
+import { pick } from 'lodash'
 import { useShallow } from 'zustand/react/shallow'
 import type React from 'react'
 import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
@@ -111,7 +110,7 @@ import ModelSelector from '../ModelSelector'
 import MCPMenu from '../mcp/MCPMenu'
 import { CharacterSelector } from '../yachiyo/CharacterSelector'
 import { useInAndroidAppShell } from '../yachiyo/AndroidAppShellContext'
-import { useAndroidRetainedState } from '../yachiyo/android-retained-state'
+import { clearAndroidRetainedState, useAndroidRetainedState } from '../yachiyo/android-retained-state'
 import {
   resolveMobileTransition,
   SPRING_TAP,
@@ -133,11 +132,8 @@ import {
   cleanupFile,
   cleanupLink,
   markFileProcessing,
-  markLinkProcessing,
   onFileProcessed,
-  onLinkProcessed,
   storeFilePromise,
-  storeLinkPromise,
 } from './preprocessState'
 
 export type InputBoxPayload = {
@@ -148,6 +144,7 @@ export type InputBoxPayload = {
 
 export type InputBoxRef = {
   setInput: (value: string) => void
+  clearDraft: () => void
 }
 
 export type InputBoxProps = {
@@ -304,6 +301,7 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
     // The parent only keeps a ref to the latest text and a boolean for empty/non-empty.
     const messageInputFieldRef = useRef<MessageInputFieldRef>(null)
     const latestInputRef = useRef('')
+    const clearedDraftRef = useRef(false)
     const [hasTextContent, setHasTextContent] = useState(false)
     const draftMessageIdRef = useRef<string | undefined>(undefined)
 
@@ -312,10 +310,14 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
 
     // Called only on real user typing (not programmatic setValue), to avoid resetting history navigation
     const onUserInput = useCallback(() => {
+      clearedDraftRef.current = false
       resetHistoryIndexRef.current()
     }, [])
 
     const onMessageInputValueChange = useCallback((value: string) => {
+      if (value.length > 0) {
+        clearedDraftRef.current = false
+      }
       if (value === latestInputRef.current && !debouncedUpdateTimerRef.current) {
         return
       }
@@ -446,7 +448,10 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
 
     useEffect(
       () => () => {
-        flushRef.current()
+        clearTimeout(debouncedUpdateTimerRef.current)
+        if (!clearedDraftRef.current) {
+          flushRef.current()
+        }
       },
       []
     )
@@ -475,11 +480,11 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
       const hasErrorFiles = Object.values(preConstructedMessage.preprocessingStatus.files || {}).some(
         (status) => status === 'error'
       )
-      const hasErrorLinks = Object.values(preConstructedMessage.preprocessingStatus.links || {}).some(
-        (status) => status === 'error'
+      const hasErrorLinks = (links || []).some(
+        (link) => preConstructedMessage.preprocessingStatus.links[StorageKeyGenerator.linkUniqKey(link.url)] === 'error'
       )
       return hasErrorFiles || hasErrorLinks
-    }, [preConstructedMessage.preprocessingStatus])
+    }, [links, preConstructedMessage.preprocessingStatus])
 
     const hasBlockedSessionRagFiles = useMemo(
       () =>
@@ -726,16 +731,52 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
       }
     }, [showRollbackThreadButton])
 
+    const resetDraftState = useCallback(() => {
+      clearedDraftRef.current = true
+      clearTimeout(debouncedUpdateTimerRef.current)
+      latestInputRef.current = ''
+      setHasTextContent(false)
+      messageInputFieldRef.current?.clearDraft()
+      if (inAndroidAppShell) {
+        clearAndroidRetainedState(`input-box:${currentSessionId || 'new'}`)
+      }
+      setLinks([])
+      draftMessageIdRef.current = undefined
+      setPreConstructedMessage({
+        draftMessageId: undefined,
+        text: '',
+        pictureKeys: [],
+        attachments: [],
+        links: [],
+        preprocessedFiles: [],
+        preprocessedLinks: [],
+        preprocessingStatus: {
+          files: {},
+          links: {},
+        },
+        preprocessingPromises: {
+          files: new Map(),
+          links: new Map(),
+        },
+        message: undefined,
+      })
+      setShowRollbackThreadButton(false)
+    }, [currentSessionId, inAndroidAppShell, setLinks, setPreConstructedMessage])
+
     useImperativeHandle(
       ref,
       () => ({
         setInput: (data) => {
+          clearedDraftRef.current = false
           messageInputFieldRef.current?.setValue(data)
           dom.focusMessageInput()
           dom.setMessageInputCursorToEnd()
         },
+        clearDraft: () => {
+          resetDraftState()
+        },
       }),
-      []
+      [resetDraftState]
     )
 
     const { addInputBoxHistory, getPreviousHistoryInput, getNextHistoryInput, resetHistoryIndex } = useInputBoxHistory()
@@ -748,7 +789,6 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
     const getNextHistoryInputRef = useRef(getNextHistoryInput)
     getNextHistoryInputRef.current = getNextHistoryInput
     const insertFilesRef = useRef<(files: File[]) => void>(() => {})
-    const insertLinksRef = useRef<(urls: string[]) => void>(() => {})
 
     const closeSelectModelErrorTipCb = useRef<ReturnType<typeof setTimeout>>()
     useEffect(
@@ -840,28 +880,7 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
           constructedMessage: latestMessage,
           needGenerating,
           onUserMessageReady: () => {
-            messageInputFieldRef.current?.clearDraft()
-            setLinks([])
-            draftMessageIdRef.current = undefined
-            setPreConstructedMessage({
-              draftMessageId: undefined,
-              text: '',
-              pictureKeys: [],
-              attachments: [],
-              links: [],
-              preprocessedFiles: [],
-              preprocessedLinks: [],
-              preprocessingStatus: {
-                files: {},
-                links: {},
-              },
-              preprocessingPromises: {
-                files: new Map(),
-                links: new Map(),
-              },
-              message: undefined,
-            })
-            setShowRollbackThreadButton(false)
+            resetDraftState()
             if (platform.type !== 'mobile' && messageTextForHistory) {
               addInputBoxHistory(messageTextForHistory)
             }
@@ -978,37 +997,6 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
     }
 
     // ----- Preprocessing helpers -----
-    const startLinkPreprocessing = (url: string) => {
-      // 设置为处理中状态
-      setPreConstructedMessage((prev) => markLinkProcessing(prev, url))
-
-      // 异步预处理链接，失败时标记为 error，并吞掉异常避免 Promise.all reject
-      const preprocessPromise = sessionHelpers
-        .preprocessLink(url, { provider: model?.provider || '', modelId: model?.modelId || '' })
-        .then((preprocessedLink) => {
-          setPreConstructedMessage((prev) => onLinkProcessed(prev, url, preprocessedLink, 6))
-        })
-        .catch((error) => {
-          setPreConstructedMessage((prev) =>
-            onLinkProcessed(
-              prev,
-              url,
-              {
-                url,
-                title: '',
-                content: '',
-                storageKey: '',
-                error: (error as Error)?.message || 'Failed to preprocess the link.',
-              },
-              6
-            )
-          )
-        })
-
-      // Store the promise
-      setPreConstructedMessage((prev) => storeLinkPromise(prev, url, preprocessPromise))
-    }
-
     const startFilePreprocessing = (file: File) => {
       const fileKey = StorageKeyGenerator.fileUniqKey(file)
       inputFileKeyByFileRef.current.set(file, fileKey)
@@ -1070,28 +1058,6 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
         })
     }
 
-    const insertLinks = (urls: string[]) => {
-      const MAX_LINKS = 6
-      const dedupedLinks = _.uniqBy([...(links || []), ...urls.map((u) => ({ url: u }))], 'url')
-      // 保留最先添加的前 6 个链接，多出来的直接丢弃（而非静默丢掉最早的）
-      const newLinks = dedupedLinks.slice(0, MAX_LINKS)
-      setLinks(newLinks)
-
-      if (dedupedLinks.length > newLinks.length) {
-        toastActions.add(
-          t('Only the first {{limit}} links can be attached. The extra links were skipped.', { limit: MAX_LINKS })
-        )
-      }
-
-      // 只预处理实际保留下来的链接（findIndex 返回 -1 表示该链接已被裁剪，跳过）
-      for (const url of urls) {
-        const linkIndex = newLinks.findIndex((l) => l.url === url)
-        if (linkIndex >= 0 && linkIndex < MAX_LINKS) {
-          startLinkPreprocessing(url)
-        }
-      }
-    }
-
     const insertFiles = async (files: File[]) => {
       const MAX_IMAGES = 8
       const MAX_ATTACHMENTS = 20
@@ -1109,14 +1075,19 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
             droppedImages++
             continue
           }
-          const base64 = await picUtils.getImageBase64AndResize(file)
-          const key = StorageKeyGenerator.picture('input-box')
-          await saveBlob.mutateAsync({ key, value: base64 })
-          setPreConstructedMessage((prev) => ({
-            ...prev,
-            pictureKeys: [...(prev.pictureKeys || []), key].slice(0, MAX_IMAGES), // 保留最先添加的前 8 张
-          }))
-          imageCount++
+          try {
+            const base64 = await picUtils.getImageBase64AndResize(file)
+            const key = StorageKeyGenerator.picture('input-box')
+            await saveBlob.mutateAsync({ key, value: base64 })
+            setPreConstructedMessage((prev) => ({
+              ...prev,
+              pictureKeys: [...(prev.pictureKeys || []), key].slice(0, MAX_IMAGES), // 保留最先添加的前 8 张
+            }))
+            imageCount++
+          } catch (error) {
+            console.error('Failed to attach image:', file.name, error)
+            toastActions.add(t('Failed to process image: {{fileName}}', { fileName: file.name }))
+          }
         } else {
           if (file.size > KNOWLEDGE_BASE_MAX_FILE_SIZE) {
             toastActions.add(
@@ -1205,7 +1176,6 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
       }
     }
     insertFilesRef.current = insertFiles
-    insertLinksRef.current = insertLinks
 
     const onFileInputChange = (event: React.ChangeEvent<HTMLInputElement>) => {
       if (!event.target.files) {
@@ -1252,16 +1222,8 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
             }
             hasText = true
             if (item.kind === 'string' && item.type === 'text/plain') {
-              // 插入链接：如果复制的是链接，则插入链接
               item.getAsString((text) => {
                 const raw = text.trim()
-                if (raw.startsWith('http://') || raw.startsWith('https://')) {
-                  const urls = raw
-                    .split(/\s+/)
-                    .map((url) => url.trim())
-                    .filter((url) => url.startsWith('http://') || url.startsWith('https://'))
-                  insertLinksRef.current(urls)
-                }
                 if (pasteLongTextAsAFile && raw.length > 3000) {
                   const file = new File([text], `pasted_text_${Date.now()}.txt`, {
                     type: 'text/plain',
@@ -1280,13 +1242,6 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
       },
       [pasteLongTextAsAFile]
     )
-
-    const handleAttachLink = async () => {
-      const links: string[] = await NiceModal.show('attach-link')
-      if (links) {
-        insertLinks(links)
-      }
-    }
 
     // Desktop drag-and-drop upload (disabled on mobile to avoid unnecessary DOM listeners)
     const { getRootProps, getInputProps } = useDropzone({
@@ -1347,7 +1302,9 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
         {...(isSmallScreen ? {} : getRootProps())}
       >
         {!isSmallScreen && <input className="hidden" {...getInputProps()} />}
-        {autoSpeak && !isNewSession && <AutoSpeakSubscriber sessionId={currentSessionId} enabled={autoSpeak} />}
+        {autoSpeak && !isNewSession && (currentSessionId || taskId) && (
+          <AutoSpeakSubscriber sessionId={currentSessionId} taskId={taskId} enabled={autoSpeak} />
+        )}
         <Stack className={cn(widthFull ? 'w-full' : 'max-w-4xl mx-auto')} gap="xs">
           {(taskId || currentSessionId) && <CompactionStatus sessionId={taskId || currentSessionId || ''} />}
           <Stack
@@ -1742,7 +1699,6 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
                   <AttachmentMenu
                     onImageUploadClick={onImageUploadClick}
                     onFileUploadClick={onFileUploadClick}
-                    handleAttachLink={handleAttachLink}
                     t={t}
                   />
 
@@ -1929,7 +1885,7 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
             size="sm"
           >
             <Stack className="yachiyo-composer-tools-sheet" gap="sm">
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
                   className="flex min-h-[56px] cursor-pointer flex-col items-center justify-center rounded-2xl border border-solid border-chatbox-border-primary bg-[var(--flow-field-fill,var(--chatbox-background-secondary))] px-2 py-2.5 text-chatbox-tint-primary outline-none transition-colors active:bg-chatbox-background-secondary [-webkit-tap-highlight-color:transparent]"
@@ -1954,19 +1910,6 @@ const InputBox = forwardRef<InputBoxRef, InputBoxProps>(
                   <IconFolder size={20} stroke={1.8} className="mb-1" />
                   <Text size="xs" fw={500} className="truncate">
                     {t('Select File')}
-                  </Text>
-                </button>
-                <button
-                  type="button"
-                  className="flex min-h-[56px] cursor-pointer flex-col items-center justify-center rounded-2xl border border-solid border-chatbox-border-primary bg-[var(--flow-field-fill,var(--chatbox-background-secondary))] px-2 py-2.5 text-chatbox-tint-primary outline-none transition-colors active:bg-chatbox-background-secondary [-webkit-tap-highlight-color:transparent]"
-                  onClick={() => {
-                    setMobileToolsOpened(false)
-                    void handleAttachLink()
-                  }}
-                >
-                  <IconLink size={20} stroke={1.8} className="mb-1" />
-                  <Text size="xs" fw={500} className="truncate">
-                    {t('Attach Link')}
                   </Text>
                 </button>
               </div>
@@ -2144,9 +2087,8 @@ const AttachmentWarningBanner: React.FC<{ message: string }> = ({ message }) => 
 const AttachmentMenu: React.FC<{
   onImageUploadClick: () => void
   onFileUploadClick: () => void
-  handleAttachLink: () => void
   t: (key: string) => string
-}> = ({ onImageUploadClick, onFileUploadClick, handleAttachLink, t }) => {
+}> = ({ onImageUploadClick, onFileUploadClick, t }) => {
   return (
     <Menu
       shadow="md"
@@ -2171,9 +2113,6 @@ const AttachmentMenu: React.FC<{
         </Menu.Item>
         <Menu.Item leftSection={<IconFolder size={16} />} onClick={onFileUploadClick}>
           {t('Select File')}
-        </Menu.Item>
-        <Menu.Item leftSection={<IconLink size={16} />} onClick={handleAttachLink}>
-          {t('Attach Link')}
         </Menu.Item>
       </Menu.Dropdown>
     </Menu>
@@ -2248,8 +2187,12 @@ const MessageInputField = memo(
       const messageInput = retainedStateKey ? retainedInput : persistedMessageInput
       const setMessageInput = retainedStateKey ? setRetainedInput : setPersistedMessageInput
       const clearDraft = useCallback(() => {
-        if (retainedStateKey) setRetainedInput('')
-        else clearPersistedDraft()
+        if (retainedStateKey) {
+          clearAndroidRetainedState(retainedStateKey)
+          setRetainedInput('')
+        } else {
+          clearPersistedDraft()
+        }
       }, [clearPersistedDraft, retainedStateKey, setRetainedInput])
       const inputRef = useRef<HTMLTextAreaElement | null>(null)
       const messageInputRef = useRef(messageInput)

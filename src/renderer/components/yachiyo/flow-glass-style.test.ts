@@ -359,10 +359,11 @@ describe('Flow Glass & Shared Mobile Design System contracts', () => {
       /\.yachiyo-mobile-shell\.yachiyo-shell-sheet-depth,\s*\.yachiyo-mobile-shell\[data-sheet-depth="true"\]\s*\{[^}]*border-radius:\s*var\(--yachiyo-r-surface\);/s
     )
     expect(flowStyles).toMatch(
-      /\.yachiyo-mobile-shell\s*\{\s*transition:\s*transform 340ms var\(--yachiyo-ease-apple\),/
+      /\.yachiyo-mobile-shell\s*\{\s*transition:\s*transform 340ms var\(--yachiyo-ease-apple\);/
     )
-    expect(flowStyles).toContain('transform: scale3d(1.26, 0.94, 1);')
-    expect(settingsStyles).toContain('transform: scale3d(1.26, 0.94, 1);')
+    expect(flowStyles).not.toMatch(/\.yachiyo-mobile-shell\s*\{[^}]*(?:border-radius|box-shadow)/s)
+    expect(flowStyles).toContain('transform: translate3d(var(--yachiyo-switch-dx), 0, 0) scale3d(1.26, 0.94, 1);')
+    expect(settingsStyles).toContain('transform: translate3d(var(--yachiyo-switch-dx), 0, 0) scale3d(1.26, 0.94, 1);')
     expect(flowStyles).toContain('.yachiyo-dock-quick-menu')
     // P0-1 (#606): Flow Glass settings detail pages & snapshots stay 100% opaque so L0 home never bleeds through.
     expect(flowStyles).toMatch(
@@ -647,10 +648,79 @@ describe('Flow Glass & Shared Mobile Design System contracts', () => {
     expect(flowStyles).toMatch(
       /\.yachiyo-mobile-shell \.yachiyo-task-composer \.yachiyo-mobile-input-box-root\s*\{[^}]*padding-bottom:\s*0 !important;/s
     )
+    const downloadsCenterSource = fs.readFileSync(path.join(__dirname, 'DownloadsCenter.tsx'), 'utf8')
     expect(workspaceSource).toContain('className="yachiyo-workspace settings-surface"')
-    expect(workspaceSource).toContain('aria-label="GitHub Releases"')
+    expect(downloadsCenterSource).toContain('aria-label="GitHub Releases"')
     expect(flowStyles).toMatch(
       /\.yachiyo-about-release-action\s*\{[^}]*color:\s*var\(--flow-blue\);[^}]*background:\s*transparent;[^}]*box-shadow:\s*none;/s
+    )
+  })
+
+  it('enforces Round-7 dark WCAG AA fills, clean Toast cascade, 120Hz GPU motion, and Cr83 resilience', () => {
+    const codingStyles = fs.readFileSync(path.join(__dirname, 'coding-workspace.css'), 'utf8')
+    const interactiveStyles = fs.readFileSync(path.join(__dirname, 'interactive-layout.css'), 'utf8')
+    const scheduleStyles = fs.readFileSync(path.join(__dirname, 'schedule-agenda.css'), 'utf8')
+    const landscapeStyles = fs.readFileSync(path.join(__dirname, 'landscape-workspace.css'), 'utf8')
+    const previewCardStyles = fs.readFileSync(path.join(__dirname, 'project-preview-card.css'), 'utf8')
+    const toastsSource = fs.readFileSync(path.join(__dirname, '../common/Toasts.tsx'), 'utf8')
+    const recoverySource = fs.readFileSync(path.join(__dirname, '../common/ProtectedSettingsRecovery.tsx'), 'utf8')
+    const errorBoundarySource = fs.readFileSync(path.join(__dirname, '../common/ErrorBoundary.tsx'), 'utf8')
+    const artifactPreviewSource = fs.readFileSync(path.join(__dirname, '../../modals/ArtifactPreview.tsx'), 'utf8')
+
+    // #640 P0-1: Moonlit Paper dark primary fill contrast (--yachiyo-brand-fill / --coding-brand-fill)
+    expect(moonPaperStyles).toContain('--yachiyo-brand-fill: var(--chatbox-background-brand-primary);')
+    expect(shellStyles).toContain('--yachiyo-brand-fill:')
+    expect(codingStyles).toContain('--coding-brand-fill:')
+    expect(codingStyles).toContain('background: var(--coding-brand-fill);')
+    expect(interactiveStyles).toContain('background: var(--yachiyo-brand-fill')
+
+    // #640 P0-3: Global Toast cascade & safe-area offsets without Cr83 flex+gap
+    expect(indexStyles).not.toMatch(/\.Snackbar\s*\{[^}]*padding:\s*0\s+env\(safe-area-inset-right\)/s)
+    expect(indexStyles).toContain('padding: 10px 16px;')
+    expect(indexStyles).toContain('@supports not (aspect-ratio: 1 / 1)')
+    expect(indexStyles).toContain('.yachiyo-viewport-min-screen')
+    expect(indexStyles).toContain('html[data-theme="dark"]:not([data-yachiyo-appearance])')
+    expect(indexStyles).toContain('html[data-theme="light"]:not([data-yachiyo-appearance])')
+    expect(toastsSource).toContain('var(--mobile-safe-area-inset-right, env(safe-area-inset-right, 0px))')
+    expect(toastsSource).toContain('space-y-2')
+
+    // Real-device P0: Settings black-flash scrim default opacity & model status pill clipping
+    expect(shellStyles).toMatch(/\.yachiyo-settings-stack-scrim\s*\{[^}]*opacity:\s*0;/s)
+    expect(shellStyles).toMatch(/\.yachiyo-model-status\s*\{[^}]*box-sizing:\s*border-box;[^}]*padding:\s*5px 12px;/s)
+    expect(shellStyles).toContain('max-width: min(100%, calc(100vw - 40px));')
+
+    // 120Hz GPU motion, reduced-motion global kill, keyboard clearance, and zero 1.56 overshoot
+    expect(flowStyles).toContain('[data-sheet-dragging="true"]')
+    expect(flowStyles).toContain('--yachiyo-switch-dx:')
+    expect(settingsStyles).toContain('translate3d(var(--yachiyo-switch-dx), 0, 0)')
+    expect(flowStyles).toContain('animation-duration: 0.01ms !important;')
+    expect(flowStyles).toContain('transition-duration: 0.01ms !important;')
+    expect(flowStyles).toContain('html[data-yachiyo-appearance="flow-glass"][data-yachiyo-keyboard="open"] .yachiyo-message-list-footer-clearance')
+    expect(moonPaperStyles).toContain("html[data-yachiyo-appearance='moon-paper'][data-yachiyo-keyboard='open'] .yachiyo-message-list-footer-clearance")
+    for (const css of [modelSheetStyles, codingStyles, interactiveStyles, scheduleStyles]) {
+      expect(css).not.toContain('cubic-bezier(0.34, 1.56, 0.64, 1)')
+    }
+
+    // 4-theme banner contrast, landscape double-spacing fix, 360px code header icon-only buttons
+    expect(settingsStyles).toContain('html[data-yachiyo-appearance="flow-glass"] .settings-update-banner[data-status="error"]')
+    expect(landscapeStyles).not.toMatch(/\.yachiyo-bottom-nav-item-content\s*\{[^}]*gap:\s*2px;/s)
+    expect(previewCardStyles).not.toMatch(/display:\s*inline-flex;[^}]*gap:/s)
+    expect(shikiStyles).toMatch(/@media \(max-width:\s*360px\)[\s\S]*\.yachiyo-code-btn > span\s*\{[^}]*display:\s*none;/s)
+
+    // Sheet depth export, ActionMenu/AdaptiveSelect rubber-band & haptics, Recovery/ErrorBoundary/ArtifactPreview polish
+    expect(adaptiveModalSource).toContain('export function useMobileSheetDepth')
+    expect(adaptiveModalSource).toContain('export function setMobileSheetDepthProgress')
+    expect(adaptiveModalSource).toContain('data-fullscreen')
+    expect(actionMenuSource).toContain('useMobileSheetDepth')
+    expect(actionMenuSource).toContain('setMobileSheetDepthProgress')
+    expect(actionMenuSource).toContain('attachAppleRubberBand')
+    expect(adaptiveSelectSource).toContain('attachAppleRubberBand')
+    expect(recoverySource).toContain('yachiyo-viewport-min-screen')
+    expect(recoverySource).not.toContain('mih="100dvh"')
+    expect(errorBoundarySource).toContain('yachiyo-viewport-min-screen')
+    expect(errorBoundarySource).toContain('IconAlertTriangle')
+    expect(artifactPreviewSource.indexOf('<AdaptiveModal.CloseButton')).toBeLessThan(
+      artifactPreviewSource.indexOf('variant="light"')
     )
   })
 })

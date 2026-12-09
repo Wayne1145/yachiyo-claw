@@ -188,12 +188,7 @@ export function formatChatAsMarkdown(sessionName: string, threads: SessionThread
     content += '\n\n'
   }
   content += '--------------------\n\n'
-  content += `
-<a href="https://chatboxai.app" style="display: flex; align-items: center;">
-<img src='https://chatboxai.app/icon.png' style='width: 40px; height: 40px; padding-right: 6px'>
-<b style='font-size:30px'>Chatbox AI</b>
-</a>
-`
+  content += `Yachiyo Claw (https://github.com/Wayne1145/yachiyo-claw)\n`
   return content
 }
 
@@ -258,7 +253,7 @@ export function formatChatAsTxt(sessionName: string, threads: SessionThread[]) {
     content += '\n\n\n\n'
   }
   content += `========================================================================\n\n`
-  content += `Chatbox AI (https://chatboxai.app)`
+  content += `Yachiyo Claw (https://github.com/Wayne1145/yachiyo-claw)`
   return content
 }
 
@@ -334,12 +329,14 @@ export async function formatChatAsHtml(sessionName: string, threads: SessionThre
     content += '<hr />\n'
   }
   content += '</div>\n'
+  const safeTitle = escapeHtml(sessionName)
   return `
 <!DOCTYPE html>
 <html>
 <head>
     <meta charset="utf-8">
-    <title>${sessionName}</title>
+    <meta name="color-scheme" content="light dark">
+    <title>${safeTitle} - Yachiyo Claw</title>
     <script src="https://cdn.tailwindcss.com"></script>
     <script src="https://cdn.tailwindcss.com?plugins=typography"></script>
     <script>
@@ -347,24 +344,73 @@ export async function formatChatAsHtml(sessionName: string, threads: SessionThre
         }
     </script>
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
-    <link rel="shortcut icon" href="https://chatboxai.app/icon.png">
+    <style>
+      :root {
+        --export-bg: #f1f5f9;
+        --export-card: #ffffff;
+        --export-text: #0f172a;
+        --export-muted: #475569;
+        --export-border: #e2e8f0;
+        --export-link: #007aff;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --export-bg: #0f1115;
+          --export-card: #181b22;
+          --export-text: #f1f5f9;
+          --export-muted: #94a3b8;
+          --export-border: #2a303c;
+          --export-link: #60a5fa;
+        }
+      }
+      body.yachiyo-export-body {
+        background-color: var(--export-bg);
+        color: var(--export-text);
+      }
+      .yachiyo-export-card {
+        background-color: var(--export-card);
+        color: var(--export-text);
+        border: 1px solid var(--export-border);
+        border-radius: 16px;
+      }
+      .yachiyo-export-card h1,
+      .yachiyo-export-card h2,
+      .yachiyo-export-card h3,
+      .yachiyo-export-card strong,
+      .yachiyo-export-card code {
+        color: var(--export-text);
+      }
+      .yachiyo-export-card hr {
+        border-color: var(--export-border);
+      }
+      .yachiyo-export-brand {
+        color: var(--export-link);
+        text-decoration: none;
+      }
+      .yachiyo-export-muted {
+        color: var(--export-muted);
+      }
+    </style>
 </head>
-<body class='bg-slate-100'>
-    <div class='mx-auto max-w-5xl shadow-md prose bg-white px-2 py-4'>
-        <h1 class='flex flex-row justify-between items-center my-4 h-8'>
-            <span>${sessionName}</span>
-            <a href="https://chatboxai.app" target="_blank" >
-                <img src='https://chatboxai.app/icon.png' class="w-12">
+<body class="yachiyo-export-body py-6 px-3">
+    <div class="mx-auto max-w-5xl shadow-md prose dark:prose-invert yachiyo-export-card px-6 py-6">
+        <h1 class="flex flex-row justify-between items-center my-4">
+            <span>${safeTitle}</span>
+            <a href="https://github.com/Wayne1145/yachiyo-claw" target="_blank" rel="noopener noreferrer" class="yachiyo-export-brand text-base font-semibold">
+                Yachiyo Claw
             </a>
         </h1>
         <hr />
         ${content}
         <hr />
-        <a href="https://chatboxai.app" style="display: flex; align-items: center;" class="text-sky-500" target="_blank">
-            <img src='https://chatboxai.app/icon.png' class="w-12 pr-2">
-            <b style='font-size:30px'>Chatbox AI</b>
-        </a>
-        <p><a a href="https://chatboxai.app" target="_blank">https://chatboxai.app</a></p>
+        <footer class="mt-4">
+            <a href="https://github.com/Wayne1145/yachiyo-claw" class="yachiyo-export-brand text-lg font-bold" target="_blank" rel="noopener noreferrer">
+                Yachiyo Claw
+            </a>
+            <p class="yachiyo-export-muted text-sm my-1">
+                <a href="https://github.com/Wayne1145/yachiyo-claw" class="yachiyo-export-brand" target="_blank" rel="noopener noreferrer">https://github.com/Wayne1145/yachiyo-claw</a>
+            </p>
+        </footer>
     </div>
 </body>
 </html>

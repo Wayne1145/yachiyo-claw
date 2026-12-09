@@ -18,9 +18,12 @@ describe('Yachiyo GitHub Releases update check', () => {
   it('checks only the public Yachiyo Claw release endpoint', async () => {
     const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ tag_name: 'v0.0.3' }), { status: 200 }))
     await expect(checkYachiyoGitHubUpdate('0.0.2', fetchImpl as typeof fetch)).resolves.toBe(true)
-    expect(fetchImpl).toHaveBeenCalledWith(YACHIYO_LATEST_RELEASE_API, {
-      headers: { Accept: 'application/vnd.github+json' },
-    })
+    expect(fetchImpl).toHaveBeenCalledWith(
+      YACHIYO_LATEST_RELEASE_API,
+      expect.objectContaining({
+        headers: { Accept: 'application/vnd.github+json' },
+      })
+    )
   })
 
   it('treats a repository without Releases as up to date', async () => {
@@ -83,10 +86,27 @@ describe('Yachiyo GitHub Releases update check', () => {
     expect(result?.apk.sha256SidecarUrl).toBe(`${base}yachiyo-claw.apk.sha256`)
   })
 
-  it('rejects non-GitHub, cleartext and unrelated release asset URLs', () => {
+  it('rejects non-GitHub, cleartext, path-traversal, and tag-mismatched release asset URLs', () => {
     expect(
       isAllowedYachiyoReleaseAssetUrl('https://github.com/Wayne1145/yachiyo-claw/releases/download/v1/app.apk')
     ).toBe(true)
+    expect(
+      isAllowedYachiyoReleaseAssetUrl(
+        'https://github.com/Wayne1145/yachiyo-claw/releases/download/v1.0.0/app.apk',
+        'v1.0.0'
+      )
+    ).toBe(true)
+    expect(
+      isAllowedYachiyoReleaseAssetUrl(
+        'https://github.com/Wayne1145/yachiyo-claw/releases/download/v1.0.0/app.apk',
+        'v2.0.0'
+      )
+    ).toBe(false)
+    expect(
+      isAllowedYachiyoReleaseAssetUrl(
+        'https://github.com/Wayne1145/yachiyo-claw/releases/download/v1.0.0/%2e%2e/other/app.apk'
+      )
+    ).toBe(false)
     expect(
       isAllowedYachiyoReleaseAssetUrl('http://github.com/Wayne1145/yachiyo-claw/releases/download/v1/app.apk')
     ).toBe(false)
@@ -94,6 +114,37 @@ describe('Yachiyo GitHub Releases update check', () => {
       isAllowedYachiyoReleaseAssetUrl('https://example.com/Wayne1145/yachiyo-claw/releases/download/v1/app.apk')
     ).toBe(false)
     expect(isAllowedYachiyoReleaseAssetUrl('https://github.com/other/repo/releases/download/v1/app.apk')).toBe(false)
+  })
+
+  it('prefers verified slim arm64 APK over larger universal APK', async () => {
+    const base = 'https://github.com/Wayne1145/yachiyo-claw/releases/download/v0.0.34/'
+    const digest = 'd'.repeat(64)
+    const fetchImpl = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            tag_name: 'v0.0.34',
+            assets: [
+              {
+                name: 'yachiyo-claw-v0.0.34-universal-release.apk',
+                browser_download_url: `${base}yachiyo-claw-v0.0.34-universal-release.apk`,
+                size: 120_000_000,
+                digest: `sha256:${digest}`,
+              },
+              {
+                name: 'yachiyo-claw-v0.0.34-arm64-slim-release.apk',
+                browser_download_url: `${base}yachiyo-claw-v0.0.34-arm64-slim-release.apk`,
+                size: 42_000_000,
+                digest: `sha256:${digest}`,
+              },
+            ],
+          }),
+          { status: 200 }
+        )
+    )
+
+    const result = await getLatestYachiyoAndroidRelease('0.0.33', fetchImpl as typeof fetch)
+    expect(result?.apk.name).toBe('yachiyo-claw-v0.0.34-arm64-slim-release.apk')
   })
 
   it('normalizes only valid SHA-256 digests', () => {

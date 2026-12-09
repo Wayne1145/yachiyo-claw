@@ -3,6 +3,7 @@ import { evaluatePluginGrant } from '@shared/plugins/grants'
 import { validatePluginToolInputSchema } from '@shared/plugins/tool-schema'
 import { projectAgentResult } from '@/mobile/agent-result-policy'
 import { requestAgentApproval } from '@/mobile/agent-approval'
+import { getDevEnvironmentMode, isUbuntuDevEnvironmentEnabled } from '@/mobile/dev-environment-mode'
 import type { FeatureToolsetFactory } from '@/features/toolset-contract'
 import { registerFeatureToolset } from '@/features/toolset-registry'
 import type { InstalledPluginRecord } from './installer'
@@ -102,6 +103,7 @@ export function buildPluginToolset(sources: PluginToolsetSources): FeatureToolse
     if (records.length === 0) return null
 
     pluginToolRejections.length = 0
+    const devEnvironmentMode = getDevEnvironmentMode()
     const tools: ToolSet = {}
     const toolDisplay: Record<string, { label: string }> = {}
     const claimed = new Set<string>()
@@ -111,6 +113,16 @@ export function buildPluginToolset(sources: PluginToolsetSources): FeatureToolse
     for (const record of records) {
       const declared = record.manifest.contributions.tools ?? []
       if (declared.length === 0) continue
+      if (record.manifest.id === 'ubuntu-runtime' && !isUbuntuDevEnvironmentEnabled(devEnvironmentMode)) {
+        for (const declaration of declared) {
+          pluginToolRejections.push({
+            pluginId: record.manifest.id,
+            toolName: declaration.name,
+            reason: 'dev_environment_mode_alpine',
+          })
+        }
+        continue
+      }
       if (!(await sources.grants.isToolsGranted(record))) {
         for (const declaration of declared) {
           pluginToolRejections.push({
@@ -163,6 +175,15 @@ export function buildPluginToolset(sources: PluginToolsetSources): FeatureToolse
           ),
           execute: async (args, toolContext) => {
             const now = Date.now()
+            if (pluginId === 'ubuntu-runtime' && !isUbuntuDevEnvironmentEnabled()) {
+              sources.audit.record({
+                at: now,
+                principal: { kind: 'plugin', pluginId, entrySha256 },
+                toolName: declaration.name,
+                status: 'denied',
+              })
+              return { error: 'dev_environment_mode_alpine' }
+            }
             // Revocation mid-session: the tool stays listed for this session but every call
             // 会话中撤销授权后工具仍显示在列表中，但每次调用都重新校验并默认拒绝。
             // re-checks the grant and fails closed.

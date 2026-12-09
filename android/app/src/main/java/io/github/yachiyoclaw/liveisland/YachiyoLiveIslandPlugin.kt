@@ -1,11 +1,13 @@
 package io.github.yachiyoclaw.liveisland
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -38,20 +40,31 @@ class YachiyoLiveIslandPlugin : Plugin() {
     private var testScheduler: ScheduledExecutorService? = null
 
     @Volatile
+    private var warmupExecutor: java.util.concurrent.ExecutorService? = null
+
+    @Volatile
     private var destroyed = false
 
     override fun load() {
         destroyed = false
         val appContext = context?.applicationContext ?: return
-        LiveIslandNotificationEnhancer.syncPreferencesFileFromLegacyIfMissing(appContext)
-        ensureLiveIslandChannel(appContext)
-        LiveIslandVendorPolicy.resolveCapabilities(appContext, forceRefresh = true)
+        // Move legacy file migration, channel creation, SystemProperties reflection, and
+        // ContentResolver.call("canShowFocus") off MainActivity.onCreate() main thread.
+        submitBackgroundWork {
+            if (destroyed) return@submitBackgroundWork
+            LiveIslandNotificationEnhancer.syncPreferencesFileFromLegacyIfMissing(appContext)
+            ensureLiveIslandChannel(appContext)
+            LiveIslandVendorPolicy.resolveCapabilities(appContext, forceRefresh = true)
+        }
     }
 
     override fun handleOnResume() {
         super.handleOnResume()
         val appContext = context?.applicationContext ?: return
-        LiveIslandVendorPolicy.resolveCapabilities(appContext, forceRefresh = true)
+        submitBackgroundWork {
+            if (destroyed) return@submitBackgroundWork
+            LiveIslandVendorPolicy.resolveCapabilities(appContext, forceRefresh = true)
+        }
     }
 
     @PluginMethod
@@ -327,7 +340,57 @@ class YachiyoLiveIslandPlugin : Plugin() {
             // Ignore shutdown errors during teardown.
         }
         testScheduler = null
+        try {
+            warmupExecutor?.shutdownNow()
+        } catch (_: Throwable) {
+            // Ignore shutdown errors during teardown.
+        }
+        warmupExecutor = null
         super.handleOnDestroy()
+    }
+
+    private fun submitBackgroundWork(task: () -> Unit) {
+        if (destroyed) return
+        val executor = synchronized(this) {
+            if (destroyed) return
+            warmupExecutor?.takeUnless { it.isShutdown }
+                ?: Executors.newSingleThreadExecutor { runnable ->
+                    Thread(runnable, "yachiyo-live-island-io").apply { isDaemon = true }
+                }.also { warmupExecutor = it }
+        }
+        try {
+            executor.execute {
+                try {
+                    task()
+                } catch (_: Throwable) {
+                    // Background capability refresh must never crash the host process.
+                }
+            }
+        } catch (_: Throwable) {
+            // Ignore rejected tasks during teardown.
+        }
+    }
+
+    private fun canPostNotifications(context: Context, manager: NotificationManager): Boolean {
+        val notificationsEnabled = try {
+            manager.areNotificationsEnabled()
+        } catch (_: RuntimeException) {
+            false
+        }
+        val runtimePermissionGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            try {
+                context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+            } catch (_: RuntimeException) {
+                false
+            }
+        } else {
+            true
+        }
+        return canPostLiveIslandNotifications(
+            apiLevel = Build.VERSION.SDK_INT,
+            notificationsEnabled = notificationsEnabled,
+            postNotificationsGranted = runtimePermissionGranted,
+        )
     }
 
     private fun postLiveIsland(
@@ -339,6 +402,9 @@ class YachiyoLiveIslandPlugin : Plugin() {
             return 0
         }
         val manager = context.getSystemService(NotificationManager::class.java) ?: return 0
+        if (!canPostNotifications(context, manager)) {
+            return 0
+        }
         ensureLiveIslandChannel(context)
 
         val notificationId = allocateNotificationId(spec.id)
@@ -616,6 +682,21 @@ class YachiyoLiveIslandPlugin : Plugin() {
         private const val NOTIFICATION_ID_SPAN = 1_000
         private const val ACTION_MANAGE_APP_POST_PROMOTED_NOTIFICATIONS =
             "android.settings.MANAGE_APP_POST_PROMOTED_NOTIFICATIONS"
+
+        /**
+         * Pure-JVM gate ensuring Android 13+ (API 33+) without `POST_NOTIFICATIONS` or with
+         * app notifications disabled honestly reports `posted: false` instead of silently dropping.
+         */
+        @JvmStatic
+        fun canPostLiveIslandNotifications(
+            apiLevel: Int,
+            notificationsEnabled: Boolean,
+            postNotificationsGranted: Boolean,
+        ): Boolean {
+            if (!notificationsEnabled) return false
+            if (apiLevel >= Build.VERSION_CODES.TIRAMISU && !postNotificationsGranted) return false
+            return true
+        }
 
         @JvmStatic
         fun setPendingTapTarget(context: Context, id: String?, scene: String?, sessionId: String?) {

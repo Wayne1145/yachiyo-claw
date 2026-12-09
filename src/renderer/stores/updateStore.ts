@@ -39,6 +39,7 @@ interface UpdateState {
   switchingSource: boolean
   paused: boolean
   error: string | null
+  lastErrorCode: string | null
   dismissedVersion: string | null
   dialogOpen: boolean
 }
@@ -52,7 +53,7 @@ export interface UpdateIndicator {
 }
 
 export function getUpdateIndicator(
-  state: Pick<UpdateState, 'status' | 'progress' | 'version'>
+  state: Pick<UpdateState, 'status' | 'progress' | 'version'> & { error?: string | null }
 ): UpdateIndicator {
   if (state.status === 'downloaded' || state.status === 'permission-required') {
     return {
@@ -83,7 +84,7 @@ export function getUpdateIndicator(
   }
   if (state.status === 'error') {
     return {
-      hasBadge: false,
+      hasBadge: Boolean(state.error),
       tone: 'error',
       progress: state.progress,
       version: state.version,
@@ -103,7 +104,8 @@ export function useUpdateIndicator(): UpdateIndicator {
   const status = useUpdateStore((state) => state.status)
   const progress = useUpdateStore((state) => state.progress)
   const version = useUpdateStore((state) => state.version)
-  return getUpdateIndicator({ status, progress, version })
+  const error = useUpdateStore((state) => state.error)
+  return getUpdateIndicator({ status, progress, version, error })
 }
 
 interface UpdateActions {
@@ -121,16 +123,18 @@ export const useUpdateStore = create<UpdateState & UpdateActions>((set, get) => 
   releaseUrl: null,
   apk: null,
   variants: [],
-  sourceMode: 'mirror',
+  sourceMode: 'auto',
   activeSourceKind: '',
   activeSourceHost: '',
   switchingSource: false,
   paused: false,
   error: null,
+  lastErrorCode: null,
   dismissedVersion: null,
   dialogOpen: false,
 
   dismiss() {
+    awaitingPermissionSettingsReturn = false
     const { status, version } = get()
     set({
       dialogOpen: false,
@@ -158,6 +162,9 @@ const UPDATE_ERROR_KEYS: Record<string, string> = {
   update_sidecar_too_large: '更新校验文件异常，请切换下载源后重试。',
   update_redirect_not_allowed: '下载跳转地址不在允许的安全范围内，已阻止下载。',
   update_url_not_allowed: '更新包地址不在官方受信任范围内，已阻止下载。',
+  update_source_stalled: '当前下载线路长时间无数据响应，请切换线路或检查网络后重试。',
+  update_source_slow: '当前下载线路速度过慢，请切换其他线路后重试。',
+  download_probe_size_invalid: '下载源返回的文件大小异常，请更换下载源或代理后重试。',
   download_range_mismatch: '镜像节点分段异常，请切换下载源后重试。',
   download_range_unsupported: '当前下载源不支持断点续传，请切换下载源后重试。',
   feature_disabled: '软件更新功能已在功能管理中关闭。',
@@ -259,9 +266,40 @@ export function formatUpdateRouteSummary(
   isMirror: boolean
 } {
   const zh = isZhLanguage(language)
-  const effectiveKind = activeSourceKind || sourceMode
+  const effectiveKind = activeSourceKind || (sourceMode === 'direct' ? 'direct' : 'mirror')
   const isMirror = effectiveKind === 'mirror'
   const host = activeSourceHost.trim()
+  if (sourceMode === 'auto') {
+    const title =
+      activeSourceKind === 'direct'
+        ? zh
+          ? '智能优选 · GitHub 直连'
+          : 'Smart Auto · GitHub Direct'
+        : activeSourceKind === 'mirror'
+          ? zh
+            ? '智能优选 · 国内镜像'
+            : 'Smart Auto · CN Mirror'
+          : zh
+            ? '智能优选线路（推荐）'
+            : 'Smart Auto Route (Recommended)'
+    const detail = host
+      ? activeSourceKind === 'direct'
+        ? zh
+          ? `当前节点：${host}（代理/VPN 优先直连）`
+          : `Node: ${host} (direct preferred over proxy/VPN)`
+        : zh
+          ? `当前节点：${host}（自动择优 · 断点续传）`
+          : `Node: ${host} (auto race · resumable)`
+      : zh
+        ? '检测到代理或 VPN 时优先官方直连，直连较慢时自动切换国内加速镜像'
+        : 'Prefers GitHub Direct with VPN/proxy and automatically fails over to fast mirrors'
+    return {
+      title,
+      detail,
+      switchLabel: zh ? '切到 GitHub 直连' : 'Switch to Direct',
+      isMirror,
+    }
+  }
   if (sourceMode === 'mirror') {
     const title = isMirror
       ? zh
@@ -292,7 +330,7 @@ export function formatUpdateRouteSummary(
   return {
     title: zh ? 'GitHub 官方直连' : 'GitHub Direct',
     detail: zh ? '直接从 github.com 多线程下载' : 'Direct multi-thread download from github.com',
-    switchLabel: zh ? '切到国内加速' : 'Use CN Mirror',
+    switchLabel: zh ? '切回智能优选' : 'Use Smart Auto',
     isMirror: false,
   }
 }
@@ -345,6 +383,12 @@ export function getUpdateDialogCopy(language?: string) {
   }
 }
 
+function normalizeUpdateSourceMode(value?: string | null): UpdateSourceMode {
+  if (value === 'direct') return 'direct'
+  if (value === 'mirror') return 'mirror'
+  return 'auto'
+}
+
 function isNativeAndroidUpdaterAvailable(): boolean {
   return platform.type === 'mobile' && Capacitor.isNativePlatform()
 }
@@ -354,19 +398,20 @@ export async function refreshUpdateDownloadSource(): Promise<void> {
   try {
     const info = await yachiyoUpdateNative.getDownloadSource()
     if (info.available === false) return
+    const nextMode = normalizeUpdateSourceMode(info.mode)
     useUpdateStore.setState({
-      sourceMode: info.mode === 'direct' ? 'direct' : 'mirror',
-      activeSourceKind: info.activeSourceKind || info.mode || 'mirror',
+      sourceMode: nextMode,
+      activeSourceKind: info.activeSourceKind || (nextMode === 'direct' ? 'direct' : nextMode === 'mirror' ? 'mirror' : ''),
       activeSourceHost: info.activeSourceHost || '',
     })
   } catch {
-    // Non-fatal: keep default source mode.
+    // Non-fatal: keep current source mode.
   }
 }
 
 export async function switchUpdateDownloadSource(targetMode?: UpdateSourceMode): Promise<void> {
   const state = useUpdateStore.getState()
-  const nextMode: UpdateSourceMode = targetMode ?? (state.sourceMode === 'mirror' ? 'direct' : 'mirror')
+  const nextMode: UpdateSourceMode = targetMode ?? (state.sourceMode === 'direct' ? 'auto' : 'direct')
   useUpdateStore.setState({ switchingSource: true })
   try {
     if (isNativeAndroidUpdaterAvailable()) {
@@ -374,9 +419,11 @@ export async function switchUpdateDownloadSource(targetMode?: UpdateSourceMode):
       if (result.available === false) {
         throw new Error(result.reason || 'feature_disabled')
       }
+      const resolvedMode = normalizeUpdateSourceMode(result.mode)
       useUpdateStore.setState({
-        sourceMode: result.mode,
-        activeSourceKind: result.activeSourceKind || result.mode,
+        sourceMode: resolvedMode,
+        activeSourceKind:
+          result.activeSourceKind || (resolvedMode === 'direct' ? 'direct' : resolvedMode === 'mirror' ? 'mirror' : ''),
         activeSourceHost: result.activeSourceHost || '',
         switchingSource: false,
       })
@@ -387,14 +434,16 @@ export async function switchUpdateDownloadSource(targetMode?: UpdateSourceMode):
     }
     useUpdateStore.setState({
       sourceMode: nextMode,
-      activeSourceKind: nextMode,
+      activeSourceKind: nextMode === 'direct' ? 'direct' : nextMode === 'mirror' ? 'mirror' : '',
       activeSourceHost: nextMode === 'direct' ? 'github.com' : '',
       switchingSource: false,
     })
   } catch (error) {
+    const code = error instanceof Error ? error.message : typeof error === 'string' ? error : null
     useUpdateStore.setState({
       switchingSource: false,
       error: humanizeUpdateError(error),
+      lastErrorCode: code,
     })
   }
 }
@@ -409,22 +458,28 @@ export function selectUpdateApkVariant(url: string): void {
   })
 }
 
+let awaitingPermissionSettingsReturn = false
+
 export async function requestInstallUpdate() {
   try {
     await platform.installUpdate()
+    awaitingPermissionSettingsReturn = false
   } catch (error) {
     if (error instanceof Error && error.message === 'install_permission_required') {
       useUpdateStore.setState({
         status: 'permission-required',
         error: null,
+        lastErrorCode: 'install_permission_required',
         dialogOpen: true,
         dismissedVersion: null,
       })
       return
     }
+    const code = error instanceof Error ? error.message : typeof error === 'string' ? error : null
     useUpdateStore.setState({
       status: 'error',
       error: humanizeUpdateError(error),
+      lastErrorCode: code,
       dialogOpen: true,
       dismissedVersion: null,
     })
@@ -433,14 +488,22 @@ export async function requestInstallUpdate() {
 
 export async function openUpdateInstallPermissionSettings() {
   try {
-    await platform.openUpdateInstallPermissionSettings?.()
+    awaitingPermissionSettingsReturn = true
+    if (platform.openUpdateInstallPermissionSettings) {
+      await platform.openUpdateInstallPermissionSettings()
+    } else if (isNativeAndroidUpdaterAvailable()) {
+      await yachiyoUpdateNative.openInstallPermissionSettings()
+    }
     // Keep this state while Android Settings is in front. The visibility
-    // listener below retries installation as soon as the user returns.
+    // listener below retries installation once as soon as the user returns.
     useUpdateStore.setState({ status: 'permission-required', error: null })
-  } catch {
+  } catch (error) {
+    awaitingPermissionSettingsReturn = false
+    const code = error instanceof Error ? error.message : typeof error === 'string' ? error : null
     useUpdateStore.setState({
       status: 'error',
-      error: t('Update failed'),
+      error: humanizeUpdateError(error),
+      lastErrorCode: code,
       dialogOpen: true,
       dismissedVersion: null,
     })
@@ -455,20 +518,21 @@ export async function downloadUpdate(options?: { silent?: boolean; wifiOnly?: bo
     bytesPerSecond: 0,
     paused: false,
     error: null,
+    lastErrorCode: null,
     ...(options?.silent ? {} : { dismissedVersion: null }),
   })
   try {
     if (isNativeAndroidUpdaterAvailable() && state.version && state.apk) {
-      const payload = {
+      // Never pass 'mirror'/'direct' when in 'auto' mode so starting a download cannot overwrite native auto-routing.
+      const response = await yachiyoUpdateNative.downloadUpdate({
         version: state.version,
         url: state.apk.url,
         size: state.apk.size,
         sha256: state.apk.sha256,
         sha256SidecarUrl: state.apk.sha256SidecarUrl,
-        sourceMode: state.sourceMode,
-        ...(options?.wifiOnly ? { wifiOnly: true } : {}),
-      } as Parameters<typeof yachiyoUpdateNative.downloadUpdate>[0]
-      const response = await yachiyoUpdateNative.downloadUpdate(payload)
+        ...(state.sourceMode !== 'auto' ? { sourceMode: state.sourceMode } : {}),
+        ...(options?.wifiOnly !== undefined ? { wifiOnly: options.wifiOnly } : {}),
+      })
       if (response && response.available === false) {
         throw new Error(response.reason || 'feature_disabled')
       }
@@ -483,8 +547,17 @@ export async function downloadUpdate(options?: { silent?: boolean; wifiOnly?: bo
     await platform.downloadUpdate?.()
     startUpdateDownloadMonitor()
   } catch (error) {
+    const code = error instanceof Error ? error.message : typeof error === 'string' ? error : null
     const message = humanizeUpdateError(error)
-    useUpdateStore.setState({ status: 'error', error: message, progress: 0, bytesPerSecond: 0, paused: false })
+    useUpdateStore.setState({
+      status: 'error',
+      error: message,
+      lastErrorCode: code,
+      progress: 0,
+      bytesPerSecond: 0,
+      paused: false,
+      dismissedVersion: null,
+    })
   }
 }
 
@@ -498,16 +571,50 @@ export async function pauseUpdateDownload() {
     } else if (isNativeAndroidUpdaterAvailable()) {
       await yachiyoUpdateNative.pauseDownload({ version })
     }
-    useUpdateStore.setState({ status: 'available', paused: true, bytesPerSecond: 0, error: null })
+    useUpdateStore.setState({ status: 'available', paused: true, bytesPerSecond: 0, error: null, lastErrorCode: null })
   } catch (error) {
-    useUpdateStore.setState({ status: 'error', error: humanizeUpdateError(error) })
+    const code = error instanceof Error ? error.message : typeof error === 'string' ? error : null
+    useUpdateStore.setState({ status: 'error', error: humanizeUpdateError(error), lastErrorCode: code })
+  }
+}
+
+export async function cancelUpdateDownload() {
+  const { version } = useUpdateStore.getState()
+  stopUpdateDownloadMonitor()
+  awaitingPermissionSettingsReturn = false
+  try {
+    if (version) {
+      if (platform.cancelUpdate) {
+        await platform.cancelUpdate(version)
+      } else if (isNativeAndroidUpdaterAvailable()) {
+        await yachiyoUpdateNative.cancelDownload({ version })
+      }
+    }
+    useUpdateStore.setState({
+      status: 'idle',
+      progress: 0,
+      bytesDownloaded: 0,
+      bytesTotal: 0,
+      bytesPerSecond: 0,
+      paused: false,
+      error: null,
+      lastErrorCode: null,
+      dismissedVersion: null,
+      dialogOpen: false,
+    })
+  } catch (error) {
+    const code = error instanceof Error ? error.message : typeof error === 'string' ? error : null
+    useUpdateStore.setState({ status: 'error', error: humanizeUpdateError(error), lastErrorCode: code })
   }
 }
 
 export async function retryUpdateAction() {
   useUpdateStore.setState({ dismissedVersion: null, dialogOpen: true })
   const state = useUpdateStore.getState()
-  if (state.version && (state.apk || state.bytesTotal > 0)) {
+  const missingMetadata =
+    state.lastErrorCode === 'update_metadata_missing' ||
+    state.error === humanizeUpdateError('update_metadata_missing')
+  if (!missingMetadata && state.version && state.apk) {
     await downloadUpdate()
     return
   }
@@ -595,11 +702,11 @@ export async function checkForUpdates(options?: { manual?: boolean }) {
           return
         }
         const nextSourceMode: UpdateSourceMode =
-          nativeResult.sourceMode === 'direct'
-            ? 'direct'
-            : nativeResult.sourceMode === 'mirror'
-              ? 'mirror'
-              : useUpdateStore.getState().sourceMode
+          nativeResult.sourceMode === 'auto' ||
+          nativeResult.sourceMode === 'direct' ||
+          nativeResult.sourceMode === 'mirror'
+            ? nativeResult.sourceMode
+            : useUpdateStore.getState().sourceMode
         if (nativeResult.available && nativeResult.version && nativeResult.apk) {
           const { dismissedVersion, dialogOpen } = useUpdateStore.getState()
           const nextDismissedVersion = manual
@@ -621,9 +728,11 @@ export async function checkForUpdates(options?: { manual?: boolean }) {
             progress: 0,
             paused: false,
             sourceMode: nextSourceMode,
-            activeSourceKind: nextSourceMode,
+            activeSourceKind:
+              nextSourceMode === 'direct' ? 'direct' : nextSourceMode === 'mirror' ? 'mirror' : '',
             activeSourceHost: nextSourceMode === 'direct' ? 'github.com' : '',
             error: null,
+            lastErrorCode: null,
             dismissedVersion: nextDismissedVersion,
             dialogOpen: manual ? true : dialogOpen,
           })
@@ -652,6 +761,7 @@ export async function checkForUpdates(options?: { manual?: boolean }) {
         useUpdateStore.setState({
           status: 'error',
           error: message,
+          lastErrorCode: code || null,
           ...(manual ? { dismissedVersion: null, dialogOpen: true } : {}),
         })
       }
@@ -685,19 +795,25 @@ export function cancelStartupUpdateCheck() {
   }
 }
 
-/** Explicitly opens the update dialog across every state (triggering a manual check when idle). */
-export function openUpdateDialog() {
+/** Explicitly opens the update dialog across every state; restores persisted native APK before hitting network when idle. */
+export async function openUpdateDialog(): Promise<void> {
   const state = useUpdateStore.getState()
-  if (state.status === 'idle') {
-    void checkForUpdates({ manual: true })
+  if (state.status !== 'idle') {
+    useUpdateStore.setState({ dialogOpen: true, dismissedVersion: null })
     return
   }
-  useUpdateStore.setState({ dialogOpen: true, dismissedVersion: null })
+  await restorePendingInstall()
+  const restored = useUpdateStore.getState()
+  if (restored.status !== 'idle') {
+    useUpdateStore.setState({ dialogOpen: true, dismissedVersion: null })
+    return
+  }
+  await checkForUpdates({ manual: true })
 }
 
 /** Allows Settings, About, Dock quick menu, and notifications to reopen or initiate an update dialog. */
 export function reopenUpdateDialog() {
-  openUpdateDialog()
+  return openUpdateDialog()
 }
 
 /** Shared entrypoint for manual check actions (Dock quick menu, Settings, About). */
@@ -727,7 +843,7 @@ export function applyNativeUpdateDownloadStatus(result: NativeUpdateDownloadStat
   const current = useUpdateStore.getState()
   const version = result.version || current.version
   const sourcePatch: Partial<UpdateState> = {}
-  if (result.sourceMode === 'mirror' || result.sourceMode === 'direct') {
+  if (result.sourceMode === 'auto' || result.sourceMode === 'mirror' || result.sourceMode === 'direct') {
     sourcePatch.sourceMode = result.sourceMode
   }
   if (result.activeSourceKind !== undefined) {
@@ -781,6 +897,7 @@ export function applyNativeUpdateDownloadStatus(result: NativeUpdateDownloadStat
     return false
   }
   if (result.status === 'failed') {
+    const code = result.error || 'update_download_failed'
     useUpdateStore.setState({
       ...sourcePatch,
       status: 'error',
@@ -790,7 +907,9 @@ export function applyNativeUpdateDownloadStatus(result: NativeUpdateDownloadStat
       bytesTotal: Math.max(0, result.bytesTotal ?? current.bytesTotal),
       bytesPerSecond: 0,
       paused: false,
-      error: humanizeUpdateError(result.error || 'update_download_failed'),
+      error: humanizeUpdateError(code),
+      lastErrorCode: code,
+      dismissedVersion: null,
     })
     return false
   }
@@ -871,8 +990,8 @@ export function startUpdateDownloadMonitor() {
  * Initialize update event listeners for desktop and Android.
  * Idempotent — safe to call multiple times (e.g., during hot reload).
  */
-export function initUpdateListeners() {
-  if (initialized) return
+export function initUpdateListeners(): () => void {
+  if (initialized) return () => undefined
   initialized = true
 
   if (platform.onUpdaterChecking) {
@@ -943,23 +1062,41 @@ export function initUpdateListeners() {
       useUpdateStore.setState({
         status: 'error',
         error: message,
+        lastErrorCode: data.message || null,
         progress: 0,
         bytesPerSecond: 0,
         paused: false,
+        dismissedVersion: null,
       })
     })
   }
 
+  let onVisibilityChange: (() => void) | null = null
   if (platform.type === 'mobile' && typeof document !== 'undefined') {
-    document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible' && useUpdateStore.getState().status === 'permission-required') {
+    onVisibilityChange = () => {
+      if (
+        document.visibilityState === 'visible' &&
+        awaitingPermissionSettingsReturn &&
+        useUpdateStore.getState().status === 'permission-required'
+      ) {
+        awaitingPermissionSettingsReturn = false
         void requestInstallUpdate()
       }
-    })
+    }
+    document.addEventListener('visibilitychange', onVisibilityChange)
   }
 
   void refreshUpdateDownloadSource()
   void restorePendingInstall()
+
+  return () => {
+    if (onVisibilityChange && typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+      onVisibilityChange = null
+    }
+    awaitingPermissionSettingsReturn = false
+    initialized = false
+  }
 }
 
 /**
@@ -967,10 +1104,14 @@ export function initUpdateListeners() {
  * (e.g. the download finished after the user closed the app).
  */
 export async function restorePendingInstall() {
-  if (platform.type !== 'mobile' || !platform.getUpdateDownloadStatus) return
+  if (platform.type !== 'mobile' || (!platform.getUpdateDownloadStatus && !isNativeAndroidUpdaterAvailable())) return
   const task = (async () => {
     try {
-      const result = await platform.getUpdateDownloadStatus?.()
+      const result = platform.getUpdateDownloadStatus
+        ? await platform.getUpdateDownloadStatus()
+        : isNativeAndroidUpdaterAvailable()
+          ? await yachiyoUpdateNative.getDownloadStatus()
+          : undefined
       if (result && applyNativeUpdateDownloadStatus(result)) startUpdateDownloadMonitor()
     } catch {
       // A missing or unverifiable file simply leaves the updater idle.

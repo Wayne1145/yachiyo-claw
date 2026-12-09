@@ -23,6 +23,7 @@ import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardCopyOption;
@@ -103,6 +104,13 @@ public final class YachiyoSandboxPlugin extends Plugin {
         );
         pool.allowCoreThreadTimeOut(true);
         return pool;
+    }
+
+    static void writeFileAtomically(File target, byte[] bytes, boolean createOnly) throws IOException {
+        if (createOnly && Files.exists(target.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException("sandbox_file_already_exists");
+        }
+        writeAtomically(target, bytes);
     }
 
     private static void writeAtomically(File target, byte[] bytes) throws IOException {
@@ -528,13 +536,14 @@ public final class YachiyoSandboxPlugin extends Plugin {
     public void write(PluginCall call) {
         String filePath = call.getString("filePath", "");
         String content = call.getString("content", "");
+        boolean createOnly = Boolean.TRUE.equals(call.getBoolean("createOnly", false));
         fileExecutor.execute(() -> {
             try {
                 File target = resolveWorkspace(call, filePath, true);
                 byte[] bytes = content.getBytes(StandardCharsets.UTF_8);
                 if (bytes.length > MAX_FILE_BYTES) throw new IOException("sandbox_file_too_large");
                 synchronized (lockForPath(target)) {
-                    writeAtomically(target, bytes);
+                    writeFileAtomically(target, bytes, createOnly);
                 }
                 call.resolve(new JSObject().put("success", true));
             } catch (Exception error) {
@@ -730,7 +739,7 @@ public final class YachiyoSandboxPlugin extends Plugin {
                     java.util.Arrays.sort(children, (left, right) -> left.getName().compareToIgnoreCase(right.getName()));
                     for (File child : children) {
                         if (output.length() >= MAX_OUTPUT_BYTES) break;
-                        if (child.getName().endsWith(".yachiyo.tmp")) continue;
+                        if (child.getName().endsWith(".yachiyo.tmp") || Files.isSymbolicLink(child.toPath())) continue;
                         output.append(child.isDirectory() ? "d" : "-")
                             .append('\t').append(child.length()).append('\t').append(child.getName()).append('\n');
                     }

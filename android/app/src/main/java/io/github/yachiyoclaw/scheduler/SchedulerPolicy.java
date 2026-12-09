@@ -1,18 +1,42 @@
 package io.github.yachiyoclaw.scheduler;
 
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
+import java.time.ZonedDateTime;
+
 /** Pure scheduling policy kept Android-free so lease and recurrence rules have fast JVM tests. */
 public final class SchedulerPolicy {
     private SchedulerPolicy() {}
 
     public static long nextRunAt(String repeat, long previousRunAt, long now) {
+        return nextRunAt(repeat, previousRunAt, now, "UTC");
+    }
+
+    public static long nextRunAt(String repeat, long previousRunAt, long now, String timezone) {
         if ("once".equals(repeat)) return previousRunAt;
-        long interval;
-        if ("daily".equals(repeat)) interval = 24 * 60 * 60 * 1000L;
-        else if ("weekly".equals(repeat)) interval = 7 * 24 * 60 * 60 * 1000L;
-        else throw new IllegalArgumentException("repeat_invalid");
-        long next = previousRunAt + interval;
-        while (next <= now) next += interval;
-        return next;
+        boolean daily = "daily".equals(repeat);
+        boolean weekly = "weekly".equals(repeat);
+        if (!daily && !weekly) throw new IllegalArgumentException("repeat_invalid");
+
+        ZoneId zone = resolveZoneId(timezone);
+        ZonedDateTime cursor = Instant.ofEpochMilli(previousRunAt).atZone(zone);
+        ZonedDateTime nowZoned = Instant.ofEpochMilli(now).atZone(zone);
+        do {
+            cursor = daily ? cursor.plusDays(1) : cursor.plusWeeks(1);
+        } while (!cursor.isAfter(nowZoned));
+        return cursor.toInstant().toEpochMilli();
+    }
+
+    static ZoneId resolveZoneId(String timezone) {
+        if (timezone == null || timezone.trim().isEmpty()) {
+            return ZoneOffset.UTC;
+        }
+        try {
+            return ZoneId.of(timezone.trim());
+        } catch (Exception ignored) {
+            return ZoneOffset.UTC;
+        }
     }
 
     public static boolean canClaim(String status, long leaseExpiresAt, long now) {

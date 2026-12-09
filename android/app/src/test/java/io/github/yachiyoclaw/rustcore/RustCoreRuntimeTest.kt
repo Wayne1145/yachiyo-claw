@@ -3,6 +3,10 @@ package io.github.yachiyoclaw.rustcore
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.nio.file.Files
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -206,6 +210,56 @@ class RustCoreRuntimeTest {
         assertFalse(RustCoreRuntime.runWarmUpTask(unavailableRuntime))
         assertFalse(unavailableRuntime.isInitialized())
         assertEquals(listOf("log" to "warn"), diagnostics)
+    }
+
+    @Test
+    fun ensureInitializedCoalescesConcurrentWarmUpAndForegroundCallersSingleFlight() {
+        val initCalls = AtomicInteger(0)
+        val attachCalls = AtomicInteger(0)
+        val initEntered = CountDownLatch(1)
+        val allowInitFinish = CountDownLatch(1)
+        val slowBackend = object : FakeRustCoreBackend(available = true) {
+            override fun attachHost(hostBridge: RustHostBridge?): String {
+                attachCalls.incrementAndGet()
+                return super.attachHost(hostBridge)
+            }
+
+            override fun init(dbPath: String, proxyUrl: String?): String {
+                initCalls.incrementAndGet()
+                initEntered.countDown()
+                allowInitFinish.await(5, TimeUnit.SECONDS)
+                return super.init(dbPath, proxyUrl)
+            }
+        }
+        val runtime = RustCoreRuntime(
+            slowBackend,
+            ":memory:",
+            createTestBridge("http://127.0.0.1:7890"),
+            RustCoreDiagnosticSink { _, _ -> },
+        )
+
+        val pool = Executors.newFixedThreadPool(6)
+        try {
+            val startGate = CountDownLatch(1)
+            val futures = (0 until 6).map {
+                pool.submit<Boolean> {
+                    startGate.await(5, TimeUnit.SECONDS)
+                    runtime.ensureInitialized()
+                }
+            }
+            startGate.countDown()
+            assertTrue(initEntered.await(5, TimeUnit.SECONDS))
+            Thread.sleep(25)
+            allowInitFinish.countDown()
+
+            val results = futures.map { it.get(5, TimeUnit.SECONDS) }
+            assertTrue(results.all { it })
+            assertEquals(1, attachCalls.get())
+            assertEquals(1, initCalls.get())
+            assertTrue(runtime.isInitialized())
+        } finally {
+            pool.shutdownNow()
+        }
     }
 
     @Test
@@ -414,7 +468,7 @@ class RustCoreRuntimeTest {
         )
     }
 
-    private class FakeRustCoreBackend(
+    private open class FakeRustCoreBackend(
         private val available: Boolean,
         private val loadError: String? = null,
     ) : RustCoreBackend {

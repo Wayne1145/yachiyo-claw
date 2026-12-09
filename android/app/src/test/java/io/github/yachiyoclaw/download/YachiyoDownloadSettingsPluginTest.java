@@ -48,9 +48,10 @@ public class YachiyoDownloadSettingsPluginTest {
     }
 
     @Test
-    public void validatesAndParsesHttpHttpsAndSocks5ProxySettings() {
+    public void validatesAndParsesHttpAndSocks5ProxySettingsWithoutSynchronousDns() {
         assertTrue(YachiyoDownloadSettingsPlugin.isValidProxy("http://127.0.0.1:7890"));
-        assertTrue(YachiyoDownloadSettingsPlugin.isValidProxy("https://proxy.example.com:8443"));
+        assertFalse(YachiyoDownloadSettingsPlugin.isValidProxy("https://proxy.example.com:8443"));
+        assertNull(YachiyoDownloadSettingsPlugin.parseExplicitProxy("https://proxy.example.com:8443"));
         assertTrue(YachiyoDownloadSettingsPlugin.isValidProxy("socks5://127.0.0.1:7891"));
         assertTrue(YachiyoDownloadSettingsPlugin.isValidProxy("socks://127.0.0.1:1080"));
         assertFalse(YachiyoDownloadSettingsPlugin.isValidProxy("ftp://127.0.0.1:21"));
@@ -61,12 +62,29 @@ public class YachiyoDownloadSettingsPluginTest {
         assertNotNull(socks);
         assertEquals(Proxy.Type.SOCKS, socks.type());
         assertEquals(7891, ((InetSocketAddress) socks.address()).getPort());
+        assertTrue(((InetSocketAddress) socks.address()).isUnresolved());
+
+        Proxy http = YachiyoDownloadSettingsPlugin.parseExplicitProxy("http://proxy.example.com:7890");
+        assertNotNull(http);
+        assertEquals(Proxy.Type.HTTP, http.type());
+        assertEquals(7890, ((InetSocketAddress) http.address()).getPort());
+        assertTrue(((InetSocketAddress) http.address()).isUnresolved());
+    }
+
+    @Test
+    public void doesNotLockNonCnRegionInitializationWhenVpnOrProxyIsActive() {
+        assertFalse(YachiyoDownloadSettingsPlugin.shouldPersistRegionInitialization("JP", true));
+        assertFalse(YachiyoDownloadSettingsPlugin.shouldPersistRegionInitialization("US", true));
+        assertTrue(YachiyoDownloadSettingsPlugin.shouldPersistRegionInitialization("CN", true));
+        assertTrue(YachiyoDownloadSettingsPlugin.shouldPersistRegionInitialization("US", false));
+        assertTrue(YachiyoDownloadSettingsPlugin.shouldPersistRegionInitialization("CN", false));
+        assertFalse(YachiyoDownloadSettingsPlugin.shouldPersistRegionInitialization("", false));
     }
 
     @Test
     public void inheritsSystemProxySelectorAndConnectivityProxyWithExclusionList() throws Exception {
         URI github = new URI("https://github.com/Wayne1145/yachiyo-claw/releases/latest");
-        Proxy selectorProxy = new Proxy(Proxy.Type.HTTP, new InetSocketAddress("127.0.0.1", 7890));
+        Proxy selectorProxy = new Proxy(Proxy.Type.HTTP, InetSocketAddress.createUnresolved("127.0.0.1", 7890));
         ProxySelector fakeSelector = new ProxySelector() {
             @Override public List<Proxy> select(URI uri) { return Collections.singletonList(selectorProxy); }
             @Override public void connectFailed(URI uri, SocketAddress sa, IOException ioe) {}
@@ -83,6 +101,7 @@ public class YachiyoDownloadSettingsPluginTest {
         assertNotNull(explicit);
         assertEquals(Proxy.Type.SOCKS, explicit.type());
         assertEquals(7891, ((InetSocketAddress) explicit.address()).getPort());
+        assertTrue(((InetSocketAddress) explicit.address()).isUnresolved());
 
         // 2. When no custom app proxy is set, inherits JVM/Android ProxySelector.
         Proxy fromSelector = YachiyoDownloadSettingsPlugin.resolveProxy(
@@ -97,6 +116,7 @@ public class YachiyoDownloadSettingsPluginTest {
         assertNotNull(fromSystem);
         assertEquals(Proxy.Type.HTTP, fromSystem.type());
         assertEquals(7890, ((InetSocketAddress) fromSystem.address()).getPort());
+        assertTrue(((InetSocketAddress) fromSystem.address()).isUnresolved());
 
         // 4. Exclusion list bypasses system proxy cleanly.
         assertNull(YachiyoDownloadSettingsPlugin.resolveProxy(

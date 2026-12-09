@@ -39,14 +39,17 @@ export interface Live2DGestureInput {
   currentDistance: number
   pinching: boolean
   stageRect: Live2DGestureStageRect
+  /** When true, defer the hard [0.25, 4] scale clamp so callers can apply rubber-band resistance until release. */
+  allowOvershoot?: boolean
 }
 
 /**
  * Computes focal-point anchored pan & pinch-zoom transform:
  * - Single finger (`pinching = false`): pure translation (`scaleRatio = 1`).
  * - Two fingers (`pinching = true`): clamps finger span to `PINCH_MIN_SPAN_PX` to prevent
- *   explosive close-finger zoom spikes, clamps scale to `[0.25, 4]`, and anchors the exact
- *   model point under the midpoint between the two fingers so faces stay locked under fingers.
+ *   explosive close-finger zoom spikes, clamps scale to `[0.25, 4]` (or soft overshoot bounds when
+ *   `allowOvershoot` is enabled for rubber-band elasticity), and anchors the exact model point
+ *   under the midpoint between the two fingers so faces stay locked under fingers.
  */
 export function computeLive2DGestureTransform(input: Live2DGestureInput): Live2DTransform {
   const width = Math.max(1, finiteOr(input.stageRect.width, 1))
@@ -59,12 +62,14 @@ export function computeLive2DGestureTransform(input: Live2DGestureInput): Live2D
   const currFocalX = (input.currentCenterX - rectLeft) / width - 0.5
   const currFocalY = (input.currentCenterY - rectTop) / height - 0.5
 
-  const baseScale = Math.min(4, Math.max(0.25, finiteOr(input.startTransform.scale, 1)))
+  const minScale = input.allowOvershoot ? 0.12 : 0.25
+  const maxScale = input.allowOvershoot ? 8 : 4
+  const baseScale = Math.min(maxScale, Math.max(minScale, finiteOr(input.startTransform.scale, 1)))
   let nextScale = baseScale
   if (input.pinching) {
     const safeStartDist = Math.max(PINCH_MIN_SPAN_PX, finiteOr(input.startDistance, PINCH_MIN_SPAN_PX))
     const safeCurrDist = Math.max(PINCH_MIN_SPAN_PX, finiteOr(input.currentDistance, PINCH_MIN_SPAN_PX))
-    nextScale = Math.min(4, Math.max(0.25, baseScale * (safeCurrDist / safeStartDist)))
+    nextScale = Math.min(maxScale, Math.max(minScale, baseScale * (safeCurrDist / safeStartDist)))
   }
   const scaleRatio = nextScale / Math.max(0.01, baseScale)
   const startOffsetX = finiteOr(input.startTransform.offsetX, 0)

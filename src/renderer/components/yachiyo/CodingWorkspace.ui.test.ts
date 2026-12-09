@@ -174,7 +174,7 @@ describe('Coding IDE clean-room flagship layout, modular architecture & Liquid G
     expect(workspaceSource).toMatch(/triggerPrimaryRun\s*=\s*useCallback\(\(\)\s*=>\s*\{\s*selectTab\('run'\)/s)
     expect(workspaceSource).toContain("onShowRuns={() => selectTab('run')}")
     expect(workspaceSource).toContain('hasUnsavedRef.current = false')
-    expect(workspaceSource).toContain("onBack: () => void navigate({ to: '/develop' })")
+    expect(workspaceSource).toContain('onBack: navigateBackAnimated')
 
     // Touch targets >= 44px for Diff Reject/Apply, SAF write-back, and AI retry buttons
     expect(changesViewSource).toContain('coding-diff-action-btn coding-diff-action-reject')
@@ -266,7 +266,8 @@ describe('Coding IDE clean-room flagship layout, modular architecture & Liquid G
     expect(conversationSource).toContain('useAppleRubberBand')
     expect(changesViewSource).toContain('useAppleRubberBand')
     expect(runSource).toContain('useAppleRubberBand')
-    expect(codeSource).not.toContain('useAppleRubberBand')
+    expect(codeSource).toContain('useAppleRubberBand')
+    expect(codingModules['CodingFileExplorerSheet.tsx']).toContain('attachAppleRubberBand')
 
     // Horizontal swipe-blocking on all wide scrollable surfaces inside Coding IDE
     expect(homeSource).toMatch(/coding-filter-pills[\s\S]{0,120}data-yachiyo-tab-swipe="block"/)
@@ -343,6 +344,43 @@ describe('Coding IDE clean-room flagship layout, modular architecture & Liquid G
     expect(workspaceJava).toContain('if (createdNew)')
     expect(workspaceJava).toContain('.saf-manifest')
     expect(workspaceJava).not.toContain('createFile("application/octet-stream"')
+
+    // Round-7 P0/P1 contracts (#638 P0-6/P0-7/P1-12 + #636 P0-2/P0-3):
+    // createOnly atomic guard + symlink filter + non-destructive approval denial,
+    // uncontrolled IME-safe <textarea> + Android insertLineBreak auto-indent + 16 MiB history budget + viewport windowing,
+    // save preserves edit mode/undo + guarded run navigation + bounded incremental log buffer + preview unmount stop,
+    // uncapped card-rect FLIP expand/collapse + interactive left-edge swipe-back + inner-container rubber-band.
+    expect(sandboxJava).toContain('writeFileAtomically(File target, byte[] bytes, boolean createOnly)')
+    expect(sandboxJava).toContain('sandbox_file_already_exists')
+    expect(sandboxJava).toContain('Files.isSymbolicLink(child.toPath())')
+    expect(codeSource).toContain('createOnly: true')
+    expect(codeSource).toContain('flatFiles.includes(validated)')
+    expect(projectsSource).toContain("message === 'sandbox_background_approval_denied'")
+    expect(codeSource).toContain('defaultValue={content}')
+    expect(codeSource).not.toContain('value={content}')
+    expect(codeSource).toContain("nativeEvent?.inputType === 'insertLineBreak'")
+    expect(codeSource).toContain('computeVisibleLineWindow(')
+    expect(codeSource).toContain('highlightCodeLinesSlice(')
+    expect(codeSource).toContain('gutterWindow.topSpacerPx')
+    expect(codeSource).toContain('readonlyWindow.topSpacerPx')
+    expect(codeSource).toContain("triggerHaptic('confirm')")
+    expect(codeSource).toMatch(/save\s*=\s*useCallback[\s\S]{0,1100}setSavedContent\(liveContent\)/)
+    expect(codeSource).not.toMatch(/save\s*=\s*useCallback[\s\S]{0,1200}setEditing\(false\)/)
+    expect(editorHistorySource).toContain('EDITOR_HISTORY_MAX_BYTES = 16 * 1024 * 1024')
+    expect(editorHistorySource).toContain('enforceHistoryBudget')
+    expect(buildsSource).toContain('MAX_BUILD_LOG_BUFFER_CHARS = 256 * 1024')
+    expect(buildsSource).toContain('appendBuildLogChunk(')
+    expect(runSource).toContain('appendBuildLogChunk(')
+    expect(runSource).toContain('onGuardedNavigate')
+    expect(runSource).toContain('useAppleRubberBand(logContainerRef, logContentRef')
+    expect(runSource).toContain('useAppleRubberBand(artifactsScrollRef, artifactsPaneRef')
+    expect(workspaceSource).toContain('onGuardedNavigate={guardedNavigate}')
+    expect(workspaceSource).toContain('activePreviewRunsRef')
+    expect(workspaceSource).toContain('stopCodingBuildRun(run)')
+    expect(workspaceSource).toContain('navigateBackAnimated')
+    expect(workspaceSource).toContain('EDGE_ZONE_PX = 28')
+    expect(workspaceSource).not.toContain('Math.max(-64, Math.min(64')
+    expect(workspaceSource).not.toContain('Math.max(-180, Math.min(180')
   })
 
   it('routes static workspace copy through the Yachiyo translation catalog with full zh-Hans/en/zh-Hant parity', () => {
@@ -378,6 +416,8 @@ describe('Coding IDE clean-room flagship layout, modular architecture & Liquid G
       'coding_storage_insufficient',
       'coding_build_already_running',
       'coding_background_rejected',
+      'sandbox_background_approval_denied',
+      'sandbox_file_already_exists',
       'preview_cancelled',
       'coding_revert_conflict:src/app.ts',
       'coding_file_changed:src/app.ts',

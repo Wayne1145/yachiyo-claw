@@ -1,4 +1,5 @@
 import { type RefCallback, type RefObject, useCallback, useEffect, useRef } from 'react'
+import { triggerHaptic } from '@/mobile/haptics'
 
 export interface AppleRubberBandOptions {
   /** Allow elastic overscroll pull at the top edge (default: true, auto-false inside Vaul drawers). */
@@ -17,20 +18,25 @@ const DEFAULT_MAX_PULL_PX = 110
 const AXIS_LOCK_SLOP_PX = 6
 const AXIS_LOCK_RATIO = 1.25
 const RUBBER_BAND_COEFF = 0.55
-const SPRING_STIFFNESS = 320
-const SPRING_DAMPING = 35
+// Apple UIScrollView elastic snap-back (k=300, c=30.5, m=1 -> ζ ≈ 0.88): crisp, lively, zero jelly wobble.
+const SPRING_STIFFNESS = 300
+const SPRING_DAMPING = 30.5
 const SPRING_MASS = 1
 const REST_DISPLACEMENT_PX = 0.25
 const REST_VELOCITY_PX_S = 4
-const FLING_VELOCITY_RATIO = 0.18
+const FLING_IMPACT_RATIO = 0.24
 const MAX_INJECTED_VELOCITY = 1400
-const MIN_FLING_SPEED_PX_S = 320
-const FLING_WATCH_WINDOW_MS = 900
+const MIN_FLING_SPEED_PX_S = 280
 const VELOCITY_SAMPLE_WINDOW_MS = 80
+const SCROLL_VELOCITY_WINDOW_MS = 100
 const MAX_STEP_DT_S = 1 / 30
+const DEFAULT_FIRST_FRAME_DT_S = 1 / 120
+const HAPTIC_PULL_THRESHOLD_PX = 48
 
+// Note: `pre` is intentionally NOT excluded so vertical drags on code blocks still bounce;
+// horizontal code scrolling naturally wins via the 1.25x axis-lock ratio.
 const EXCLUDED_TARGET_SELECTOR =
-  '[data-yachiyo-bounce="block"], [data-yachiyo-tab-swipe="block"], canvas, [role="slider"], input[type="range"], pre'
+  '[data-yachiyo-bounce="block"], [data-yachiyo-tab-swipe="block"], canvas, [role="slider"], input[type="range"]'
 
 const claimedTouchEvents = new WeakSet<Event>()
 let activeBouncingContainers = 0
@@ -46,7 +52,10 @@ function setGlobalBouncingState(nextActive: boolean): void {
   }
 }
 
-function prefersReducedMotion(): boolean {
+export function prefersReducedMotion(): boolean {
+  if (typeof document !== 'undefined' && document.documentElement.dataset.yachiyoReducedMotion === 'true') {
+    return true
+  }
   if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false
   try {
     return window.matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -71,6 +80,25 @@ export function appleRubberBandOffset(
   return Math.sign(distance) * Math.min(maxPullPx, damped)
 }
 
+/**
+ * Exact inverse of `appleRubberBandOffset` for catching mid-flight bounce-backs with zero jump:
+ * x = |y| * d / (0.55 * (d - |y|))
+ */
+export function inverseAppleRubberBandOffset(offset: number, dimension: number): number {
+  if (offset === 0) return 0
+  const safeDimension = Math.max(120, Number.isFinite(dimension) ? dimension : 600)
+  const absOffset = Math.min(safeDimension * 0.92, Math.abs(offset))
+  const raw = (absOffset * safeDimension) / (RUBBER_BAND_COEFF * (safeDimension - absOffset))
+  return Math.sign(offset) * raw
+}
+
+/** Local derivative dy/dx of `appleRubberBandOffset` at a given damped visual offset. */
+function appleRubberBandSlope(offset: number, dimension: number): number {
+  const safeDimension = Math.max(120, Number.isFinite(dimension) ? dimension : 600)
+  const ratio = Math.min(0.92, Math.abs(offset) / safeDimension)
+  return RUBBER_BAND_COEFF * (1 - ratio) * (1 - ratio)
+}
+
 function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value))
 }
@@ -85,6 +113,11 @@ function isTargetExcluded(target: EventTarget | null, scroller: HTMLElement): bo
 
 interface VelocitySample {
   y: number
+  t: number
+}
+
+interface ScrollSample {
+  top: number
   t: number
 }
 
@@ -123,16 +156,32 @@ export function attachAppleRubberBand(
   let pulling = false
   let startedAtTop = false
   let startedAtBottom = false
+  let hapticThresholdFired = false
   let startX = 0
   let startY = 0
   let pullOriginY = 0
   let activeTouchId: number | null = null
   const samples: VelocitySample[] = []
 
-  // Fling-to-edge aftershock state
-  let flingVelocity = 0
-  let flingExpiresAt = 0
+  // Cached per-gesture geometry (avoids layout thrashing on every 120Hz touchmove)
+  let cachedClientHeight = scroller.clientHeight || (typeof window !== 'undefined' ? window.innerHeight : 640) || 640
+  let cachedScrollHeight = scroller.scrollHeight
+  let cachedMaxScroll = Math.max(0, cachedScrollHeight - cachedClientHeight)
+  let cachedScrollable = cachedMaxScroll > 1
+
+  // Real-time inertial fling watcher (replaces stale 900ms initial-velocity carry)
+  let flingArmed = false
   let lastScrollTop = scroller.scrollTop
+  const scrollSamples: ScrollSample[] = []
+
+  const nowMs = () => (typeof performance !== 'undefined' ? performance.now() : Date.now())
+
+  const refreshCachedMetrics = () => {
+    cachedClientHeight = scroller.clientHeight || (typeof window !== 'undefined' ? window.innerHeight : 640) || 640
+    cachedScrollHeight = scroller.scrollHeight
+    cachedMaxScroll = Math.max(0, cachedScrollHeight - cachedClientHeight)
+    cachedScrollable = cachedMaxScroll > 1
+  }
 
   const reportBouncing = (next: boolean) => {
     if (bouncingReported === next) return
@@ -164,16 +213,12 @@ export function attachAppleRubberBand(
 
   const stepSpring = (timestamp: number) => {
     rafId = 0
-    if (!lastFrameTime) {
-      lastFrameTime = timestamp
-      rafId = requestAnimationFrame(stepSpring)
-      return
-    }
-    const rawDt = (timestamp - lastFrameTime) / 1000
+    // Advance immediately on the first rAF frame (zero 1-frame release lag).
+    const rawDt = lastFrameTime > 0 ? (timestamp - lastFrameTime) / 1000 : DEFAULT_FIRST_FRAME_DT_S
     lastFrameTime = timestamp
-    const dt = Math.min(MAX_STEP_DT_S, Math.max(0.001, rawDt))
+    const dt = clamp(rawDt > 0 ? rawDt : DEFAULT_FIRST_FRAME_DT_S, 1 / 240, MAX_STEP_DT_S)
 
-    // Semi-implicit Euler spring integration toward target = 0 (Apple UIScrollView 290/28/1)
+    // Semi-implicit Euler spring integration toward target = 0 (Apple UIScrollView 300/30.5/1, ζ ≈ 0.88).
     const acceleration = (-SPRING_STIFFNESS * offset - SPRING_DAMPING * velocity) / SPRING_MASS
     velocity += acceleration * dt
     offset += velocity * dt
@@ -208,7 +253,7 @@ export function attachAppleRubberBand(
     }
     reportBouncing(true)
     if (!rafId) {
-      lastFrameTime = 0
+      lastFrameTime = nowMs()
       rafId = requestAnimationFrame(stepSpring)
     }
   }
@@ -230,13 +275,32 @@ export function attachAppleRubberBand(
     return ((last.y - first.y) / dtMs) * 1000
   }
 
-  const isAtTop = () => scroller.scrollTop <= 1
-  const isAtBottom = () => {
-    const maxScroll = scroller.scrollHeight - scroller.clientHeight
-    if (maxScroll <= 1) return true
-    return scroller.scrollTop >= maxScroll - 1
+  const recordScrollSample = (top: number, now: number) => {
+    scrollSamples.push({ top, t: now })
+    const cutoff = now - SCROLL_VELOCITY_WINDOW_MS
+    while (scrollSamples.length > 3 && scrollSamples[0].t < cutoff) {
+      scrollSamples.shift()
+    }
+    while (scrollSamples.length > 4) {
+      scrollSamples.shift()
+    }
   }
-  const canScrollVertically = () => scroller.scrollHeight > scroller.clientHeight + 1
+
+  const estimateScrollVelocityPxPerSec = (now: number): number => {
+    if (scrollSamples.length < 2) return 0
+    const last = scrollSamples[scrollSamples.length - 1]
+    if (now - last.t > SCROLL_VELOCITY_WINDOW_MS) return 0
+    const first = scrollSamples[0]
+    const dtMs = last.t - first.t
+    if (dtMs <= 1) return 0
+    return ((last.top - first.top) / dtMs) * 1000
+  }
+
+  const isAtTopCached = () => scroller.scrollTop <= 1
+  const isAtBottomCached = () => {
+    if (cachedMaxScroll <= 1) return true
+    return scroller.scrollTop >= cachedMaxScroll - 1
+  }
 
   const findTrackedTouch = (touches: TouchList): Touch | null => {
     if (activeTouchId === null) return touches[0] ?? null
@@ -261,11 +325,12 @@ export function attachAppleRubberBand(
     const touch = event.touches[0]
     if (!touch) return
 
-    // Cancel any active fling watcher on fresh touch.
-    flingVelocity = 0
-    flingExpiresAt = 0
+    refreshCachedMetrics()
+    flingArmed = false
+    scrollSamples.length = 0
 
-    // Catch mid-flight spring seamlessly if user grabs during bounce-back.
+    // Catch mid-flight spring seamlessly by inverting the current damped offset back into a virtual pull origin.
+    const caughtMidFlight = Math.abs(offset) >= REST_DISPLACEMENT_PX
     if (rafId) {
       cancelAnimationFrame(rafId)
       rafId = 0
@@ -273,17 +338,20 @@ export function attachAppleRubberBand(
     }
 
     tracking = true
-    axisLocked = 'none'
-    pulling = Math.abs(offset) >= REST_DISPLACEMENT_PX
-    startedAtTop = isAtTop()
-    startedAtBottom = isAtBottom()
+    axisLocked = caughtMidFlight ? 'vertical' : 'none'
+    pulling = caughtMidFlight
+    hapticThresholdFired = Math.abs(offset) >= HAPTIC_PULL_THRESHOLD_PX
+    startedAtTop = isAtTopCached()
+    startedAtBottom = isAtBottomCached()
     activeTouchId = touch.identifier
     startX = touch.clientX
     startY = touch.clientY
-    pullOriginY = touch.clientY
+    pullOriginY = caughtMidFlight
+      ? touch.clientY - inverseAppleRubberBandOffset(offset, cachedClientHeight)
+      : touch.clientY
     lastScrollTop = scroller.scrollTop
     samples.length = 0
-    recordSample(touch.clientY, event.timeStamp || performance.now())
+    recordSample(touch.clientY, event.timeStamp || nowMs())
   }
 
   const onTouchMove = (event: TouchEvent) => {
@@ -301,7 +369,7 @@ export function attachAppleRubberBand(
     const touch = findTrackedTouch(event.touches)
     if (!touch) return
 
-    const now = event.timeStamp || performance.now()
+    const now = event.timeStamp || nowMs()
     const totalDx = touch.clientX - startX
     const totalDy = touch.clientY - startY
     recordSample(touch.clientY, now)
@@ -322,12 +390,14 @@ export function attachAppleRubberBand(
 
     if (axisLocked !== 'vertical') return
 
-    const scrollable = canScrollVertically()
-    if (!scrollable && !alwaysBounce) return
+    if (!cachedScrollable && !alwaysBounce) return
+
+    const atTop = isAtTopCached()
+    const atBottom = isAtBottomCached()
 
     if (!pulling) {
-      const pullingDownAtTop = totalDy > 0 && allowTop && isAtTop()
-      const pullingUpAtBottom = totalDy < 0 && allowBottom && isAtBottom()
+      const pullingDownAtTop = totalDy > 0 && allowTop && atTop
+      const pullingUpAtBottom = totalDy < 0 && allowBottom && atBottom
       if (!pullingDownAtTop && !pullingUpAtBottom) {
         pullOriginY = touch.clientY
         return
@@ -339,8 +409,12 @@ export function attachAppleRubberBand(
 
     const rawPull = touch.clientY - pullOriginY
     // If user reversed direction back into normal scroll range, hand back to native scroll cleanly.
-    if ((rawPull < 0 && isAtTop() && scrollable && !isAtBottom()) || (rawPull > 0 && isAtBottom() && scrollable && !isAtTop())) {
+    if (
+      (rawPull < 0 && atTop && cachedScrollable && !atBottom) ||
+      (rawPull > 0 && atBottom && cachedScrollable && !atTop)
+    ) {
       pulling = false
+      hapticThresholdFired = false
       offset = 0
       velocity = 0
       resolvedTarget.style.removeProperty('transform')
@@ -360,8 +434,11 @@ export function attachAppleRubberBand(
       event.preventDefault()
     }
 
-    const dimension = scroller.clientHeight || window.innerHeight || 640
-    offset = appleRubberBandOffset(rawPull, dimension, maxPullPx)
+    offset = appleRubberBandOffset(rawPull, cachedClientHeight, maxPullPx)
+    if (!hapticThresholdFired && Math.abs(offset) >= HAPTIC_PULL_THRESHOLD_PX) {
+      hapticThresholdFired = true
+      triggerHaptic('impact-light')
+    }
     reportBouncing(true)
     applyTransform(offset)
   }
@@ -377,45 +454,57 @@ export function attachAppleRubberBand(
     samples.length = 0
 
     if (wasPulling || Math.abs(offset) >= REST_DISPLACEMENT_PX) {
-      startSpring(v * FLING_VELOCITY_RATIO)
+      // Transfer exact local damped velocity using dy/dx of the rubber-band curve.
+      const localSlope = appleRubberBandSlope(offset, cachedClientHeight)
+      startSpring(v * localSlope)
       return
     }
 
-    // Arm fling-to-edge impact watcher if user flicked briskly inside scroll range.
-    if (Math.abs(v) >= MIN_FLING_SPEED_PX_S && canScrollVertically()) {
-      flingVelocity = v
-      flingExpiresAt = (typeof performance !== 'undefined' ? performance.now() : Date.now()) + FLING_WATCH_WINDOW_MS
+    // Arm real-time inertial fling watcher if user flicked inside scroll range.
+    if (Math.abs(v) >= MIN_FLING_SPEED_PX_S && cachedScrollable) {
+      flingArmed = true
       lastScrollTop = scroller.scrollTop
+      scrollSamples.length = 0
+      recordScrollSample(lastScrollTop, nowMs())
     }
   }
 
   const onScroll = () => {
+    const now = nowMs()
     const currentTop = scroller.scrollTop
     const deltaTop = currentTop - lastScrollTop
     lastScrollTop = currentTop
 
-    if (!flingVelocity || tracking || pulling || prefersReducedMotion()) return
-    const now = typeof performance !== 'undefined' ? performance.now() : Date.now()
-    if (now > flingExpiresAt) {
-      flingVelocity = 0
+    if (tracking || pulling || prefersReducedMotion()) return
+    if (!flingArmed) return
+
+    recordScrollSample(currentTop, now)
+
+    const scrollVelocity = estimateScrollVelocityPxPerSec(now)
+    // Content movement velocity is opposite to scrollTop change:
+    // decreasing scrollTop -> positive content velocity (+dy at top);
+    // increasing scrollTop -> negative content velocity (-dy at bottom).
+    const contentVelocity = -scrollVelocity
+
+    // Refresh scroll metrics only when actually hitting an edge.
+    const atTop = currentTop <= 1
+    if (atTop && deltaTop <= 0 && allowTop) {
+      flingArmed = false
+      scrollSamples.length = 0
+      if (contentVelocity >= MIN_FLING_SPEED_PX_S) {
+        startSpring(contentVelocity * FLING_IMPACT_RATIO)
+      }
       return
     }
 
-    // Fling downward (content moving down, scrollTop decreasing -> positive velocity) hitting top edge
-    if (flingVelocity > 0 && deltaTop <= 0 && allowTop && isAtTop()) {
-      const impulse = flingVelocity * FLING_VELOCITY_RATIO
-      flingVelocity = 0
-      flingExpiresAt = 0
-      startSpring(impulse)
-      return
-    }
-
-    // Fling upward (content moving up, scrollTop increasing -> negative velocity) hitting bottom edge
-    if (flingVelocity < 0 && deltaTop >= 0 && allowBottom && isAtBottom()) {
-      const impulse = flingVelocity * FLING_VELOCITY_RATIO
-      flingVelocity = 0
-      flingExpiresAt = 0
-      startSpring(impulse)
+    const maxScroll = Math.max(0, scroller.scrollHeight - scroller.clientHeight)
+    const atBottom = maxScroll <= 1 || currentTop >= maxScroll - 1
+    if (atBottom && deltaTop >= 0 && allowBottom) {
+      flingArmed = false
+      scrollSamples.length = 0
+      if (-contentVelocity >= MIN_FLING_SPEED_PX_S) {
+        startSpring(contentVelocity * FLING_IMPACT_RATIO)
+      }
     }
   }
 
@@ -448,6 +537,7 @@ function isRefObject(value: unknown): value is RefObject<HTMLElement | null> {
  * Supports both ergonomic patterns:
  * 1. Callback ref: `const bounceRef = useAppleRubberBand({ alwaysBounce: true })` -> `<div ref={bounceRef} />`
  * 2. Existing refs: `useAppleRubberBand(scrollerRef, targetRef, options)` or `useAppleRubberBand(scrollerRef, options)`
+ *    (automatically detects conditional late-mounted refs without requiring manual remount keys)
  */
 export function useAppleRubberBand<T extends HTMLElement = HTMLElement>(
   options?: AppleRubberBandOptions
@@ -471,30 +561,48 @@ export function useAppleRubberBand<S extends HTMLElement = HTMLElement, T extend
     : ((scrollerOrOptions as AppleRubberBandOptions | undefined) ?? {})
 
   const { allowTop, allowBottom, alwaysBounce, disabled, maxPullPx } = resolvedOptions
-  const cleanupRef = useRef<(() => void) | null>(null)
+  const optionsKey = `${allowTop ?? ''}|${allowBottom ?? ''}|${alwaysBounce ?? ''}|${disabled ?? ''}|${maxPullPx ?? ''}`
+
+  const callbackCleanupRef = useRef<(() => void) | null>(null)
   const attachedNodeRef = useRef<S | null>(null)
 
+  const refCleanupRef = useRef<(() => void) | null>(null)
+  const refAttachedRef = useRef<{ scroller: S | null; target: T | null; optionsKey: string }>({
+    scroller: null,
+    target: null,
+    optionsKey: '',
+  })
+
+  // Sync ref-object attachment across conditional renders where ref.current transitions from null -> HTMLElement.
   useEffect(() => {
     if (!passedScrollerRef) return
     const scroller = passedScrollerRef.current
-    if (!scroller) return
-    const cleanup = attachAppleRubberBand(scroller, passedTargetRef?.current ?? null, {
-      allowTop,
-      allowBottom,
-      alwaysBounce,
-      disabled,
-      maxPullPx,
-    })
-    return cleanup
-  }, [passedScrollerRef, passedTargetRef, allowTop, allowBottom, alwaysBounce, disabled, maxPullPx])
+    const target = passedTargetRef?.current ?? null
+    const prev = refAttachedRef.current
+    if (prev.scroller === scroller && prev.target === target && prev.optionsKey === optionsKey) {
+      return
+    }
+    refCleanupRef.current?.()
+    refCleanupRef.current = null
+    refAttachedRef.current = { scroller, target, optionsKey }
+    if (scroller) {
+      refCleanupRef.current = attachAppleRubberBand(scroller, target, {
+        allowTop,
+        allowBottom,
+        alwaysBounce,
+        disabled,
+        maxPullPx,
+      })
+    }
+  })
 
   const callbackRef = useCallback<RefCallback<S>>(
     (node) => {
-      cleanupRef.current?.()
-      cleanupRef.current = null
+      callbackCleanupRef.current?.()
+      callbackCleanupRef.current = null
       attachedNodeRef.current = node
       if (node) {
-        cleanupRef.current = attachAppleRubberBand(node, null, {
+        callbackCleanupRef.current = attachAppleRubberBand(node, null, {
           allowTop,
           allowBottom,
           alwaysBounce,
@@ -508,9 +616,12 @@ export function useAppleRubberBand<S extends HTMLElement = HTMLElement, T extend
 
   useEffect(() => {
     return () => {
-      cleanupRef.current?.()
-      cleanupRef.current = null
+      callbackCleanupRef.current?.()
+      callbackCleanupRef.current = null
       attachedNodeRef.current = null
+      refCleanupRef.current?.()
+      refCleanupRef.current = null
+      refAttachedRef.current = { scroller: null, target: null, optionsKey: '' }
     }
   }, [])
 

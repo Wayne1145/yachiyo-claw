@@ -53,7 +53,6 @@ import { trackJkClickEvent } from '@/analytics/jk'
 import { JK_EVENTS, JK_PAGE_NAMES } from '@/analytics/jk-events'
 import { AdaptiveSelect } from '@/components/AdaptiveSelect'
 import { AdaptiveModal } from '@/components/common/AdaptiveModal'
-import PopoverConfirm from '@/components/common/PopoverConfirm'
 import { ScalableIcon } from '@/components/common/ScalableIcon'
 import { ProviderModelList } from '@/components/settings/provider/ProviderModelList'
 import { useOAuth } from '@/hooks/useOAuth'
@@ -642,26 +641,24 @@ function ProviderSettings({ providerId }: { providerId: string }) {
           </Button>
         )}
         {baseInfo.isCustom && (
-          <PopoverConfirm
-            title={t('Confirm to delete this custom provider?')}
-            confirmButtonColor="chatbox-error"
-            onConfirm={() => {
-              setSettings({
-                customProviders: customProviders?.filter((p) => p.id !== baseInfo.id),
+          <Button
+            variant="subtle"
+            size="xs"
+            leftSection={<ScalableIcon icon={IconTrash} size={15} />}
+            color="chatbox-error"
+            aria-label={String(t('Delete'))}
+            onClick={() => {
+              void confirm(String(t('Confirm to delete this custom provider?'))).then((confirmed) => {
+                if (!confirmed) return
+                setSettings({
+                  customProviders: customProviders?.filter((p) => p.id !== baseInfo.id),
+                })
+                void navigate({ to: '/settings/provider', replace: true })
               })
-              navigate({ to: '/settings/provider', replace: true })
             }}
           >
-            <Button
-              variant="subtle"
-              size="xs"
-              leftSection={<ScalableIcon icon={IconTrash} size={15} />}
-              color="chatbox-error"
-              aria-label={String(t('Delete'))}
-            >
-              {t('Delete')}
-            </Button>
-          </PopoverConfirm>
+            {t('Delete')}
+          </Button>
         )}
       </>
     ) : undefined
@@ -853,24 +850,26 @@ function ProviderSettings({ providerId }: { providerId: string }) {
                   )}
                 </Flex>
                 {!isOAuthActive && Boolean(providerSettings?.apiKey) && (
-                  <Flex gap={4} align="center">
+                  <Flex gap="xs" align="center">
                     <ActionIcon
-                      size="sm"
+                      size={36}
+                      radius="xl"
                       variant="subtle"
                       color={copiedApiKey ? 'chatbox-success' : 'gray'}
                       aria-label={String(t('Copy'))}
                       onClick={handleCopyApiKey}
                     >
-                      {copiedApiKey ? <IconCheck size={15} /> : <IconCopy size={15} />}
+                      {copiedApiKey ? <IconCheck size={16} /> : <IconCopy size={16} />}
                     </ActionIcon>
                     <ActionIcon
-                      size="sm"
+                      size={36}
+                      radius="xl"
                       variant="subtle"
                       color="gray"
                       aria-label={String(t('清空'))}
                       onClick={handleClearApiKey}
                     >
-                      <IconX size={15} />
+                      <IconX size={16} />
                     </ActionIcon>
                   </Flex>
                 )}
@@ -1162,21 +1161,20 @@ function ProviderSettings({ providerId }: { providerId: string }) {
               {t('Fetch')}
             </Button>
 
-            <PopoverConfirm
-              title={t('Reset to Default')}
-              confirmButtonColor="chatbox-error"
-              onConfirm={resetModels}
+            <Button
+              variant="subtle"
+              color="chatbox-gray"
+              c="chatbox-secondary"
+              size="xs"
+              leftSection={<ScalableIcon icon={IconRestore} size={14} />}
+              onClick={() => {
+                void confirm(String(t('Reset to Default'))).then((confirmed) => {
+                  if (confirmed) resetModels()
+                })
+              }}
             >
-              <Button
-                variant="subtle"
-                color="chatbox-gray"
-                c="chatbox-secondary"
-                size="xs"
-                leftSection={<ScalableIcon icon={IconRestore} size={14} />}
-              >
-                {t('Reset')}
-              </Button>
-            </PopoverConfirm>
+              {t('Reset')}
+            </Button>
           </div>
 
           <ProviderModelList

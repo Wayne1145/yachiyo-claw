@@ -7,7 +7,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useIsSmallScreen } from '@/hooks/useScreenChange'
 import { cn } from '@/lib/utils'
-import { getMessageThreadContext } from '@/stores/sessionActions'
+import { getMessageThreadContext } from '@/stores/session/generation'
 import { getMessageText } from '../../shared/utils/message'
 import ArrowRightIcon from './icons/ArrowRightIcon'
 import FullscreenIcon from './icons/FullscreenIcon'
@@ -148,10 +148,10 @@ export function ArtifactWithButtons(props: {
       <Artifact htmlCode={htmlCode} reloadSign={reloadSign} />
       <div
         className={cn(
-          'flex items-center justify-center gap-1 p-1 border-solid border-gray-500/20',
+          'flex items-center justify-center p-1 border-solid border-gray-500/20',
           isSmallScreen
-            ? 'flex-row border-r-0 border-b border-l-0 border-t-0'
-            : 'flex-col border-r-0 border-b-0 border-l border-t-0'
+            ? 'flex-row space-x-1 border-r-0 border-b border-l-0 border-t-0'
+            : 'flex-col space-y-1 border-r-0 border-b-0 border-l border-t-0'
         )}
       >
         <ActionIcon variant="subtle" color="chatbox-brand" size="lg" onClick={onReplay} aria-label="Reload preview">

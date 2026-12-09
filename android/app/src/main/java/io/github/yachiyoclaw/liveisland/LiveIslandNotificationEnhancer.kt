@@ -9,6 +9,8 @@ import android.os.Build
 import android.os.Bundle
 import androidx.core.app.NotificationCompat
 import java.io.File
+import java.lang.reflect.Constructor
+import java.lang.reflect.Method
 import java.nio.charset.StandardCharsets
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
@@ -147,9 +149,83 @@ object LiveIslandNotificationEnhancer {
     private const val EXTRA_YACHIYO_PROTOCOL = "yachiyo.live_island.protocol"
     private const val EXTRA_YACHIYO_SCENE = "yachiyo.live_island.scene"
     private const val EXTRA_YACHIYO_SHORT_TEXT = "yachiyo.live_island.short_text"
+    private const val PREFS_CACHE_TTL_MS = 5_000L
 
     private val operationTracker = LiveIslandOperationTracker()
     private val stateLock = Any()
+
+    @Volatile
+    private var cachedPrefsState: LiveIslandPreferencesState? = null
+
+    @Volatile
+    private var cachedPrefsFilePath: String? = null
+
+    @Volatile
+    private var cachedPrefsLastModified: Long = Long.MIN_VALUE
+
+    @Volatile
+    private var cachedPrefsCheckedAtMs: Long = 0L
+
+    /** Process-lifetime cache for Android 16 (API 36+) reflective Live Updates methods. */
+    private object Api36ReflectionCache {
+        val setRequestPromotedOngoing: Method? by lazy(LazyThreadSafetyMode.PUBLICATION) {
+            runCatching {
+                Notification.Builder::class.java.getMethod(
+                    "setRequestPromotedOngoing",
+                    Boolean::class.javaPrimitiveType,
+                )
+            }.getOrNull()
+        }
+
+        val setShortCriticalText: Method? by lazy(LazyThreadSafetyMode.PUBLICATION) {
+            runCatching {
+                Notification.Builder::class.java.getMethod("setShortCriticalText", String::class.java)
+            }.recoverCatching {
+                Notification.Builder::class.java.getMethod("setShortCriticalText", CharSequence::class.java)
+            }.getOrNull()
+        }
+
+        val progressStyleClass: Class<*>? by lazy(LazyThreadSafetyMode.PUBLICATION) {
+            runCatching { Class.forName("android.app.Notification\$ProgressStyle") }.getOrNull()
+        }
+
+        val progressStyleConstructor: Constructor<*>? by lazy(LazyThreadSafetyMode.PUBLICATION) {
+            runCatching { progressStyleClass?.getDeclaredConstructor() }.getOrNull()
+        }
+
+        val progressSegmentConstructor: Constructor<*>? by lazy(LazyThreadSafetyMode.PUBLICATION) {
+            runCatching {
+                Class.forName("android.app.Notification\$ProgressStyle\$Segment")
+                    .getConstructor(Int::class.javaPrimitiveType)
+            }.getOrNull()
+        }
+
+        val setProgressSegments: Method? by lazy(LazyThreadSafetyMode.PUBLICATION) {
+            runCatching { progressStyleClass?.getMethod("setProgressSegments", List::class.java) }.getOrNull()
+        }
+
+        val setProgressIndeterminate: Method? by lazy(LazyThreadSafetyMode.PUBLICATION) {
+            runCatching {
+                progressStyleClass?.getMethod("setProgressIndeterminate", Boolean::class.javaPrimitiveType)
+            }.getOrNull()
+        }
+
+        val setProgress: Method? by lazy(LazyThreadSafetyMode.PUBLICATION) {
+            runCatching {
+                progressStyleClass?.getMethod("setProgress", Int::class.javaPrimitiveType)
+            }.getOrNull()
+        }
+
+        val setStyledByProgress: Method? by lazy(LazyThreadSafetyMode.PUBLICATION) {
+            runCatching {
+                progressStyleClass?.getMethod("setStyledByProgress", Boolean::class.javaPrimitiveType)
+            }.getOrNull()
+        }
+
+        val hasPromotableCharacteristics: Method? by lazy(LazyThreadSafetyMode.PUBLICATION) {
+            runCatching { Notification::class.java.getMethod("hasPromotableCharacteristics") }.getOrNull()
+        }
+    }
 
     data class LiveIslandPreferencesState(
         val enabled: Boolean = true,
@@ -252,19 +328,94 @@ object LiveIslandNotificationEnhancer {
         }
     }
 
-    private fun readPreferencesState(context: Context): LiveIslandPreferencesState {
-        val stateFile = resolveStateFile(context)
-        if (stateFile != null) {
-            readStateFile(stateFile)?.let { return it }
+    @JvmStatic
+    fun invalidatePreferencesCache() {
+        synchronized(stateLock) {
+            cachedPrefsState = null
+            cachedPrefsFilePath = null
+            cachedPrefsLastModified = Long.MIN_VALUE
+            cachedPrefsCheckedAtMs = 0L
         }
-        return readLegacyPrefsState(context)
+    }
+
+    /**
+     * Updates the in-memory preferences cache directly when `ACTION_PREFERENCES_CHANGED` arrives
+     * in a helper process (such as `:local_model`), avoiding redundant disk reads while keeping
+     * cross-process toggle latency immediate.
+     */
+    @JvmStatic
+    fun onPreferencesChangedBroadcast(intent: Intent?) {
+        if (intent == null || intent.action != ACTION_PREFERENCES_CHANGED) return
+        if (intent.hasExtra(KEY_ENABLED) && intent.hasExtra(KEY_BACKGROUND_ONLY)) {
+            val next = LiveIslandPreferencesState(
+                enabled = intent.getBooleanExtra(KEY_ENABLED, true),
+                backgroundOnly = intent.getBooleanExtra(KEY_BACKGROUND_ONLY, true),
+            )
+            synchronized(stateLock) {
+                cachedPrefsState = next
+                cachedPrefsLastModified = Long.MIN_VALUE
+                cachedPrefsCheckedAtMs = System.currentTimeMillis()
+            }
+        } else {
+            invalidatePreferencesCache()
+        }
+    }
+
+    private fun readPreferencesState(context: Context): LiveIslandPreferencesState {
+        val nowMs = System.currentTimeMillis()
+        val cached = cachedPrefsState
+        if (cached != null && nowMs - cachedPrefsCheckedAtMs < PREFS_CACHE_TTL_MS) {
+            return cached
+        }
+        synchronized(stateLock) {
+            val freshCached = cachedPrefsState
+            val stateFile = resolveStateFile(context)
+            val filePath = stateFile?.absolutePath
+            if (freshCached != null && nowMs - cachedPrefsCheckedAtMs < PREFS_CACHE_TTL_MS) {
+                return freshCached
+            }
+            if (stateFile != null) {
+                val lastMod = runCatching { if (stateFile.isFile) stateFile.lastModified() else Long.MIN_VALUE }
+                    .getOrDefault(Long.MIN_VALUE)
+                if (
+                    freshCached != null &&
+                    filePath == cachedPrefsFilePath &&
+                    lastMod != Long.MIN_VALUE &&
+                    lastMod == cachedPrefsLastModified
+                ) {
+                    cachedPrefsCheckedAtMs = nowMs
+                    return freshCached
+                }
+                val fromFile = readStateFile(stateFile)
+                if (fromFile != null) {
+                    cachedPrefsState = fromFile
+                    cachedPrefsFilePath = filePath
+                    cachedPrefsLastModified = lastMod
+                    cachedPrefsCheckedAtMs = nowMs
+                    return fromFile
+                }
+            }
+            val legacy = readLegacyPrefsState(context)
+            cachedPrefsState = legacy
+            cachedPrefsFilePath = filePath
+            cachedPrefsLastModified = Long.MIN_VALUE
+            cachedPrefsCheckedAtMs = nowMs
+            return legacy
+        }
     }
 
     private fun persistPreferencesState(context: Context, nextState: LiveIslandPreferencesState) {
         val appContext = context.applicationContext ?: context
-        resolveStateFile(appContext)?.let { stateFile ->
-            writeStateFileAtomically(stateFile, nextState)
+        val stateFile = resolveStateFile(appContext)
+        stateFile?.let { file ->
+            writeStateFileAtomically(file, nextState)
         }
+        cachedPrefsState = nextState
+        cachedPrefsFilePath = stateFile?.absolutePath
+        cachedPrefsLastModified = stateFile?.let { file ->
+            runCatching { if (file.isFile) file.lastModified() else Long.MIN_VALUE }.getOrDefault(Long.MIN_VALUE)
+        } ?: Long.MIN_VALUE
+        cachedPrefsCheckedAtMs = System.currentTimeMillis()
         try {
             val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             prefs.edit()
@@ -291,7 +442,12 @@ object LiveIslandNotificationEnhancer {
         synchronized(stateLock) {
             val stateFile = resolveStateFile(context) ?: return
             if (stateFile.isFile) return
-            writeStateFileAtomically(stateFile, readLegacyPrefsState(context))
+            val legacy = readLegacyPrefsState(context)
+            writeStateFileAtomically(stateFile, legacy)
+            cachedPrefsState = legacy
+            cachedPrefsFilePath = stateFile.absolutePath
+            cachedPrefsLastModified = runCatching { stateFile.lastModified() }.getOrDefault(Long.MIN_VALUE)
+            cachedPrefsCheckedAtMs = System.currentTimeMillis()
         }
     }
 
@@ -756,21 +912,12 @@ object LiveIslandNotificationEnhancer {
     ) {
         if (Build.VERSION.SDK_INT < LiveIslandVendorPolicy.API_ANDROID_16) return
         try {
-            val promoteMethod = Notification.Builder::class.java.getMethod(
-                "setRequestPromotedOngoing",
-                Boolean::class.javaPrimitiveType,
-            )
-            promoteMethod.invoke(builder, ongoing)
+            Api36ReflectionCache.setRequestPromotedOngoing?.invoke(builder, ongoing)
         } catch (_: Throwable) {
             // Ignore if vendor ROM altered reflection surface.
         }
         try {
-            val shortTextMethod = try {
-                Notification.Builder::class.java.getMethod("setShortCriticalText", String::class.java)
-            } catch (_: NoSuchMethodException) {
-                Notification.Builder::class.java.getMethod("setShortCriticalText", CharSequence::class.java)
-            }
-            shortTextMethod.invoke(builder, shortText)
+            Api36ReflectionCache.setShortCriticalText?.invoke(builder, shortText)
         } catch (_: Throwable) {
             // Ignore if vendor ROM altered reflection surface.
         }
@@ -785,38 +932,33 @@ object LiveIslandNotificationEnhancer {
         indeterminate: Boolean,
     ) {
         try {
-            val styleClass = Class.forName("android.app.Notification\$ProgressStyle")
-            val style = styleClass.getDeclaredConstructor().newInstance()
+            val style = Api36ReflectionCache.progressStyleConstructor?.newInstance() ?: return
             // Android 16 ProgressStyle calculates max progress as the sum of Segment lengths;
             // without a 100-length Segment, max == 0 and the progress bar renders empty.
             try {
-                val segmentClass = Class.forName("android.app.Notification\$ProgressStyle\$Segment")
-                val segment = segmentClass.getConstructor(Int::class.javaPrimitiveType).newInstance(100)
-                styleClass.getMethod("setProgressSegments", List::class.java)
-                    .invoke(style, listOf(segment))
+                val segment = Api36ReflectionCache.progressSegmentConstructor?.newInstance(100)
+                if (segment != null) {
+                    Api36ReflectionCache.setProgressSegments?.invoke(style, listOf(segment))
+                }
             } catch (_: Throwable) {
                 // Ignore if an early preview ROM uses a different segment constructor.
             }
             if (indeterminate || clampedProgress == null) {
                 try {
-                    styleClass.getMethod("setProgressIndeterminate", Boolean::class.javaPrimitiveType)
-                        .invoke(style, true)
+                    Api36ReflectionCache.setProgressIndeterminate?.invoke(style, true)
                 } catch (_: Throwable) {
                     // Fallback to basic progress value when indeterminate setter unavailable.
                 }
             } else {
                 try {
-                    styleClass.getMethod("setProgressIndeterminate", Boolean::class.javaPrimitiveType)
-                        .invoke(style, false)
+                    Api36ReflectionCache.setProgressIndeterminate?.invoke(style, false)
                 } catch (_: Throwable) {
                     // Optional setter.
                 }
-                styleClass.getMethod("setProgress", Int::class.javaPrimitiveType)
-                    .invoke(style, clampedProgress)
+                Api36ReflectionCache.setProgress?.invoke(style, clampedProgress)
             }
             try {
-                styleClass.getMethod("setStyledByProgress", Boolean::class.javaPrimitiveType)
-                    .invoke(style, true)
+                Api36ReflectionCache.setStyledByProgress?.invoke(style, true)
             } catch (_: Throwable) {
                 // Optional styling toggle.
             }
@@ -830,8 +972,7 @@ object LiveIslandNotificationEnhancer {
 
     private fun queryHasPromotableCharacteristics(notification: Notification): Boolean? {
         return try {
-            val method = Notification::class.java.getMethod("hasPromotableCharacteristics")
-            method.invoke(notification) as? Boolean
+            Api36ReflectionCache.hasPromotableCharacteristics?.invoke(notification) as? Boolean
         } catch (_: Throwable) {
             null
         }

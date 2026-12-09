@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import {
   analyzeBuildLog,
+  appendBuildLogChunk,
   artifactPathMatches,
   buildErrorFixPrompt,
   buildPreviewCommand,
   classifyBuildLogLine,
+  createEmptyBuildLogState,
   deterministicPreviewPort,
   isPortInUseError,
   waitForLocalPreviewReady,
@@ -178,5 +180,55 @@ describe('waitForLocalPreviewReady AbortSignal cancellation and port collision d
     expect(isPortInUseError('Error: Port 4173 is already in use')).toBe(true)
     expect(isPortInUseError('VITE v7.2.6 ready in 320 ms\nLocal: http://127.0.0.1:4173/')).toBe(false)
     expect(isPortInUseError('')).toBe(false)
+  })
+})
+
+describe('appendBuildLogChunk incremental ring buffer', () => {
+  it('stitches partial lines and CRLF split across poll chunks while classifying incrementally', () => {
+    let state = createEmptyBuildLogState()
+    state = appendBuildLogChunk(state, 'vite building...\r')
+    expect(state.lines).toHaveLength(1)
+    expect(state.lines[0].text).toBe('vite building...')
+
+    state = appendBuildLogChunk(state, '\nsrc/app.ts(5,1): error TS23')
+    expect(state.lines).toHaveLength(2)
+    expect(state.lines[1].number).toBe(2)
+
+    state = appendBuildLogChunk(state, '22: Type mismatch\nnpm WARN deprecated foo\n')
+    expect(state.lines).toHaveLength(3)
+    expect(state.lines[1]).toEqual({
+      number: 2,
+      text: 'src/app.ts(5,1): error TS2322: Type mismatch',
+      severity: 'error',
+    })
+    expect(state.lines[2]).toEqual({
+      number: 3,
+      text: 'npm WARN deprecated foo',
+      severity: 'warning',
+    })
+    expect(state.errorCount).toBe(1)
+    expect(state.warningCount).toBe(1)
+    expect(state.totalLines).toBe(3)
+  })
+
+  it('bounds retained lines and rawText tail with accurate remaining severity counts', () => {
+    let state = createEmptyBuildLogState()
+    const chunks = [
+      'error: early failure\n',
+      'warning: early warn\n',
+      'line 3 ok\n',
+      'line 4 ok\n',
+      'error: late failure\n',
+    ]
+    for (const chunk of chunks) {
+      state = appendBuildLogChunk(state, chunk, { maxLines: 3, maxChars: 64 })
+    }
+    expect(state.truncated).toBe(true)
+    expect(state.lines.map((l) => l.number)).toEqual([3, 4, 5])
+    expect(state.totalLines).toBe(5)
+    expect(state.errorCount).toBe(1)
+    expect(state.warningCount).toBe(0)
+    expect(state.rawText.length).toBeLessThanOrEqual(64)
+    expect(state.rawText).toContain('error: late failure')
   })
 })

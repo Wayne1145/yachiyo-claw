@@ -358,6 +358,7 @@ const MarkdownChunk = memo(function MarkdownChunk(props: {
   hiddenCodeCopyButton?: boolean
   className?: string
   generating?: boolean
+  wasStreamed?: boolean
   forceColorScheme?: 'light' | 'dark'
   onCodeCopy?: () => void
   onPreviewWebpage?: () => void
@@ -371,6 +372,7 @@ const MarkdownChunk = memo(function MarkdownChunk(props: {
     hiddenCodeCopyButton,
     className,
     generating,
+    wasStreamed,
     forceColorScheme,
     onCodeCopy,
     onPreviewWebpage,
@@ -428,22 +430,53 @@ const MarkdownChunk = memo(function MarkdownChunk(props: {
     previousSourceRef.current = processedChildren
   }, [processedChildren])
 
+  const codeRenderOptionsRef = useRef({
+    uniqueId,
+    codeIndexOffset,
+    hiddenCodeCopyButton,
+    enableMermaidRendering,
+    generating,
+    wasStreamed,
+    generatingCodeIndex,
+    forceColorScheme,
+    onCodeCopy,
+    onPreviewWebpage,
+  })
+  codeRenderOptionsRef.current = {
+    uniqueId,
+    codeIndexOffset,
+    hiddenCodeCopyButton,
+    enableMermaidRendering,
+    generating,
+    wasStreamed,
+    generatingCodeIndex,
+    forceColorScheme,
+    onCodeCopy,
+    onPreviewWebpage,
+  }
+
+  // Keep component identities stable across streaming updates and generating true->false
+  // transitions so React reconciles <CodeRenderer> / <BlockCode> in place without unmounting
+  // (preserving soft-wrap state, Shiki HTML, and Mermaid SVGs with zero flash).
   const components = useMemo(
     () => ({
       // biome-ignore lint/suspicious/noExplicitAny: react-markdown code component props are loosely typed
       code: (codeProps: any) => {
+        const opts = codeRenderOptionsRef.current
         const localIndex = typeof codeProps['data-code-index'] === 'number' ? codeProps['data-code-index'] : -1
-        const globalIndex = localIndex >= 0 ? codeIndexOffset + localIndex : -1
+        const globalIndex = localIndex >= 0 ? opts.codeIndexOffset + localIndex : -1
         return (
           <CodeRenderer
             {...codeProps}
-            uniqueId={uniqueId ? `${uniqueId}-code-${globalIndex}` : undefined}
-            hiddenCodeCopyButton={hiddenCodeCopyButton}
-            enableMermaidRendering={enableMermaidRendering}
-            generating={generating && generatingCodeIndex === localIndex}
-            forceColorScheme={forceColorScheme}
-            onCodeCopy={onCodeCopy}
-            onPreviewWebpage={onPreviewWebpage}
+            isBlockCode={localIndex >= 0}
+            uniqueId={opts.uniqueId ? `${opts.uniqueId}-code-${globalIndex}` : undefined}
+            hiddenCodeCopyButton={opts.hiddenCodeCopyButton}
+            enableMermaidRendering={opts.enableMermaidRendering}
+            generating={opts.generating && opts.generatingCodeIndex === localIndex}
+            wasStreamed={Boolean(opts.wasStreamed || opts.generating)}
+            forceColorScheme={opts.forceColorScheme}
+            onCodeCopy={opts.onCodeCopy}
+            onPreviewWebpage={opts.onPreviewWebpage}
           />
         )
       },
@@ -469,17 +502,7 @@ const MarkdownChunk = memo(function MarkdownChunk(props: {
         <img {...imgProps} alt={alt || ''} decoding="async" loading="lazy" />
       ),
     }),
-    [
-      uniqueId,
-      codeIndexOffset,
-      hiddenCodeCopyButton,
-      enableMermaidRendering,
-      generating,
-      generatingCodeIndex,
-      forceColorScheme,
-      onCodeCopy,
-      onPreviewWebpage,
-    ]
+    []
   )
 
   return (
@@ -522,9 +545,26 @@ function Markdown(props: {
     onPreviewWebpage,
   } = props
 
+  const hadSplitWhileGeneratingRef = useRef(false)
+  const streamedMessageRef = useRef(Boolean(generating))
+  const prevUniqueIdRef = useRef(uniqueId)
+  if (prevUniqueIdRef.current !== uniqueId) {
+    prevUniqueIdRef.current = uniqueId
+    hadSplitWhileGeneratingRef.current = false
+    streamedMessageRef.current = Boolean(generating)
+  }
+  if (generating) {
+    streamedMessageRef.current = true
+  }
+
   const streamingSplit = useMemo(() => {
-    if (!generating) return null
+    // Keep the split chunk layout stable after streaming completes so React never unmounts and
+    // remounts completed blocks (preserving Shiki HTML, Mermaid SVGs, and user wrap toggles).
+    if (!generating && !hadSplitWhileGeneratingRef.current) return null
     const split = splitCompletedMarkdownBlocks(children)
+    if (generating && split.stableBlocks.length > 0) {
+      hadSplitWhileGeneratingRef.current = true
+    }
     return split.stableBlocks.length > 0 ? split : null
   }, [children, generating])
 
@@ -538,6 +578,7 @@ function Markdown(props: {
         hiddenCodeCopyButton={hiddenCodeCopyButton}
         className={className}
         generating={generating}
+        wasStreamed={streamedMessageRef.current}
         forceColorScheme={forceColorScheme}
         onCodeCopy={onCodeCopy}
         onPreviewWebpage={onPreviewWebpage}
@@ -565,6 +606,7 @@ function Markdown(props: {
           hiddenCodeCopyButton={hiddenCodeCopyButton}
           className={className}
           generating={false}
+          wasStreamed={streamedMessageRef.current}
           forceColorScheme={forceColorScheme}
           onCodeCopy={onCodeCopy}
           onPreviewWebpage={onPreviewWebpage}
@@ -579,6 +621,7 @@ function Markdown(props: {
         hiddenCodeCopyButton={hiddenCodeCopyButton}
         className={className}
         generating={generating}
+        wasStreamed={streamedMessageRef.current}
         forceColorScheme={forceColorScheme}
         onCodeCopy={onCodeCopy}
         onPreviewWebpage={onPreviewWebpage}
@@ -593,9 +636,11 @@ export const CodeRenderer = memo(
   (props: {
     children: string
     className?: string
+    isBlockCode?: boolean
     uniqueId?: string
     hiddenCodeCopyButton?: boolean
     generating?: boolean
+    wasStreamed?: boolean
     enableMermaidRendering?: boolean
     forceColorScheme?: 'light' | 'dark'
     onCodeCopy?: () => void
@@ -605,16 +650,18 @@ export const CodeRenderer = memo(
     const {
       children,
       className,
+      isBlockCode,
       hiddenCodeCopyButton,
       generating,
+      wasStreamed,
       enableMermaidRendering,
       forceColorScheme,
       onCodeCopy,
       onPreviewWebpage,
     } = props
     const resolvedTheme = (forceColorScheme || computedColorScheme) === 'dark' ? 'dark' : 'light'
-    const language = /language-(\w+)/.exec(className || '')?.[1] || 'text'
-    if (!String(children).includes('\n')) {
+    const language = /language-([\w#+.-]+)/.exec(className || '')?.[1] || 'text'
+    if (!isBlockCode && !String(children).includes('\n')) {
       return <InlineCode className={className}>{children}</InlineCode>
     }
     if (language === 'mermaid' && enableMermaidRendering) {
@@ -640,6 +687,7 @@ export const CodeRenderer = memo(
           hiddenCodeCopyButton={hiddenCodeCopyButton}
           language={language}
           generating={generating}
+          wasStreamed={wasStreamed}
           forceColorScheme={forceColorScheme}
           onCodeCopy={onCodeCopy}
           onPreviewWebpage={onPreviewWebpage}
@@ -784,6 +832,7 @@ type BlockCodeProps = {
   uniqueId?: string
   hiddenCodeCopyButton?: boolean
   generating?: boolean
+  wasStreamed?: boolean
   forceColorScheme?: 'light' | 'dark'
   onCodeCopy?: () => void
   onPreviewWebpage?: () => void
@@ -932,6 +981,7 @@ const BlockCode = memo(
     hiddenCodeCopyButton,
     language,
     generating,
+    wasStreamed,
     forceColorScheme,
     onCodeCopy,
     onPreviewWebpage,
@@ -980,10 +1030,17 @@ const BlockCode = memo(
       [codeText, onPreviewWebpage]
     )
 
+    const streamedInCurrentTurnRef = useRef(Boolean(generating || wasStreamed))
+    if (generating || wasStreamed) {
+      streamedInCurrentTurnRef.current = true
+    }
     const isLongCodeBlock = lineCount > CODE_BLOCK_LONG_COLLAPSE_THRESHOLD
+    // Only auto-collapse long code blocks on historical messages; never snap shut right after
+    // streaming finishes in the active turn so the viewport never jumps mid-read.
+    const autoCollapseByLength = isLongCodeBlock && !streamedInCurrentTurnRef.current
     const canCollapse =
       !generating && (isLongCodeBlock || (Boolean(uniqueId) && lineCount > CODE_BLOCK_COLLAPSE_LINE_THRESHOLD))
-    const { collapsed, toggleCollapsed } = useCodeBlockCollapse(uniqueId, isLongCodeBlock)
+    const { collapsed, toggleCollapsed } = useCodeBlockCollapse(uniqueId, autoCollapseByLength)
     // Keep streaming code blocks open at all times so 30–80 tok/s output stays readable.
     const effectiveCollapsed = !generating && canCollapse && collapsed
 

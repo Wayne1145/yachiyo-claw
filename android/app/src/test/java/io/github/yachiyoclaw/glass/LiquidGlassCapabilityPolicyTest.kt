@@ -381,4 +381,50 @@ class LiquidGlassCapabilityPolicyTest {
         assertEquals(LiquidGlassTier.HARDWARE_AGSL, recoveredSnapshot.activeTier)
         assertTrue(LiquidGlassOverlayStatePolicy.hasMeaningfulChange(powerSaveSnapshot, recoveredSnapshot))
     }
+
+    @Test
+    fun thermalHysteresisEscalatesImmediatelyAndPreventsModerateSevereOscillationFlicker() {
+        val hysteresis = LiquidGlassThermalHysteresis(
+            moderateRecoveryDwellMs = 8_000L,
+            coolRecoveryDwellMs = 2_000L,
+        )
+
+        // Escalation to SEVERE applies immediately with zero recovery timer.
+        val enteredSevere = hysteresis.observe(LiquidGlassCapabilityPolicy.THERMAL_STATUS_SEVERE, nowMs = 1_000L)
+        assertEquals(LiquidGlassCapabilityPolicy.THERMAL_STATUS_SEVERE, enteredSevere.effectiveThermalStatus)
+        assertEquals(0L, enteredSevere.scheduleRecoveryDelayMs)
+
+        // Dropping to MODERATE holds SEVERE for 8s dwell so boundary jitter never flickers GONE <-> VISIBLE.
+        val dropToModerate = hysteresis.observe(LiquidGlassCapabilityPolicy.THERMAL_STATUS_MODERATE, nowMs = 2_000L)
+        assertEquals(LiquidGlassCapabilityPolicy.THERMAL_STATUS_SEVERE, dropToModerate.effectiveThermalStatus)
+        assertEquals(8_000L, dropToModerate.scheduleRecoveryDelayMs)
+
+        // Bouncing back to SEVERE cancels recovery without ever flipping out of SEVERE.
+        val bounceBackSevere = hysteresis.observe(LiquidGlassCapabilityPolicy.THERMAL_STATUS_SEVERE, nowMs = 5_000L)
+        assertEquals(LiquidGlassCapabilityPolicy.THERMAL_STATUS_SEVERE, bounceBackSevere.effectiveThermalStatus)
+        assertEquals(0L, bounceBackSevere.scheduleRecoveryDelayMs)
+
+        // Sustained MODERATE for full 8s recovers cleanly to MODERATE.
+        val secondDrop = hysteresis.observe(LiquidGlassCapabilityPolicy.THERMAL_STATUS_MODERATE, nowMs = 6_000L)
+        assertEquals(LiquidGlassCapabilityPolicy.THERMAL_STATUS_SEVERE, secondDrop.effectiveThermalStatus)
+        assertEquals(8_000L, secondDrop.scheduleRecoveryDelayMs)
+
+        val stillHolding = hysteresis.advance(nowMs = 13_999L)
+        assertEquals(LiquidGlassCapabilityPolicy.THERMAL_STATUS_SEVERE, stillHolding.effectiveThermalStatus)
+        assertEquals(1L, stillHolding.scheduleRecoveryDelayMs)
+
+        val recoveredModerate = hysteresis.advance(nowMs = 14_000L)
+        assertEquals(LiquidGlassCapabilityPolicy.THERMAL_STATUS_MODERATE, recoveredModerate.effectiveThermalStatus)
+        assertEquals(0L, recoveredModerate.scheduleRecoveryDelayMs)
+
+        // Rapid cooling from SEVERE straight to NONE recovers after shorter 2s cool dwell.
+        hysteresis.observe(LiquidGlassCapabilityPolicy.THERMAL_STATUS_SEVERE, nowMs = 20_000L)
+        val coolDrop = hysteresis.observe(LiquidGlassCapabilityPolicy.THERMAL_STATUS_NONE, nowMs = 21_000L)
+        assertEquals(LiquidGlassCapabilityPolicy.THERMAL_STATUS_SEVERE, coolDrop.effectiveThermalStatus)
+        assertEquals(2_000L, coolDrop.scheduleRecoveryDelayMs)
+
+        val recoveredCool = hysteresis.advance(nowMs = 23_000L)
+        assertEquals(LiquidGlassCapabilityPolicy.THERMAL_STATUS_NONE, recoveredCool.effectiveThermalStatus)
+        assertEquals(0L, recoveredCool.scheduleRecoveryDelayMs)
+    }
 }

@@ -15,7 +15,9 @@ interface YachiyoHapticPlugin {
 const yachiyoHapticsNative = registerPlugin<YachiyoHapticPlugin>('YachiyoAppearance')
 
 const SELECTION_MIN_INTERVAL_MS = 18
+const IMPACT_LIGHT_MIN_INTERVAL_MS = 16
 let lastSelectionTimestamp = 0
+let lastImpactLightTimestamp = 0
 
 function isNativeAndroidHapticsAvailable(): boolean {
   try {
@@ -33,10 +35,15 @@ function isNativeAndroidHapticsAvailable(): boolean {
 export function triggerHaptic(style: YachiyoHapticStyle = 'selection'): void {
   if (!isNativeAndroidHapticsAvailable()) return
 
-  if (style === 'selection') {
+  if (style === 'selection' || style === 'impact-light') {
     const now = typeof performance !== 'undefined' ? performance.now() : Date.now()
-    if (now - lastSelectionTimestamp < SELECTION_MIN_INTERVAL_MS) return
-    lastSelectionTimestamp = now
+    if (style === 'selection') {
+      if (now - lastSelectionTimestamp < SELECTION_MIN_INTERVAL_MS) return
+      lastSelectionTimestamp = now
+    } else {
+      if (now - lastImpactLightTimestamp < IMPACT_LIGHT_MIN_INTERVAL_MS) return
+      lastImpactLightTimestamp = now
+    }
   }
 
   try {

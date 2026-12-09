@@ -2,7 +2,7 @@
 
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { useAndroidRetainedState } from './android-retained-state'
+import { clearAndroidRetainedState, useAndroidRetainedState } from './android-retained-state'
 
 function RetainedInput({ stateKey }: { stateKey?: string }) {
   const [value, setValue] = useAndroidRetainedState(stateKey, '')
@@ -48,5 +48,15 @@ describe('useAndroidRetainedState', () => {
     expect(draft().value).toBe('alpha')
     view.rerender(<RetainedInput stateKey="test:session-b" />)
     expect(draft().value).toBe('beta')
+  })
+
+  it('clears retained draft immediately via clearAndroidRetainedState', () => {
+    const first = render(<RetainedInput stateKey="test:clear-me" />)
+    fireEvent.change(screen.getByRole('textbox', { name: 'draft' }), { target: { value: 'ghost draft' } })
+    first.unmount()
+
+    clearAndroidRetainedState('test:clear-me')
+    render(<RetainedInput stateKey="test:clear-me" />)
+    expect((screen.getByRole('textbox', { name: 'draft' }) as HTMLInputElement).value).toBe('')
   })
 })

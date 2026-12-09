@@ -398,10 +398,11 @@ function RouteComponent() {
                       <ActionIcon
                         variant="subtle"
                         color="gray"
-                        size="xs"
+                        size={36}
+                        radius="xl"
                         aria-label={String(t('Maximum number of results to return.'))}
                       >
-                        <ScalableIcon icon={IconInfoCircle} size={16} />
+                        <ScalableIcon icon={IconInfoCircle} size={17} />
                       </ActionIcon>
                     </Tooltip>
                   </Flex>
@@ -450,10 +451,11 @@ function RouteComponent() {
                       <ActionIcon
                         variant="subtle"
                         color="gray"
-                        size="xs"
+                        size={36}
+                        radius="xl"
                         aria-label={String(t('Time range of the search. For example, the last month.'))}
                       >
-                        <ScalableIcon icon={IconInfoCircle} size={16} />
+                        <ScalableIcon icon={IconInfoCircle} size={17} />
                       </ActionIcon>
                     </Tooltip>
                   </Flex>

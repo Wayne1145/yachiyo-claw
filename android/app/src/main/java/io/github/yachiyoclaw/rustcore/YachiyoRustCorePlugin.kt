@@ -72,21 +72,30 @@ class YachiyoRustCorePlugin : Plugin() {
     @Volatile
     private var runtime: RustCoreRuntime? = null
 
+    @Volatile
+    private var destroyed: Boolean = false
+
     override fun load() {
         super.load()
-        val ctx = context ?: return
-        val rt = RustCoreRuntime.getInstance(ctx)
-        rt.setStreamEventListener(streamListener)
-        runtime = rt
+        destroyed = false
+        val ctx = context?.applicationContext ?: return
+        // Trigger single-flight warm-up asynchronously (idempotent no-op if YachiyoApplication
+        // already scheduled it). Never block MainActivity.onCreate on singletonLock or spawn a
+        // competing ensureInitialized() race against warmUpAsync.
+        RustCoreRuntime.warmUpAsync(ctx)
         submitBackground {
             cleanupStaleDocumentImports(ctx.cacheDir)
-            if (rt.isAvailable()) {
-                rt.ensureInitialized()
+            if (destroyed) return@submitBackground
+            val rt = RustCoreRuntime.getInstance(ctx)
+            if (!destroyed) {
+                rt.setStreamEventListener(streamListener)
+                runtime = rt
             }
         }
     }
 
     override fun handleOnDestroy() {
+        destroyed = true
         runtime?.setStreamEventListener(null)
         fastLocalExecutor.shutdownNow()
         networkIoExecutor.shutdownNow()

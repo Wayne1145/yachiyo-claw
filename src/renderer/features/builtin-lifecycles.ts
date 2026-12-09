@@ -1,3 +1,4 @@
+import { isAlpineDevEnvironmentEnabled } from '@/mobile/dev-environment-mode'
 import { onAndroidDeviceOperation } from '@/packages/model-calls/toolsets/android-device'
 import platform from '@/platform'
 import { resetSemanticObservationCache, yachiyoDeviceAccessNative } from '@/platform/native/yachiyo_device_access'
@@ -57,7 +58,7 @@ const sandboxLifecycle: FeatureLifecycle = {
   async onAgentRunStart(context) {
     const workingDirectory = featureOption(context, 'sandbox').workingDirectory
     const state: SandboxRunState = { enabled: true, unavailableReason: '' }
-    if (typeof workingDirectory === 'string' && workingDirectory && platform.sandboxInit) {
+    if (isAlpineDevEnvironmentEnabled() && typeof workingDirectory === 'string' && workingDirectory && platform.sandboxInit) {
       try {
         const status = platform.type === 'mobile' ? await platform.sandboxStatus?.() : undefined
         // The bundled Alpine rootfs is deliberately lazy-installed on first use. A
@@ -90,7 +91,26 @@ const coreLifecycle: FeatureLifecycle = {
   },
 }
 
-const BUILTIN_LIFECYCLES = [coreLifecycle, deviceLifecycle, sandboxLifecycle] as const
+function scheduleIdleTask(task: () => void): void {
+  if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
+    window.requestIdleCallback(task, { timeout: 2_000 })
+    return
+  }
+  setTimeout(task, 0)
+}
+
+const pluginsLifecycle: FeatureLifecycle = {
+  featureId: 'plugins',
+  init() {
+    scheduleIdleTask(() => {
+      void import('@/plugins/bundled-ubuntu-plugin')
+        .then(({ ensurePreinstalledUbuntuPlugin }) => ensurePreinstalledUbuntuPlugin())
+        .catch(() => undefined)
+    })
+  },
+}
+
+const BUILTIN_LIFECYCLES = [coreLifecycle, deviceLifecycle, sandboxLifecycle, pluginsLifecycle] as const
 
 export function registerBuiltinFeatureLifecycles(): void {
   for (const lifecycle of BUILTIN_LIFECYCLES) {

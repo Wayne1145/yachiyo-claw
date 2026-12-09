@@ -90,6 +90,11 @@ type MessageRenderItem =
       messages: [SessionMessage] | [SessionMessage, SessionMessage]
     }
 
+function normalizeScrollBehavior(behavior: ScrollBehavior = 'auto'): ScrollBehavior {
+  // Chromium 83-107 throws TypeError for behavior: 'instant'; 'auto' is the cross-version instant jump.
+  return behavior === 'instant' ? 'auto' : behavior
+}
+
 const VirtuosoListTargetContext = createContext<((node: HTMLDivElement | null) => void) | null>(null)
 
 const VirtuosoRubberBandList = forwardRef<HTMLDivElement, ComponentPropsWithoutRef<'div'>>((props, forwardedRef) => {
@@ -204,6 +209,9 @@ const MessageList = forwardRef<MessageListRef, MessageListProps>((props, ref) =>
   const androidHeaderClearanceRef = useRef(0)
   const prevFooterClearanceRef = useRef(0)
   const atBottomRef = useRef(false)
+  const isUserTouchingRef = useRef(false)
+  const userScrolledUpRef = useRef(false)
+  const prevScrollTopRef = useRef<number | null>(null)
   const bottomScrollFrameRef = useRef<number>()
   const [messageViewportHeight, setMessageViewportHeight] = useState(0)
   const [isNewMessage, setIsNewMessage] = useState(false)
@@ -222,6 +230,7 @@ const MessageList = forwardRef<MessageListRef, MessageListProps>((props, ref) =>
   const handleMessageNavigationVisibleChanged = useCallback((v: boolean) => setMessageNavigationVisible(v), [])
 
   const handleScrollToTop = useCallback(() => {
+    userScrolledUpRef.current = true
     if (inAndroidAppShell || isSmallScreen) triggerHaptic('selection')
     if (inAndroidAppShell) {
       virtuoso.current?.scrollTo({ top: 0, behavior: 'smooth' })
@@ -231,9 +240,11 @@ const MessageList = forwardRef<MessageListRef, MessageListProps>((props, ref) =>
   }, [inAndroidAppShell, isSmallScreen])
 
   const handleScrollToBottom = useCallback(() => {
+    userScrolledUpRef.current = false
     if (inAndroidAppShell || isSmallScreen) triggerHaptic('impact-light')
     const scroll = () => virtuoso.current?.scrollTo({ top: Infinity, behavior: 'smooth' })
     if (!inAndroidAppShell) {
+      setIsNewMessage(false)
       scroll()
       return
     }
@@ -247,6 +258,7 @@ const MessageList = forwardRef<MessageListRef, MessageListProps>((props, ref) =>
   }, [inAndroidAppShell, isSmallScreen])
 
   const handleScrollToPrev = useCallback(() => {
+    userScrolledUpRef.current = true
     if (inAndroidAppShell || isSmallScreen) triggerHaptic('selection')
     if (messageListRef?.current && virtuoso?.current) {
       const containerRect = messageListRef.current.getBoundingClientRect()
@@ -338,6 +350,8 @@ const MessageList = forwardRef<MessageListRef, MessageListProps>((props, ref) =>
   useEffect(() => {
     if (prevSessionIdRef.current !== currentSession.id) {
       prevSessionIdRef.current = currentSession.id
+      userScrolledUpRef.current = false
+      prevScrollTopRef.current = null
       setIsNewMessage(false)
     }
   }, [currentSession.id])
@@ -345,10 +359,41 @@ const MessageList = forwardRef<MessageListRef, MessageListProps>((props, ref) =>
   useEffect(() => {
     const wasGenerating = prevGeneratingRef.current
     prevGeneratingRef.current = hasGeneratingMessage
-    if (wasGenerating && !hasGeneratingMessage) {
+    // Keep the viewport-tall spacer intact while the user is reading at bottom so short replies
+    // never snap upward the instant streaming ends; release it automatically when scrolled away.
+    if (wasGenerating && !hasGeneratingMessage && !atBottomRef.current) {
       setIsNewMessage(false)
     }
   }, [hasGeneratingMessage])
+
+  useEffect(() => {
+    if (!virtuosoScrollerEl) return
+    const onTouchStart = () => {
+      isUserTouchingRef.current = true
+    }
+    const onTouchEnd = () => {
+      isUserTouchingRef.current = false
+      const distanceFromBottom =
+        virtuosoScrollerEl.scrollHeight - (virtuosoScrollerEl.scrollTop + virtuosoScrollerEl.clientHeight)
+      if (distanceFromBottom < 16) {
+        userScrolledUpRef.current = false
+      }
+    }
+    virtuosoScrollerEl.addEventListener('touchstart', onTouchStart, { passive: true })
+    virtuosoScrollerEl.addEventListener('touchend', onTouchEnd, { passive: true })
+    virtuosoScrollerEl.addEventListener('touchcancel', onTouchEnd, { passive: true })
+    virtuosoScrollerEl.addEventListener('pointerdown', onTouchStart, { passive: true })
+    virtuosoScrollerEl.addEventListener('pointerup', onTouchEnd, { passive: true })
+    virtuosoScrollerEl.addEventListener('pointercancel', onTouchEnd, { passive: true })
+    return () => {
+      virtuosoScrollerEl.removeEventListener('touchstart', onTouchStart)
+      virtuosoScrollerEl.removeEventListener('touchend', onTouchEnd)
+      virtuosoScrollerEl.removeEventListener('touchcancel', onTouchEnd)
+      virtuosoScrollerEl.removeEventListener('pointerdown', onTouchStart)
+      virtuosoScrollerEl.removeEventListener('pointerup', onTouchEnd)
+      virtuosoScrollerEl.removeEventListener('pointercancel', onTouchEnd)
+    }
+  }, [virtuosoScrollerEl])
 
   const [showScrollToPrev, setShowScrollToPrev] = useState(false)
   const lastScrollTop = useRef<number>()
@@ -388,11 +433,28 @@ const MessageList = forwardRef<MessageListRef, MessageListProps>((props, ref) =>
   const handleScroll = useCallback<UIEventHandler>(
     (e) => {
       const scrollTop = e.currentTarget.scrollTop
-      if (e.currentTarget.scrollHeight - (scrollTop + e.currentTarget.clientHeight) >= 0) {
+      const distanceFromBottom = e.currentTarget.scrollHeight - (scrollTop + e.currentTarget.clientHeight)
+      if (prevScrollTopRef.current !== null && scrollTop < prevScrollTopRef.current - 2) {
+        userScrolledUpRef.current = true
+      } else if (!isUserTouchingRef.current && distanceFromBottom < 16) {
+        userScrolledUpRef.current = false
+      }
+      prevScrollTopRef.current = scrollTop
+      if (distanceFromBottom >= 0) {
         handleScrollTopThrottled(scrollTop)
       }
     },
     [handleScrollTopThrottled]
+  )
+
+  const handleFollowOutput = useCallback(
+    (isAtBottom: boolean) => {
+      if (isUserTouchingRef.current || userScrolledUpRef.current || !isAtBottom) {
+        return false
+      }
+      return inAndroidAppShell ? 'auto' : 'smooth'
+    },
+    [inAndroidAppShell]
   )
   // message navigation handlers end
 
@@ -484,7 +546,9 @@ const MessageList = forwardRef<MessageListRef, MessageListProps>((props, ref) =>
       if (
         nextFooterClearance > prevFooterClearanceRef.current &&
         prevFooterClearanceRef.current > 0 &&
-        atBottomRef.current
+        atBottomRef.current &&
+        !isUserTouchingRef.current &&
+        !userScrolledUpRef.current
       ) {
         if (bottomScrollFrameRef.current !== undefined) cancelAnimationFrame(bottomScrollFrameRef.current)
         bottomScrollFrameRef.current = requestAnimationFrame(() => {
@@ -625,9 +689,18 @@ const MessageList = forwardRef<MessageListRef, MessageListProps>((props, ref) =>
   )
 
   useImperativeHandle(ref, () => ({
-    scrollToTop: (behavior = 'auto') => virtuoso.current?.scrollTo({ top: 0, behavior }),
-    scrollToBottom: (behavior = 'auto') => virtuoso.current?.scrollTo({ top: Infinity, behavior }),
-    setIsNewMessage: (value: boolean) => setIsNewMessage(value),
+    scrollToTop: (behavior = 'auto') => {
+      userScrolledUpRef.current = true
+      virtuoso.current?.scrollTo({ top: 0, behavior: normalizeScrollBehavior(behavior) })
+    },
+    scrollToBottom: (behavior = 'auto') => {
+      userScrolledUpRef.current = false
+      virtuoso.current?.scrollTo({ top: Infinity, behavior: normalizeScrollBehavior(behavior) })
+    },
+    setIsNewMessage: (value: boolean) => {
+      if (value) userScrolledUpRef.current = false
+      setIsNewMessage(value)
+    },
   }))
 
   const restoredScrollSnapshot = getScrollPosition(currentSession.id)
@@ -649,7 +722,7 @@ const MessageList = forwardRef<MessageListRef, MessageListProps>((props, ref) =>
               data={renderItems}
               ref={virtuoso}
               scrollerRef={handleVirtuosoScrollerRef}
-              followOutput={inAndroidAppShell ? 'auto' : 'smooth'}
+              followOutput={handleFollowOutput}
               atBottomThreshold={inAndroidAppShell || isSmallScreen ? 48 : 16}
               components={
                 inAndroidAppShell

@@ -9,12 +9,15 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.RuntimeShader
 import android.graphics.Shader
 import android.os.Build
+import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.Settings
 import android.view.MotionEvent
 import android.view.View
@@ -448,6 +451,9 @@ class LiquidGlassSurfaceController(
 ) {
     private val activityRef = WeakReference(activity)
     private val appContext: Context = activity.applicationContext
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val thermalHysteresis = LiquidGlassThermalHysteresis()
+    private var pendingThermalRecoveryRunnable: Runnable? = null
     private var anchorWebViewRef: WeakReference<View>? = null
     private var overlayView: LiquidGlassOverlayView? = null
     private var currentConfig: LiquidGlassOverlayConfig = LiquidGlassOverlayConfig()
@@ -486,9 +492,12 @@ class LiquidGlassSurfaceController(
         }
         val powerManager = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
         val powerSaveMode = runCatching { powerManager?.isPowerSaveMode == true }.getOrDefault(false)
-        val thermalStatus = thermalStatusOverride ?: runCatching {
+        val rawThermalStatus = thermalStatusOverride ?: runCatching {
             powerManager?.currentThermalStatus ?: LiquidGlassCapabilityPolicy.THERMAL_STATUS_NONE
         }.getOrDefault(LiquidGlassCapabilityPolicy.THERMAL_STATUS_NONE)
+        val thermalDecision = thermalHysteresis.observe(rawThermalStatus, SystemClock.elapsedRealtime())
+        scheduleThermalRecoveryIfNeeded(thermalDecision.scheduleRecoveryDelayMs)
+        val thermalStatus = thermalDecision.effectiveThermalStatus
         val reducedMotion = runCatching {
             Settings.Global.getFloat(
                 appContext.contentResolver,
@@ -614,6 +623,7 @@ class LiquidGlassSurfaceController(
 
     fun destroy() {
         destroyed = true
+        cancelPendingThermalRecovery()
         unregisterThermalListener()
         unregisterPowerSaveReceiver()
         val activity = activityRef.get()
@@ -753,10 +763,39 @@ class LiquidGlassSurfaceController(
         onStateChanged?.invoke(next)
     }
 
+    private fun scheduleThermalRecoveryIfNeeded(delayMs: Long) {
+        cancelPendingThermalRecovery()
+        if (destroyed || delayMs <= 0L) return
+        val controllerRef = WeakReference(this)
+        val runnable = Runnable {
+            val controller = controllerRef.get() ?: return@Runnable
+            controller.pendingThermalRecoveryRunnable = null
+            if (controller.destroyed) return@Runnable
+            val decision = controller.thermalHysteresis.advance(SystemClock.elapsedRealtime())
+            if (decision.scheduleRecoveryDelayMs > 0L) {
+                controller.scheduleThermalRecoveryIfNeeded(decision.scheduleRecoveryDelayMs)
+                return@Runnable
+            }
+            controller.refreshCapabilitiesAndSync(
+                thermalStatusOverride = null,
+                reason = "thermal-recovery",
+            )
+        }
+        pendingThermalRecoveryRunnable = runnable
+        mainHandler.postDelayed(runnable, delayMs)
+    }
+
+    private fun cancelPendingThermalRecovery() {
+        val pending = pendingThermalRecoveryRunnable ?: return
+        pendingThermalRecoveryRunnable = null
+        mainHandler.removeCallbacks(pending)
+    }
+
     private fun handleShaderCompilationFallback() {
         if (destroyed || shaderCompilationFailed) return
-        if (activeActivity() == null) return
+        val activity = activeActivity() ?: return
         shaderCompilationFailed = true
+        syncOverlayView(activity)
         val capabilities = cachedCapabilities ?: getCapabilities()
         notifyStateChangedIfNeeded(capabilities = capabilities, reason = "shader-fallback")
     }
@@ -1139,6 +1178,8 @@ private class LiquidGlassOverlayView(
             maxCompilesPerFrame = LiquidGlassShaderSlotPool.DEFAULT_MAX_COMPILES_PER_FRAME,
         )
         private val shaderPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val interiorClipPath = Path()
+        private val interiorClipRect = RectF()
         private var shaderCompilationFailed = false
 
         val hasDeferredWarmup: Boolean
@@ -1162,13 +1203,38 @@ private class LiquidGlassOverlayView(
                 } ?: return@runCatching false
                 LiquidGlassAgslShaders.updateOverlaySpecularShader(shader, uniforms)
                 shaderPaint.shader = shader
-                canvas.drawRect(
-                    uniforms.leftPx - 1f,
-                    uniforms.topPx - 1f,
-                    uniforms.rightPx + 1f,
-                    uniforms.bottomPx + 1f,
-                    shaderPaint,
-                )
+                val cutout = LiquidGlassAgslShaders.computeInteriorCutoutBounds(uniforms)
+                if (cutout != null) {
+                    interiorClipPath.rewind()
+                    interiorClipRect.set(cutout.leftPx, cutout.topPx, cutout.rightPx, cutout.bottomPx)
+                    interiorClipPath.addRoundRect(
+                        interiorClipRect,
+                        cutout.radiusPx,
+                        cutout.radiusPx,
+                        Path.Direction.CW,
+                    )
+                    val saveCount = canvas.save()
+                    try {
+                        canvas.clipOutPath(interiorClipPath)
+                        canvas.drawRect(
+                            uniforms.leftPx - 1f,
+                            uniforms.topPx - 1f,
+                            uniforms.rightPx + 1f,
+                            uniforms.bottomPx + 1f,
+                            shaderPaint,
+                        )
+                    } finally {
+                        canvas.restoreToCount(saveCount)
+                    }
+                } else {
+                    canvas.drawRect(
+                        uniforms.leftPx - 1f,
+                        uniforms.topPx - 1f,
+                        uniforms.rightPx + 1f,
+                        uniforms.bottomPx + 1f,
+                        shaderPaint,
+                    )
+                }
                 shaderPaint.shader = null
                 true
             }.getOrElse {

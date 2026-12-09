@@ -488,9 +488,14 @@ export async function executeAgentAction<T>(options: AgentExecutionOptions<T>): 
     parameters: options.parameters,
   }
   ToolCallRequestSchema.parse(request)
+  // Never deduplicate by parameters across the shared global fallback taskId ('android-agent');
+  // parameter deduplication is only valid within an explicit automated Agent run/task scope.
+  const allowParameterDedupe = Boolean(
+    options.dedupeByParameters && options.taskId && options.taskId !== 'android-agent'
+  )
   // Compute lockKey and chain synchronously onto the per-key promise queue BEFORE ANY await
   // (digest / policy evaluation) so 3+ concurrent calls serialize strictly in FIFO arrival order.
-  const lockKey = options.dedupeByParameters
+  const lockKey = allowParameterDedupe
     ? `${taskId}\u0000${options.toolId}\u0000${canonicalAgentJson(options.parameters)}`
     : `${taskId}\u0000${stepId}\u0000${callId}`
   const previousLock = actionLocks.get(lockKey) ?? Promise.resolve()
@@ -553,7 +558,7 @@ export async function executeAgentAction<T>(options: AgentExecutionOptions<T>): 
       const sideEffect = options.sideEffect !== false
       const store = options.checkpointStore || getAgentCheckpointStore()
     const previous = await store.get(taskId, stepId, callId)
-    const matchingCheckpoint = options.dedupeByParameters
+    const matchingCheckpoint = allowParameterDedupe
       ? (await store.list(taskId)).find(
           (record) =>
             record.toolId === options.toolId &&

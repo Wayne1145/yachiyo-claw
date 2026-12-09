@@ -43,8 +43,8 @@ body {
   overflow-x: clip;
 }
 
-/* The Android shell keeps WebView's native overlay scrollbars; custom ones stay for the web preview. */
-html[data-theme="dark"]:not([data-yachiyo-appearance="flow-glass"]) {
+/* The Android shell keeps WebView's native overlay scrollbars across all appearances; custom ones stay for desktop web. */
+html[data-theme="dark"]:not([data-yachiyo-appearance]) {
   .ToolBar {
     background-color: var(--chatbox-background-primary);
   }
@@ -79,7 +79,7 @@ html[data-theme="dark"]:not([data-yachiyo-appearance="flow-glass"]) {
   }
 }
 
-html[data-theme="light"]:not([data-yachiyo-appearance="flow-glass"]) {
+html[data-theme="light"]:not([data-yachiyo-appearance]) {
   .ToolBar {
     background-color: var(--chatbox-background-primary);
   }
@@ -165,15 +165,41 @@ html[data-theme] .message-error-tips a {
 }
 
 .Snackbar {
-  /* 移动端异形屏的显示问题 */
-  padding-top: env(safe-area-inset-top);
-  padding-right: env(safe-area-inset-right);
-  padding-bottom: env(safe-area-inset-bottom);
-  padding-left: env(safe-area-inset-left);
-  padding-top: var(--mobile-safe-area-inset-top, 0px);
-  padding-right: var(--mobile-safe-area-inset-right, 0px);
-  padding-bottom: var(--mobile-safe-area-inset-bottom, 0px);
-  padding-left: var(--mobile-safe-area-inset-left, 0px);
+  box-sizing: border-box;
+  padding: 10px 16px;
+}
+
+/* Ordered vh -> dvh full-viewport helper for recovery and error boundaries (Chromium 83 safe). */
+.yachiyo-viewport-min-screen {
+  min-height: 100vh;
+  min-height: 100dvh;
+}
+
+/* Android 11 / Chromium 83 fallback for Mantine Stack/Group/Flex spacing where flexbox gap is unsupported.
+ * aspect-ratio landed in Chromium 88, so modern Android 12+ WebViews skip this block with zero double spacing. */
+@supports not (aspect-ratio: 1 / 1) {
+  .mantine-Stack-root > * + * {
+    margin-top: var(--stack-gap, 12px);
+  }
+  .mantine-Group-root > * + * {
+    margin-left: var(--group-gap, 12px);
+  }
+  [dir="rtl"] .mantine-Group-root > * + * {
+    margin-left: 0;
+    margin-right: var(--group-gap, 12px);
+  }
+  .mantine-Flex-root > * + * {
+    margin-left: 8px;
+  }
+  .mantine-Flex-root[style*="flex-direction: column"] > * + *,
+  .mantine-Flex-root.flex-col > * + * {
+    margin-left: 0;
+    margin-top: 8px;
+  }
+  [dir="rtl"] .mantine-Flex-root > * + * {
+    margin-left: 0;
+    margin-right: 8px;
+  }
 }
 
 @font-face {

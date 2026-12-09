@@ -34,7 +34,11 @@ import { createUsageTracker } from '@/mobile/usage-statistics'
 import { buildAgentIdentityPrompt } from '@/mobile/agent-profile'
 import { buildRelevantLongTermMemoryPrompt, rememberDurableUserStatements } from '@/mobile/automatic-memory'
 import { getAgentRuntimeSettings } from '@/mobile/agent-runtime-settings'
-import { nextAgentStreamPart } from '@/mobile/agent-stream-watchdog'
+import {
+  isStreamIdleTimeoutError,
+  LLM_STREAM_IDLE_TIMEOUT_MS,
+  nextAgentStreamPart,
+} from '@/mobile/agent-stream-watchdog'
 import { convertToModelMessages, injectModelSystemPrompt } from '@/packages/model-calls/message-utils'
 import { getModelDisplayName } from '@/packages/model-setting-utils'
 import platform from '@/platform'
@@ -54,6 +58,7 @@ import { buildToolsForSession } from './session/tools-builder'
 import { settingsStore } from './settingsStore'
 import { getTaskSession, TASK_SESSION_QUERY_KEY, taskSessionStore, updateTaskSession } from './taskSessionStore'
 import { buildTaskSystemPrompt } from './taskSystemPrompt'
+import * as toastActions from './toastActions'
 import { uiStore } from './uiStore'
 import {
   AGENT_TRANSIENT_STREAM_RETRIES,
@@ -66,21 +71,26 @@ import {
 import { selectAndroidActiveTools } from '@shared/agent/android-tool-stages'
 
 const log = getLogger('task-session-actions')
-// iterator.next() also waits for tool execution. Keep this above every bounded
-// foreground tool timeout so a valid build/install cannot abort the whole run.
-const AGENT_STREAM_IDLE_TIMEOUT_MS = 10 * 60_000
+// LLM token streams stall-check at 60s; the watchdog pauses automatically while
+// a foreground tool call is executing (every tool has its own bounded timeout).
+const AGENT_LLM_STREAM_IDLE_TIMEOUT_MS = LLM_STREAM_IDLE_TIMEOUT_MS
 
 // Note: Using a single module-level AbortController means only one task can generate at a time.
 // This is intentional — prevents resource contention in the sandbox environment.
 // If concurrent task generation is needed in the future, replace with a Map<taskId, AbortController>.
 let currentAbortController: AbortController | null = null
 let currentAgentRunId: string | null = null
+let currentTaskId: string | null = null
 let submittingTaskMessage = false
 const runCheckpointStore = new AgentRunCheckpointStore()
 let recoveryRunning = false
 
 export function isTaskGenerating(): boolean {
   return currentAbortController !== null || submittingTaskMessage
+}
+
+export function isTaskIdGenerating(taskId: string): boolean {
+  return currentAbortController !== null && currentTaskId === taskId
 }
 
 async function clearTaskGeneratingState(taskId: string): Promise<void> {
@@ -120,13 +130,16 @@ async function clearTaskGeneratingState(taskId: string): Promise<void> {
 }
 
 export async function cancelTaskGeneration(taskId?: string): Promise<void> {
-  const agentRunId = currentAgentRunId
-  if (currentAbortController) {
+  const matchesActiveRun = !taskId || currentTaskId === taskId
+  const agentRunId = matchesActiveRun ? currentAgentRunId : null
+  if (matchesActiveRun && currentAbortController) {
     currentAbortController.abort()
     currentAbortController = null
+    currentAgentRunId = null
+    currentTaskId = null
   }
   cancelPendingAgentApprovals(agentRunId || taskId)
-  if (platform.type !== 'mobile') {
+  if (matchesActiveRun && platform.type !== 'mobile') {
     try {
       await platform.sandboxKill?.()
     } catch (err) {
@@ -148,7 +161,15 @@ export async function submitTaskMessage(
   content: string | Message,
   options: SubmitTaskMessageOptions = {},
 ): Promise<void> {
-  if (submittingTaskMessage || (options.needGenerating !== false && currentAbortController !== null)) {
+  if (submittingTaskMessage) {
+    return
+  }
+  if (options.needGenerating !== false && currentAbortController !== null) {
+    toastActions.add(
+      currentTaskId && currentTaskId !== taskId
+        ? '另一个 Agent 任务正在运行中，请先停止该任务后再发送。'
+        : '当前 Agent 任务正在运行中，请等待完成或先点击停止。'
+    )
     return
   }
   submittingTaskMessage = true
@@ -308,6 +329,7 @@ async function generateTaskResponse(
   }
   currentAbortController = abortController
   currentAgentRunId = agentRunId
+  currentTaskId = taskId
   setActiveAgentRun(agentRunId)
   let featureRun: AgentRunLifecycleHandle | undefined
   let completedSuccessfully = false
@@ -319,6 +341,7 @@ async function generateTaskResponse(
   let removeApprovalLifecycleListener: (() => void) | undefined
   let streamFlusher: StreamingPersistenceController<Message> | undefined
   let completedModelSteps = 0
+  let idleTimedOut = false
   let retryTransientStream = false
   let retryContextMessages = contextMessages
   let retryFromPartial = false
@@ -612,14 +635,22 @@ async function generateTaskResponse(
     })
 
     const iterator = stream[Symbol.asyncIterator]()
+    const pendingToolCallIds = new Set<string>()
     while (true) {
-      const next = await nextAgentStreamPart(
-        iterator,
-        AGENT_STREAM_IDLE_TIMEOUT_MS,
-        () => abortController.abort(),
-      )
+      const idleTimeoutMs = pendingToolCallIds.size > 0 ? 0 : AGENT_LLM_STREAM_IDLE_TIMEOUT_MS
+      const next = await nextAgentStreamPart(iterator, idleTimeoutMs, () => {
+        idleTimedOut = true
+        abortController.abort()
+      })
       if (next.done) break
       const chunk = next.value
+      if (chunk.type === 'tool-call') {
+        pendingToolCallIds.add(chunk.toolCallId)
+      } else if (chunk.type === 'tool-result' || chunk.type === 'tool-error') {
+        pendingToolCallIds.delete(chunk.toolCallId)
+      } else if (chunk.type === 'reset') {
+        pendingToolCallIds.clear()
+      }
       trackUsage(chunk)
       const result = await processStreamChunk(chunk, processorState, streamCallbacks)
       processorState = result.state
@@ -637,11 +668,17 @@ async function generateTaskResponse(
 
       const contentParts = [...processorState.contentParts]
       const hasStatus = targetMsg.status !== undefined && targetMsg.status.length > 0
-      const hasVisibleText = hasStatus && hasStreamingVisibleText(contentParts)
+      const shouldClearStatus =
+        hasStatus &&
+        (hasStreamingVisibleText(contentParts) ||
+          chunk.type === 'reasoning-delta' ||
+          chunk.type === 'tool-call' ||
+          chunk.type === 'tool-result' ||
+          chunk.type === 'file')
       targetMsg = {
         ...targetMsg,
         contentParts,
-        status: hasVisibleText ? [] : targetMsg.status,
+        status: shouldClearStatus ? [] : targetMsg.status,
       }
 
       const isStructuralChunk =
@@ -658,14 +695,14 @@ async function generateTaskResponse(
       }
     }
 
-    for (const part of processorState.contentParts) {
-      if (part.type === 'reasoning' && part.startTime && !part.duration) {
-        part.duration = Date.now() - part.startTime
-      }
-    }
+    const finalizedReasoningParts = processorState.contentParts.map((part) =>
+      part.type === 'reasoning' && part.startTime && !part.duration
+        ? { ...part, duration: Date.now() - part.startTime }
+        : part
+    )
 
     const finalizedParts = materializeAgentTerminalReply(
-      finalizePendingToolCalls([...processorState.contentParts], 'Tool call did not complete')
+      finalizePendingToolCalls(finalizedReasoningParts, 'Tool call did not complete')
     )
     targetMsg = {
       ...targetMsg,
@@ -701,42 +738,49 @@ async function generateTaskResponse(
     completedSuccessfully = true
     await runCheckpointStore.finish(agentRunId, 'completed')
   } catch (err) {
-    if (!abortController.signal.aborted) {
+    const isIdleTimeout = idleTimedOut || isStreamIdleTimeoutError(err)
+    const isUserAborted = abortController.signal.aborted && !isIdleTimeout
+    if (!isUserAborted) {
       log.error('Task generation failed:', describeAgentStreamError(err))
     }
-    retryFromPartial = canResumeAgentStreamAfterTools(completedModelSteps, targetMsg)
+    const effectiveCompletedSteps = completedModelSteps + (resumeFromPartial ? 1 : 0)
+    retryFromPartial = canResumeAgentStreamAfterTools(effectiveCompletedSteps, targetMsg)
     retryTransientStream =
-      !abortController.signal.aborted &&
-      (completedModelSteps === 0 || retryFromPartial) &&
+      !isUserAborted &&
+      (effectiveCompletedSteps === 0 || retryFromPartial) &&
       transientRetryCount < AGENT_TRANSIENT_STREAM_RETRIES &&
-      isTransientAgentStreamError(err)
+      (isTransientAgentStreamError(err) || isIdleTimeout)
     if (retryTransientStream && retryFromPartial) {
       const partial = { ...targetMsg, generating: false, cancel: undefined, error: undefined }
       retryContextMessages = buildAgentRecoveryContext(contextMessages, partial)
     }
     if (retryTransientStream) {
       log.warn(
-        `Retrying Agent stream after a transient first-step failure (${transientRetryCount + 1}/${AGENT_TRANSIENT_STREAM_RETRIES})`,
+        `Retrying Agent stream after a transient failure (${transientRetryCount + 1}/${AGENT_TRANSIENT_STREAM_RETRIES})`,
       )
     }
     const loopError = err instanceof AgentLoopStoppedError ? err : detectedLoopStop
-    for (const part of targetMsg.contentParts) {
-      if (part.type === 'reasoning' && part.startTime && !part.duration) {
-        part.duration = Date.now() - part.startTime
-      }
-    }
-    if (!retryTransientStream && !abortController.signal.aborted && !loopError) {
+    const normalizedErrorParts = (targetMsg.contentParts || []).map((part) =>
+      part.type === 'reasoning' && part.startTime && !part.duration
+        ? { ...part, duration: Date.now() - part.startTime }
+        : part
+    )
+    targetMsg = { ...targetMsg, contentParts: normalizedErrorParts }
+    if (!retryTransientStream && !isUserAborted && !loopError && !isIdleTimeout) {
       // Preserve provider status/detail just like ordinary chat, instead of
       // reducing a useful validation error to an unexplained "Status Code 400".
       targetMsg = handleGenerationError(err, targetMsg, { provider: targetMsg.aiProvider })
     }
+    const timeoutMessage = '流式响应超时：模型长时间未返回数据，请点击重试。'
     const error = retryTransientStream
       ? undefined
       : loopError
         ? `Agent 已停止：${loopError.warning.detail}`
-        : abortController.signal.aborted
+        : isUserAborted
           ? undefined
-          : targetMsg.error || (err instanceof Error ? err.message : describeAgentStreamError(err))
+          : isIdleTimeout
+            ? timeoutMessage
+            : targetMsg.error || (err instanceof Error ? err.message : describeAgentStreamError(err))
     const settledContentParts = retryTransientStream
       ? retryFromPartial
         ? targetMsg.contentParts
@@ -744,14 +788,23 @@ async function generateTaskResponse(
       : materializeAgentTerminalReply(
           finalizePendingToolCalls(
             targetMsg.contentParts || [],
-            abortController.signal.aborted ? 'Generation stopped' : error || 'Tool call failed'
+            isUserAborted ? 'Generation stopped' : error || 'Tool call failed'
           )
         )
     targetMsg = {
       ...targetMsg,
       generating: retryTransientStream,
       cancel: undefined,
-      status: [],
+      status: retryTransientStream
+        ? [
+            {
+              type: 'retrying',
+              attempt: transientRetryCount + 1,
+              maxAttempts: AGENT_TRANSIENT_STREAM_RETRIES,
+              error: isIdleTimeout ? timeoutMessage : describeAgentStreamError(err),
+            },
+          ]
+        : [],
       contentParts: settledContentParts,
       wordCount: retryTransientStream
         ? targetMsg.wordCount
@@ -772,7 +825,7 @@ async function generateTaskResponse(
       queryClient.setQueryData(queryKey, persisted)
       // If this run was aborted while switching away from the task to ordinary Chat,
       // do not clobber the linked Chat session with a late background sync.
-      const shouldSyncToChat = !abortController.signal.aborted || taskSessionStore.getState().currentTaskId === taskId
+      const shouldSyncToChat = !isUserAborted || taskSessionStore.getState().currentTaskId === taskId
       if (shouldSyncToChat) {
         const { syncTaskSessionToChat } = await import('@/mobile/conversation-sync')
         await syncTaskSessionToChat(persisted)
@@ -783,7 +836,10 @@ async function generateTaskResponse(
     }
   } finally {
     streamFlusher?.dispose()
-    if (currentAbortController === abortController) currentAbortController = null
+    if (currentAbortController === abortController) {
+      currentAbortController = null
+      currentTaskId = null
+    }
     if (currentAgentRunId === agentRunId) currentAgentRunId = null
     setActiveAgentRun(null)
     setActiveAgentSession(null)
@@ -804,6 +860,7 @@ async function generateTaskResponse(
       const retryBackoffController = new AbortController()
       currentAbortController = retryBackoffController
       currentAgentRunId = agentRunId
+      currentTaskId = taskId
       const waited = await new Promise<boolean>((resolve) => {
         if (retryBackoffController.signal.aborted) {
           resolve(false)
@@ -819,7 +876,10 @@ async function generateTaskResponse(
         }, getAgentRetryDelayMs(transientRetryCount))
         retryBackoffController.signal.addEventListener('abort', onAbort, { once: true })
       })
-      if (currentAbortController === retryBackoffController) currentAbortController = null
+      if (currentAbortController === retryBackoffController) {
+        currentAbortController = null
+        currentTaskId = null
+      }
       if (currentAgentRunId === agentRunId) currentAgentRunId = null
       if (waited && !retryBackoffController.signal.aborted) {
         await generateTaskResponse(

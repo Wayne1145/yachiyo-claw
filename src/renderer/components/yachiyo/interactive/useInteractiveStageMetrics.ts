@@ -1,7 +1,12 @@
-import { type RefObject, useEffect } from 'react'
+import { type RefObject, useEffect, useState } from 'react'
 import type { AndroidTabPageActivity } from '../android-tab-page-activity'
 
 const MIN_STAGE_HEIGHT_PX = 180
+
+export interface InteractiveStageMetrics {
+  topInset: number
+  bottomInset: number
+}
 
 /**
  * Measures the portal-mounted top header and bottom composer dock into CSS custom properties
@@ -11,8 +16,11 @@ const MIN_STAGE_HEIGHT_PX = 180
 export function useInteractiveStageMetrics(
   pageRef: RefObject<HTMLElement | null>,
   controlsRef: RefObject<HTMLElement | null>,
-  activity: AndroidTabPageActivity
-): void {
+  activity: AndroidTabPageActivity,
+  controlsHidden = false
+): InteractiveStageMetrics {
+  const [metrics, setMetrics] = useState<InteractiveStageMetrics>({ topInset: 76, bottomInset: 0 })
+
   useEffect(() => {
     if (activity === 'inactive') return
     const page = pageRef.current
@@ -28,7 +36,9 @@ export function useInteractiveStageMetrics(
       const bounds = page.getBoundingClientRect()
       if (!(bounds.width > 0) || !(bounds.height > 0)) return
       let top = header ? Math.max(0, header.getBoundingClientRect().bottom - bounds.top) + 12 : 76
-      let bottom = Math.max(0, bounds.bottom - controls.getBoundingClientRect().top) + 12
+      const controlsRect = controlsHidden ? undefined : controls.getBoundingClientRect()
+      let bottom =
+        controlsRect && controlsRect.height > 0 ? Math.max(0, bounds.bottom - controlsRect.top) + 12 : 12
       const minStageHeight = Math.min(MIN_STAGE_HEIGHT_PX, Math.floor(bounds.height * 0.45))
       const maxInsetTotal = Math.max(0, bounds.height - minStageHeight)
       if (top + bottom > maxInsetTotal) {
@@ -38,8 +48,15 @@ export function useInteractiveStageMetrics(
           bottom = 0
         }
       }
-      page.style.setProperty('--interactive-stage-top', `${Math.round(top)}px`)
-      page.style.setProperty('--interactive-stage-bottom', `${Math.round(bottom)}px`)
+      const roundedTop = Math.round(top)
+      const roundedBottom = Math.round(bottom)
+      page.style.setProperty('--interactive-stage-top', `${roundedTop}px`)
+      page.style.setProperty('--interactive-stage-bottom', `${roundedBottom}px`)
+      setMetrics((prev) =>
+        prev.topInset === roundedTop && prev.bottomInset === roundedBottom
+          ? prev
+          : { topInset: roundedTop, bottomInset: roundedBottom }
+      )
     }
 
     const observer = new ResizeObserver(measure)
@@ -73,6 +90,8 @@ export function useInteractiveStageMetrics(
           attachHeaderIfMounted()
         })
       }
+    } else {
+      measure()
     }
 
     return () => {
@@ -81,5 +100,7 @@ export function useInteractiveStageMetrics(
       mutationObserver?.disconnect()
       observer.disconnect()
     }
-  }, [activity, controlsRef, pageRef])
+  }, [activity, controlsHidden, controlsRef, pageRef])
+
+  return metrics
 }

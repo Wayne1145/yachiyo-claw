@@ -3,7 +3,9 @@ import {
   commitCompositionHistory,
   createEditorHistoryState,
   EDITOR_HISTORY_COALESCE_MS,
+  EDITOR_HISTORY_MAX_BYTES,
   EDITOR_HISTORY_MAX_STEPS,
+  estimateHistoryBytes,
   insertWithCompositionSettle,
   pushEditorHistory,
   redoEditorHistory,
@@ -201,5 +203,27 @@ describe('useEditorHistory deterministic undo/redo engine', () => {
     expect(state.past).toHaveLength(2)
     expect(state.past[0].value).toBe('alpha beta')
     expect(state.past[1].value).toBe('alpha! beta')
+  })
+
+  it('evicts oldest snapshots to stay within the 16 MiB history memory budget while retaining recent undo steps', () => {
+    const chunk = 'a'.repeat(2 * 1024 * 1024) // ~4 MiB UTF-16 per snapshot
+    let state = createEditorHistoryState(`${chunk}0`, 0, 0)
+    for (let i = 1; i <= 8; i += 1) {
+      state = pushEditorHistory(
+        state,
+        { value: `${chunk}${i}`, selectionStart: 1, selectionEnd: 1 },
+        { immediate: true, now: i * 1_000 }
+      )
+    }
+
+    expect(estimateHistoryBytes(state)).toBeLessThanOrEqual(EDITOR_HISTORY_MAX_BYTES)
+    expect(state.past.length).toBeGreaterThanOrEqual(1)
+    expect(state.past.length).toBeLessThan(8)
+    expect(state.present.value.endsWith('8')).toBe(true)
+
+    const undone = undoEditorHistory(state)
+    if (!undone) throw new Error('expected latest snapshot to remain undoable')
+    expect(undone.snapshot.value.endsWith('7')).toBe(true)
+    expect(estimateHistoryBytes(undone.state)).toBeLessThanOrEqual(EDITOR_HISTORY_MAX_BYTES)
   })
 })

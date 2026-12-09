@@ -8,14 +8,35 @@ import { AdaptiveModal } from '@/components/common/AdaptiveModal'
 import Mark from '@/components/common/Mark'
 import { BlockCodeCollapsedStateProvider } from '@/components/Markdown'
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from '@/components/ui/command'
+import { attachAppleRubberBand } from '@/components/yachiyo/useAppleRubberBand'
 import { useIsSmallScreen } from '@/hooks/useScreenChange'
 import { cn } from '@/lib/utils'
+import { triggerHaptic } from '@/mobile/haptics'
 import { currentSessionIdAtom } from '@/stores/atoms'
 import { switchCurrentSession } from '@/stores/session/crud'
 import { searchSessions } from '@/stores/sessionHelpers'
 import { useUIStore } from '@/stores/uiStore'
 import * as scrollActions from '../stores/scrollActions'
 import './search-dialog.css'
+
+function RubberBandCommandList({ children }: { children: React.ReactNode }) {
+  const [scrollerEl, setScrollerEl] = useState<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    if (!scrollerEl) return
+    const target =
+      scrollerEl.querySelector<HTMLElement>('[cmdk-list-sizer]') ??
+      (scrollerEl.firstElementChild instanceof HTMLElement ? scrollerEl.firstElementChild : null)
+    if (!target) return
+    return attachAppleRubberBand(scrollerEl, target, {
+      allowTop: false,
+      allowBottom: true,
+      alwaysBounce: true,
+    })
+  }, [scrollerEl])
+
+  return <CommandList ref={setScrollerEl}>{children}</CommandList>
+}
 
 export default function SearchDialogContent() {
   const isSmallScreen = useIsSmallScreen()
@@ -146,6 +167,7 @@ export default function SearchDialogContent() {
                   className="yachiyo-search-clear-button"
                   aria-label={String(t('Clear'))}
                   onClick={() => {
+                    triggerHaptic('selection')
                     searchSeqRef.current += 1
                     setLoading(false)
                     setMode('command')
@@ -179,13 +201,16 @@ export default function SearchDialogContent() {
             </button>
           </div>
           {mode === 'command' && !globalOnly && (
-            <CommandList>
+            <RubberBandCommandList>
               <CommandEmpty>{t('No results found')}</CommandEmpty>
               <CommandGroup heading={t('Search')}>
                 <CommandItem
                   value="search-current-session"
                   className="yachiyo-search-command-item"
-                  onSelect={() => void onSearchClick('current-session')}
+                  onSelect={() => {
+                    triggerHaptic('selection')
+                    void onSearchClick('current-session')
+                  }}
                 >
                   <ScanSearch className="mr-2 h-4 w-4 shrink-0" />
                   <span className="min-w-0 truncate">
@@ -196,7 +221,10 @@ export default function SearchDialogContent() {
                 <CommandItem
                   value="search-global"
                   className="yachiyo-search-command-item"
-                  onSelect={() => void onSearchClick('global')}
+                  onSelect={() => {
+                    triggerHaptic('selection')
+                    void onSearchClick('global')
+                  }}
                 >
                   <ScanSearch className="mr-2 h-4 w-4 shrink-0" />
                   <span className="min-w-0 truncate">
@@ -205,15 +233,18 @@ export default function SearchDialogContent() {
                   </span>
                 </CommandItem>
               </CommandGroup>
-            </CommandList>
+            </RubberBandCommandList>
           )}
           {mode === 'command' && globalOnly && searchInput.trim().length > 0 && (
-            <CommandList>
+            <RubberBandCommandList>
               <CommandGroup heading={t('Search')}>
                 <CommandItem
                   value="search-global"
                   className="yachiyo-search-command-item"
-                  onSelect={() => void onSearchClick('global')}
+                  onSelect={() => {
+                    triggerHaptic('selection')
+                    void onSearchClick('global')
+                  }}
                 >
                   <ScanSearch className="mr-2 h-4 w-4 shrink-0" />
                   <span className="min-w-0 truncate">
@@ -222,7 +253,7 @@ export default function SearchDialogContent() {
                   </span>
                 </CommandItem>
               </CommandGroup>
-            </CommandList>
+            </RubberBandCommandList>
           )}
           {mode === 'search-result' && loading && (
             <div className="flex justify-center items-center py-6">
@@ -232,7 +263,7 @@ export default function SearchDialogContent() {
           {mode === 'search-result' && !loading && (
             <BlockCodeCollapsedStateProvider defaultCollapsed={true}>
               <Mark marks={searchResultMarks}>
-                <CommandList>
+                <RubberBandCommandList>
                   <CommandEmpty>
                     <div className="yachiyo-search-empty">
                       <span className="yachiyo-search-empty-icon" aria-hidden="true">
@@ -253,6 +284,7 @@ export default function SearchDialogContent() {
                           value={`result-${i}-${j}`}
                           className="yachiyo-search-command-item yachiyo-search-result-item my-1 cursor-pointer"
                           onSelect={() => {
+                            triggerHaptic('selection')
                             const targetSessionId = result.id
                             const targetMessageId = message.id
                             const needsSwitch = currentSessionId !== targetSessionId
@@ -305,7 +337,7 @@ export default function SearchDialogContent() {
                       ))}
                     </CommandGroup>
                   ))}
-                </CommandList>
+                </RubberBandCommandList>
               </Mark>
             </BlockCodeCollapsedStateProvider>
           )}

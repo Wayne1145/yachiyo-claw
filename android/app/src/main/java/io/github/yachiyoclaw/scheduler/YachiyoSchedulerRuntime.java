@@ -15,8 +15,13 @@ public final class YachiyoSchedulerRuntime {
     public static final String UNIQUE_WORK_PREFIX = "yachiyo-schedule:";
     private static volatile YachiyoSchedulerRuntime instance;
 
+    public interface StatusListener {
+        void onScheduleUpdated(ScheduleSnapshot snapshot);
+    }
+
     private final Context context;
     private final YachiyoSchedulerStore store;
+    private volatile StatusListener statusListener;
 
     private YachiyoSchedulerRuntime(Context context) {
         this.context = context.getApplicationContext();
@@ -83,17 +88,39 @@ public final class YachiyoSchedulerRuntime {
         return deleted;
     }
 
+    public void setStatusListener(StatusListener listener) {
+        this.statusListener = listener;
+    }
+
+    public void notifyScheduleUpdated(String scheduleId) {
+        StatusListener listener = this.statusListener;
+        if (listener == null || scheduleId == null || scheduleId.trim().isEmpty()) return;
+        try {
+            ScheduleEntity schedule = store.findSchedule(scheduleId);
+            if (schedule == null) return;
+            ScheduleExecutionEntity execution = store.findExecution(schedule.currentExecutionId);
+            if (execution == null) return;
+            listener.onScheduleUpdated(new ScheduleSnapshot(schedule, execution));
+        } catch (Exception ignored) {
+            // Best-effort live UI notification; durable Room state remains authoritative.
+        }
+    }
+
     public JSONObject reconcile(long now) throws Exception {
-        return reconcile(now, ExistingWorkPolicy.KEEP);
+        return reconcile(now, ExistingWorkPolicy.KEEP, false);
+    }
+
+    public JSONObject reconcileOnStartup(long now) throws Exception {
+        return reconcile(now, ExistingWorkPolicy.KEEP, true);
     }
 
     public JSONObject reconcileAfterSystemEvent(long now, boolean replaceExistingWork) throws Exception {
-        return reconcile(now, replaceExistingWork ? ExistingWorkPolicy.REPLACE : ExistingWorkPolicy.KEEP);
+        return reconcile(now, replaceExistingWork ? ExistingWorkPolicy.REPLACE : ExistingWorkPolicy.KEEP, false);
     }
 
-    private JSONObject reconcile(long now, ExistingWorkPolicy policy) throws Exception {
+    private JSONObject reconcile(long now, ExistingWorkPolicy policy, boolean processStartup) throws Exception {
         int recoveredLeases = store.recoverExpiredLeases(now);
-        List<ScheduleSnapshot> snapshots = store.reconcile(now);
+        List<ScheduleSnapshot> snapshots = store.reconcile(now, processStartup);
         int enqueued = 0;
         for (ScheduleSnapshot snapshot : snapshots) {
             if (snapshot.schedule.enabled) {

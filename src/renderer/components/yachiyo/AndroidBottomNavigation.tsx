@@ -1,4 +1,5 @@
 import {
+  animate,
   LayoutGroup,
   motion,
   type MotionValue,
@@ -59,10 +60,7 @@ const MENU_HIT_SLOP_PX = 6
 
 const ICON_VARIANTS = {
   rest: { scale: 1 },
-  active: {
-    scale: [0.88, 1.09, 1],
-    transition: { duration: 0.34, times: [0, 0.55, 1], ease: [0.22, 1, 0.36, 1] as const },
-  },
+  active: { scale: 1 },
   tap: { scale: TAP_PRESS_ICON_SCALE },
 }
 
@@ -74,6 +72,7 @@ interface DockPointerSession {
   startY: number
   lastMovePos: number
   lastMoveTime: number
+  gridRect: DOMRect | null
   buttonEl: HTMLElement
   mode: 'pending' | 'scrubbing' | 'menu-drag'
   hoveredIndex: number
@@ -81,19 +80,42 @@ interface DockPointerSession {
   longPressTimer: ReturnType<typeof setTimeout> | null
 }
 
-function hitTestDockMenuAction(menuEl: HTMLDivElement | null, clientX: number, clientY: number): string | null {
-  if (!menuEl) return null
+interface CachedMenuActionRect {
+  id: string
+  left: number
+  right: number
+  top: number
+  bottom: number
+}
+
+function measureDockMenuActionRects(menuEl: HTMLDivElement | null): CachedMenuActionRect[] {
+  if (!menuEl) return []
   const items = menuEl.querySelectorAll<HTMLElement>('[data-dock-action-id]')
+  const rects: CachedMenuActionRect[] = []
   for (let i = 0; i < items.length; i += 1) {
     const item = items[i]
+    const id = item.dataset.dockActionId
+    if (!id) continue
     const rect = item.getBoundingClientRect()
+    rects.push({ id, left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom })
+  }
+  return rects
+}
+
+function hitTestCachedMenuRects(
+  rects: readonly CachedMenuActionRect[],
+  clientX: number,
+  clientY: number
+): string | null {
+  for (let i = 0; i < rects.length; i += 1) {
+    const rect = rects[i]
     if (
       clientX >= rect.left - MENU_HIT_SLOP_PX &&
       clientX <= rect.right + MENU_HIT_SLOP_PX &&
       clientY >= rect.top - MENU_HIT_SLOP_PX &&
       clientY <= rect.bottom + MENU_HIT_SLOP_PX
     ) {
-      return item.dataset.dockActionId ?? null
+      return rect.id
     }
   }
   return null
@@ -127,7 +149,8 @@ export function AndroidBottomNavigation({
       state.status === 'available' ||
       state.status === 'downloading' ||
       state.status === 'downloaded' ||
-      state.status === 'permission-required'
+      state.status === 'permission-required' ||
+      state.status === 'error'
   )
   const defaultItems = useMemo(() => getAndroidShellTabs(overrides), [overrides])
   const items = providedItems ?? defaultItems
@@ -147,6 +170,28 @@ export function AndroidBottomNavigation({
   const pillRef = useRef<HTMLSpanElement | null>(null)
   const lensInnerRef = useRef<HTMLSpanElement | null>(null)
   const quickMenuRef = useRef<HTMLDivElement | null>(null)
+  const cachedMenuRectsRef = useRef<CachedMenuActionRect[] | null>(null)
+  const stretchSpringRef = useRef<{
+    rafId: number
+    lastTime: number
+    primary: number
+    cross: number
+    vPrimary: number
+    vCross: number
+    targetPrimary: number
+    targetCross: number
+    holding: boolean
+  }>({
+    rafId: 0,
+    lastTime: 0,
+    primary: 1,
+    cross: 1,
+    vPrimary: 0,
+    vCross: 0,
+    targetPrimary: 1,
+    targetCross: 1,
+    holding: false,
+  })
   const pointerSessionRef = useRef<DockPointerSession | null>(null)
   const suppressClickTabRef = useRef<AndroidShellTab | null>(null)
   const highlightedActionIdRef = useRef<string | null>(null)
@@ -211,12 +256,108 @@ export function AndroidBottomNavigation({
     }
   }, [])
 
+  const stopStretchSpring = useCallback((clearStyle: boolean) => {
+    const spring = stretchSpringRef.current
+    if (spring.rafId) {
+      cancelAnimationFrame(spring.rafId)
+      spring.rafId = 0
+    }
+    spring.lastTime = 0
+    spring.holding = false
+    spring.primary = 1
+    spring.cross = 1
+    spring.vPrimary = 0
+    spring.vCross = 0
+    spring.targetPrimary = 1
+    spring.targetCross = 1
+    if (clearStyle) {
+      lensInnerRef.current?.style.removeProperty('transform')
+    }
+  }, [])
+
+  const kickStretchSpring = useCallback(
+    (targetPrimary: number, targetCross: number, holding: boolean) => {
+      const inner = lensInnerRef.current
+      if (!inner || shouldReduceMotion) {
+        stopStretchSpring(true)
+        return
+      }
+      const spring = stretchSpringRef.current
+      spring.targetPrimary = targetPrimary
+      spring.targetCross = targetCross
+      spring.holding = holding
+
+      const step = (timestamp: number) => {
+        spring.rafId = 0
+        const node = lensInnerRef.current
+        if (!node) return
+        const dt = Math.min(1 / 30, Math.max(1 / 240, spring.lastTime > 0 ? (timestamp - spring.lastTime) / 1000 : 1 / 120))
+        spring.lastTime = timestamp
+
+        // While holding/paused during scrubbing, smoothly relax velocity boost back toward resting press swell.
+        const restPrimary = spring.holding ? 1.07 : 1
+        const restCross = spring.holding ? 1.04 : 1
+        spring.targetPrimary += (restPrimary - spring.targetPrimary) * Math.min(1, dt * 10)
+        spring.targetCross += (restCross - spring.targetCross) * Math.min(1, dt * 10)
+
+        const stiffness = 360
+        const damping = 32
+        const aP = -stiffness * (spring.primary - spring.targetPrimary) - damping * spring.vPrimary
+        const aC = -stiffness * (spring.cross - spring.targetCross) - damping * spring.vCross
+        spring.vPrimary += aP * dt
+        spring.vCross += aC * dt
+        spring.primary += spring.vPrimary * dt
+        spring.cross += spring.vCross * dt
+
+        const settled =
+          !spring.holding &&
+          Math.abs(spring.primary - 1) < 0.002 &&
+          Math.abs(spring.cross - 1) < 0.002 &&
+          Math.abs(spring.vPrimary) < 0.02 &&
+          Math.abs(spring.vCross) < 0.02
+
+        if (settled) {
+          spring.primary = 1
+          spring.cross = 1
+          spring.vPrimary = 0
+          spring.vCross = 0
+          spring.lastTime = 0
+          node.style.removeProperty('transform')
+          return
+        }
+
+        node.style.transform = vertical
+          ? `scale3d(${spring.cross.toFixed(4)}, ${spring.primary.toFixed(4)}, 1)`
+          : `scale3d(${spring.primary.toFixed(4)}, ${spring.cross.toFixed(4)}, 1)`
+
+        const holdingSettled =
+          spring.holding &&
+          Math.abs(spring.primary - restPrimary) < 0.002 &&
+          Math.abs(spring.cross - restCross) < 0.002 &&
+          Math.abs(spring.vPrimary) < 0.02 &&
+          Math.abs(spring.vCross) < 0.02
+        if (!holdingSettled) {
+          spring.rafId = requestAnimationFrame(step)
+        } else {
+          spring.lastTime = 0
+        }
+      }
+
+      if (!spring.rafId) {
+        spring.lastTime = typeof performance !== 'undefined' ? performance.now() : Date.now()
+        spring.rafId = requestAnimationFrame(step)
+      }
+    },
+    [shouldReduceMotion, stopStretchSpring, vertical]
+  )
+
   useEffect(() => {
     return () => {
       clearPointerTimers(pointerSessionRef.current)
       pointerSessionRef.current = null
+      stopStretchSpring(false)
     }
-  }, [clearPointerTimers])
+  }, [clearPointerTimers, stopStretchSpring])
 
   const hasTransition = Boolean(transition)
   const hasPresentationIndex = Boolean(presentationIndex)
@@ -286,12 +427,21 @@ export function AndroidBottomNavigation({
   }, [isLiveDrag, resolvedPresentationIndex, syncDragOffset])
 
   useLayoutEffect(() => {
-    if (shouldReduceMotion || (!hasTransition && pressingIndex === null && !isScrubbing)) {
-      lensInnerRef.current?.style.removeProperty('transform')
+    if (shouldReduceMotion) {
+      stopStretchSpring(true)
+      return
+    }
+    if (!hasTransition && pressingIndex === null && !isScrubbing) {
+      if (stretchSpringRef.current.rafId === 0) {
+        lensInnerRef.current?.style.removeProperty('transform')
+      }
+    } else if (hasTransition) {
+      stopStretchSpring(false)
+      syncSwell(resolvedProgress.get())
     } else {
       syncSwell(resolvedProgress.get())
     }
-  }, [hasTransition, isScrubbing, pressingIndex, resolvedProgress, shouldReduceMotion, syncSwell])
+  }, [hasTransition, isScrubbing, pressingIndex, resolvedProgress, shouldReduceMotion, stopStretchSpring, syncSwell])
 
   const openQuickMenuForTab = useCallback(
     (tab: AndroidShellTab, buttonEl: HTMLElement) => {
@@ -300,6 +450,7 @@ export function AndroidBottomNavigation({
       if (!actions || actions.length === 0) return false
       const rect = buttonEl.getBoundingClientRect()
       const descriptor = items.find((item) => item.id === tab)
+      cachedMenuRectsRef.current = null
       setQuickMenuTransitioning(true)
       setHighlightedActionId(null)
       setQuickMenu({
@@ -319,12 +470,14 @@ export function AndroidBottomNavigation({
   )
 
   const closeQuickMenu = useCallback(() => {
+    cachedMenuRectsRef.current = null
     setQuickMenu(null)
     setHighlightedActionId(null)
   }, [])
 
   const handleSelectQuickAction = useCallback(
     (action: DockQuickAction) => {
+      cachedMenuRectsRef.current = null
       setQuickMenu(null)
       setHighlightedActionId(null)
       action.onSelect()
@@ -332,11 +485,17 @@ export function AndroidBottomNavigation({
     []
   )
 
+  const handleQuickMenuSettled = useCallback(() => {
+    if (quickMenuRef.current) {
+      cachedMenuRectsRef.current = measureDockMenuActionRects(quickMenuRef.current)
+    }
+  }, [])
+
   const resolveSlotIndexAtPointer = useCallback(
-    (clientX: number, clientY: number): number => {
-      const grid = gridRef.current
-      if (!grid || items.length === 0) return Math.max(0, activeIndex)
-      const rect = grid.getBoundingClientRect()
+    (clientX: number, clientY: number, cachedRect?: DOMRect | null): number => {
+      if (items.length === 0) return Math.max(0, activeIndex)
+      const rect = cachedRect ?? gridRef.current?.getBoundingClientRect()
+      if (!rect) return Math.max(0, activeIndex)
       if (vertical) {
         if (rect.height <= 0) return Math.max(0, activeIndex)
         const ratio = (clientY - rect.top) / rect.height
@@ -356,6 +515,8 @@ export function AndroidBottomNavigation({
       clearPointerTimers(pointerSessionRef.current)
 
       const buttonEl = event.currentTarget
+      // Measure grid bounds once at pointerdown so 120Hz scrubbing pointermove performs zero DOM layout reads.
+      const gridRect = gridRef.current?.getBoundingClientRect() ?? null
       const session: DockPointerSession = {
         pointerId: event.pointerId,
         startTab: tab,
@@ -364,6 +525,7 @@ export function AndroidBottomNavigation({
         startY: event.clientY,
         lastMovePos: vertical ? event.clientY : event.clientX,
         lastMoveTime: event.timeStamp || performance.now(),
+        gridRect,
         buttonEl,
         mode: 'pending',
         hoveredIndex: index,
@@ -404,7 +566,10 @@ export function AndroidBottomNavigation({
       if (!session || session.pointerId !== event.pointerId) return
 
       if (session.mode === 'menu-drag') {
-        const hitId = hitTestDockMenuAction(quickMenuRef.current, event.clientX, event.clientY)
+        if (!cachedMenuRectsRef.current || cachedMenuRectsRef.current.length === 0) {
+          cachedMenuRectsRef.current = measureDockMenuActionRects(quickMenuRef.current)
+        }
+        const hitId = hitTestCachedMenuRects(cachedMenuRectsRef.current, event.clientX, event.clientY)
         if (hitId !== highlightedActionIdRef.current) {
           setHighlightedActionId(hitId)
           if (hitId) triggerHaptic('selection')
@@ -450,26 +615,26 @@ export function AndroidBottomNavigation({
         session.lastMovePos = currentPos
         session.lastMoveTime = now
 
-        // Velocity-coupled liquid droplet stretch while scrubbing across dock slots.
-        const inner = lensInnerRef.current
-        if (inner && !shouldReduceMotion) {
-          const velocityStretch = Math.min(0.18, speedPxPerSec / 3000)
-          const primaryScale = 1.07 + velocityStretch
-          const crossScale = Math.max(0.92, 1.04 - velocityStretch * 0.45)
-          inner.style.transform = vertical
-            ? `scale3d(${crossScale.toFixed(4)}, ${primaryScale.toFixed(4)}, 1)`
-            : `scale3d(${primaryScale.toFixed(4)}, ${crossScale.toFixed(4)}, 1)`
-        }
-
-        const nextIndex = resolveSlotIndexAtPointer(event.clientX, event.clientY)
+        const nextIndex = resolveSlotIndexAtPointer(event.clientX, event.clientY, session.gridRect)
         if (nextIndex !== session.hoveredIndex) {
           session.hoveredIndex = nextIndex
           setScrubIndex(nextIndex)
           triggerHaptic('selection')
         }
+
+        // Velocity-coupled liquid droplet stretch driven by continuous rAF spring (decays organically if finger pauses,
+        // and clamps outer edge slots slightly tighter so the capsule never clips against dock radius).
+        if (!shouldReduceMotion) {
+          const isEdgeSlot = nextIndex === 0 || nextIndex === items.length - 1
+          const maxVelocityStretch = isEdgeSlot ? 0.08 : 0.16
+          const velocityStretch = Math.min(maxVelocityStretch, speedPxPerSec / 3200)
+          const primaryScale = (isEdgeSlot ? 1.04 : 1.07) + velocityStretch
+          const crossScale = Math.max(0.93, 1.04 - velocityStretch * 0.45)
+          kickStretchSpring(primaryScale, crossScale, true)
+        }
       }
     },
-    [clearPointerTimers, items.length, resolveSlotIndexAtPointer, shouldReduceMotion, vertical]
+    [clearPointerTimers, items.length, kickStretchSpring, resolveSlotIndexAtPointer, shouldReduceMotion, vertical]
   )
 
   const finishGridPointer = useCallback(
@@ -506,13 +671,14 @@ export function AndroidBottomNavigation({
       if (session.mode === 'scrubbing') {
         const targetItem = items[session.hoveredIndex]
         setScrubIndex(null)
+        kickStretchSpring(1, 1, false)
         if (!cancelled && targetItem) {
           triggerHaptic('selection')
           onChange(targetItem.id)
         }
       }
     },
-    [clearPointerTimers, closeQuickMenu, handleSelectQuickAction, items, onChange]
+    [clearPointerTimers, closeQuickMenu, handleSelectQuickAction, items, kickStretchSpring, onChange]
   )
 
   const handleTabClick = useCallback(
@@ -598,6 +764,7 @@ export function AndroidBottomNavigation({
         onClose={closeQuickMenu}
         onSelectAction={handleSelectQuickAction}
         onTransitionStateChange={setQuickMenuTransitioning}
+        onSettled={handleQuickMenuSettled}
       />
     </nav>
   )
@@ -640,7 +807,28 @@ function AndroidBottomNavigationItem({
 }) {
   const Icon = item.icon
   const fallbackActivation = useMotionValue(active ? 1 : 0)
+  const iconBounceScale = useMotionValue(1)
+  const prevActiveRef = useRef(active)
+  const prevReselectRef = useRef(reselectPulse)
+
   useEffect(() => fallbackActivation.set(active ? 1 : 0), [active, fallbackActivation])
+
+  // Drive active/reselect icon micro-bounce with authentic SPRING_TAP physics (never remounting the SVG).
+  useEffect(() => {
+    const becameActive = active && !prevActiveRef.current
+    const reselected = reselectPulse !== prevReselectRef.current && reselectPulse > 0
+    prevActiveRef.current = active
+    prevReselectRef.current = reselectPulse
+    if (reducedMotion) {
+      iconBounceScale.jump(1)
+      return
+    }
+    if (becameActive || reselected) {
+      iconBounceScale.jump(0.86)
+      const controls = animate(iconBounceScale, 1, SPRING_TAP)
+      return () => controls.stop()
+    }
+  }, [active, iconBounceScale, reducedMotion, reselectPulse])
 
   const transitionActivation = useTransform(transition?.progress ?? fallbackActivation, (progress) => {
     if (!transition) return active ? 1 : 0
@@ -711,10 +899,8 @@ function AndroidBottomNavigationItem({
         }}
       >
         <motion.span
-          key={reselectPulse > 0 ? `pulse-${reselectPulse}` : 'steady'}
           className="yachiyo-bottom-nav-icon"
           variants={reducedMotion ? undefined : ICON_VARIANTS}
-          initial={reselectPulse > 0 && !reducedMotion ? { scale: 0.88 } : false}
           transition={resolveMobileTransition(SPRING_TAP, reducedMotion)}
           style={{
             position: 'relative',
@@ -723,6 +909,7 @@ function AndroidBottomNavigationItem({
             justifyContent: 'center',
             lineHeight: 0,
             color: iconColor,
+            scale: reducedMotion ? 1 : iconBounceScale,
           }}
           aria-hidden="true"
         >

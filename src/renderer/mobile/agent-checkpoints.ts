@@ -2,7 +2,9 @@ import { type ExecutionCheckpoint, ExecutionCheckpointSchema } from '@shared/age
 
 export const AGENT_CHECKPOINT_STORAGE_KEY = 'yachiyo-agent-execution-checkpoints-v1'
 const MAX_TERMINAL_CHECKPOINTS_PER_TASK = 256
+const MAX_EPHEMERAL_MANUAL_CHECKPOINTS = 64
 const TERMINAL_CHECKPOINT_RETENTION_MS = 30 * 24 * 60 * 60 * 1000
+const MANUAL_CHECKPOINT_RETENTION_MS = 24 * 60 * 60 * 1000
 
 export interface AgentCheckpointStorage {
   getStoreValue(key: string): Promise<unknown>
@@ -38,12 +40,30 @@ function checkpointKey(record: Pick<ExecutionCheckpoint, 'taskId' | 'stepId' | '
 
 function compactCheckpoints(records: ExecutionCheckpoint[], now: number): ExecutionCheckpoint[] {
   const protectedRecords: ExecutionCheckpoint[] = []
+  const manualHistory: ExecutionCheckpoint[] = []
   const terminalByTask = new Map<string, ExecutionCheckpoint[]>()
   const cutoff = now - TERMINAL_CHECKPOINT_RETENTION_MS
+  const manualCutoff = now - MANUAL_CHECKPOINT_RETENTION_MS
 
   for (const record of records) {
-    // `verified` is currently the only safe terminal state. Every other state
-    // may be needed to prevent or recover an uncertain side effect.
+    // Legacy v0.0.33 fallback `android-agent` applied checkpoints caused permanent Coding IDE
+    // build lockouts; prune them during compaction while leaving uncertain states untouched.
+    if (record.taskId === 'android-agent' && record.sideEffectState === 'applied') {
+      continue
+    }
+    // Interactive manual IDE runs (`manual-*`) are one-shot user actions: keep a bounded audit
+    // tail of completed runs without letting them grow unboundedly as protected records.
+    if (
+      record.taskId.startsWith('manual-') &&
+      (record.sideEffectState === 'applied' || record.sideEffectState === 'verified')
+    ) {
+      if (record.recordedAt >= manualCutoff) {
+        manualHistory.push(record)
+      }
+      continue
+    }
+    // `verified` is currently the only safe terminal state for automated Agent tasks. Every
+    // other state may be needed to prevent or recover an uncertain side effect.
     if (record.sideEffectState !== 'verified') {
       protectedRecords.push(record)
       continue
@@ -54,12 +74,17 @@ function compactCheckpoints(records: ExecutionCheckpoint[], now: number): Execut
     terminalByTask.set(record.taskId, taskRecords)
   }
 
+  const retainedManual = manualHistory
+    .sort((left, right) => left.recordedAt - right.recordedAt)
+    .slice(-MAX_EPHEMERAL_MANUAL_CHECKPOINTS)
   const retainedTerminal = [...terminalByTask.values()].flatMap((taskRecords) =>
     taskRecords
       .sort((left, right) => left.recordedAt - right.recordedAt)
       .slice(-MAX_TERMINAL_CHECKPOINTS_PER_TASK)
   )
-  return [...protectedRecords, ...retainedTerminal].sort((left, right) => left.recordedAt - right.recordedAt)
+  return [...protectedRecords, ...retainedManual, ...retainedTerminal].sort(
+    (left, right) => left.recordedAt - right.recordedAt
+  )
 }
 
 /**

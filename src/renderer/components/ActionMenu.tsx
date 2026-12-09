@@ -3,10 +3,13 @@ import { IconCheck, type IconProps } from '@tabler/icons-react'
 import { type FC, type MouseEventHandler, type ReactElement, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Drawer } from 'vaul'
+import { setMobileSheetDepthProgress, useMobileSheetDepth } from '@/components/common/AdaptiveModal'
+import { attachAppleRubberBand } from '@/components/yachiyo/useAppleRubberBand'
 import { useIsSmallScreen } from '@/hooks/useScreenChange'
-import { useAndroidPagerGestureLock } from './yachiyo/android-pager-gesture-lock'
+import { triggerHaptic } from '@/mobile/haptics'
 import { Divider } from './common/Divider'
 import { ScalableIcon } from './common/ScalableIcon'
+import { useAndroidPagerGestureLock } from './yachiyo/android-pager-gesture-lock'
 
 export type ActionMenuItemProps =
   | {
@@ -101,8 +104,12 @@ const MobileActionMenu: FC<ActionMenuProps> = ({ children, items, title, opened,
   const [internalOpen, setInternalOpen] = useState(false)
   const isControlled = opened !== undefined
   const isOpen = isControlled ? opened : internalOpen
+  const prevOpenRef = useRef(isOpen)
 
   const setOpen = (nextOpen: boolean) => {
+    if (!nextOpen) {
+      setMobileSheetDepthProgress(null)
+    }
     if (!isControlled) {
       setInternalOpen(nextOpen)
     }
@@ -110,9 +117,18 @@ const MobileActionMenu: FC<ActionMenuProps> = ({ children, items, title, opened,
   }
 
   useAndroidPagerGestureLock(isOpen)
+  useMobileSheetDepth(isOpen)
+
+  useEffect(() => {
+    if (isOpen && !prevOpenRef.current) {
+      triggerHaptic('impact-light')
+    }
+    prevOpenRef.current = isOpen
+  }, [isOpen])
 
   const handleItemClick = (onClick?: MouseEventHandler<HTMLButtonElement>) => {
     return async (e: React.MouseEvent<HTMLButtonElement>) => {
+      triggerHaptic('selection')
       if (onClick) {
         await onClick(e)
       }
@@ -121,7 +137,14 @@ const MobileActionMenu: FC<ActionMenuProps> = ({ children, items, title, opened,
   }
 
   return (
-    <Drawer.Root open={isOpen} onOpenChange={setOpen} noBodyStyles repositionInputs={false}>
+    <Drawer.Root
+      open={isOpen}
+      onOpenChange={setOpen}
+      onDrag={(_event, percentageDragged) => setMobileSheetDepthProgress(percentageDragged)}
+      onRelease={() => setMobileSheetDepthProgress(null)}
+      noBodyStyles
+      repositionInputs={false}
+    >
       <Drawer.Trigger asChild>{children}</Drawer.Trigger>
       <Drawer.Portal>
         <Drawer.Overlay className="yachiyo-adaptive-overlay fixed inset-0 bg-chatbox-background-mask-overlay" />
@@ -131,7 +154,7 @@ const MobileActionMenu: FC<ActionMenuProps> = ({ children, items, title, opened,
           data-yachiyo-tab-swipe="block"
         >
           <Drawer.Handle className="yachiyo-adaptive-handle" />
-          <div className="yachiyo-adaptive-scroll overflow-y-auto">
+          <MobileActionMenuScrollBody>
             {Drawer.Title ? (
               <Drawer.Title
                 className={
@@ -181,6 +204,7 @@ const MobileActionMenu: FC<ActionMenuProps> = ({ children, items, title, opened,
               <Drawer.Close asChild>
                 <button
                   type="button"
+                  onClick={() => triggerHaptic('selection')}
                   className="flex min-h-[48px] w-full cursor-pointer items-center justify-center rounded-xl border-0 bg-transparent px-4 py-3 outline-none transition-colors active:bg-chatbox-background-secondary [-webkit-tap-highlight-color:transparent]"
                 >
                   <Text c="chatbox-tertiary" span lineClamp={1} fw={600}>
@@ -189,10 +213,30 @@ const MobileActionMenu: FC<ActionMenuProps> = ({ children, items, title, opened,
                 </button>
               </Drawer.Close>
             </Stack>
-          </div>
+          </MobileActionMenuScrollBody>
         </Drawer.Content>
       </Drawer.Portal>
     </Drawer.Root>
+  )
+}
+
+function MobileActionMenuScrollBody({ children }: { children: React.ReactNode }) {
+  const scrollerRef = useRef<HTMLDivElement | null>(null)
+  const innerRef = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    const scroller = scrollerRef.current
+    const inner = innerRef.current
+    if (!scroller || !inner) return
+    return attachAppleRubberBand(scroller, inner, { allowTop: false, allowBottom: true })
+  }, [])
+
+  return (
+    <div ref={scrollerRef} className="yachiyo-adaptive-scroll overflow-y-auto">
+      <div ref={innerRef} className="yachiyo-adaptive-scroll-inner">
+        {children}
+      </div>
+    </div>
   )
 }
 
@@ -236,12 +280,14 @@ const MobileDoubleCheckMenuItem: FC<{
       disabled={confirming || item.disabled}
       onClick={async (e) => {
         if (!armed) {
+          triggerHaptic('selection')
           setArmed(true)
           return
         }
         if (confirmingRef.current) return
         confirmingRef.current = true
         setConfirming(true)
+        triggerHaptic('confirm')
         try {
           await onConfirm?.(e)
         } finally {

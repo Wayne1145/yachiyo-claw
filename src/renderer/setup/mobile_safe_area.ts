@@ -14,10 +14,14 @@ interface MobileSafeAreaInsets {
 }
 
 let keyboardOpen = false
+let lastNonKeyboardBottomInset = 0
 let refreshGeneration = 0
 let resizeFrame: number | undefined
 
 function applySafeAreaInsets(insets: MobileSafeAreaInsets) {
+  if (!keyboardOpen && Number.isFinite(insets.bottom) && insets.bottom >= 0) {
+    lastNonKeyboardBottomInset = insets.bottom
+  }
   for (const [key, value] of Object.entries(insets)) {
     document.documentElement.style.setProperty(
       `--mobile-safe-area-inset-${key}`,
@@ -63,5 +67,8 @@ void Keyboard.addListener('keyboardWillShow', () => {
 void Keyboard.addListener('keyboardWillHide', () => {
   keyboardOpen = false
   delete document.documentElement.dataset.yachiyoKeyboard
+  // Restore the cached bottom safe-area inset synchronously before async native query resolves
+  // so floating Dock / composer layouts never double-jump on keyboard dismiss.
+  document.documentElement.style.setProperty('--mobile-safe-area-inset-bottom', `${lastNonKeyboardBottomInset}px`)
   void refreshSafeAreaInsets()
 }).catch(() => console.warn('Unable to observe the mobile keyboard'))

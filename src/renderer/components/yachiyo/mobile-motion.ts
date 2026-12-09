@@ -5,8 +5,8 @@ import type { Transition } from 'framer-motion'
  *
  * Calibrated to Apple WWDC23 "Animate with springs" tiers:
  * - `.smooth` (bounce: 0.0, ζ ≈ 1.0): full-page push/pop, sheets, background depth (zero wobble)
- * - `.snappy` (bounce ≈ 0.15): dock lens slot switching, popovers, segmented controls (~3% settle)
- * - `.bouncy` (bounce ≈ 0.25–0.30): target icon tap micro-bounce & update badge dots only
+ * - `.snappy` (bounce ≈ 0.15–0.25): dock lens slot switching, popovers, segmented controls
+ * - `.bouncy` (bounce ≈ 0.30): target icon tap micro-bounce & update badge dots only
  * Instant tween fallback under prefers-reduced-motion.
  */
 export const SPRING_SNAPPY = {
@@ -32,7 +32,7 @@ export const SPRING_GENTLE = {
   mass: 1,
 } as const satisfies Transition
 
-/** Apple `.bouncy` (bounce ≈ 0.28) reserved exclusively for icon tap micro-bounce & badge dots. */
+/** Apple `.bouncy` (bounce ≈ 0.30) reserved exclusively for icon tap micro-bounce & badge dots. */
 export const SPRING_TAP = {
   type: 'spring',
   stiffness: 520,
@@ -40,11 +40,11 @@ export const SPRING_TAP = {
   mass: 0.72,
 } as const satisfies Transition
 
-/** Apple `.snappy` (restrained ~2–3% settle) for Dock long-press Liquid Glass popover morph. */
+/** Apple `.snappy` (ζ ≈ 0.85, bounce ≈ 0.15) for Dock long-press Liquid Glass popover morph. */
 export const SPRING_DOCK_MENU = {
   type: 'spring',
   stiffness: 440,
-  damping: 30,
+  damping: 33,
   mass: 0.85,
 } as const satisfies Transition
 

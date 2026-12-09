@@ -7,6 +7,7 @@ import {
   IconPlayerPause,
   IconShieldCheck,
   IconWorld,
+  IconX,
 } from '@tabler/icons-react'
 import { type CSSProperties, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -17,6 +18,7 @@ import platform from '@/platform'
 import { router } from '@/router'
 import { add as addToast } from '@/stores/toastActions'
 import {
+  cancelUpdateDownload,
   downloadUpdate,
   formatUpdateBytes,
   formatUpdateEta,
@@ -170,12 +172,36 @@ export function MobileUpdateDialog() {
         </Button>
       )}
       {status === 'available' && (
-        <Button radius="xl" style={ACTION_BUTTON_STYLE} onClick={() => void downloadUpdate()}>
-          {paused ? copy.resumeAction : t('下载更新')}
-        </Button>
+        <>
+          {paused && (
+            <Button
+              variant="subtle"
+              color="chatbox-error"
+              radius="xl"
+              style={ACTION_BUTTON_STYLE}
+              leftSection={<IconX size={15} />}
+              onClick={() => void cancelUpdateDownload()}
+            >
+              {t('取消下载')}
+            </Button>
+          )}
+          <Button radius="xl" style={ACTION_BUTTON_STYLE} onClick={() => void downloadUpdate()}>
+            {paused ? copy.resumeAction : t('下载更新')}
+          </Button>
+        </>
       )}
       {status === 'downloading' && (
         <>
+          <Button
+            variant="subtle"
+            color="chatbox-error"
+            radius="xl"
+            style={ACTION_BUTTON_STYLE}
+            leftSection={<IconX size={15} />}
+            onClick={() => void cancelUpdateDownload()}
+          >
+            {t('取消下载')}
+          </Button>
           <Button
             variant="default"
             radius="xl"

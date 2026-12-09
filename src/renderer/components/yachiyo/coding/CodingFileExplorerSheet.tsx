@@ -9,9 +9,10 @@ import {
   IconSearch,
   IconX,
 } from '@tabler/icons-react'
-import type { ReactNode } from 'react'
+import { type ReactNode, useEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AdaptiveModal } from '@/components/common/AdaptiveModal'
+import { attachAppleRubberBand } from '../useAppleRubberBand'
 import { detectFileLanguage, type DirectoryEntry } from './coding-utils'
 
 export interface CodingFileExplorerProps {
@@ -27,6 +28,7 @@ export interface CodingFileExplorerProps {
   filteredFiles: string[]
   selected: string
   totalCountBadge: number
+  filesTruncated?: boolean
   onToggleDirectory: (dirPath: string) => void
   onSelectFile: (path: string) => void
   onRequestNewFile: () => void
@@ -46,14 +48,27 @@ export function CodingFileExplorerBody({
   filteredFiles,
   selected,
   totalCountBadge,
+  filesTruncated,
   onToggleDirectory,
   onSelectFile,
   onRequestNewFile,
   onRefresh,
 }: CodingFileExplorerProps) {
   const { t } = useTranslation()
+  const listScrollerRef = useRef<HTMLDivElement>(null)
+  const listInnerRef = useRef<HTMLDivElement>(null)
   const rootEntriesCount = listMode === 'tree' ? (treeEntries['.']?.length ?? 0) : flatFiles.length
   const showFlatSearchList = Boolean(fileFilter.trim()) || listMode === 'flat'
+
+  // Attach Apple rubber band only in sidebar mode (sheet mode uses AdaptiveModal's Vaul-safe scroll bounce
+  // without transforming the sticky toolbar ancestor).
+  useEffect(() => {
+    if (mode !== 'sidebar') return
+    const scroller = listScrollerRef.current
+    const inner = listInnerRef.current
+    if (!scroller || !inner) return
+    return attachAppleRubberBand(scroller, inner, { alwaysBounce: true })
+  }, [mode])
 
   const renderTreeLevel = (dirPath: string, depth: number): ReactNode[] => {
     const entries = treeEntries[dirPath] || []
@@ -144,49 +159,60 @@ export function CodingFileExplorerBody({
         </button>
       </div>
 
-      <div className="coding-explorer-list" data-mode={mode}>
-        {listError ? (
-          <Text size="xs" c="red" px="xs" py="sm" role="alert">
-            {listError}
-          </Text>
-        ) : loadingFiles && totalCountBadge === 0 ? (
-          <Group justify="center" py="lg">
-            <Loader size="xs" />
-          </Group>
-        ) : showFlatSearchList ? (
-          flatFiles.length === 0 ? (
-            <Text size="xs" c="dimmed" px="xs" py="sm">
-              {loadingFiles ? t('正在工作...') : t('暂无文件。')}
+      <div ref={listScrollerRef} className="coding-explorer-list" data-mode={mode}>
+        <div
+          ref={listInnerRef}
+          className="coding-explorer-list-inner"
+          style={{ display: 'flex', flexDirection: 'column' }}
+        >
+          {filesTruncated && (
+            <Text size="xs" c="dimmed" px="xs" py={4} role="status">
+              {t('文件数量超过 {{limit}} 个，仅展示前 {{limit}} 个文件，请使用上方筛选查找。', { limit: 1000 })}
             </Text>
-          ) : filteredFiles.length === 0 ? (
+          )}
+          {listError ? (
+            <Text size="xs" c="red" px="xs" py="sm" role="alert">
+              {listError}
+            </Text>
+          ) : loadingFiles && totalCountBadge === 0 ? (
+            <Group justify="center" py="lg">
+              <Loader size="xs" />
+            </Group>
+          ) : showFlatSearchList ? (
+            flatFiles.length === 0 ? (
+              <Text size="xs" c="dimmed" px="xs" py="sm">
+                {loadingFiles ? t('正在工作...') : t('暂无文件。')}
+              </Text>
+            ) : filteredFiles.length === 0 ? (
+              <Text size="xs" c="dimmed" px="xs" py="sm">
+                {t('没有匹配的文件。')}
+              </Text>
+            ) : (
+              filteredFiles.map((path) => {
+                const lang = detectFileLanguage(path)
+                return (
+                  <button
+                    type="button"
+                    key={path}
+                    className="coding-tree-file-row"
+                    data-active={selected === path ? 'true' : 'false'}
+                    onClick={() => onSelectFile(path)}
+                  >
+                    <IconFile size={15} aria-hidden="true" />
+                    <span>{path}</span>
+                    <small className="coding-file-ext">{lang.ext}</small>
+                  </button>
+                )
+              })
+            )
+          ) : rootEntriesCount === 0 ? (
             <Text size="xs" c="dimmed" px="xs" py="sm">
-              {t('没有匹配的文件。')}
+              {t('暂无文件。')}
             </Text>
           ) : (
-            filteredFiles.map((path) => {
-              const lang = detectFileLanguage(path)
-              return (
-                <button
-                  type="button"
-                  key={path}
-                  className="coding-tree-file-row"
-                  data-active={selected === path ? 'true' : 'false'}
-                  onClick={() => onSelectFile(path)}
-                >
-                  <IconFile size={15} aria-hidden="true" />
-                  <span>{path}</span>
-                  <small className="coding-file-ext">{lang.ext}</small>
-                </button>
-              )
-            })
-          )
-        ) : rootEntriesCount === 0 ? (
-          <Text size="xs" c="dimmed" px="xs" py="sm">
-            {t('暂无文件。')}
-          </Text>
-        ) : (
-          renderTreeLevel('.', 0)
-        )}
+            renderTreeLevel('.', 0)
+          )}
+        </div>
       </div>
     </div>
   )

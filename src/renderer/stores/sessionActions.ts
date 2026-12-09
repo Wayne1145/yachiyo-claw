@@ -24,14 +24,9 @@ export {
   getSessionWebBrowsing,
   regenerateInNewFork,
 } from './session/generation'
-// Re-export message operations from session/messages.ts
-export {
-  insertMessage,
-  insertMessageAfter,
-  modifyMessage,
-  removeMessage,
-  submitNewUserMessage,
-} from './session/messages'
+// Re-export message operations from leaf message-store + session/messages.ts
+export { insertMessage, insertMessageAfter, modifyMessage, removeMessage } from './session/message-store'
+export { submitNewUserMessage } from './session/messages'
 // Re-export naming operations from session/naming.ts
 export {
   modifyNameAndThreadName,

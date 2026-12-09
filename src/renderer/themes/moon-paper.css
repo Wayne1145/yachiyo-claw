@@ -168,9 +168,11 @@ html[data-yachiyo-appearance='moon-paper'] {
   --yachiyo-focus-halo: rgba(171, 54, 60, 0.14);
 
   /* Shared material role tokens consumed by settings, coding, tasks, and model sheets. */
+  --yachiyo-brand-fill: var(--chatbox-background-brand-primary);
   --flow-text: var(--moon-ink);
   --flow-text-secondary: var(--chatbox-tint-secondary);
   --flow-blue: var(--moon-cinnabar);
+  --flow-red: var(--chatbox-tint-error, #b82e2e);
   --flow-nav-active-label: var(--moon-cinnabar);
   --flow-divider: var(--moon-line);
   --flow-edge-mid: var(--moon-line);
@@ -197,6 +199,8 @@ html[data-yachiyo-appearance='moon-paper'] {
 
 html[data-yachiyo-appearance='moon-paper'][data-theme='dark'] {
   --moon-gold: #a48d68;
+  --yachiyo-brand-fill: var(--chatbox-background-brand-primary, #8f2d35);
+  --flow-red: var(--chatbox-tint-error, #f5938a);
   --yachiyo-focus-ring: rgba(241, 172, 164, 0.52);
   --yachiyo-focus-halo: rgba(241, 172, 164, 0.18);
   --flow-shadow-control: 0 3px 12px -4px rgba(0, 0, 0, 0.36);
@@ -435,7 +439,7 @@ html[data-yachiyo-appearance='moon-paper']
 html[data-yachiyo-appearance='moon-paper']
   .yachiyo-mobile-shell:not([data-shell-layout='portrait'])
   .yachiyo-bottom-nav-item > .yachiyo-bottom-nav-lens {
-  border-radius: calc(var(--yachiyo-r-surface) - 4px);
+  border-radius: calc(var(--yachiyo-r-surface) - 6px);
 }
 
 /* Identical page, chat, settings, tasks, plugin & coding clearances. */
@@ -538,6 +542,11 @@ html[data-yachiyo-appearance='moon-paper'] .yachiyo-message-list-header-clearanc
 html[data-yachiyo-appearance='moon-paper'] .yachiyo-message-list-footer-clearance {
   height: var(--yachiyo-message-footer-clearance, calc(var(--yachiyo-composer-height) + var(--yachiyo-dock-height) + 22px));
   min-height: var(--yachiyo-message-footer-clearance, calc(var(--yachiyo-composer-height) + var(--yachiyo-dock-height) + 22px));
+}
+
+html[data-yachiyo-appearance='moon-paper'][data-yachiyo-keyboard='open'] .yachiyo-message-list-footer-clearance {
+  height: calc(var(--yachiyo-composer-height) + 18px);
+  min-height: calc(var(--yachiyo-composer-height) + 18px);
 }
 
 html[data-yachiyo-appearance='moon-paper'] .yachiyo-settings-home,
@@ -785,6 +794,14 @@ html[data-yachiyo-appearance='moon-paper'][data-theme='dark'] .local-model-avail
   color: #d79aa8;
 }
 
+html[data-yachiyo-appearance='moon-paper'] .yachiyo-history-swipe {
+  background: #ebe4d6;
+}
+
+html[data-yachiyo-appearance='moon-paper'][data-theme='dark'] .yachiyo-history-swipe {
+  background: #181a18;
+}
+
 html[data-yachiyo-appearance='moon-paper'] .yachiyo-history-item {
   color: var(--moon-ink);
   background: var(--moon-field);
@@ -870,11 +887,30 @@ html[data-yachiyo-appearance='moon-paper'] .yachiyo-dock-quick-menu-header {
   border-bottom-color: var(--moon-line);
 }
 
-html[data-yachiyo-appearance='moon-paper'] .yachiyo-dock-quick-menu-item[data-highlighted='true'],
-html[data-yachiyo-appearance='moon-paper'] .yachiyo-dock-quick-menu-item[data-active='true'],
-html[data-yachiyo-appearance='moon-paper'] .yachiyo-dock-quick-menu-item:hover:not(:disabled) {
+html[data-yachiyo-appearance='moon-paper'] .yachiyo-dock-quick-menu-highlight {
+  background: var(--chatbox-background-brand-secondary);
+  box-shadow: inset 0 1px 0 rgba(255, 253, 248, 0.55);
+}
+
+html[data-yachiyo-appearance='moon-paper'][data-theme='dark'] .yachiyo-dock-quick-menu-highlight {
+  box-shadow: inset 0 1px 0 rgba(242, 234, 221, 0.12);
+}
+
+html[data-yachiyo-appearance='moon-paper'] .yachiyo-dock-quick-menu-item[data-highlighted='true'] {
+  color: var(--moon-cinnabar);
+  background: transparent;
+}
+
+html[data-yachiyo-appearance='moon-paper'] .yachiyo-dock-quick-menu-item[data-active='true']:not([data-highlighted='true']),
+html[data-yachiyo-appearance='moon-paper'] .yachiyo-dock-quick-menu-item:hover:not([data-highlighted='true']):not(:disabled) {
   color: var(--moon-cinnabar);
   background: var(--chatbox-background-brand-secondary);
+}
+
+html[data-yachiyo-appearance='moon-paper'] .yachiyo-dock-quick-menu-item[data-danger='true'],
+html[data-yachiyo-appearance='moon-paper'] .yachiyo-dock-quick-menu-item[data-danger='true'] > svg,
+html[data-yachiyo-appearance='moon-paper'] .yachiyo-dock-quick-menu-item[data-danger='true'] .yachiyo-dock-quick-menu-icon {
+  color: var(--flow-red);
 }
 
 html[data-yachiyo-appearance='moon-paper'] .yachiyo-dock-quick-menu-item[data-highlighted='true'] > svg,

@@ -1501,4 +1501,135 @@ describe('Android Native Liquid Glass Region Tracker', () => {
     expect(pendingRafs.size).toBe(0)
     expect(bridgeState.clearNativeLiquidGlassRegions).toHaveBeenCalledTimes(3)
   })
+
+  it('observes persistent Mantine/Vaul portal containers with subtree:true while keeping 0 streaming callbacks, stops IPC loops on SURFACE_FALLBACK, and performs 0 sync DOM reads on scroll/bounce frame 0', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const { shell } = buildShellFixture()
+
+    // Pre-mounted persistent portal container under document.body (Mantine/Vaul pattern).
+    const portalHost = document.createElement('div')
+    portalHost.setAttribute('data-portal', 'true')
+    document.body.appendChild(portalHost)
+
+    // Scroll-coupled pill inside the shell to verify zero-reflow scroll/bounce frame 0.
+    const scrollArea = document.createElement('div')
+    scrollArea.className = 'yachiyo-settings-home'
+    const searchPill = document.createElement('div')
+    searchPill.className = 'settings-search'
+    searchPill.style.borderRadius = '22px'
+    mockRect(searchPill, { left: 16, top: 200, width: 358, height: 44 })
+    scrollArea.appendChild(searchPill)
+    shell.appendChild(scrollArea)
+
+    let stateCallback: ((event: NativeLiquidGlassStateEvent) => void) | undefined
+    const setRegions = vi.fn().mockResolvedValue({ applied: true, regionCount: 5, activeTier: 'HARDWARE_AGSL' })
+    const clearRegions = vi.fn().mockResolvedValue({ cleared: true })
+    const onStateChanged = vi.fn().mockImplementation((cb: (event: NativeLiquidGlassStateEvent) => void) => {
+      stateCallback = cb
+      return Promise.resolve({ remove: vi.fn().mockResolvedValue(undefined) })
+    })
+
+    const tracker = createNativeLiquidGlassRegionTracker({
+      root: shell,
+      setRegions,
+      clearRegions,
+      onStateChanged,
+    })
+
+    flushNextRaf()
+    await flushMicrotasks()
+    expect(setRegions).toHaveBeenCalledTimes(1)
+    expect(document.documentElement.dataset.yachiyoNativeGlassRegions).toBe('active')
+
+    // 1. Nested modal inserted inside existing portal container triggers rAF and hides native rims.
+    const nestedWrapper = document.createElement('div')
+    const nestedDialog = document.createElement('div')
+    nestedDialog.setAttribute('role', 'dialog')
+    mockRect(nestedDialog, { left: 20, top: 100, width: 350, height: 420 })
+    nestedWrapper.appendChild(nestedDialog)
+    portalHost.appendChild(nestedWrapper)
+    await flushMicrotasks()
+    expect(pendingRafs.size).toBe(1)
+
+    flushNextRaf()
+    await flushMicrotasks()
+    expect(clearRegions).toHaveBeenCalledTimes(1)
+    expect(document.documentElement.dataset.yachiyoNativeGlassRegions).toBeUndefined()
+
+    // Removing the nested modal inside the persistent portal container restores native rims.
+    nestedWrapper.remove()
+    await flushMicrotasks()
+    expect(pendingRafs.size).toBe(1)
+    flushNextRaf()
+    await flushMicrotasks()
+    expect(setRegions).toHaveBeenCalledTimes(2)
+    expect(document.documentElement.dataset.yachiyoNativeGlassRegions).toBe('active')
+
+    // 2. Frame 0 of scroll and rubber-band bounce must push cached stationary snapshot with ZERO DOM reflow reads.
+    const rectSpy = vi.spyOn(Element.prototype, 'getBoundingClientRect')
+    const styleSpy = vi.spyOn(window, 'getComputedStyle')
+
+    scrollArea.scrollTop = 64
+    scrollArea.dispatchEvent(new Event('scroll'))
+    expect(setRegions).toHaveBeenCalledTimes(3)
+    expect(setRegions.mock.calls[2]?.[0]?.map((r: { id: string }) => r.id)).toEqual([
+      'nav',
+      'header-tools',
+      'header-agent',
+      'composer',
+    ])
+    expect(rectSpy).not.toHaveBeenCalled()
+    expect(styleSpy).not.toHaveBeenCalled()
+
+    vi.advanceTimersByTime(140)
+    flushNextRaf()
+    await flushMicrotasks()
+    expect(setRegions).toHaveBeenCalledTimes(4)
+
+    rectSpy.mockClear()
+    styleSpy.mockClear()
+    tracker.setScrollBouncing(true)
+    expect(setRegions).toHaveBeenCalledTimes(5)
+    expect(rectSpy).not.toHaveBeenCalled()
+    expect(styleSpy).not.toHaveBeenCalled()
+    rectSpy.mockRestore()
+    styleSpy.mockRestore()
+
+    tracker.setScrollBouncing(false)
+    flushNextRaf()
+    await flushMicrotasks()
+    expect(setRegions).toHaveBeenCalledTimes(6)
+
+    // 3. When setRegions reports SURFACE_FALLBACK (e.g. tracker mounted during severe thermal),
+    // enter nativeDegraded=true so subsequent syncs stop spamming empty IPC until recovery event.
+    setRegions.mockResolvedValueOnce({ applied: false, regionCount: 0, activeTier: 'SURFACE_FALLBACK' })
+    mockRect(searchPill, { left: 16, top: 224, width: 358, height: 44 })
+    tracker.flushNow()
+    await flushMicrotasks()
+    expect(setRegions).toHaveBeenCalledTimes(7)
+    expect(document.documentElement.dataset.yachiyoNativeGlassRegions).toBeUndefined()
+
+    tracker.scheduleSync()
+    tracker.flushNow()
+    expect(pendingRafs.size).toBe(0)
+    expect(setRegions).toHaveBeenCalledTimes(7)
+
+    // Native stateChanged recovery resumes region sync cleanly.
+    stateCallback?.({
+      nativeOverlayActive: true,
+      degraded: false,
+      activeTier: 'HARDWARE_AGSL',
+      effectiveQuality: 'full',
+      thermalThrottled: false,
+      powerSaveMode: false,
+      reason: 'thermal-recovery',
+    })
+    flushNextRaf()
+    await flushMicrotasks()
+    expect(setRegions).toHaveBeenCalledTimes(8)
+    expect(document.documentElement.dataset.yachiyoNativeGlassRegions).toBe('active')
+
+    portalHost.remove()
+    tracker.stop()
+  })
 })

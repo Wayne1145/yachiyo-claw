@@ -1,10 +1,98 @@
 import { assign, cloneDeep, omit } from 'lodash'
-import type { Message, MessageContentParts, MessagePicture, SearchResultItem } from '../types'
+import type { Message, MessageContentParts, MessagePicture, MessageToolCallPart, SearchResultItem } from '../types'
 import { countWord } from './word_count'
+
+const AGENT_TERMINAL_TOOL_NAMES = new Set(['agent_complete', 'agent_blocked'])
+const CJK_CHAR_RE = /[\u3400-\u9fff\uf900-\ufaff]/
+
+function asPlainRecord(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined
+}
+
+function readTrimmedString(...candidates: unknown[]): string {
+  for (const candidate of candidates) {
+    if (typeof candidate === 'string') {
+      const trimmed = candidate.trim()
+      if (trimmed.length > 0) return trimmed
+    }
+  }
+  return ''
+}
+
+function readEvidenceList(...candidates: unknown[]): string[] {
+  for (const candidate of candidates) {
+    if (!Array.isArray(candidate)) continue
+    const items = candidate
+      .filter((entry): entry is string => typeof entry === 'string')
+      .map((entry) => entry.trim())
+      .filter((entry) => entry.length > 0 && entry !== 'live_runtime_status')
+    if (items.length > 0) {
+      return Array.from(new Set(items))
+    }
+  }
+  return []
+}
+
+function formatCompletedTerminalToolFallback(part: MessageToolCallPart): string {
+  const resultRecord = asPlainRecord(part.result)
+  const argsRecord = asPlainRecord(part.args)
+  const summary = readTrimmedString(resultRecord?.summary, argsRecord?.summary)
+  const userAction =
+    part.toolName === 'agent_blocked' ? readTrimmedString(argsRecord?.user_action, resultRecord?.nextHint) : ''
+  const rawEvidence = readEvidenceList(resultRecord?.evidence, argsRecord?.evidence)
+  const normalizedSummary = summary.replace(/\s+/g, ' ')
+  const filteredEvidence = rawEvidence.filter((entry) => {
+    if (!normalizedSummary) return true
+    return !normalizedSummary.includes(entry.replace(/\s+/g, ' '))
+  })
+
+  const sections: string[] = []
+  if (summary) sections.push(summary)
+  const preferZh = CJK_CHAR_RE.test(`${summary}\n${userAction}\n${filteredEvidence.join('\n')}`)
+  if (userAction && (!normalizedSummary || !normalizedSummary.includes(userAction.replace(/\s+/g, ' ')))) {
+    sections.push(`${preferZh ? '**需要你配合的操作**' : '**Action needed**'}\n${userAction}`)
+  }
+  if (filteredEvidence.length > 0) {
+    sections.push(filteredEvidence.map((item) => `- ${item}`).join('\n'))
+  }
+  return sections.join('\n\n').trim()
+}
+
+function extractUnmaterializedTerminalToolText(contentParts: MessageContentParts): string {
+  let lastWorkToolIndex = -1
+  let lastCompletedTerminalPart: MessageToolCallPart | undefined
+
+  for (let i = 0; i < contentParts.length; i++) {
+    const part = contentParts[i]
+    if (part.type !== 'tool-call') continue
+    if (AGENT_TERMINAL_TOOL_NAMES.has(part.toolName)) {
+      if (part.state === 'result') {
+        lastCompletedTerminalPart = part
+      }
+    } else {
+      lastWorkToolIndex = i
+    }
+  }
+
+  if (!lastCompletedTerminalPart) {
+    return ''
+  }
+
+  for (let i = lastWorkToolIndex + 1; i < contentParts.length; i++) {
+    const part = contentParts[i]
+    if (part.type === 'text' && part.text.trim().length > 0) {
+      return ''
+    }
+  }
+
+  return formatCompletedTerminalToolFallback(lastCompletedTerminalPart)
+}
 
 export function getMessageText(message: Message, includeImagePlaceHolder = true, includeReasoning = false): string {
   if (message.contentParts && message.contentParts.length > 0) {
-    return message.contentParts
+    const baseText = message.contentParts
       .map((c) => {
         if (c.type === 'reasoning') {
           return includeReasoning ? c.text : null
@@ -19,6 +107,13 @@ export function getMessageText(message: Message, includeImagePlaceHolder = true,
       })
       .filter((c) => c !== null)
       .join('\n')
+
+    const terminalFallback = extractUnmaterializedTerminalToolText(message.contentParts)
+    if (!terminalFallback) {
+      return baseText
+    }
+    const trimmedBase = baseText.trim()
+    return trimmedBase ? `${trimmedBase}\n\n${terminalFallback}` : terminalFallback
   }
   return ''
 }

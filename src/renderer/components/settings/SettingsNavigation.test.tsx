@@ -37,7 +37,7 @@ vi.mock('@/features/ui-registry', () => ({
 vi.mock('@/stores/settingsStore', () => ({
   useSettingsStore: (select: (value: unknown) => unknown) => select({ featureOverrides: { speech: state.enabled } }),
 }))
-vi.mock('@/plugins/plugin-manager', () => ({
+vi.mock('@/plugins/plugin-store', () => ({
   usePluginStore: (select: (value: unknown) => unknown) =>
     select({
       installed: [
@@ -214,5 +214,26 @@ describe('settings navigation', () => {
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: '自动更新' } })
     expect(screen.queryByTestId('settings-update-banner')).toBeNull()
     expect(screen.getByRole('link', { name: /软件更新与关于/ }).getAttribute('href')).toBe('/about')
+    fireEvent.click(screen.getByRole('button', { name: '清除搜索' }))
+  })
+
+  it('surfaces an error update banner on Settings Home and reopens update dialog on tap (#639 P1-3)', () => {
+    useUpdateStore.setState({
+      status: 'error',
+      version: '0.0.34',
+      error: '当前下载线路长时间无数据响应',
+      dismissedVersion: '0.0.34',
+      dialogOpen: false,
+    })
+    render(<SettingsNavigation />)
+    const banner = screen.getByTestId('settings-update-banner')
+    expect(banner.getAttribute('data-status')).toBe('error')
+    expect(banner.getAttribute('data-tone')).toBe('warning')
+    expect(banner.textContent).toContain('软件更新遇到问题')
+    expect(banner.textContent).toContain('重试')
+
+    fireEvent.click(banner)
+    expect(useUpdateStore.getState().dialogOpen).toBe(true)
+    expect(useUpdateStore.getState().dismissedVersion).toBeNull()
   })
 })

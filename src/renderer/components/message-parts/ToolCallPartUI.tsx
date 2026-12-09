@@ -31,6 +31,9 @@ import { getRegisteredToolDisplay } from '@/features/toolset-registry'
 import type { SearchResultItem } from '@/packages/web-search'
 import { formatAgentTerminalMarkdown, isAgentTerminalTool } from '@/stores/session/stream-chunk-processor'
 
+const MAX_PARSE_LINK_CHARS = 3200
+const ERROR_TINT_BG_FALLBACK = 'var(--chatbox-background-error-secondary, rgba(220, 38, 38, 0.08))'
+
 // ─── Tool Error Result ──────────────────────────────────────────────
 
 function extractToolError(part: MessageToolCallPart): { errorCode?: number; errorText?: string } {
@@ -107,9 +110,7 @@ const ToolCallPill: FC<{
   const isLoading = part.state === 'call'
   const isError = part.state === 'error'
 
-  const bgColor = isError
-    ? 'color-mix(in srgb, var(--chatbox-tint-error) 8%, transparent)'
-    : 'var(--chatbox-background-gray-secondary)'
+  const bgColor = isError ? ERROR_TINT_BG_FALLBACK : 'var(--chatbox-background-gray-secondary)'
 
   const iconColor = isLoading
     ? 'var(--chatbox-tint-brand)'
@@ -350,16 +351,18 @@ export const WebSearchGroupUI: FC<{ parts: MessageToolCallPart[] }> = ({ parts }
 // ─── Parse Link ─────────────────────────────────────────────────────
 
 const ParseLinkUI: FC<{ part: MessageToolCallPart }> = ({ part }) => {
+  const { t } = useTranslation()
   const isLoading = part.state === 'call'
   const isError = part.state === 'error'
   const [expanded, setExpanded] = useAutoExpandOnError(isError)
+  const [showFullContent, setShowFullContent] = useState(false)
   const result = part.result as Record<string, unknown> | undefined
   const title = (result?.title as string) || ''
   const content = (result?.content as string) || ''
   const url = (result?.url as string) || ((part.args as Record<string, unknown>)?.url as string) || ''
 
   const bgColor = isError
-    ? 'color-mix(in srgb, var(--chatbox-tint-error) 8%, transparent)'
+    ? ERROR_TINT_BG_FALLBACK
     : expanded
       ? 'var(--chatbox-background-brand-secondary)'
       : 'var(--chatbox-background-gray-secondary)'
@@ -427,9 +430,22 @@ const ParseLinkUI: FC<{ part: MessageToolCallPart }> = ({ part }) => {
           {isError ? (
             <ToolCallErrorDetails part={part} />
           ) : (
-            <Text size="sm" c="chatbox-tertiary" style={{ whiteSpace: 'pre-line', lineHeight: 1.5 }}>
-              {content}
-            </Text>
+            <>
+              <Text size="sm" c="chatbox-tertiary" style={{ whiteSpace: 'pre-line', lineHeight: 1.5 }}>
+                {!showFullContent && content.length > MAX_PARSE_LINK_CHARS
+                  ? `${content.slice(0, MAX_PARSE_LINK_CHARS)}…`
+                  : content}
+              </Text>
+              {content.length > MAX_PARSE_LINK_CHARS && (
+                <UnstyledButton
+                  mt={4}
+                  onClick={() => setShowFullContent((prev) => !prev)}
+                  style={{ fontSize: 12, color: 'var(--chatbox-tint-brand)' }}
+                >
+                  {showFullContent ? t('Collapse') : t('Show full output')}
+                </UnstyledButton>
+              )}
+            </>
           )}
         </Box>
       )}
@@ -448,39 +464,41 @@ const GeneralToolCallUI: FC<{ part: MessageToolCallPart }> = ({ part }) => {
     <Stack gap={6} mb="xs">
       <ToolCallPill part={part} onClick={() => setExpanded((prev) => !prev)} expanded={expanded} />
       <Collapse in={expanded}>
-        <Box
-          ml={4}
-          pl="sm"
-          style={{
-            borderLeft: `2px solid ${isError ? 'var(--chatbox-tint-error)' : 'var(--chatbox-tint-success)'}`,
-          }}
-        >
-          <Stack gap="xs">
-            <Box>
-              <Text size="xs" c="chatbox-tertiary" fw={500} mb={2}>
-                {t('Arguments')}
-              </Text>
-              <Code block>{JSON.stringify(part.args, null, 2)}</Code>
-            </Box>
-            {isError ? (
+        {expanded && (
+          <Box
+            ml={4}
+            pl="sm"
+            style={{
+              borderLeft: `2px solid ${isError ? 'var(--chatbox-tint-error)' : 'var(--chatbox-tint-success)'}`,
+            }}
+          >
+            <Stack gap="xs">
               <Box>
                 <Text size="xs" c="chatbox-tertiary" fw={500} mb={2}>
-                  {t('Error')}
+                  {t('Arguments')}
                 </Text>
-                <ToolCallErrorDetails part={part} />
+                <Code block>{JSON.stringify(part.args, null, 2)}</Code>
               </Box>
-            ) : (
-              !!part.result && (
+              {isError ? (
                 <Box>
                   <Text size="xs" c="chatbox-tertiary" fw={500} mb={2}>
-                    {t('Result')}
+                    {t('Error')}
                   </Text>
-                  <Code block>{JSON.stringify(part.result, null, 2)}</Code>
+                  <ToolCallErrorDetails part={part} />
                 </Box>
-              )
-            )}
-          </Stack>
-        </Box>
+              ) : (
+                !!part.result && (
+                  <Box>
+                    <Text size="xs" c="chatbox-tertiary" fw={500} mb={2}>
+                      {t('Result')}
+                    </Text>
+                    <Code block>{JSON.stringify(part.result, null, 2)}</Code>
+                  </Box>
+                )
+              )}
+            </Stack>
+          </Box>
+        )}
       </Collapse>
     </Stack>
   )
@@ -580,20 +598,22 @@ export const ReasoningContentUI: FC<{
 
   const reasoningCollapse = reasoningContent.length > 0 && (
     <Collapse in={isExpanded}>
-      <Box
-        mt={4}
-        pl="sm"
-        style={{
-          borderLeft: '1px solid var(--chatbox-tint-placeholder)',
-          maxHeight: 400,
-          overflowY: 'auto',
-          marginLeft: 7,
-        }}
-      >
-        <Text size="sm" c="chatbox-tertiary" style={{ whiteSpace: 'pre-line', lineHeight: 1.5 }}>
-          {reasoningContent}
-        </Text>
-      </Box>
+      {isExpanded && (
+        <Box
+          mt={4}
+          pl="sm"
+          style={{
+            borderLeft: '1px solid var(--chatbox-tint-placeholder)',
+            maxHeight: 400,
+            overflowY: 'auto',
+            marginLeft: 7,
+          }}
+        >
+          <Text size="sm" c="chatbox-tertiary" style={{ whiteSpace: 'pre-line', lineHeight: 1.5 }}>
+            {reasoningContent}
+          </Text>
+        </Box>
+      )}
     </Collapse>
   )
 

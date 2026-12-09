@@ -9,6 +9,7 @@ import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.view.Window;
 import android.view.accessibility.AccessibilityManager;
+import androidx.appcompat.app.AppCompatDelegate;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
@@ -28,6 +29,7 @@ public final class YachiyoAppearancePlugin extends Plugin {
     private int navigationContrastColor = AppearanceSystemBarPolicy.parseCssColor(
         AppearanceSystemBarPolicy.DEFAULT_LIGHT_NAVIGATION_COLOR
     );
+    private boolean explicitJsSchemeApplied;
     private AccessibilityManager accessibilityManager;
     private AccessibilityManager.TouchExplorationStateChangeListener touchExplorationListener;
     private View observedDecorView;
@@ -47,6 +49,9 @@ public final class YachiyoAppearancePlugin extends Plugin {
             destroyed = false;
             Window window = activity.getWindow();
             if (window == null) return;
+            if (!explicitJsSchemeApplied) {
+                applyResolvedDefaultScheme(activity, activity.getResources().getConfiguration());
+            }
             observedDecorView = window.getDecorView();
             accessibilityManager = (AccessibilityManager) getContext().getSystemService(Context.ACCESSIBILITY_SERVICE);
             touchExplorationListener = enabled -> runOnUiThreadIfActive(this::refreshAndNotifyInteractionState);
@@ -94,6 +99,7 @@ public final class YachiyoAppearancePlugin extends Plugin {
             }
             scheme = requestedScheme;
             navigationContrastColor = requestedNavigationColor;
+            explicitJsSchemeApplied = true;
             InteractionState interactionState = applyCurrentAppearance();
             JSObject result = new JSObject();
             result.put("applied", true);
@@ -209,11 +215,38 @@ public final class YachiyoAppearancePlugin extends Plugin {
         runOnUiThreadIfActive(() -> {
             Activity activity = getActivity();
             if (activity == null || activity.getWindow() == null) return;
+            if (!explicitJsSchemeApplied) {
+                applyResolvedDefaultScheme(activity, newConfig != null ? newConfig : activity.getResources().getConfiguration());
+            }
             resetAppliedWindowBarCache();
             View decorView = activity.getWindow().getDecorView();
             ViewCompat.requestApplyInsets(decorView);
             decorView.post(this::refreshAndNotifyInteractionState);
         });
+    }
+
+    private void applyResolvedDefaultScheme(Context context, Configuration configuration) {
+        AppearanceSystemBarPolicy.Scheme resolved = resolveInitialScheme(
+            YachiyoThemePreference.readNightMode(context),
+            configuration != null ? configuration.uiMode : 0
+        );
+        scheme = resolved;
+        navigationContrastColor = AppearanceSystemBarPolicy.parseCssColor(
+            resolved == AppearanceSystemBarPolicy.Scheme.DARK
+                ? AppearanceSystemBarPolicy.DEFAULT_DARK_NAVIGATION_COLOR
+                : AppearanceSystemBarPolicy.DEFAULT_LIGHT_NAVIGATION_COLOR
+        );
+    }
+
+    static AppearanceSystemBarPolicy.Scheme resolveInitialScheme(int nightModePreference, int configUiMode) {
+        if (nightModePreference == AppCompatDelegate.MODE_NIGHT_YES) {
+            return AppearanceSystemBarPolicy.Scheme.DARK;
+        }
+        if (nightModePreference == AppCompatDelegate.MODE_NIGHT_NO) {
+            return AppearanceSystemBarPolicy.Scheme.LIGHT;
+        }
+        boolean systemNight = (configUiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+        return systemNight ? AppearanceSystemBarPolicy.Scheme.DARK : AppearanceSystemBarPolicy.Scheme.LIGHT;
     }
 
     @Override

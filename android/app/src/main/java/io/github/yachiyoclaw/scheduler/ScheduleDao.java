@@ -54,11 +54,17 @@ public interface ScheduleDao {
     int checkpointRunningExecution(String scheduleId, String executionId, String checkpointJson, long leaseExpiresAt);
 
     @Query(
-        "UPDATE scheduler_executions SET status = 'running', leaseExpiresAt = 0, " +
+        "UPDATE scheduler_executions SET status = 'running', leaseExpiresAt = :leaseExpiresAt, " +
         "startedAt = CASE WHEN startedAt = 0 THEN :now ELSE startedAt END, checkpointJson = :checkpointJson " +
         "WHERE id = :executionId AND scheduleId = :scheduleId AND status = 'awaiting-foreground'"
     )
-    int beginForegroundExecution(String scheduleId, String executionId, String checkpointJson, long now);
+    int beginForegroundExecution(
+        String scheduleId,
+        String executionId,
+        String checkpointJson,
+        long now,
+        long leaseExpiresAt
+    );
 
     @Query(
         "UPDATE scheduler_executions SET status = :status, leaseExpiresAt = 0, " +
@@ -83,7 +89,8 @@ public interface ScheduleDao {
     @Query(
         "UPDATE scheduler_executions SET status = 'retryable-failed', leaseExpiresAt = 0, " +
         "lastError = :lastError WHERE status IN ('claimed', 'running') AND leaseExpiresAt > 0 " +
-        "AND leaseExpiresAt <= :now"
+        "AND leaseExpiresAt <= :now " +
+        "AND NOT EXISTS (SELECT 1 FROM scheduler_outbox o WHERE o.executionId = scheduler_executions.id AND o.delivered = 1)"
     )
     int recoverExpiredLeases(long now, String lastError);
 

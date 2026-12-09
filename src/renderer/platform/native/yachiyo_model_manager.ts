@@ -1,5 +1,5 @@
 import { type PluginListenerHandle, registerPlugin } from '@capacitor/core'
-import { asSchema, type ToolSet } from 'ai'
+import type { ToolSet } from 'ai'
 import type { DeviceCompatibilityProfile, DownloadJob, ModelRuntime } from '@shared/models/model-catalog'
 import type { LocalRuntimeCapabilities } from '@shared/models/local-capabilities'
 import type { LocalInferenceAdapter, LocalInferenceMetrics } from '@shared/types/adapters'
@@ -806,6 +806,7 @@ export async function serializeLocalTools(tools: unknown): Promise<Record<string
     .sort(([left], [right]) => left.localeCompare(right))
   if (entries.length === 0) return {}
 
+  const { asSchema } = await import('ai')
   const serialized = await Promise.all(
     entries.map(async ([name, value]) => {
       const schema = asSchema(value.inputSchema)

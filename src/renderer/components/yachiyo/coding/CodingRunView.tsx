@@ -19,10 +19,12 @@ import { v4 as uuidv4 } from 'uuid'
 import { getBuildTargetProfile, type CodingBuildRun, type ToolchainCapabilitySnapshot } from '@shared/types'
 import { AdaptiveSelect } from '@/components/AdaptiveSelect'
 import {
-  analyzeBuildLog,
+  appendBuildLogChunk,
   artifactPathMatches,
   buildErrorFixPrompt,
   buildPreviewCommand,
+  createEmptyBuildLogState,
+  type IncrementalBuildLogState,
   isPortInUseError,
   pickPreviewPort,
   startCodingBuildRun,
@@ -61,12 +63,14 @@ export function CodingRunView({
   isActive,
   capability,
   onAskAiToFix,
+  onGuardedNavigate,
   quickActionTrigger,
 }: {
   projectId: string
   isActive: boolean
   capability: ToolchainCapabilitySnapshot | null
   onAskAiToFix: (prompt: string) => void
+  onGuardedNavigate?: (action: () => void) => void
   quickActionTrigger: { id: string; kind: 'build' | 'preview' } | null
 }) {
   const navigate = useNavigate()
@@ -81,7 +85,7 @@ export function CodingRunView({
   const isWebProject = profile?.category === 'web'
   const [subTab, setSubTab] = useState<RunSubTabId>('preview')
   const [selectedRunId, setSelectedRunId] = useState('')
-  const [log, setLog] = useState('')
+  const [logState, setLogState] = useState<IncrementalBuildLogState>(() => createEmptyBuildLogState())
   const [errorsOnly, setErrorsOnly] = useState(false)
   const [copiedLog, setCopiedLog] = useState(false)
   const [previewReloadKey, setPreviewReloadKey] = useState(0)
@@ -100,7 +104,29 @@ export function CodingRunView({
   const previewStartingRunRef = useRef<CodingBuildRun | null>(null)
   previewStartingRunRef.current = previewStartingRun
   const lastTriggerRef = useRef('')
-  const artifactsBounceRef = useAppleRubberBand<HTMLDivElement>({ alwaysBounce: true })
+
+  const logContainerRef = useRef<HTMLDivElement>(null)
+  const logContentRef = useRef<HTMLDivElement>(null)
+  const artifactsScrollRef = useRef<HTMLDivElement>(null)
+  const artifactsPaneRef = useRef<HTMLDivElement>(null)
+
+  useAppleRubberBand(logContainerRef, logContentRef, { alwaysBounce: true })
+  useAppleRubberBand(artifactsScrollRef, artifactsPaneRef, { alwaysBounce: true })
+
+  const openDeveloperEnvironment = useCallback(() => {
+    const go = () => void navigate({ to: '/settings/developer-environment' })
+    if (onGuardedNavigate) {
+      onGuardedNavigate(go)
+    } else {
+      go()
+    }
+  }, [navigate, onGuardedNavigate])
+
+  const setStaticLog = useCallback((text: string) => {
+    const nextState = text ? appendBuildLogChunk(createEmptyBuildLogState(), text) : createEmptyBuildLogState()
+    logCursorRef.current = { runId: '', stdoutOffset: 0, stderrOffset: 0, state: nextState }
+    setLogState(nextState)
+  }, [])
 
   useEffect(() => {
     mountedRef.current = true
@@ -113,13 +139,17 @@ export function CodingRunView({
     }
   }, [])
 
-  const logContainerRef = useRef<HTMLDivElement>(null)
   const logAutoScrollRef = useRef(true)
-  const logCursorRef = useRef<{ runId: string; stdoutOffset: number; stderrOffset: number; text: string }>({
+  const logCursorRef = useRef<{
+    runId: string
+    stdoutOffset: number
+    stderrOffset: number
+    state: IncrementalBuildLogState
+  }>({
     runId: '',
     stdoutOffset: 0,
     stderrOffset: 0,
-    text: '',
+    state: createEmptyBuildLogState(),
   })
   const logReqSeqRef = useRef(0)
 
@@ -143,15 +173,19 @@ export function CodingRunView({
     [activePreviewRun]
   )
 
-  const logAnalysis = useMemo(() => analyzeBuildLog(log), [log])
+  const log = logState.rawText
   const filteredLogLines = useMemo(
-    () => (errorsOnly ? logAnalysis.lines.filter((line) => line.severity !== 'plain') : logAnalysis.lines),
-    [errorsOnly, logAnalysis.lines]
+    () => (errorsOnly ? logState.lines.filter((line) => line.severity !== 'plain') : logState.lines),
+    [errorsOnly, logState.lines]
   )
-  const isLogTruncated = filteredLogLines.length > MAX_LOG_RENDER_LINES
+  const isLogTruncated = filteredLogLines.length > MAX_LOG_RENDER_LINES || (!errorsOnly && logState.truncated)
+  const truncatedTotalLines = errorsOnly ? filteredLogLines.length : Math.max(filteredLogLines.length, logState.totalLines)
   const visibleLogLines = useMemo(
-    () => (isLogTruncated ? filteredLogLines.slice(-MAX_LOG_RENDER_LINES) : filteredLogLines),
-    [filteredLogLines, isLogTruncated]
+    () =>
+      filteredLogLines.length > MAX_LOG_RENDER_LINES
+        ? filteredLogLines.slice(-MAX_LOG_RENDER_LINES)
+        : filteredLogLines,
+    [filteredLogLines]
   )
 
   const runSelectData = useMemo(
@@ -179,12 +213,13 @@ export function CodingRunView({
     })
   }, [artifacts, inspection, projectId, refetchArtifacts])
 
-  // Incremental offset-based log polling (never re-fetches full log from offset=0 every 1.5s).
+  // Incremental offset-based log polling + bounded ring-buffer parsing (O(new lines) per poll).
   const readLog = useCallback(async (run: CodingBuildRun, reset = false) => {
     setSelectedRunId(run.id)
     if (!run.nativeJobId) {
-      logCursorRef.current = { runId: run.id, stdoutOffset: 0, stderrOffset: 0, text: '' }
-      setLog('')
+      const empty = createEmptyBuildLogState()
+      logCursorRef.current = { runId: run.id, stdoutOffset: 0, stderrOffset: 0, state: empty }
+      setLogState(empty)
       return
     }
     const reqId = ++logReqSeqRef.current
@@ -198,19 +233,22 @@ export function CodingRunView({
     })
     if (reqId !== logReqSeqRef.current || !out) return
     const chunk = `${out.stdout || ''}${out.stderr || ''}`
-    const baseText = sameRun ? logCursorRef.current.text : ''
-    const nextText = chunk ? `${baseText}${chunk}` : baseText
+    const baseState = sameRun ? logCursorRef.current.state : createEmptyBuildLogState()
+    const nextState = chunk ? appendBuildLogChunk(baseState, chunk) : baseState
     const nextStdoutOffset =
       typeof out.stdoutOffset === 'number' ? out.stdoutOffset : stdoutOffset + (out.stdout?.length ?? 0)
     const nextStderrOffset =
       typeof out.stderrOffset === 'number' ? out.stderrOffset : stderrOffset + (out.stderr?.length ?? 0)
+    const prevState = logCursorRef.current.state
     logCursorRef.current = {
       runId: run.id,
       stdoutOffset: nextStdoutOffset,
       stderrOffset: nextStderrOffset,
-      text: nextText,
+      state: nextState,
     }
-    setLog(nextText)
+    if (!sameRun || nextState !== prevState) {
+      setLogState(nextState)
+    }
   }, [])
 
   const selectedRunRef = useRef<CodingBuildRun | null>(null)
@@ -285,8 +323,9 @@ export function CodingRunView({
               await stopCodingBuildRun(run).catch(() => undefined)
               return
             }
-            logCursorRef.current = { runId: run.id, stdoutOffset: 0, stderrOffset: 0, text: '' }
-            setLog('')
+            const empty = createEmptyBuildLogState()
+            logCursorRef.current = { runId: run.id, stdoutOffset: 0, stderrOffset: 0, state: empty }
+            setLogState(empty)
             setSelectedRunId(run.id)
 
             const controller = new AbortController()
@@ -367,7 +406,7 @@ export function CodingRunView({
             const message = formatCodingError(reason, t)
             setPreviewStartingPort(null)
             setPreviewStartingRun(null)
-            setLog(message)
+            setStaticLog(message)
             setPreviewError(message)
           }
         } finally {
@@ -389,19 +428,20 @@ export function CodingRunView({
         if (!command) return
         const run = await startCodingBuildRun(project, kind, command, kind === 'build' ? 900_000 : 600_000)
         if (runSeq !== buildSeqRef.current || !mountedRef.current) return
-        logCursorRef.current = { runId: run.id, stdoutOffset: 0, stderrOffset: 0, text: '' }
-        setLog('')
+        const empty = createEmptyBuildLogState()
+        logCursorRef.current = { runId: run.id, stdoutOffset: 0, stderrOffset: 0, state: empty }
+        setLogState(empty)
         setSelectedRunId(run.id)
         if (mountedRef.current) await refetch()
       } catch (reason) {
         if (mountedRef.current && runSeq === buildSeqRef.current) {
-          setLog(formatCodingError(reason, t))
+          setStaticLog(formatCodingError(reason, t))
         }
       } finally {
         if (mountedRef.current && runSeq === buildSeqRef.current) setBusy('')
       }
     },
-    [profile, project, readLog, refetch, t]
+    [profile, project, readLog, refetch, setStaticLog, t]
   )
 
   useEffect(() => {
@@ -424,7 +464,7 @@ export function CodingRunView({
       .filter((candidate) => artifactPathMatches(candidate, project.buildConfig.artifactPatterns))
       .at(-1)
     if (!path) {
-      setLog(String(t('未找到 APK。请先完成 Debug 构建。')))
+      setStaticLog(String(t('未找到 APK。请先完成 Debug 构建。')))
       setSubTab('logs')
       return
     }
@@ -502,7 +542,7 @@ export function CodingRunView({
   }
 
   const showAiFixCta = Boolean(
-    selectedRun?.state === 'failed' || (log.trim().length > 0 && logAnalysis.errorCount > 0)
+    selectedRun?.state === 'failed' || (log.trim().length > 0 && logState.errorCount > 0)
   )
 
   const subTabs: ReadonlyArray<{ id: RunSubTabId; label: string; badge?: number | 'dot' }> = useMemo(() => {
@@ -513,7 +553,7 @@ export function CodingRunView({
     list.push({
       id: 'logs',
       label: String(t('日志')),
-      badge: logAnalysis.errorCount > 0 ? logAnalysis.errorCount : undefined,
+      badge: logState.errorCount > 0 ? logState.errorCount : undefined,
     })
     list.push({
       id: 'artifacts',
@@ -521,7 +561,7 @@ export function CodingRunView({
       badge: artifacts.length > 0 ? artifacts.length : undefined,
     })
     return list
-  }, [artifacts.length, isWebProject, logAnalysis.errorCount, safePreviewUrl, t])
+  }, [artifacts.length, isWebProject, logState.errorCount, safePreviewUrl, t])
 
   return (
     <div className="coding-run-pane">
@@ -576,11 +616,7 @@ export function CodingRunView({
 
       {capability && !capability.sandboxReady && (
         <div className="coding-sandbox-notice coding-sandbox-notice-compact" role="status">
-          <button
-            type="button"
-            className="coding-sandbox-notice-link"
-            onClick={() => void navigate({ to: '/settings/developer-environment' })}
-          >
+          <button type="button" className="coding-sandbox-notice-link" onClick={openDeveloperEnvironment}>
             <span className="coding-status-dot" data-tone="offline" aria-hidden="true" />
             <span className="coding-sandbox-notice-text">{t('沙箱未安装')}</span>
             <span className="coding-sandbox-notice-cta">
@@ -593,11 +629,7 @@ export function CodingRunView({
 
       {capability?.sandboxReady && profile?.category === 'android' && !capability.androidToolchainReady && (
         <div className="coding-sandbox-notice coding-sandbox-notice-compact" role="status">
-          <button
-            type="button"
-            className="coding-sandbox-notice-link"
-            onClick={() => void navigate({ to: '/settings/developer-environment' })}
-          >
+          <button type="button" className="coding-sandbox-notice-link" onClick={openDeveloperEnvironment}>
             <span className="coding-status-dot" data-tone="offline" aria-hidden="true" />
             <span className="coding-sandbox-notice-text">Android SDK {t('未安装')}</span>
             <span className="coding-sandbox-notice-cta">
@@ -813,7 +845,7 @@ export function CodingRunView({
                   onClick={() => setErrorsOnly((prev) => !prev)}
                 >
                   {t('仅看错误')}
-                  {logAnalysis.errorCount > 0 ? ` (${logAnalysis.errorCount})` : ''}
+                  {logState.errorCount > 0 ? ` (${logState.errorCount})` : ''}
                 </button>
                 <button
                   type="button"
@@ -859,28 +891,30 @@ export function CodingRunView({
                 logAutoScrollRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60
               }}
             >
-              {isLogTruncated && (
-                <div className="coding-log-truncated-banner" role="status">
-                  {t('仅显示最近 {{limit}} 行（共 {{total}} 行），复制或发送给 AI 仍使用完整日志。', {
-                    limit: MAX_LOG_RENDER_LINES,
-                    total: filteredLogLines.length,
-                  })}
-                </div>
-              )}
-              {!log ? (
-                <div className="coding-log-empty">{t('暂无运行记录，点击上方“构建”或“预览”开始。')}</div>
-              ) : visibleLogLines.length === 0 ? (
-                <div className="coding-log-empty">{t('当前过滤条件下没有匹配的错误或警告行。')}</div>
-              ) : (
-                visibleLogLines.map((line) => (
-                  <div className="coding-log-line" key={`log-${line.number}`} data-severity={line.severity}>
-                    <span className="coding-log-ln coding-tabular" aria-hidden="true">
-                      {line.number}
-                    </span>
-                    <span className="coding-log-text">{line.text || ' '}</span>
+              <div ref={logContentRef}>
+                {isLogTruncated && (
+                  <div className="coding-log-truncated-banner" role="status">
+                    {t('仅显示最近 {{limit}} 行（共 {{total}} 行），复制或发送给 AI 仍使用完整日志。', {
+                      limit: MAX_LOG_RENDER_LINES,
+                      total: truncatedTotalLines,
+                    })}
                   </div>
-                ))
-              )}
+                )}
+                {!log ? (
+                  <div className="coding-log-empty">{t('暂无运行记录，点击上方“构建”或“预览”开始。')}</div>
+                ) : visibleLogLines.length === 0 ? (
+                  <div className="coding-log-empty">{t('当前过滤条件下没有匹配的错误或警告行。')}</div>
+                ) : (
+                  visibleLogLines.map((line) => (
+                    <div className="coding-log-line" key={`log-${line.number}`} data-severity={line.severity}>
+                      <span className="coding-log-ln coding-tabular" aria-hidden="true">
+                        {line.number}
+                      </span>
+                      <span className="coding-log-text">{line.text || ' '}</span>
+                    </div>
+                  ))
+                )}
+              </div>
             </div>
 
             {showAiFixCta && (
@@ -894,8 +928,8 @@ export function CodingRunView({
       )}
 
       {effectiveSubTab === 'artifacts' && (
-        <div ref={artifactsBounceRef} className="coding-pane-scroll">
-          <div className="coding-artifacts-pane">
+        <div ref={artifactsScrollRef} className="coding-pane-scroll">
+          <div ref={artifactsPaneRef} className="coding-artifacts-pane">
             <div className="coding-section-head">
               <span className="coding-section-title">{t('产物')}</span>
               {profile?.delivery === 'install-apk' && (

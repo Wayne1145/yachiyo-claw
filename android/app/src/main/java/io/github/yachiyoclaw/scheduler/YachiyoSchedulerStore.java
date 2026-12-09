@@ -126,15 +126,9 @@ public final class YachiyoSchedulerStore {
         ScheduleEntity schedule = dao.findSchedule(scheduleId);
         if (schedule == null) return false;
         database.runInTransaction(() -> {
-            schedule.enabled = false;
-            schedule.status = SchedulerState.CANCELLED;
-            schedule.updatedAt = now;
-            dao.upsertSchedule(schedule);
-            ScheduleExecutionEntity execution = dao.findExecution(schedule.currentExecutionId);
-            if (execution != null && !isTerminal(execution.status)) {
-                dao.setExecutionState(schedule.id, execution.id, SchedulerState.CANCELLED, "cancelled_by_user");
-            }
             dao.deleteOutbox(schedule.id);
+            dao.deleteExecutions(schedule.id);
+            dao.deleteSchedule(schedule.id);
         });
         return true;
     }
@@ -157,6 +151,10 @@ public final class YachiyoSchedulerStore {
      * scheduled or foreground-pending run.
      */
     public List<ScheduleSnapshot> reconcile(long now) {
+        return reconcile(now, false);
+    }
+
+    public List<ScheduleSnapshot> reconcile(long now, boolean processStartup) {
         recoverExpiredLeases(now);
         List<ScheduleSnapshot> result = new ArrayList<>();
         for (ScheduleEntity schedule : dao.listSchedules()) {
@@ -175,7 +173,45 @@ public final class YachiyoSchedulerStore {
                 continue;
             }
 
+            if (SchedulerState.RUNNING.equals(execution.status)) {
+                ScheduleOutboxEntity outbox = dao.findOutboxForExecution(execution.id);
+                boolean wasForeground = outbox != null && outbox.delivered;
+                boolean leaseExpiredOrLegacy = execution.leaseExpiresAt <= 0L || execution.leaseExpiresAt <= now;
+                if ((wasForeground && (processStartup || leaseExpiredOrLegacy)) || (!wasForeground && execution.leaseExpiresAt <= 0L)) {
+                    String orphanError = "foreground_execution_interrupted";
+                    if (!"once".equals(schedule.repeat)) {
+                        long nextRun = SchedulerPolicy.nextRunAt(schedule.repeat, schedule.nextRunAt, now, schedule.timezone);
+                        ScheduleExecutionEntity replacement = newExecution(schedule.id, nextRun, SchedulerState.SCHEDULED);
+                        schedule.nextRunAt = nextRun;
+                        schedule.runAt = nextRun;
+                        schedule.currentExecutionId = replacement.id;
+                        schedule.status = SchedulerState.SCHEDULED;
+                        schedule.updatedAt = now;
+                        database.runInTransaction(() -> {
+                            dao.finishExecution(schedule.id, execution.id, SchedulerState.PERMANENT_FAILED, orphanError, now);
+                            dao.upsertSchedule(schedule);
+                            dao.upsertExecution(replacement);
+                        });
+                        result.add(new ScheduleSnapshot(schedule, replacement));
+                    } else {
+                        schedule.status = SchedulerState.PERMANENT_FAILED;
+                        schedule.enabled = false;
+                        schedule.updatedAt = now;
+                        database.runInTransaction(() -> {
+                            dao.finishExecution(schedule.id, execution.id, SchedulerState.PERMANENT_FAILED, orphanError, now);
+                            dao.upsertSchedule(schedule);
+                        });
+                    }
+                    continue;
+                }
+            }
+
             if (SchedulerState.SCHEDULED.equals(execution.status) || SchedulerState.RETRYABLE_FAILED.equals(execution.status)) {
+                if (SchedulerState.RETRYABLE_FAILED.equals(execution.status) && !SchedulerState.RETRYABLE_FAILED.equals(schedule.status)) {
+                    schedule.status = SchedulerState.RETRYABLE_FAILED;
+                    schedule.updatedAt = now;
+                    database.runInTransaction(() -> dao.upsertSchedule(schedule));
+                }
                 result.add(new ScheduleSnapshot(schedule, execution));
                 continue;
             }
@@ -184,12 +220,12 @@ public final class YachiyoSchedulerStore {
             // create its next run (for example, during a process death).
             if (
                 !"once".equals(schedule.repeat) &&
-                SchedulerState.SUCCEEDED.equals(execution.status) &&
+                (SchedulerState.SUCCEEDED.equals(execution.status) || SchedulerState.PERMANENT_FAILED.equals(execution.status)) &&
                 schedule.nextRunAt <= now
             ) {
                 ScheduleExecutionEntity replacement = newExecution(
                     schedule.id,
-                    SchedulerPolicy.nextRunAt(schedule.repeat, schedule.nextRunAt, now),
+                    SchedulerPolicy.nextRunAt(schedule.repeat, schedule.nextRunAt, now, schedule.timezone),
                     SchedulerState.SCHEDULED
                 );
                 schedule.nextRunAt = replacement.scheduledAt;
@@ -222,13 +258,23 @@ public final class YachiyoSchedulerStore {
 
     public boolean markRunning(String scheduleId, String executionId, long now) {
         final int[] changed = {0};
-        database.runInTransaction(() -> changed[0] = dao.markExecutionRunning(
-            scheduleId,
-            executionId,
-            SchedulerState.RUNNING,
-            now,
-            now + SchedulerState.LEASE_DURATION_MS
-        ));
+        database.runInTransaction(() -> {
+            changed[0] = dao.markExecutionRunning(
+                scheduleId,
+                executionId,
+                SchedulerState.RUNNING,
+                now,
+                now + SchedulerState.LEASE_DURATION_MS
+            );
+            if (changed[0] == 1) {
+                ScheduleEntity schedule = dao.findSchedule(scheduleId);
+                if (schedule != null) {
+                    schedule.status = SchedulerState.RUNNING;
+                    schedule.updatedAt = now;
+                    dao.upsertSchedule(schedule);
+                }
+            }
+        });
         return changed[0] == 1;
     }
 
@@ -301,7 +347,19 @@ public final class YachiyoSchedulerStore {
             : SchedulerState.RETRYABLE_FAILED;
         final boolean[] changed = {false};
         database.runInTransaction(() -> {
-            if (dao.setExecutionState(scheduleId, executionId, nextState, safeError) != 1) return;
+            int updatedRows = SchedulerState.PERMANENT_FAILED.equals(nextState)
+                ? dao.finishExecution(scheduleId, executionId, nextState, safeError, now)
+                : dao.setExecutionState(scheduleId, executionId, nextState, safeError);
+            if (updatedRows != 1) return;
+            ScheduleEntity schedule = dao.findSchedule(scheduleId);
+            if (schedule != null) {
+                schedule.status = nextState;
+                if (SchedulerState.PERMANENT_FAILED.equals(nextState) && "once".equals(schedule.repeat)) {
+                    schedule.enabled = false;
+                }
+                schedule.updatedAt = now;
+                dao.upsertSchedule(schedule);
+            }
             if (SchedulerState.PERMANENT_FAILED.equals(nextState)) {
                 insertFailureOutbox(scheduleId, executionId, safeError, now);
             }
@@ -362,14 +420,18 @@ public final class YachiyoSchedulerStore {
         ) {
             throw new IllegalArgumentException("delivery_token_invalid");
         }
-        if (outbox.delivered && SchedulerState.RUNNING.equals(execution.status)) return true;
+        String safeCheckpoint = clampJson(checkpointJson, 64 * 1024);
+        long foregroundLeaseExpiresAt = now + SchedulerState.FOREGROUND_LEASE_DURATION_MS;
+        if (outbox.delivered && SchedulerState.RUNNING.equals(execution.status)) {
+            dao.checkpointRunningExecution(scheduleId, executionId, safeCheckpoint, foregroundLeaseExpiresAt);
+            return true;
+        }
         if (outbox.delivered || !SchedulerState.AWAITING_FOREGROUND.equals(execution.status)) {
             throw new IllegalArgumentException("foreground_handoff_not_pending");
         }
-        String safeCheckpoint = clampJson(checkpointJson, 64 * 1024);
         final boolean[] applied = {false};
         database.runInTransaction(() -> {
-            if (dao.beginForegroundExecution(scheduleId, executionId, safeCheckpoint, now) != 1) return;
+            if (dao.beginForegroundExecution(scheduleId, executionId, safeCheckpoint, now, foregroundLeaseExpiresAt) != 1) return;
             if (dao.markOutboxDelivered(deliveryId, deliveryToken, now) != 1) {
                 throw new IllegalStateException("foreground_outbox_commit_failed");
             }
@@ -444,7 +506,7 @@ public final class YachiyoSchedulerStore {
             if (outbox != null) dao.markOutboxDelivered(outbox.id, outbox.deliveryToken, now);
 
             if (SchedulerState.SUCCEEDED.equals(status) && schedule.enabled && !"once".equals(schedule.repeat)) {
-                long nextRun = SchedulerPolicy.nextRunAt(schedule.repeat, schedule.nextRunAt, now);
+                long nextRun = SchedulerPolicy.nextRunAt(schedule.repeat, schedule.nextRunAt, now, schedule.timezone);
                 schedule.runAt = nextRun;
                 schedule.nextRunAt = nextRun;
                 schedule.status = SchedulerState.SCHEDULED;
@@ -486,10 +548,32 @@ public final class YachiyoSchedulerStore {
         result.put("currentExecutionId", schedule.currentExecutionId);
         result.put("createdAt", schedule.createdAt);
         result.put("updatedAt", schedule.updatedAt);
+        boolean foundResult = false;
+        boolean foundLastRunAt = false;
+        boolean resolvedError = false;
         for (ScheduleExecutionEntity execution : dao.listExecutions(schedule.id)) {
-            if (execution.lastError != null && !execution.lastError.isBlank()) result.put("lastError", execution.lastError);
-            if (execution.resultJson != null && !execution.resultJson.isBlank() && !"{}".equals(execution.resultJson)) {
+            if (!foundLastRunAt) {
+                long runAtTs = execution.finishedAt > 0L
+                    ? execution.finishedAt
+                    : (SchedulerState.SCHEDULED.equals(execution.status) ? 0L : execution.startedAt);
+                if (runAtTs > 0L) {
+                    result.put("lastRunAt", runAtTs);
+                    foundLastRunAt = true;
+                }
+            }
+            if (!resolvedError) {
+                if (SchedulerState.SUCCEEDED.equals(execution.status)) {
+                    resolvedError = true;
+                } else if (execution.lastError != null && !execution.lastError.isBlank()) {
+                    result.put("lastError", execution.lastError);
+                    resolvedError = true;
+                }
+            }
+            if (!foundResult && execution.resultJson != null && !execution.resultJson.isBlank() && !"{}".equals(execution.resultJson)) {
                 result.put("lastResult", execution.resultJson);
+                foundResult = true;
+            }
+            if (foundResult && foundLastRunAt && resolvedError) {
                 break;
             }
         }
@@ -640,15 +724,50 @@ public final class YachiyoSchedulerStore {
         return normalized;
     }
 
-    private static String clampJson(String value, int maxLength) {
+    static String clampJson(String value, int maxLength) {
         if (value == null || value.trim().isEmpty()) return "{}";
         String normalized = value.trim();
+        JSONObject parsed;
         try {
-            new JSONObject(normalized);
+            parsed = new JSONObject(normalized);
         } catch (Exception ignored) {
             return "{}";
         }
-        return normalized.length() > maxLength ? "{}" : normalized;
+        if (normalized.length() <= maxLength) {
+            return normalized;
+        }
+        try {
+            JSONObject compact = new JSONObject();
+            String[] preservedKeys = {
+                "version", "sessionId", "runAt", "completedAt", "steps",
+                "step", "stage", "scheduleId", "executionId", "stepId",
+                "callId", "state", "updatedAt", "messageCount"
+            };
+            for (String key : preservedKeys) {
+                if (parsed.has(key) && !parsed.isNull(key)) {
+                    compact.put(key, parsed.get(key));
+                }
+            }
+            compact.put("truncated", true);
+            String text = parsed.optString("text", "");
+            if (!text.isEmpty()) {
+                compact.put("text", text);
+                String withText = compact.toString();
+                if (withText != null && withText.length() <= maxLength) {
+                    return withText;
+                }
+                int textBudget = Math.max(128, maxLength - 512);
+                compact.put("text", HeadlessAgentRuntime.clampTextForResultJson(text, textBudget));
+                while (compact.toString() != null && compact.toString().length() > maxLength && textBudget > 64) {
+                    textBudget = textBudget / 2;
+                    compact.put("text", HeadlessAgentRuntime.clampTextForResultJson(text, textBudget));
+                }
+            }
+            String result = compact.toString();
+            return result != null && result.length() <= maxLength ? result : "{}";
+        } catch (Exception ignored) {
+            return "{}";
+        }
     }
 
     private static boolean isBlank(String value) {

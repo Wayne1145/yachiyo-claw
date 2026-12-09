@@ -715,4 +715,101 @@ describe('Chat & input audit fixes (#383)', () => {
     expect(modelCss).toContain('--yachiyo-ease-apple')
     expect(modelCss).not.toMatch(/\d+ms\s+ease\b/)
   })
+
+  it('Round-7 Lane 2: verifies empty-session landing, URL paste removal, scroll control, Cr83 safety, copy fallback, safe-area, history, lightbox, and sheet depth', () => {
+    const read = (rel: string) => readFileSync(resolve(process.cwd(), rel), 'utf8')
+
+    // 1. Empty session landing + Cr83 'auto' scroll + stop tool-call cleanup
+    const sessionRoute = read('src/renderer/routes/session/$sessionId.tsx')
+    expect(sessionRoute).toContain('<YachiyoChatLanding')
+    expect(sessionRoute).not.toContain("scrollToBottom('instant')")
+    expect(sessionRoute).toContain("scrollToBottom('auto')")
+    expect(sessionRoute).toContain("state: 'error'")
+
+    // 2. Landing model pill right-edge clipping fix + starter haptics
+    const landingSource = read('src/renderer/components/yachiyo/YachiyoChatLanding.tsx')
+    expect(landingSource).toContain('flexShrink: 0')
+    expect(landingSource).toContain('min-w-0 truncate')
+    expect(landingSource).toContain("triggerHaptic('selection')")
+
+    // 3. Home route synchronous draft clearing before session switch + rubber-band
+    const indexRoute = read('src/renderer/routes/index.tsx')
+    expect(indexRoute).toContain('inputBoxRef.current?.clearDraft()')
+    expect(indexRoute).toContain("clearAndroidRetainedState('input-box:new')")
+    expect(indexRoute).toContain('attachAppleRubberBand(landingScrollerEl, landingContentEl')
+
+    // 4. InputBox removes broken Attach Link & URL paste hijack, exposes clearDraft, wraps image decode, wires taskId to AutoSpeak
+    const inputBoxSource = read('src/renderer/components/InputBox/InputBox.tsx')
+    expect(inputBoxSource).not.toContain("t('Attach Link')")
+    expect(inputBoxSource).not.toContain('insertLinksRef')
+    expect(inputBoxSource).not.toContain('startLinkPreprocessing')
+    expect(inputBoxSource).toContain('clearDraft: () => void')
+    expect(inputBoxSource).toContain('clearedDraftRef')
+    expect(inputBoxSource).toContain('Failed to process image:')
+    expect(inputBoxSource).toContain('<AutoSpeakSubscriber sessionId={currentSessionId} taskId={taskId} enabled={autoSpeak} />')
+
+    const attachmentsSource = read('src/renderer/components/InputBox/Attachments.tsx')
+    expect(attachmentsSource).toContain('e.stopPropagation()')
+
+    const liveWidgetsSource = read('src/renderer/components/InputBox/InputBoxLiveWidgets.tsx')
+    expect(liveWidgetsSource).toContain('TASK_SESSION_QUERY_KEY')
+    expect(liveWidgetsSource).toContain('TaskAutoSpeakSubscriber')
+
+    // 5. MessageList normalizes Cr83 'instant' -> 'auto', respects user touch/upward scroll, avoids short-reply spacer collapse jump
+    const messageListSource = read('src/renderer/components/chat/MessageList.tsx')
+    expect(messageListSource).toContain('normalizeScrollBehavior')
+    expect(messageListSource).toContain('followOutput={handleFollowOutput}')
+    expect(messageListSource).toContain('isUserTouchingRef')
+    expect(messageListSource).toContain('userScrolledUpRef')
+    expect(messageListSource).toContain('wasGenerating && !hasGeneratingMessage && !atBottomRef.current')
+
+    // 6. ToolCallPartUI removes Cr83 color-mix() inline styles and lazy-mounts Collapse children
+    const toolCallUiSource = read('src/renderer/components/message-parts/ToolCallPartUI.tsx')
+    expect(toolCallUiSource).not.toContain('color-mix(')
+    expect(toolCallUiSource).toContain('{expanded && (')
+    expect(toolCallUiSource).toContain('{isExpanded && (')
+
+    // 7. Message copy fallback for terminal-only Agent messages
+    const messageSource = read('src/renderer/components/chat/Message.tsx')
+    expect(messageSource).toContain('formatAgentTerminalMarkdown')
+
+    // 8. MessageEdit awaits modifyMessage before fork generation & preserves non-text parts
+    const messageEditSource = read('src/renderer/modals/MessageEdit.tsx')
+    expect(messageEditSource).toContain('await modifyMessage(sessionId, snapshot, true)')
+    expect(messageEditSource).toContain('contentParts: [...msg.contentParts, { type: \'text\', text: e.target.value }]')
+
+    // 9. AgentApprovalDialog auto-dismisses on resolved lifecycle & respects rememberConversationApproval / principal
+    const approvalSource = read('src/renderer/components/yachiyo/AgentApprovalDialog.tsx')
+    expect(approvalSource).toContain('onAgentApprovalLifecycle')
+    expect(approvalSource).toContain('canRememberConversation')
+
+    // 10. Safe-area synchronously restores cached bottom inset on keyboardWillHide
+    const safeAreaSource = read('src/renderer/setup/mobile_safe_area.ts')
+    expect(safeAreaSource).toContain('lastNonKeyboardBottomInset')
+
+    // 11. History imports session/crud directly, sorts by updated/message timestamp, wires rubber-band & haptics
+    const historySource = read('src/renderer/components/yachiyo/AndroidConversationHistory.tsx')
+    expect(historySource).toContain("from '@/stores/session/crud'")
+    expect(historySource).not.toContain("from '@/stores/sessionActions'")
+    expect(historySource).toContain('attachAppleRubberBand(listScrollerEl, listContentEl')
+    expect(historySource).toContain("triggerHaptic('confirm')")
+
+    // 12. SearchDialog attaches rubber-band & haptics
+    const searchSource = read('src/renderer/pages/SearchDialogContent.tsx')
+    expect(searchSource).toContain('attachAppleRubberBand(scrollerEl, target')
+    expect(searchSource).toContain("triggerHaptic('selection')")
+
+    // 13. PictureDialog lightbox consumes shared origin, supports pull-down-to-dismiss, reducedMotion, zero inline flex gap
+    const pictureSource = read('src/renderer/pages/PictureDialogContent.tsx')
+    expect(pictureSource).toContain('consumeSharedOrigin(PICTURE_DIALOG_ORIGIN_KEY)')
+    expect(pictureSource).toContain('DISMISS_DRAG_DISTANCE')
+    expect(pictureSource).toContain('useReducedMotion')
+    expect(pictureSource).not.toContain('animate-in fade-in duration-300')
+    expect(pictureSource).not.toContain("gap: '10px'")
+
+    // 14. MobileModelSelector wires shared useMobileSheetDepth & guards layoutId under reducedMotion
+    const mobileModelSource = read('src/renderer/components/ModelSelector/MobileModelSelector.tsx')
+    expect(mobileModelSource).toContain('useMobileSheetDepth(open)')
+    expect(mobileModelSource).toContain("layoutId={reduceMotion ? undefined : 'yachiyo-mobile-model-tab-pill'}")
+  })
 })

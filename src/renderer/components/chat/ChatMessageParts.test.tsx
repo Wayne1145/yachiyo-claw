@@ -285,4 +285,44 @@ describe('ChatMessageParts — Thinking Timeline & Tool-Call Step Cards', () => 
     expect(container.querySelector('.yachiyo-tool-card')).not.toBeNull()
     expect(getByTestId('terminal-slot').textContent).toContain('Invalid arguments for agent_complete')
   })
+
+  it('Round-7: lazy-mounts collapsed tool & reasoning panels and truncates long parse_link content', () => {
+    const collapsedPart: MessageToolCallPart = {
+      type: 'tool-call',
+      state: 'result',
+      toolCallId: 'tc-lazy',
+      toolName: 'read_file',
+      args: { path: 'src/index.ts' },
+      result: { hugePayload: 'HIDDEN_UNTIL_EXPANDED' },
+    }
+    const { container } = render(wrap(<ToolCallPartUI part={collapsedPart} />))
+    // Collapsed panel body must not mount DOM or run JSON serialization eagerly
+    expect(container.querySelector('.yachiyo-tool-panel')).toBeNull()
+    expect(container.textContent).not.toContain('HIDDEN_UNTIL_EXPANDED')
+
+    const headerBtn = container.querySelector<HTMLButtonElement>('.yachiyo-tool-header')
+    if (headerBtn) fireEvent.click(headerBtn)
+    expect(container.querySelector('.yachiyo-tool-panel')).not.toBeNull()
+    expect(container.textContent).toContain('HIDDEN_UNTIL_EXPANDED')
+
+    const longLinkContent = 'L'.repeat(4000)
+    const parseLinkPart: MessageToolCallPart = {
+      type: 'tool-call',
+      state: 'result',
+      toolCallId: 'tc-link',
+      toolName: 'parse_link',
+      args: { url: 'https://example.com/article' },
+      result: { title: 'Long Article', url: 'https://example.com/article', content: longLinkContent },
+    }
+    const linkView = render(wrap(<ToolCallPartUI part={parseLinkPart} />))
+    expect(linkView.container.querySelector('.yachiyo-tool-panel')).toBeNull()
+    const linkHeader = linkView.container.querySelector<HTMLButtonElement>('.yachiyo-tool-header')
+    if (linkHeader) fireEvent.click(linkHeader)
+    const pre = linkView.container.querySelector('.yachiyo-tool-pre')
+    expect(pre?.textContent?.length).toBeLessThan(3400)
+    const moreBtn = linkView.container.querySelector<HTMLButtonElement>('.yachiyo-tool-more-btn')
+    expect(moreBtn).not.toBeNull()
+    if (moreBtn) fireEvent.click(moreBtn)
+    expect(linkView.container.querySelector('.yachiyo-tool-pre')?.textContent?.length).toBe(4000)
+  })
 })

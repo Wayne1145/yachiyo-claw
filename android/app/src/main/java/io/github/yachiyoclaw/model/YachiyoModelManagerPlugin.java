@@ -58,7 +58,11 @@ public final class YachiyoModelManagerPlugin extends Plugin {
     private static final int MAX_CRASH_FALLBACK_ATTEMPTS = 3;
     private static final CopyOnWriteArrayList<WeakReference<YachiyoModelManagerPlugin>> ACTIVE_INSTANCES =
         new CopyOnWriteArrayList<>();
-    private final ExecutorService inferenceExecutor = Executors.newSingleThreadExecutor();
+    private final ExecutorService inferenceExecutor = Executors.newSingleThreadExecutor(runnable -> {
+        Thread thread = new Thread(runnable, "yachiyo-model-manager");
+        thread.setDaemon(true);
+        return thread;
+    });
     // Request ids the caller asked to cancel; observed by the wait loop for a clean cancelled state.
     private final Set<String> cancelledRequests = ConcurrentHashMap.newKeySet();
     private final ConcurrentHashMap<String, CountDownLatch> activeSignals = new ConcurrentHashMap<>();
@@ -72,14 +76,20 @@ public final class YachiyoModelManagerPlugin extends Plugin {
     public void load() {
         store = new ModelRegistryStore(getContext());
         acceleration = new AccelerationCoordinator(getContext());
-        ensureEventHandler();
-        clearStaleInferenceFiles();
         ACTIVE_INSTANCES.add(new WeakReference<>(this));
+        // Defer ActivityManager process inspection and stale cache cleanup off the main thread;
+        // the IPC HandlerThread is created lazily by ensureEventHandler() on first inference.
+        try {
+            inferenceExecutor.execute(this::clearStaleInferenceFiles);
+        } catch (RuntimeException ignored) {
+            // Shutdown race; stale files will be cleaned on next launch.
+        }
     }
 
     @Override
     protected void handleOnDestroy() {
         ACTIVE_INSTANCES.removeIf(ref -> ref.get() == null || ref.get() == this);
+        inferenceExecutor.shutdownNow();
         synchronized (this) {
             if (eventThread != null) {
                 eventThread.quitSafely();

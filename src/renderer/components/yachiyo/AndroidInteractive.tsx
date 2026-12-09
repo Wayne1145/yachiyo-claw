@@ -41,6 +41,7 @@ import {
   BUILT_IN_YACHIYO_MODEL,
   completeLive2DOnboarding,
   deleteLive2DModel,
+  getInitialLive2DModelsSync,
   getLive2DActionLabelKey,
   getSelectedLive2DModelId,
   hideValidLive2DMarkers,
@@ -207,8 +208,10 @@ function AndroidInteractiveContent({
   const reducedMotion = useReducedMotion()
   const retainedSessionKey = sessionId || 'new'
 
-  // The bundled model never depends on IndexedDB or imported ZIPs being readable.
-  const [models, setModels] = useState<Live2DModelDescriptor[]>([BUILT_IN_YACHIYO_MODEL])
+  // Seed synchronously from localStorage registry so cold starts with a custom model never spin up & tear down built-in WebGL first.
+  const [models, setModels] = useState<Live2DModelDescriptor[]>(() =>
+    typeof getInitialLive2DModelsSync === 'function' ? getInitialLive2DModelsSync() : [BUILT_IN_YACHIYO_MODEL]
+  )
   const [selectedModelId, setSelectedModelId] = useState(getSelectedLive2DModelId)
   const shellLayout = useAndroidShellLayout()
   const stageOrientation: Live2DOrientation = shellLayout !== 'portrait' ? 'landscape' : 'portrait'
@@ -265,6 +268,11 @@ function AndroidInteractiveContent({
   const scalePillRef = useRef<HTMLSpanElement>(null)
   const live2dTransformSnapshotRef = useRef<Live2DTransform>()
   const live2dTransformRef = useRef(live2dTransform)
+  const live2dMoveModeRef = useRef(live2dMoveMode)
+  const live2dDraftTransformRef = useRef(live2dDraftTransform)
+  const prevModelIdRef = useRef(selectedModelId)
+  const prevOrientationRef = useRef<Live2DOrientation>(stageOrientation)
+  const orientationDraftsRef = useRef<Partial<Record<Live2DOrientation, Live2DTransform>>>({})
   const captureCameraRef = useRef<(() => Promise<CameraCapture>) | undefined>(undefined)
   const backgroundReleaseRef = useRef<() => void>(() => undefined)
   const activityRef = useRef(activity)
@@ -277,6 +285,8 @@ function AndroidInteractiveContent({
   const submitVoiceRef = useRef<(text: string) => Promise<void>>(async () => undefined)
 
   live2dTransformRef.current = live2dTransform
+  live2dMoveModeRef.current = live2dMoveMode
+  live2dDraftTransformRef.current = live2dDraftTransform
   activityRef.current = activity
   if (activity === 'active') wasEverActiveRef.current = true
   sessionIdRef.current = sessionId
@@ -325,7 +335,7 @@ function AndroidInteractiveContent({
     onOutputLevel: pushStageAudioLevel,
   })
 
-  useInteractiveStageMetrics(pageRef, controlsRef, activity)
+  const stageMetrics = useInteractiveStageMetrics(pageRef, controlsRef, activity, live2dMoveMode)
 
   const selectedModel = useMemo(
     () => models.find((model) => model.id === selectedModelId) || models[0],
@@ -519,12 +529,59 @@ function AndroidInteractiveContent({
   }, [adoptBackgroundUrl])
 
   useEffect(() => {
-    const nextTransform = loadLive2DTransform(selectedModelId, defaultFrame, stageOrientation)
-    setLive2dMoveMode(false)
-    setActiveExpressionToken(undefined)
-    setLive2dTransform(nextTransform)
-    setLive2dDraftTransform(nextTransform)
+    const prevModelId = prevModelIdRef.current
+    const prevOrientation = prevOrientationRef.current
+    prevModelIdRef.current = selectedModelId
+    prevOrientationRef.current = stageOrientation
+
+    if (prevModelId !== selectedModelId) {
+      orientationDraftsRef.current = {}
+      const nextTransform = loadLive2DTransform(selectedModelId, defaultFrame, stageOrientation)
+      setLive2dMoveMode(false)
+      setActiveExpressionToken(undefined)
+      setLive2dTransform(nextTransform)
+      setLive2dDraftTransform(nextTransform)
+      return
+    }
+
+    if (prevOrientation !== stageOrientation) {
+      // Preserve unsaved framing drafts across screen rotation while in move mode instead of discarding user work.
+      if (live2dMoveModeRef.current) {
+        const currentDraft = stageRef.current?.getTransform() ?? live2dDraftTransformRef.current
+        orientationDraftsRef.current[prevOrientation] = currentDraft
+        const nextDraft =
+          orientationDraftsRef.current[stageOrientation] ??
+          loadLive2DTransform(selectedModelId, defaultFrame, stageOrientation)
+        setLive2dTransform(nextDraft)
+        setLive2dDraftTransform(nextDraft)
+        return
+      }
+      const nextTransform = loadLive2DTransform(selectedModelId, defaultFrame, stageOrientation)
+      setLive2dTransform(nextTransform)
+      setLive2dDraftTransform(nextTransform)
+    }
   }, [defaultFrame, selectedModelId, stageOrientation])
+
+  // Sync blur when Android Back dismisses the soft keyboard without firing textarea.onBlur (prevents 15fps lowPower lock).
+  useEffect(() => {
+    if (!inputFocused || typeof window === 'undefined' || !window.visualViewport) return
+    const viewport = window.visualViewport
+    let keyboardWasOpen = window.innerHeight - viewport.height >= 120
+    const onViewportResize = () => {
+      const keyboardHeight = Math.max(0, window.innerHeight - viewport.height)
+      if (keyboardHeight >= 120) {
+        keyboardWasOpen = true
+        return
+      }
+      if (keyboardWasOpen && keyboardHeight < 80) {
+        keyboardWasOpen = false
+        inputRef.current?.blur()
+        setInputFocused(false)
+      }
+    }
+    viewport.addEventListener('resize', onViewportResize)
+    return () => viewport.removeEventListener('resize', onViewportResize)
+  }, [inputFocused])
 
   useEffect(() => {
     const generation = ++sessionCreationGenerationRef.current
@@ -684,15 +741,21 @@ function AndroidInteractiveContent({
 
   const handleDeleteModel = useCallback(
     async (target: Live2DModelDescriptor) => {
-      await deleteLive2DModel(target.id)
-      const remaining = await listLive2DModels()
-      setModels(remaining)
-      if (target.id === selectedModelId) {
-        setSelectedModelId(BUILT_IN_YACHIYO_MODEL.id)
-        setSelectedLive2DModelId(BUILT_IN_YACHIYO_MODEL.id)
+      try {
+        await deleteLive2DModel(target.id)
+        const remaining = await listLive2DModels()
+        setModels(remaining)
+        if (target.id === selectedModelId) {
+          setSelectedModelId(BUILT_IN_YACHIYO_MODEL.id)
+          setSelectedLive2DModelId(BUILT_IN_YACHIYO_MODEL.id)
+        }
+      } catch (error) {
+        const diagnostic = normalizeLive2DError(error, { phase: 'storage', resource: target.name })
+        setLive2dImportError(diagnostic)
+        setNotice(`${String(t(diagnostic.title))} (${diagnostic.code})`)
       }
     },
-    [selectedModelId]
+    [selectedModelId, t]
   )
 
   const importModel = async (file: File | null) => {
@@ -894,6 +957,7 @@ function AndroidInteractiveContent({
 
   const startLive2DMoveMode = () => {
     resetTransformRequested.current = false
+    orientationDraftsRef.current = {}
     const snapshot = stageRef.current?.getTransform() ?? live2dTransformRef.current
     live2dTransformSnapshotRef.current = snapshot
     setLive2dDraftTransform(snapshot)
@@ -901,6 +965,7 @@ function AndroidInteractiveContent({
   }
 
   const cancelLive2DMoveMode = useCallback(() => {
+    orientationDraftsRef.current = {}
     const snapshot = live2dTransformSnapshotRef.current ?? live2dTransformRef.current
     stageRef.current?.setTransform(snapshot)
     setLive2dTransform(snapshot)
@@ -945,6 +1010,12 @@ function AndroidInteractiveContent({
 
   const saveLive2DMoveMode = () => {
     const current = stageRef.current?.getTransform() ?? live2dDraftTransform
+    const otherOrientation: Live2DOrientation = stageOrientation === 'portrait' ? 'landscape' : 'portrait'
+    const otherDraft = orientationDraftsRef.current[otherOrientation]
+    if (otherDraft) {
+      saveLive2DTransform(selectedModelId, otherDraft, otherOrientation)
+    }
+    orientationDraftsRef.current = {}
     if (
       resetTransformRequested.current &&
       current.scale === defaultFrame.scale &&
@@ -987,7 +1058,10 @@ function AndroidInteractiveContent({
           variant="subtle"
           aria-label={String(t('会话记录'))}
           title={t('会话记录')}
-          onClick={() => setHistoryOpen(true)}
+          onClick={() => {
+            triggerHaptic('selection')
+            setHistoryOpen(true)
+          }}
         >
           <IconHistory size={20} />
         </ActionIcon>
@@ -997,7 +1071,10 @@ function AndroidInteractiveContent({
         className="yachiyo-interactive-title"
         data-glass="chrome"
         data-live={stageSpeaking || realtime.state === 'connected' ? 'true' : 'false'}
-        onClick={() => setModelPickerOpen(true)}
+        onClick={() => {
+          triggerHaptic('selection')
+          setModelPickerOpen(true)
+        }}
         aria-label={String(t('切换形象'))}
       >
         <strong>
@@ -1016,7 +1093,10 @@ function AndroidInteractiveContent({
         variant="subtle"
         aria-label={String(t('交互设置'))}
         title={t('交互设置')}
-        onClick={() => setSettingsOpen(true)}
+        onClick={() => {
+          triggerHaptic('selection')
+          setSettingsOpen(true)
+        }}
       >
         <IconSettings size={20} />
       </ActionIcon>
@@ -1079,6 +1159,8 @@ function AndroidInteractiveContent({
           active={cameraActive}
           activityRef={activityRef}
           sceneRef={sceneRef}
+          topInset={stageMetrics.topInset}
+          bottomInset={stageMetrics.bottomInset}
           sessionId={sessionId}
           taskId={taskId}
           onCaptureProviderChange={handleCameraProviderChange}
@@ -1129,6 +1211,9 @@ function AndroidInteractiveContent({
         className="yachiyo-interactive-controls"
         data-glass="chrome"
         data-yachiyo-tab-swipe="block"
+        data-hidden={live2dMoveMode ? 'true' : 'false'}
+        style={live2dMoveMode ? { display: 'none' } : undefined}
+        aria-hidden={live2dMoveMode || undefined}
       >
         <div className="yachiyo-interactive-composer-toolbar">
           <LayoutGroup id={LAYOUT_GROUPS.interactiveModes}>
@@ -1149,7 +1234,7 @@ function AndroidInteractiveContent({
                   >
                     {active && (
                       <motion.span
-                        layoutId={LAYOUT_IDS.interactiveModePill}
+                        layoutId={reducedMotion ? undefined : LAYOUT_IDS.interactiveModePill}
                         className="yachiyo-interactive-mode-pill"
                         transition={springTransition}
                         aria-hidden="true"

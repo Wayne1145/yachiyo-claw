@@ -70,6 +70,15 @@ data class ClampedGlassUniforms(
     val outlineAlpha: Float,
 )
 
+/** Precomputed hollow interior rounded-rect cutout bounds for TBDR overdraw clipping. */
+data class InteriorCutoutBounds(
+    val leftPx: Float,
+    val topPx: Float,
+    val rightPx: Float,
+    val bottomPx: Float,
+    val radiusPx: Float,
+)
+
 /**
  * Pure-JVM cache key for per-region Canvas specular rim `LinearGradient` reuse so `dispatchDraw`
  * performs zero per-frame allocations on API 30-32 / balanced tiers.
@@ -116,13 +125,13 @@ data class CanvasRimGradientKey(
  * interior completely transparent so WebView text and icons remain tack-sharp:
  * - Signed-distance rounded-capsule (`sdRoundRect`) geometry with outer-22% convex bevel profile
  * - Early-return on both exterior pixels (`dist > 0.75`) AND flat transparent interior pixels
- *   (`dist < -activeBandPx`), skipping the 4-tap finite-difference gradient and pow/smoothstep ALU
- *   for ~70% of interior fragment invocations
+ *   (`dist < -activeBandPx`), paired with host-side `clipOutPath` cutout to eliminate TBDR overdraw
+ * - Exact 2-line analytic `sdRoundRect` gradient (replaces 4 extra finite-difference SDF taps)
  * - Opposing 135-degree directional specular catchlight + subtle top dome sheen + bottom bounce
  * - Strict premultiplied alpha + Adreno/Mali NaN-safe guards (`safePow`, `safeNormalize`, `max(0.0, ...)`)
  */
 object LiquidGlassAgslShaders {
-    const val SHADER_VERSION = "agsl-specular-rim-v3"
+    const val SHADER_VERSION = "agsl-specular-rim-v4"
     const val DEFAULT_BEVEL_RATIO = 0.24f
 
     // Strict uniform safety bounds so malformed JS/UI inputs can never trigger GPU NaN/black-screen crashes.
@@ -253,14 +262,10 @@ object LiquidGlassAgslShaders {
                 return half4(0.0);
             }
 
-            float eps = max(0.75 * uDensity, 0.75);
-            float2 grad = float2(
-                sdRoundRect(local + float2(eps, 0.0), halfSize, radius) -
-                sdRoundRect(local - float2(eps, 0.0), halfSize, radius),
-                sdRoundRect(local + float2(0.0, eps), halfSize, radius) -
-                sdRoundRect(local - float2(0.0, eps), halfSize, radius)
-            );
-            float2 dir = safeNormalize(grad);
+            // Exact analytic sdRoundRect outward normal (saves 4x finite-difference SDF taps per pixel).
+            float2 q = abs(local) - halfSize + radius;
+            float2 signLocal = float2(local.x < 0.0 ? -1.0 : 1.0, local.y < 0.0 ? -1.0 : 1.0);
+            float2 dir = safeNormalize(signLocal * (max(q.x, q.y) > 0.0 ? max(q, float2(0.0)) : (q.x > q.y ? float2(1.0, 0.0) : float2(0.0, 1.0))));
 
             float x = clamp(-dist / bevelPx, 0.0, 1.0);
             float domeHeight = sqrt(max(0.0, (2.0 - x) * x));
@@ -428,6 +433,32 @@ object LiquidGlassAgslShaders {
         )
     }
 
+    /**
+     * Computes the conservative transparent interior rounded-rect that lies strictly inside
+     * `-activeBandPx` (plus a 1.5px AA margin) so `Canvas.clipOutPath` can skip TBDR alpha-blend
+     * writes across the flat interior of large glass capsules/sheets without clipping any bevel.
+     */
+    fun computeInteriorCutoutBounds(uniforms: ClampedGlassUniforms): InteriorCutoutBounds? {
+        val contourWidth = max(0.85f, 0.72f * uniforms.density)
+        val maxRimWidth = max(0.85f, 0.90f * uniforms.density) * 1.20f
+        val activeBandPx = max(uniforms.bezelPx, max(maxRimWidth, contourWidth)) + 2.5f
+        val innerLeft = uniforms.leftPx + activeBandPx
+        val innerTop = uniforms.topPx + activeBandPx
+        val innerRight = uniforms.rightPx - activeBandPx
+        val innerBottom = uniforms.bottomPx - activeBandPx
+        if (innerRight - innerLeft <= 2f || innerBottom - innerTop <= 2f) {
+            return null
+        }
+        val innerRadius = max(0f, uniforms.radiusPx - activeBandPx)
+        return InteriorCutoutBounds(
+            leftPx = innerLeft,
+            topPx = innerTop,
+            rightPx = innerRight,
+            bottomPx = innerBottom,
+            radiusPx = innerRadius,
+        )
+    }
+
     /** Static AGSL source validation used by JVM unit tests to catch SkSL regressions early. */
     fun validateShaderSource(source: String): List<String> {
         val issues = mutableListOf<String>()
@@ -436,6 +467,9 @@ object LiquidGlassAgslShaders {
         if (source.contains("fwidth(")) issues.add("AGSL RuntimeShader does not support fwidth()")
         if (!source.contains("half4 main(float2")) issues.add("Missing AGSL entry point half4 main(float2 ...)")
         if (!source.contains("sdRoundRect(")) issues.add("Missing sdRoundRect geometry helper")
+        if (source.contains("sdRoundRect(local + float2(")) {
+            issues.add("Finite-difference SDF gradient regressed; use exact analytic gradient")
+        }
         if (!source.contains("sqrt(max(0.0")) issues.add("Missing NaN-safe sqrt(max(0.0, ...)) guard")
         if (!source.contains("safePow(")) issues.add("Missing Adreno/Mali NaN-safe safePow helper")
         if (!source.contains("safeNormalize(")) issues.add("Missing zero-length safeNormalize helper")

@@ -71,8 +71,40 @@ object LiteRtLmRunner {
     val fallbackReason: String?,
   )
 
-  private data class CachedConversation(
+  /**
+   * Serializes asynchronous native `cancelProcess()` calls against `close()` on a single
+   * Conversation handle so background cancel tasks can never trigger native UAF after close.
+   */
+  class ConversationLifecycleGuard(
+    private val onCancel: Runnable,
+    private val onClose: Runnable,
+  ) {
+    private val lock = Any()
+    private var closed = false
+
+    fun cancelProcessSafely() {
+      synchronized(lock) {
+        if (closed) return
+        runCatching { onCancel.run() }
+      }
+    }
+
+    fun closeSafely() {
+      synchronized(lock) {
+        if (closed) return
+        closed = true
+        runCatching { onClose.run() }
+      }
+    }
+  }
+
+  private data class GuardedConversation(
     val conversation: Conversation,
+    val guard: ConversationLifecycleGuard,
+  )
+
+  private data class CachedConversation(
+    val guarded: GuardedConversation,
     val sessionId: String,
     val systemInstruction: String,
     val toolsSignature: String,
@@ -145,7 +177,7 @@ object LiteRtLmRunner {
   private var loaded: LoadedEngine? = null
   private var cachedConversation: CachedConversation? = null
   private val runtimeFlagsConfigured = AtomicBoolean(false)
-  private val activeConversation = AtomicReference<Conversation?>(null)
+  private val activeConversation = AtomicReference<GuardedConversation?>(null)
   private val activeRequestId = AtomicReference<String>("")
   private val cancelled = AtomicBoolean(false)
   private val requestCancelLock = Any()
@@ -301,7 +333,7 @@ object LiteRtLmRunner {
         (prompt.role == Role.USER || prompt.role == Role.TOOL)
 
       val previous = cachedConversation
-      val reused = reusable && previous != null && previous.conversation.isAlive &&
+      val reused = reusable && previous != null && previous.guarded.conversation.isAlive &&
         LiteRtSessionPolicy.canReuseConversation(
           previous.sessionId,
           previous.systemInstruction,
@@ -319,8 +351,10 @@ object LiteRtLmRunner {
       if (!reused) closeCachedConversation()
 
       val extraContext: Map<String, Any> = mapOf("enable_thinking" to enableThinking)
-      val conversation = if (reused) checkNotNull(previous).conversation else
-        engine.createConversation(
+      val guardedConversation = if (reused) {
+        checkNotNull(previous).guarded
+      } else {
+        val created = engine.createConversation(
           ConversationConfig(
             samplerConfig = SamplerConfig(topK = 40, topP = 0.95, temperature = 0.7),
             systemInstruction = if (systemInstruction.isBlank()) null else Contents.of(systemInstruction),
@@ -331,6 +365,16 @@ object LiteRtLmRunner {
             extraContext = extraContext,
           )
         )
+        GuardedConversation(
+          conversation = created,
+          guard = ConversationLifecycleGuard(
+            onCancel = Runnable { created.cancelProcess() },
+            onClose = Runnable { created.close() },
+          ),
+        )
+      }
+      val conversation = guardedConversation.conversation
+      val conversationGuard = guardedConversation.guard
 
       val complete = CountDownLatch(1)
       val stateLock = Any()
@@ -357,7 +401,7 @@ object LiteRtLmRunner {
       var thinkingChunks = 0
       var error: Throwable? = null
       cachedConversation = null
-      activeConversation.set(conversation)
+      activeConversation.set(guardedConversation)
       val fileWriter = if (deltaListener == null && streamPath.isNotBlank()) {
         runCatching { StreamChunkWriter(File(streamPath)) }.getOrNull()
       } else null
@@ -447,7 +491,7 @@ object LiteRtLmRunner {
               }
               if (shouldCancelForBudget) {
                 // Dispatch cancelProcess() off the JNI callback thread to avoid re-entrant native lock deadlocks.
-                cancelExecutor.execute { runCatching { conversation.cancelProcess() } }
+                cancelExecutor.execute { conversationGuard.cancelProcessSafely() }
               }
             }
 
@@ -497,7 +541,7 @@ object LiteRtLmRunner {
           }
         }
         if (!finished && !truncatedByMaxTokens.get()) {
-          cancelExecutor.execute { runCatching { conversation.cancelProcess() } }
+          cancelExecutor.execute { conversationGuard.cancelProcessSafely() }
           complete.await(3_000L, TimeUnit.MILLISECONDS)
           throw IllegalStateException("local_inference_timeout")
         }
@@ -558,7 +602,7 @@ object LiteRtLmRunner {
             toolCallsSignature(toolCallsSnapshot),
           )
           cachedConversation = CachedConversation(
-            conversation = conversation,
+            guarded = guardedConversation,
             sessionId = sessionId,
             systemInstruction = systemInstruction,
             toolsSignature = toolsSignature,
@@ -580,9 +624,9 @@ object LiteRtLmRunner {
       } finally {
         adpfSession.finishAndClose()
         runCatching { fileWriter?.close() }
-        activeConversation.compareAndSet(conversation, null)
-        if (cachedConversation?.conversation !== conversation) {
-          runCatching { conversation.close() }
+        activeConversation.compareAndSet(guardedConversation, null)
+        if (cachedConversation?.guarded !== guardedConversation) {
+          conversationGuard.closeSafely()
         }
       }
     } finally {
@@ -640,7 +684,7 @@ object LiteRtLmRunner {
   @JvmOverloads
   fun cancel(requestId: String = "") {
     val normalized = requestId.trim()
-    val conversationToCancel: Conversation?
+    val conversationToCancel: GuardedConversation?
     synchronized(requestCancelLock) {
       val currentRequest = activeRequestId.get()
       if (normalized.isNotEmpty() && normalized != currentRequest && !recentCancelledRequestIds.contains(normalized)) {
@@ -657,7 +701,7 @@ object LiteRtLmRunner {
       conversationToCancel = activeConversation.get()
     }
     if (conversationToCancel != null) {
-      cancelExecutor.execute { runCatching { conversationToCancel.cancelProcess() } }
+      cancelExecutor.execute { conversationToCancel.guard.cancelProcessSafely() }
     }
   }
 
@@ -706,7 +750,7 @@ object LiteRtLmRunner {
   private fun closeCachedConversation() {
     val previous = cachedConversation
     cachedConversation = null
-    if (previous != null) runCatching { previous.conversation.close() }
+    if (previous != null) previous.guarded.guard.closeSafely()
   }
 
   @JvmStatic
@@ -874,6 +918,10 @@ object LiteRtLmRunner {
         extraContext = mapOf("enable_thinking" to false),
       )
     )
+    val conversationGuard = ConversationLifecycleGuard(
+      onCancel = Runnable { conversation.cancelProcess() },
+      onClose = Runnable { conversation.close() },
+    )
     val complete = CountDownLatch(1)
     val startedAt = SystemClock.elapsedRealtime()
     val firstTokenMs = AtomicLong(-1L)
@@ -892,7 +940,7 @@ object LiteRtLmRunner {
             lastTokenMs.set(elapsed)
             val currentChunks = chunks.incrementAndGet()
             if (currentChunks >= maxChunks && cancelRequested.compareAndSet(false, true)) {
-              cancelExecutor.execute { runCatching { conversation.cancelProcess() } }
+              cancelExecutor.execute { conversationGuard.cancelProcessSafely() }
             }
           }
 
@@ -909,7 +957,7 @@ object LiteRtLmRunner {
       )
       if (!complete.await(30L, TimeUnit.SECONDS)) {
         if (cancelRequested.compareAndSet(false, true)) {
-          cancelExecutor.execute { runCatching { conversation.cancelProcess() } }
+          cancelExecutor.execute { conversationGuard.cancelProcessSafely() }
         }
         if (!complete.await(3L, TimeUnit.SECONDS)) return null
       }
@@ -932,7 +980,7 @@ object LiteRtLmRunner {
       if (!decodeTps.isFinite() || decodeTps <= 0.0) return null
       return BenchmarkSample(ttftMs, prefillTps, decodeTps)
     } finally {
-      runCatching { conversation.close() }
+      conversationGuard.closeSafely()
     }
   }
 

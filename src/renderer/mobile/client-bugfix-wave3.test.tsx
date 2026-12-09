@@ -61,6 +61,8 @@ vi.mock('@/features/native-health', () => ({
 }))
 
 vi.mock('@/components/common/AdaptiveModal', () => ({
+  useMobileSheetDepth: vi.fn(),
+  setMobileSheetDepthProgress: vi.fn(),
   AdaptiveModal: Object.assign(
     ({ opened, title, children }: { opened: boolean; title?: ReactNode; children: ReactNode }) =>
       opened ? (

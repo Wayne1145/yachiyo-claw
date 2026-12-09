@@ -13,11 +13,12 @@
   --coding-r-surface: var(--yachiyo-r-surface, 22px);
   --coding-r-control: var(--yachiyo-r-control, 14px);
   --coding-r-pill: var(--yachiyo-r-pill, 999px);
-  --coding-ease-spring: var(--yachiyo-ease-spring, cubic-bezier(0.34, 1.56, 0.64, 1));
+  --coding-ease-spring: var(--yachiyo-ease-spring, cubic-bezier(0.22, 1.12, 0.36, 1));
   --coding-ease-apple: var(--yachiyo-ease-apple, cubic-bezier(0.22, 1, 0.36, 1));
   --coding-press-scale: var(--yachiyo-press-scale, 0.968);
 
   --coding-accent: var(--flow-blue, var(--chatbox-tint-brand, #007aff));
+  --coding-brand-fill: var(--yachiyo-brand-fill, var(--chatbox-background-brand-primary, var(--coding-accent)));
   --coding-text: var(--flow-text, var(--chatbox-tint-primary, #161f29));
   --coding-muted: var(--flow-text-secondary, var(--chatbox-tint-secondary, #5a6776));
   --coding-divider: var(--flow-divider, var(--chatbox-border-primary, rgba(20, 32, 48, 0.1)));
@@ -71,6 +72,7 @@ html[data-theme='dark'] .coding-create-modal,
 html[data-theme='dark'] .coding-file-sheet,
 html[data-theme='dark'] .coding-glass-menu {
   --coding-accent: var(--flow-blue, var(--chatbox-tint-brand, #0a84ff));
+  --coding-brand-fill: var(--yachiyo-brand-fill, var(--chatbox-background-brand-primary, var(--coding-accent)));
   --coding-text: var(--flow-text, var(--chatbox-tint-primary, #f3f6fa));
   --coding-muted: var(--flow-text-secondary, var(--chatbox-tint-secondary, #9ea9b8));
   --coding-divider: var(--flow-divider, var(--chatbox-border-primary, rgba(232, 240, 250, 0.11)));
@@ -376,11 +378,12 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
 
 .coding-header-icon-btn-accent {
   color: #ffffff;
-  background: var(--coding-accent);
+  background: var(--coding-brand-fill);
   box-shadow: var(--coding-shadow-accent);
 }
 
 .coding-header-run-pill {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -392,11 +395,20 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
   font-size: 13px;
   font-weight: 620;
   color: #ffffff;
-  background: var(--coding-accent);
+  background: var(--coding-brand-fill);
   box-shadow: var(--coding-shadow-accent);
   cursor: pointer;
   white-space: nowrap;
   transition: transform 280ms var(--coding-ease-spring), opacity 180ms var(--coding-ease-apple);
+}
+
+.coding-header-run-pill::after {
+  content: '';
+  position: absolute;
+  top: -4px;
+  right: -2px;
+  bottom: -4px;
+  left: -2px;
 }
 
 .coding-header-run-pill > * + * {
@@ -661,7 +673,7 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
 
 .coding-home-action-primary {
   color: #ffffff;
-  background: var(--coding-accent);
+  background: var(--coding-brand-fill);
   box-shadow: var(--coding-shadow-accent);
 }
 
@@ -1427,7 +1439,7 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
 
 .coding-file-primary-btn[data-editing='true'] {
   color: #ffffff;
-  background: var(--coding-accent);
+  background: var(--coding-brand-fill);
 }
 
 .coding-file-primary-btn:active {
@@ -2017,7 +2029,7 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
 .coding-user-bubble {
   max-width: 84%;
   padding: 10px 14px;
-  border-radius: 18px 18px 6px 18px;
+  border-radius: var(--coding-r-surface) var(--coding-r-surface) var(--yachiyo-r-xs, 6px) var(--coding-r-surface);
   background: var(--chatbox-background-brand-secondary);
   background: color-mix(in srgb, var(--coding-accent) 14%, var(--coding-group-fill));
   border: 1px solid var(--coding-divider);
@@ -2135,6 +2147,7 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
 }
 
 .coding-prompt-chip {
+  position: relative;
   display: inline-flex;
   align-items: center;
   min-height: 36px;
@@ -2209,7 +2222,7 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
   min-height: 40px;
   border: 0;
   border-radius: var(--coding-r-pill);
-  background: var(--coding-accent);
+  background: var(--coding-brand-fill);
   color: #ffffff;
   cursor: pointer;
   flex-shrink: 0;
@@ -2641,18 +2654,39 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
 }
 
 .coding-preview-start-btn {
+  position: relative;
   display: inline-flex;
   align-items: center;
   min-height: 36px;
   padding: 0 12px;
   border: 0;
   border-radius: var(--coding-r-pill);
-  background: var(--coding-accent);
+  background: var(--coding-brand-fill);
   color: #ffffff;
   font: inherit;
   font-size: 12.5px;
   font-weight: 620;
   cursor: pointer;
+}
+
+.coding-preview-start-btn::after,
+.coding-prompt-chip::after,
+.coding-log-toggle-pill::after {
+  content: '';
+  position: absolute;
+  top: -4px;
+  right: -2px;
+  bottom: -4px;
+  left: -2px;
+}
+
+.coding-sub-segmented-btn::after {
+  content: '';
+  position: absolute;
+  top: -7px;
+  right: 0;
+  bottom: -7px;
+  left: 0;
 }
 
 .coding-preview-start-btn > * + * {
@@ -2765,6 +2799,7 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
 }
 
 .coding-log-toggle-pill {
+  position: relative;
   min-height: 36px;
   padding: 0 10px;
   border: 1px solid var(--coding-divider);
@@ -2864,7 +2899,7 @@ html[data-yachiyo-keyboard='open'] .yachiyo-mobile-shell .coding-workspace[data-
   padding: 0 16px;
   border: 0;
   border-radius: var(--coding-r-pill);
-  background: var(--coding-accent);
+  background: var(--coding-brand-fill);
   color: #ffffff;
   font: inherit;
   font-size: 13px;

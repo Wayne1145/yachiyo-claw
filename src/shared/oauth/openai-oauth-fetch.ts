@@ -1,6 +1,6 @@
 import { createFetchWithProxy } from '@shared/models/utils/fetch-proxy'
 import type { ModelDependencies } from '@shared/types/adapters'
-import type { OAuthCredentialManager } from './credential-manager'
+import { isInvalidGrantOAuthError, type OAuthCredentialManager } from './credential-manager'
 import { headersToRecord } from './fetch-utils'
 
 const CODEX_ENDPOINT = 'https://chatgpt.com/backend-api/codex/responses'
@@ -655,7 +655,29 @@ export function createOpenAIOAuthFetch(
       patchedInit = { ...patchedInit, headers: headersToRecord(headers) }
     }
 
-    const response = await baseFetch(requestInput, patchedInit)
+    let response = await baseFetch(requestInput, patchedInit)
+
+    if (response.status === 401 && !patchedInit.signal?.aborted && typeof credentialManager.forceRefresh === 'function') {
+      try {
+        const refreshed = await credentialManager.forceRefresh(credential.accessToken)
+        if (refreshed?.accessToken && refreshed.accessToken !== credential.accessToken) {
+          headers.set('Authorization', `Bearer ${refreshed.accessToken}`)
+          const refreshedAccountId =
+            (typeof refreshed.extra?.accountId === 'string' ? refreshed.extra.accountId : undefined) ??
+            options?.accountId ??
+            extractAccountIdFromToken(refreshed.accessToken)
+          if (refreshedAccountId) {
+            headers.set('ChatGPT-Account-Id', refreshedAccountId)
+          }
+          patchedInit = { ...patchedInit, headers: headersToRecord(headers) }
+          response = await baseFetch(requestInput, patchedInit)
+        }
+      } catch (error) {
+        if (isInvalidGrantOAuthError(error)) {
+          credentialManager.clear()
+        }
+      }
+    }
 
     if (needsBuffer && response.ok && response.body) {
       const buffered = await bufferCodexStream(response)

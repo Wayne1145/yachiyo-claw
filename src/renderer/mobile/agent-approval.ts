@@ -8,11 +8,13 @@ export type AgentOperationRisk = 'safe' | 'dangerous'
 export interface AgentApprovalRequest {
   id: string
   sessionId: string
+  runId?: string
   title: string
   detail: string
   risk: AgentOperationRisk
   kind?: 'operation' | 'loop'
   principal: AgentPrincipal
+  rememberConversationApproval?: boolean
 }
 
 export type ApprovalDecision = 'once' | 'conversation' | 'deny'
@@ -195,11 +197,13 @@ function waitForInAppApproval(job: ApprovalJob): Promise<AgentApprovalAuthorizat
   const request: AgentApprovalRequest = {
     id: crypto.randomUUID(),
     sessionId: job.sessionId,
+    runId: job.runId,
     title: job.title,
     detail: job.detail,
     risk: job.risk,
     kind: job.kind,
     principal: job.principal,
+    rememberConversationApproval: job.rememberConversationApproval,
   }
 
   return new Promise<AgentApprovalAuthorization>((resolve) => {
@@ -220,6 +224,22 @@ function waitForInAppApproval(job: ApprovalJob): Promise<AgentApprovalAuthorizat
     })
     listeners.forEach((listener) => listener(request))
   })
+}
+
+function shouldPreferInAppApproval(job: ApprovalJob): boolean {
+  if (job.bindingDigest) return false
+  if (listeners.size === 0) return false
+  if (typeof document === 'undefined' || document.visibilityState !== 'visible') return false
+  return !getAgentSessionConfig(job.sessionId).deviceControlEnabled
+}
+
+function notifyMissingOverlayPermission(): void {
+  if (typeof window === 'undefined') return
+  void import('@/stores/toastActions')
+    .then((toastActions) => {
+      toastActions.add('需要开启“悬浮窗 / 显示在其他应用上层”权限才能授权该高敏感操作，请在系统设置中开启后重试。')
+    })
+    .catch(() => undefined)
 }
 
 async function executeApprovalJob(job: ApprovalJob): Promise<AgentApprovalAuthorization> {
@@ -244,6 +264,12 @@ async function executeApprovalJob(job: ApprovalJob): Promise<AgentApprovalAuthor
   job.signal?.addEventListener('abort', abort, { once: true })
 
   try {
+    // When the app is foregrounded for non-cross-app sandbox / plugin / loop approvals,
+    // prefer the in-app dialog over a system floating overlay for a cohesive foreground UX.
+    if (shouldPreferInAppApproval(job)) {
+      return await Promise.race([waitForInAppApproval(job), cancelled])
+    }
+
     if (Capacitor.isNativePlatform()) {
       try {
         const nativeDecision = await Promise.race([requestNativeApproval(job), cancelled])
@@ -252,7 +278,12 @@ async function executeApprovalJob(job: ApprovalJob): Promise<AgentApprovalAuthor
         // Only unavailable native overlays use the foreground in-app dialog.
       }
     }
-    if (job.bindingDigest) return { decision: 'deny' }
+    if (job.bindingDigest) {
+      if (!job.cancelled && !job.signal?.aborted) {
+        notifyMissingOverlayPermission()
+      }
+      return { decision: 'deny' }
+    }
     return await Promise.race([waitForInAppApproval(job), cancelled])
   } finally {
     job.signal?.removeEventListener('abort', abort)

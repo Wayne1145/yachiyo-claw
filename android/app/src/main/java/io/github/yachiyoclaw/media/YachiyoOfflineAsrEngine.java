@@ -31,6 +31,7 @@ import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -185,11 +186,15 @@ final class YachiyoOfflineAsrEngine {
         }
     }
 
+    private static final long IDLE_RELEASE_DELAY_MS = 60_000L;
+
     private final Context context;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private final Object recognizerLock = new Object();
     private final AtomicLong modelGeneration = new AtomicLong();
+    private final AtomicBoolean closed = new AtomicBoolean(false);
+    private final Runnable idleReleaseTask = this::releaseRecognizerIfIdle;
     private volatile OnlineRecognizer recognizer;
     private volatile String loadedRecognizerKey;
     private volatile Session activeSession;
@@ -238,24 +243,62 @@ final class YachiyoOfflineAsrEngine {
     }
 
     Session start(Listener listener) {
+        mainHandler.removeCallbacks(idleReleaseTask);
         Session previous = activeSession;
         if (previous != null) previous.cancel();
         Session session = new Session(listener);
+        if (closed.get()) {
+            session.cancel();
+            return session;
+        }
         activeSession = session;
-        executor.execute(() -> runSession(session));
+        try {
+            executor.execute(() -> runSession(session));
+        } catch (RejectedExecutionException ignored) {
+            session.cancel();
+            if (activeSession == session) activeSession = null;
+        }
         return session;
     }
 
     void close() {
+        closed.set(true);
+        mainHandler.removeCallbacks(idleReleaseTask);
         Session session = activeSession;
         if (session != null) session.cancel();
+        activeSession = null;
         executor.shutdownNow();
+        boolean terminated = false;
+        try {
+            // Wait for any active JNI decode/getResult call on the single worker thread to exit before freeing C++ OnlineRecognizer.
+            terminated = executor.awaitTermination(3, TimeUnit.SECONDS);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        }
+        if (terminated) {
+            releaseRecognizerLocked();
+        }
+    }
+
+    private void releaseRecognizerLocked() {
         synchronized (recognizerLock) {
             if (recognizer != null) {
                 recognizer.release();
                 recognizer = null;
                 loadedRecognizerKey = null;
             }
+        }
+    }
+
+    private void releaseRecognizerIfIdle() {
+        if (closed.get() || activeSession != null) return;
+        try {
+            executor.execute(() -> {
+                if (closed.get() || activeSession != null) return;
+                releaseRecognizerLocked();
+            });
+        } catch (RejectedExecutionException ignored) {
+            // Engine is already shutting down.
         }
     }
 
@@ -275,6 +318,7 @@ final class YachiyoOfflineAsrEngine {
                 return;
             }
 
+            if (closed.get() || session.cancelled.get()) return;
             OnlineRecognizer runtime = getOrCreateRecognizer(status);
             int minimumBuffer = AudioRecord.getMinBufferSize(SAMPLE_RATE, CHANNEL_CONFIG, AUDIO_FORMAT);
             if (minimumBuffer <= 0) throw new IllegalStateException("offline_asr_invalid_audio_buffer");
@@ -297,7 +341,7 @@ final class YachiyoOfflineAsrEngine {
             String committed = "";
             String latest = "";
             boolean speechStarted = false;
-            while (!session.stopRequested.get()) {
+            while (!session.stopRequested.get() && !closed.get() && !Thread.currentThread().isInterrupted()) {
                 int count = recorder.read(buffer, 0, buffer.length);
                 if (count == AudioRecord.ERROR_INVALID_OPERATION || count == AudioRecord.ERROR_BAD_VALUE) {
                     throw new IllegalStateException("offline_asr_audio_read_failed");
@@ -328,6 +372,7 @@ final class YachiyoOfflineAsrEngine {
                 }
             }
 
+            if (closed.get() || session.cancelled.get()) return;
             postState(session, "processing");
             float[] tailPadding = new float[SAMPLE_RATE / 2];
             stream.acceptWaveform(tailPadding, SAMPLE_RATE);
@@ -336,7 +381,7 @@ final class YachiyoOfflineAsrEngine {
             if (finalText.isEmpty()) finalText = latest;
             postComplete(session, finalText);
         } catch (Throwable error) {
-            if (!session.cancelled.get()) {
+            if (!session.cancelled.get() && !closed.get()) {
                 String code = error instanceof UnsatisfiedLinkError
                     ? "offline_asr_runtime_unavailable"
                     : "offline_asr_failed";
@@ -344,6 +389,7 @@ final class YachiyoOfflineAsrEngine {
             }
         } finally {
             session.audioRecord = null;
+            if (activeSession == session) activeSession = null;
             if (recorder != null) {
                 try {
                     if (recorder.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING) recorder.stop();
@@ -353,6 +399,12 @@ final class YachiyoOfflineAsrEngine {
                 recorder.release();
             }
             if (stream != null) stream.release();
+            if (closed.get()) {
+                releaseRecognizerLocked();
+            } else {
+                mainHandler.removeCallbacks(idleReleaseTask);
+                mainHandler.postDelayed(idleReleaseTask, IDLE_RELEASE_DELAY_MS);
+            }
         }
     }
 

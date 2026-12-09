@@ -148,16 +148,15 @@ export function resolveLiquidGlassQualityDecision(
   if (capabilities.forcedColors) return { quality: 'reduced', reason: 'forced-colors' }
   if (capabilities.prefersHighContrast) return { quality: 'reduced', reason: 'high-contrast' }
   if (preference === 'reduced') return { quality: 'reduced', reason: 'none' }
-  // Native OS power-saver forces the Android AGSL/RenderEffect overlay off regardless of preference;
-  // align WebView quality to 'reduced' so flow-glass CSS immediately leaves ultra-thin AGSL fill.
+  // Native OS power-saver or severe thermal throttle forces the Android AGSL/RenderEffect overlay
+  // off regardless of preference; align WebView quality to 'reduced' so flow-glass CSS immediately
+  // leaves ultra-thin AGSL fill without dual-side policy split or flicker.
   if (capabilities.nativePowerSaveMode) return { quality: 'reduced', reason: 'power-saver' }
+  if (capabilities.nativeThermalThrottled) return { quality: 'reduced', reason: 'thermal-throttled' }
   if (preference === 'balanced') {
-    return capabilities.nativeThermalThrottled
-      ? { quality: 'balanced', reason: 'thermal-throttled' }
-      : { quality: 'balanced', reason: 'none' }
+    return { quality: 'balanced', reason: 'none' }
   }
   if (preference === 'full') {
-    if (capabilities.nativeThermalThrottled) return { quality: 'balanced', reason: 'thermal-throttled' }
     return capabilities.supportsSvgDisplacement || capabilities.nativeSupportsAgsl
       ? { quality: 'full', reason: 'none' }
       : { quality: 'balanced', reason: 'missing-svg-displacement' }
@@ -168,7 +167,6 @@ export function resolveLiquidGlassQualityDecision(
     return { quality: 'reduced', reason: 'device-memory' }
   if (capabilities.hardwareConcurrency !== undefined && capabilities.hardwareConcurrency < 4)
     return { quality: 'reduced', reason: 'hardware-concurrency' }
-  if (capabilities.nativeThermalThrottled) return { quality: 'balanced', reason: 'thermal-throttled' }
   // Balanced blurs only the floating chrome; content surfaces stay solid paper.
   // Flagship Android 13+ devices with native AGSL or SVG displacement and ample cores/RAM unlock
   // full convex-bezel refraction automatically while suspending displacement during

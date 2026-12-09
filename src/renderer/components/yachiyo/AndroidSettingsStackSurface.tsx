@@ -76,7 +76,11 @@ function attachManagedSettingsRubberBand(host: HTMLElement): () => void {
     }
     const scroller = host.querySelector<HTMLElement>(MANAGED_SETTINGS_SCROLLER_SELECTOR)
     if (!scroller) return false
-    detach = attachAppleRubberBand(scroller, null, { alwaysBounce: true })
+    // Transform the inner content element rather than the scroll viewport itself so
+    // sticky headers keep working and top/bottom Liquid Glass bars never expose dark gaps.
+    const innerTarget =
+      scroller.firstElementChild instanceof HTMLElement ? scroller.firstElementChild : null
+    detach = attachAppleRubberBand(scroller, innerTarget, { alwaysBounce: true })
     return true
   }
 
@@ -139,8 +143,8 @@ function SettingsDetailContent({
     !animateEnter || reducedMotion
       ? false
       : direction === 'forward'
-        ? { opacity: 0.88, x: rtl ? -24 : 24 }
-        : { opacity: 0.88, x: rtl ? 18 : -18 }
+        ? { opacity: 0.9, x: rtl ? -14 : 14 }
+        : { opacity: 0.9, x: rtl ? 12 : -12 }
 
   return (
     <motion.div
@@ -150,9 +154,6 @@ function SettingsDetailContent({
       initial={initialNudge}
       animate={{ opacity: 1, x: 0 }}
       transition={transition}
-      onAnimationComplete={() => {
-        contentRef.current?.style.removeProperty('transform')
-      }}
     >
       {children}
     </motion.div>
@@ -226,16 +227,12 @@ function SettingsStackPage({
       edgeGestureRef.current = null
       dragX.stop()
       dragX.jump(0)
-      localRef.current?.style.removeProperty('transform')
       return
     }
 
     if (wasCommitted && !edgeCommitted && dragX.get() !== 0) {
       void animate(dragX, 0, {
         ...SPRING_SETTINGS_PUSH,
-        onComplete: () => {
-          localRef.current?.style.removeProperty('transform')
-        },
       })
     }
   }, [dragX, edgeCommitted, entryKey])
@@ -349,7 +346,6 @@ function SettingsStackPage({
         onUpdate: (val) => onEdgeProgress?.(Math.min(1, Math.abs(val) / Math.max(1, gesture.width))),
         onComplete: () => {
           onEdgeProgress?.(null)
-          localRef.current?.style.removeProperty('transform')
         },
       })
     },
@@ -361,13 +357,14 @@ function SettingsStackPage({
   const exitEdgeX = rtl ? '-100%' : '100%'
 
   const initialState = reducedMotion
-    ? { opacity: 1, x: 0, scale: 1 }
+    ? { opacity: 1, x: 0 }
     : enableFullSlide
-      ? { opacity: 1, x: enterEdgeX, scale: 1 }
+      ? { opacity: 1, x: enterEdgeX }
       : direction === 'forward'
-        ? { opacity: 0.72, x: rtl ? -24 : 24, scale: 0.994 }
-        : { opacity: 0.78, x: rtl ? 18 : -18, scale: 0.992 }
+        ? { opacity: 0.78, x: rtl ? -14 : 14 }
+        : { opacity: 0.82, x: rtl ? 12 : -12 }
 
+  // Foreground exit shares SPRING_SETTINGS_PUSH with the L0 parallax underlay so both curves stay in lockstep.
   const exitState = edgeCommitted
     ? { x: exitEdgeX, opacity: 1, transition: { duration: 0 } }
     : reducedMotion
@@ -376,27 +373,23 @@ function SettingsStackPage({
         ? {
             x: exitEdgeX,
             opacity: 1,
-            transition: { duration: 0.24, ease: [0.22, 1, 0.36, 1] as const },
+            transition,
           }
         : { opacity: 0, transition: REDUCED_TRANSITION }
 
   const isL1ToL2Swap = enableFullSlide && entryKey !== initialEntryKeyRef.current
 
+  // Separate outer enter/exit percentage slide layer from inner pixel dragX layer so Framer Motion
+  // never fights % vs px transforms on one node, and never strips inline transform on a managed GPU layer.
   return (
     <motion.div
       ref={assignRefs}
       className="yachiyo-settings-stack-page"
       data-detail={isDetail ? 'true' : undefined}
-      style={canEdgeSwipe ? { x: dragX } : undefined}
       initial={initialState}
-      animate={{ opacity: 1, x: 0, scale: 1 }}
+      animate={{ opacity: 1, x: 0 }}
       exit={exitState}
       transition={transition}
-      onAnimationComplete={() => {
-        const node = localRef.current
-        if (!node || edgeGestureRef.current?.active || edgeCommitted) return
-        node.style.removeProperty('transform')
-      }}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={(event) => finishEdgeGesture(event, false)}
@@ -405,14 +398,19 @@ function SettingsStackPage({
       data-settings-active="true"
       data-edge-swipe-home={canEdgeSwipe ? 'true' : 'false'}
     >
-      <SettingsDetailContent
-        key={entryKey}
-        direction={direction}
-        animateEnter={isL1ToL2Swap}
-        reducedMotion={reducedMotion}
+      <motion.div
+        className="yachiyo-settings-stack-drag-layer"
+        style={{ width: '100%', height: '100%', minHeight: 0, x: dragX }}
       >
-        {children}
-      </SettingsDetailContent>
+        <SettingsDetailContent
+          key={entryKey}
+          direction={direction}
+          animateEnter={isL1ToL2Swap}
+          reducedMotion={reducedMotion}
+        >
+          {children}
+        </SettingsDetailContent>
+      </motion.div>
     </motion.div>
   )
 }
@@ -477,35 +475,39 @@ export const AndroidSettingsStackSurface = forwardRef<
   const popTargetIsHome =
     isDetail &&
     getSettingsDepth(normalizedPath) <= 2 &&
-    normalizedPath !== '/settings/chat' &&
     (projectedPopTarget ? projectedPopTarget.pathname === '/settings' : true)
 
-  const edgeProgressMv = useMotionValue(0)
-  const [edgeDragging, setEdgeDragging] = useState(false)
+  // Single continuous MotionValue drives L0 underlay parallax + scrim (0 = covered by detail, 1 = revealed home).
+  // Never toggles style between MotionValue and undefined so Framer Motion never resets springs or flashes black.
+  const homeRevealMv = useMotionValue(isDetail ? 0 : 1)
+  const edgeDraggingRef = useRef(false)
   const [edgeCommitted, setEdgeCommitted] = useState(false)
-  const homeEdgeX = useTransform(edgeProgressMv, [0, 1], [rtl ? '28%' : '-28%', '0%'])
-  const homeEdgeScale = useTransform(edgeProgressMv, [0, 1], [0.965, 1])
-  const homeEdgeScrimOpacity = useTransform(edgeProgressMv, [0, 1], [0.14, 0])
+  const homeX = useTransform(homeRevealMv, [0, 1], [rtl ? '28%' : '-28%', '0%'])
+  const homeScale = useTransform(homeRevealMv, [0, 1], [0.965, 1])
+  const homeScrimOpacity = useTransform(homeRevealMv, [0, 1], [0.14, 0])
 
   const handleEdgeProgress = useCallback(
     (progress: number | null) => {
       if (progress === null) {
-        setEdgeDragging(false)
-        edgeProgressMv.set(0)
+        edgeDraggingRef.current = false
+        homeRevealMv.stop()
+        homeRevealMv.set(0)
         return
       }
-      setEdgeDragging(true)
-      edgeProgressMv.set(progress)
+      edgeDraggingRef.current = true
+      homeRevealMv.stop()
+      homeRevealMv.set(Math.max(0, Math.min(1, progress)))
     },
-    [edgeProgressMv]
+    [homeRevealMv]
   )
 
   const handleEdgeCommit = useCallback(() => {
     committedKeyRef.current = keyRef.current
+    edgeDraggingRef.current = false
     setEdgeCommitted(true)
-    setEdgeDragging(true)
-    edgeProgressMv.set(1)
-  }, [edgeProgressMv])
+    homeRevealMv.stop()
+    homeRevealMv.set(1)
+  }, [homeRevealMv])
 
   // Immediately invalidate edgeCommitted during render if the route key already moved off the committed entry.
   const effectiveEdgeCommitted = edgeCommitted && committedKeyRef.current === key
@@ -515,23 +517,41 @@ export const AndroidSettingsStackSurface = forwardRef<
     const keyMoved = committedKeyRef.current !== null && key !== committedKeyRef.current
     if (!isDetail || keyMoved) {
       committedKeyRef.current = null
+      edgeDraggingRef.current = false
       setEdgeCommitted(false)
-      setEdgeDragging(false)
-      edgeProgressMv.set(0)
     }
-  }, [edgeProgressMv, isDetail, key])
+  }, [isDetail, key])
+
+  // Drive L0 underlay reveal/cover continuously on the exact same SPRING_SETTINGS_PUSH curve as foreground.
+  const homeCovered = isDetail && !effectiveEdgeCommitted
+  useEffect(() => {
+    if (!hasPersistentHome || edgeDraggingRef.current) return
+    const targetReveal = homeCovered ? 0 : 1
+    if (reducedMotion) {
+      homeRevealMv.stop()
+      homeRevealMv.jump(targetReveal)
+      return
+    }
+    if (Math.abs(homeRevealMv.get() - targetReveal) < 0.001) {
+      homeRevealMv.jump(targetReveal)
+      return
+    }
+    const controls = animate(homeRevealMv, targetReveal, SPRING_SETTINGS_PUSH)
+    return () => {
+      controls.stop()
+    }
+  }, [hasPersistentHome, homeCovered, homeRevealMv, reducedMotion])
 
   // Safety fallback ONLY if the committed route stayed unchanged (e.g. pop aborted by a dirty guard).
   useEffect(() => {
     if (!isDetail || !effectiveEdgeCommitted) return
     const timer = window.setTimeout(() => {
       committedKeyRef.current = null
+      edgeDraggingRef.current = false
       setEdgeCommitted(false)
-      setEdgeDragging(false)
-      edgeProgressMv.set(0)
     }, EDGE_COMMIT_RESET_FALLBACK_MS)
     return () => window.clearTimeout(timer)
-  }, [edgeProgressMv, effectiveEdgeCommitted, isDetail])
+  }, [effectiveEdgeCommitted, isDetail])
 
   // Attach rubber-band scrolling to persistent L0 home container (skipping if self-managed).
   useEffect(() => {
@@ -637,44 +657,26 @@ export const AndroidSettingsStackSurface = forwardRef<
     })
   }, [onEdgePop, popStack])
 
-  const homeTransition = resolveMobileTransition(SPRING_SETTINGS_PUSH, reducedMotion)
-  const homeUnderlayX = rtl ? '28%' : '-28%'
-
   // Persistent L0 (AndroidSettingsHome) mode: true iOS spatial Push/Pop with parallax underlay and edge swipe-back.
   // Detail uses stable key="detail" inside AnimatePresence so L1 <-> L2 NEVER mounts two live <Outlet /> trees.
   if (hasPersistentHome) {
-    const liveDragging = edgeDragging && !effectiveEdgeCommitted && popTargetIsHome
-    const homeCovered = isDetail && !effectiveEdgeCommitted
     return (
       <div className="yachiyo-settings-stack" data-direction={direction} data-detail-active={isDetail ? 'true' : 'false'}>
         <motion.div
           ref={homeHostRef}
           className="yachiyo-settings-stack-home"
+          initial={false}
           aria-hidden={homeCovered || undefined}
           data-settings-path="/settings"
           data-settings-active={homeCovered ? 'false' : 'true'}
-          style={liveDragging ? { x: homeEdgeX, scale: homeEdgeScale } : undefined}
-          animate={
-            liveDragging
-              ? undefined
-              : homeCovered && !reducedMotion
-                ? { x: homeUnderlayX, scale: 0.965 }
-                : { x: '0%', scale: 1 }
-          }
-          transition={homeTransition}
-          onAnimationComplete={() => {
-            if (!homeCovered && !liveDragging) {
-              homeHostRef.current?.style.removeProperty('transform')
-            }
-          }}
+          style={reducedMotion ? undefined : { x: homeX, scale: homeScale }}
         >
           {homeContent}
           <motion.div
             className="yachiyo-settings-stack-scrim"
             aria-hidden="true"
-            style={liveDragging ? { opacity: homeEdgeScrimOpacity } : undefined}
-            animate={liveDragging ? undefined : { opacity: homeCovered && !reducedMotion ? 0.14 : 0 }}
-            transition={homeTransition}
+            initial={{ opacity: 0 }}
+            style={{ opacity: reducedMotion ? 0 : homeScrimOpacity }}
           />
         </motion.div>
 
@@ -750,18 +752,16 @@ export function AndroidSettingsChromeTransition({
   const normalized = normalizeAndroidShellPathname(pathname)
   const reducedMotion = Boolean(useReducedMotion())
   const direction = useSettingsNavigationDirection(normalized)
-  const transition = reducedMotion ? REDUCED_TRANSITION : SPRING_SETTINGS_PUSH
-  const exitTransition = reducedMotion ? REDUCED_TRANSITION : { duration: 0.16, ease: [0.22, 1, 0.36, 1] as const }
+  const transition = reducedMotion ? REDUCED_TRANSITION : { duration: 0.2, ease: [0.22, 1, 0.36, 1] as const }
+  const exitTransition = reducedMotion ? REDUCED_TRANSITION : { duration: 0.14, ease: [0.22, 1, 0.36, 1] as const }
   const variants: Variants = {
     enter: (custom: number) => ({
-      x: reducedMotion ? 0 : custom > 0 ? '36%' : '-24%',
-      scale: reducedMotion ? 1 : 0.98,
+      x: reducedMotion ? 0 : custom > 0 ? 12 : -12,
       opacity: reducedMotion ? 1 : 0,
     }),
-    center: { x: 0, scale: 1, opacity: 1 },
+    center: { x: 0, opacity: 1 },
     exit: (custom: number) => ({
-      x: reducedMotion ? 0 : custom > 0 ? '-24%' : '36%',
-      scale: reducedMotion ? 1 : 0.98,
+      x: reducedMotion ? 0 : custom > 0 ? -10 : 10,
       opacity: 0,
       pointerEvents: 'none',
       transition: exitTransition,

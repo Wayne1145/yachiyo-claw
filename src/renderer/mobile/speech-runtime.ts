@@ -131,7 +131,10 @@ function authorizationHeaders(apiKey: string, additionalHeaders: string): Record
   return headers
 }
 
-async function captureRemoteSpeech(): Promise<Blob> {
+export const REMOTE_SPEECH_MAX_RECORD_MS = 60_000
+export const REMOTE_ASR_FETCH_TIMEOUT_MS = 30_000
+
+async function captureRemoteSpeech(onListening?: () => void): Promise<Blob> {
   const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
   const stopTracks = () => stream.getTracks().forEach((track) => track.stop())
   if (remoteRecognitionStopRequested) {
@@ -150,9 +153,12 @@ async function captureRemoteSpeech(): Promise<Blob> {
   }
   const chunks: BlobPart[] = []
   return await new Promise<Blob>((resolve, reject) => {
-    const timeout = window.setTimeout(() => recorder.state !== 'inactive' && recorder.stop(), 8_000)
+    const timeout = globalThis.setTimeout(
+      () => recorder.state !== 'inactive' && recorder.stop(),
+      REMOTE_SPEECH_MAX_RECORD_MS
+    )
     const cleanup = () => {
-      window.clearTimeout(timeout)
+      globalThis.clearTimeout(timeout)
       stopTracks()
       activeRemoteRecognitionStop = undefined
     }
@@ -170,6 +176,7 @@ async function captureRemoteSpeech(): Promise<Blob> {
     activeRemoteRecognitionStop = () => recorder.state !== 'inactive' && recorder.stop()
     try {
       recorder.start(250)
+      onListening?.()
     } catch (error) {
       cleanup()
       reject(error)
@@ -184,24 +191,50 @@ async function recognizeRemoteSpeech(callbacks: SpeechRecognitionCallbacks): Pro
   remoteRecognitionStopRequested = false
   const credentials = await getSpeechCredentials()
   callbacks.onStateChange?.('starting')
-  callbacks.onStateChange?.('listening')
-  const audio = await captureRemoteSpeech()
+  const audio = await captureRemoteSpeech(() => callbacks.onStateChange?.('listening'))
   callbacks.onStateChange?.('processing')
   if (audio.size === 0) throw new Error('speech_recording_empty')
   const form = new FormData()
   form.append('file', new File([audio], 'speech.webm', { type: audio.type || 'audio/webm' }))
   form.append('model', settings.asrModel)
   form.append('language', settings.language.split('-')[0])
-  const response = await fetch(resolveSpeechEndpoint(settings.asrBaseUrl, '/audio/transcriptions'), {
-    method: 'POST',
-    headers: authorizationHeaders(credentials.asrApiKey, credentials.asrHeaders || settings.asrHeaders),
-    body: form,
-  })
-  if (!response.ok) throw new Error(`speech_asr_http_${response.status}`)
-  const result = (await response.json()) as { text?: string; output?: { text?: string } }
-  const text = result.text ?? result.output?.text ?? ''
-  if (!text.trim()) throw new Error('speech_asr_empty_result')
-  return text.trim()
+
+  const controller = new AbortController()
+  let timedOut = false
+  let stoppedByUser = false
+  const fetchTimeout = globalThis.setTimeout(() => {
+    timedOut = true
+    controller.abort()
+  }, REMOTE_ASR_FETCH_TIMEOUT_MS)
+  activeRemoteRecognitionStop = () => {
+    stoppedByUser = true
+    controller.abort()
+  }
+
+  try {
+    const response = await fetch(resolveSpeechEndpoint(settings.asrBaseUrl, '/audio/transcriptions'), {
+      method: 'POST',
+      headers: authorizationHeaders(credentials.asrApiKey, credentials.asrHeaders || settings.asrHeaders),
+      body: form,
+      signal: controller.signal,
+    })
+    if (!response.ok) throw new Error(`speech_asr_http_${response.status}`)
+    const result = (await response.json()) as { text?: string; output?: { text?: string } }
+    const text = result.text ?? result.output?.text ?? ''
+    if (!text.trim()) throw new Error('speech_asr_empty_result')
+    return text.trim()
+  } catch (error) {
+    if (timedOut) {
+      throw new Error('speech_network_timeout')
+    }
+    if (stoppedByUser || controller.signal.aborted) {
+      return ''
+    }
+    throw error
+  } finally {
+    globalThis.clearTimeout(fetchTimeout)
+    activeRemoteRecognitionStop = undefined
+  }
 }
 
 export type OfflineAsrModelSource = 'downloaded' | 'bundled' | 'missing'
@@ -397,6 +430,18 @@ function stopActiveWebAudio(): void {
 }
 
 let sharedAudioContext: AudioContext | undefined
+let audioContextVisibilityListenerRegistered = false
+
+function ensureAudioContextVisibilitySuspension(): void {
+  if (audioContextVisibilityListenerRegistered || typeof document === 'undefined') return
+  if (typeof document.addEventListener !== 'function') return
+  audioContextVisibilityListenerRegistered = true
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden' && sharedAudioContext && sharedAudioContext.state === 'running') {
+      void sharedAudioContext.suspend?.().catch(() => undefined)
+    }
+  })
+}
 
 async function getSharedAudioContext(): Promise<AudioContext | null> {
   if (typeof window === 'undefined') return null
@@ -404,6 +449,7 @@ async function getSharedAudioContext(): Promise<AudioContext | null> {
     window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
   if (typeof AudioCtx !== 'function') return null
   try {
+    ensureAudioContextVisibilitySuspension()
     if (!sharedAudioContext || sharedAudioContext.state === 'closed') {
       sharedAudioContext = new AudioCtx()
     }

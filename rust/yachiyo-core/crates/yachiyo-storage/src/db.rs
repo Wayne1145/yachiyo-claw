@@ -23,7 +23,9 @@ pub const MEMORY_CATEGORY_BLIND_PREFIX: &str = "cb1:";
 const MEMORY_KEYSTORE_ALIAS: &str = "memory_dek_v1";
 const STORAGE_META_WRAPPED_DEK: &str = "memory_wrapped_dek_v1";
 pub(crate) const STORAGE_META_PLAINTEXT_MIGRATED: &str = "memory_plaintext_migrated_v1";
-const READ_POOL_SIZE: usize = 3;
+const READ_POOL_SIZE: usize = 2;
+const WRITER_CACHE_SIZE_KIB: i64 = 4_000;
+const READER_CACHE_SIZE_KIB: i64 = 2_000;
 const DEFAULT_KEYSTORE_RETRY_INTERVAL_MS: u64 = 3_000;
 
 /// AES-256-GCM + HMAC-SHA256 envelope cipher backed by an Android Keystore-wrapped DEK.
@@ -217,9 +219,11 @@ struct CachedStats {
 
 /// Thread-safe unified embedded SQLite + FTS5 + Hybrid Vector storage engine.
 ///
-/// Uses WAL read/write connection splitting (1 writer + 3 `SQLITE_OPEN_READ_ONLY` readers on
-/// persistent databases) so concurrent searches and `status()` calls are never blocked by
-/// indexing or migrations, with safe reader draining around `VACUUM`.
+/// Cold starts with a single writer connection (4 MiB page cache ceiling) and lazily opens
+/// up to 2 `SQLITE_OPEN_READ_ONLY` WAL readers (2 MiB page cache ceiling each; 8 MiB total
+/// peak ceiling) on first read/write contention so startup stays lean while concurrent searches
+/// and `status()` calls are never blocked by indexing or migrations, with safe reader draining
+/// around `VACUUM`.
 pub struct StorageEngine {
     pub(crate) db_path: String,
     pub(crate) conn: Mutex<Connection>,
@@ -292,12 +296,13 @@ impl StorageEngine {
             .map_err(map_sql_err)?;
         let encryption_required = has_wrapped_dek(&conn);
         let has_legacy_plaintext = has_unmigrated_plaintext_rows(&conn);
-        let read_pool = open_read_pool(trimmed)?;
 
         let engine = Self {
             db_path: trimmed.to_string(),
             conn: Mutex::new(conn),
-            read_pool: RwLock::new(read_pool),
+            // Keep cold start at 1 SQLite connection (4 MiB cache ceiling); WAL readers open
+            // lazily on first concurrent read contention.
+            read_pool: RwLock::new(Vec::new()),
             read_rr: AtomicUsize::new(0),
             cipher: RwLock::new(None),
             keystore_host: RwLock::new(None),
@@ -356,33 +361,55 @@ impl StorageEngine {
         Ok(engine)
     }
 
-    /// Borrows a read-only WAL connection from the pool (or falls back to the primary connection
-    /// for `:memory:` databases). Never acquires the writer lock on persistent WAL databases.
+    /// Borrows a read connection without blocking behind active writers on persistent WAL DBs.
     ///
-    /// Lock ordering invariant: never holds `read_pool.read()` while acquiring `self.conn.lock()`.
+    /// - If the WAL read pool is already populated, borrows a read-only connection directly.
+    /// - During uncontended cold start (read pool empty), reuses the single open writer connection
+    ///   via non-blocking `try_lock()` so startup keeps 1 SQLite connection / 4 MiB cache cap.
+    /// - On first contention (`try_lock()` miss), lazily opens `READ_POOL_SIZE` (2) read-only WAL
+    ///   connections (2 MiB cache each) and serves concurrently without waiting on the writer.
+    ///
+    /// Lock ordering invariant: never holds `read_pool` while acquiring `self.conn`.
     pub(crate) fn with_read_conn<T, F>(&self, f: F) -> YachiyoResult<T>
     where
         F: FnOnce(&Connection) -> YachiyoResult<T>,
     {
-        {
-            let pool = self.read_pool.read();
-            if !pool.is_empty() {
-                let len = pool.len();
-                let start = self.read_rr.fetch_add(1, Ordering::Relaxed) % len;
-                for offset in 0..len {
-                    if let Some(guard) = pool[(start + offset) % len].try_lock() {
-                        return f(&guard);
-                    }
+        if self.db_path != ":memory:" {
+            {
+                let pool = self.read_pool.read();
+                if !pool.is_empty() {
+                    return borrow_from_read_pool(&pool, &self.read_rr, f);
                 }
-                let guard = pool[start].lock();
+            }
+            if let Some(guard) = self.conn.try_lock() {
                 return f(&guard);
+            }
+            self.ensure_read_pool_initialized();
+            {
+                let pool = self.read_pool.read();
+                if !pool.is_empty() {
+                    return borrow_from_read_pool(&pool, &self.read_rr, f);
+                }
             }
         }
         let guard = self.conn.lock();
         f(&guard)
     }
 
-    /// Number of active read-only WAL connections (`3` for persistent DBs, `0` for `:memory:`).
+    fn ensure_read_pool_initialized(&self) {
+        if self.db_path == ":memory:" || !self.read_pool.read().is_empty() {
+            return;
+        }
+        let mut pool = self.read_pool.write();
+        if pool.is_empty() {
+            if let Ok(opened) = open_read_pool(&self.db_path) {
+                *pool = opened;
+            }
+        }
+    }
+
+    /// Number of currently open read-only WAL connections (`0` at cold start or `:memory:`,
+    /// scaling lazily to `READ_POOL_SIZE` = `2` on concurrent read contention).
     pub fn read_pool_size(&self) -> usize {
         self.read_pool.read().len()
     }
@@ -410,13 +437,16 @@ impl StorageEngine {
             // active WAL read marks block freelist scrubbing or cause SQLITE_BUSY/LOCKED.
             // Lock order is strictly `conn` -> `read_pool.write()` (deadlock-free).
             let mut pool = self.read_pool.write();
+            let had_readers = !pool.is_empty();
             pool.clear();
             let vacuum_res = conn.execute_batch(
                 "PRAGMA wal_checkpoint(TRUNCATE); VACUUM; PRAGMA wal_checkpoint(TRUNCATE);",
             );
-            match open_read_pool(&self.db_path) {
-                Ok(reopened) => *pool = reopened,
-                Err(_) => pool.clear(),
+            if had_readers {
+                match open_read_pool(&self.db_path) {
+                    Ok(reopened) => *pool = reopened,
+                    Err(_) => pool.clear(),
+                }
             }
             drop(pool);
             let _ = vacuum_res;
@@ -642,6 +672,25 @@ fn has_unmigrated_plaintext_rows(conn: &Connection) -> bool {
         != 0
 }
 
+fn borrow_from_read_pool<T, F>(
+    pool: &[Mutex<Connection>],
+    read_rr: &AtomicUsize,
+    f: F,
+) -> YachiyoResult<T>
+where
+    F: FnOnce(&Connection) -> YachiyoResult<T>,
+{
+    let len = pool.len();
+    let start = read_rr.fetch_add(1, Ordering::Relaxed) % len;
+    for offset in 0..len {
+        if let Some(guard) = pool[(start + offset) % len].try_lock() {
+            return f(&guard);
+        }
+    }
+    let guard = pool[start].lock();
+    f(&guard)
+}
+
 fn open_read_pool(db_path: &str) -> YachiyoResult<Vec<Mutex<Connection>>> {
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let mut readers = Vec::with_capacity(READ_POOL_SIZE);
@@ -656,13 +705,14 @@ fn open_read_pool(db_path: &str) -> YachiyoResult<Vec<Mutex<Connection>>> {
 }
 
 fn configure_readonly_connection(conn: &Connection) -> YachiyoResult<()> {
-    conn.execute_batch(
+    let sql = format!(
         "PRAGMA query_only = ON;
          PRAGMA busy_timeout = 5000;
          PRAGMA temp_store = MEMORY;
-         PRAGMA cache_size = -4000;",
-    )
-    .map_err(|e| YachiyoError::Storage(format!("sqlite_readonly_pragma_failed: {e}")))
+         PRAGMA cache_size = -{READER_CACHE_SIZE_KIB};"
+    );
+    conn.execute_batch(&sql)
+        .map_err(|e| YachiyoError::Storage(format!("sqlite_readonly_pragma_failed: {e}")))
 }
 
 fn configure_connection(conn: &Connection, enable_wal: bool) -> YachiyoResult<()> {
@@ -679,7 +729,7 @@ fn configure_connection(conn: &Connection, enable_wal: bool) -> YachiyoResult<()
          PRAGMA recursive_triggers = ON;
          PRAGMA busy_timeout = 5000;
          PRAGMA temp_store = MEMORY;
-         PRAGMA cache_size = -16000;"
+         PRAGMA cache_size = -{WRITER_CACHE_SIZE_KIB};"
     );
 
     conn.execute_batch(&sql)

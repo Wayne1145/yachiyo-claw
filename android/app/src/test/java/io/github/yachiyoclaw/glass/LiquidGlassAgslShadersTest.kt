@@ -27,6 +27,12 @@ class LiquidGlassAgslShadersTest {
         assertTrue(src.contains("if (dist > 0.75)"))
         assertTrue(src.contains("if (dist < -activeBandPx)"))
         assertTrue(src.contains("half4(half3(outPremul), half(outAlpha))"))
+        assertTrue(!src.contains("sdRoundRect(local + float2("))
+
+        // Ensure finite-difference SDF gradient regression is caught by static validator.
+        val finiteDiffRegression = src + "\n// sdRoundRect(local + float2(eps, 0.0), halfSize, radius)"
+        val finiteDiffIssues = LiquidGlassAgslShaders.validateShaderSource(finiteDiffRegression)
+        assertTrue(finiteDiffIssues.any { it.contains("analytic gradient") })
 
         // Ensure reversed smoothstep(edge0 >= edge1) is caught by static validator (Adreno/Mali UB guard).
         val brokenSmoothstep = src.replace(
@@ -244,5 +250,31 @@ class LiquidGlassAgslShadersTest {
         val malformed = QuantizedRimGradientKey.of(Float.NaN, -12f, 0x11, 0x22, 0x33, 0x44)
         assertEquals(QuantizedRimGradientKey.SIZE_BUCKET_PX, malformed.widthBucketPx)
         assertEquals(QuantizedRimGradientKey.SIZE_BUCKET_PX, malformed.heightBucketPx)
+    }
+
+    @Test
+    fun interiorCutoutBoundsClipsLargeCapsulesAndSkipsTinyControls() {
+        val navUniforms = LiquidGlassAgslShaders.buildUniforms(
+            scheme = LiquidGlassScheme.LIGHT,
+            role = LiquidGlassRegionRole.NAV,
+            bounds = PixelBounds(left = 30f, top = 2100f, right = 1050f, bottom = 2292f, radiusPx = 96f),
+            density = 3f,
+        )
+        val cutout = LiquidGlassAgslShaders.computeInteriorCutoutBounds(navUniforms)
+        assertTrue(cutout != null)
+        requireNotNull(cutout)
+        assertTrue(cutout.leftPx > navUniforms.leftPx + navUniforms.bezelPx)
+        assertTrue(cutout.rightPx < navUniforms.rightPx - navUniforms.bezelPx)
+        assertTrue(cutout.topPx > navUniforms.topPx + navUniforms.bezelPx)
+        assertTrue(cutout.bottomPx < navUniforms.bottomPx - navUniforms.bezelPx)
+        assertTrue(cutout.radiusPx < navUniforms.radiusPx)
+
+        val tinyUniforms = LiquidGlassAgslShaders.buildUniforms(
+            scheme = LiquidGlassScheme.LIGHT,
+            role = LiquidGlassRegionRole.CONTROL,
+            bounds = PixelBounds(left = 10f, top = 10f, right = 26f, bottom = 26f, radiusPx = 8f),
+            density = 3f,
+        )
+        assertEquals(null, LiquidGlassAgslShaders.computeInteriorCutoutBounds(tinyUniforms))
     }
 }

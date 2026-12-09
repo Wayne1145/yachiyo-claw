@@ -21,9 +21,10 @@ public final class YachiyoSchedulerPlugin extends Plugin {
     public void load() {
         super.load();
         runtime = YachiyoSchedulerRuntime.get(getContext());
+        runtime.setStatusListener(this::notifyStatus);
         executor.execute(() -> {
             try {
-                runtime.reconcile(System.currentTimeMillis());
+                runtime.reconcileOnStartup(System.currentTimeMillis());
             } catch (Exception ignored) {
                 // Renderer can retry reconciliation explicitly; no secrets are logged here.
             }
@@ -297,6 +298,10 @@ public final class YachiyoSchedulerPlugin extends Plugin {
 
     @Override
     protected void handleOnDestroy() {
+        YachiyoSchedulerRuntime activeRuntime = runtime;
+        if (activeRuntime != null) {
+            activeRuntime.setStatusListener(null);
+        }
         executor.shutdownNow();
         super.handleOnDestroy();
     }

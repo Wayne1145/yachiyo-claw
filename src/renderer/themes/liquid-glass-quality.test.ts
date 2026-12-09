@@ -197,7 +197,7 @@ describe('Liquid Glass quality', () => {
         nativeSupportsAgsl: true,
         nativeThermalThrottled: true,
       })
-    ).toEqual({ quality: 'balanced', reason: 'thermal-throttled' })
+    ).toEqual({ quality: 'reduced', reason: 'thermal-throttled' })
 
     // Explicit 'full' and 'balanced' must also honor native OS power-saver and severe thermal throttling
     // so CSS never remains in ultra-thin hardware-agsl fill while the native AGSL overlay is disabled.
@@ -226,7 +226,7 @@ describe('Liquid Glass quality', () => {
         nativeSupportsAgsl: true,
         nativeThermalThrottled: true,
       })
-    ).toEqual({ quality: 'balanced', reason: 'thermal-throttled' })
+    ).toEqual({ quality: 'reduced', reason: 'thermal-throttled' })
 
     expect(
       resolveLiquidGlassQualityDecision('balanced', {
@@ -235,7 +235,7 @@ describe('Liquid Glass quality', () => {
         nativeSupportsAgsl: true,
         nativeThermalThrottled: true,
       })
-    ).toEqual({ quality: 'balanced', reason: 'thermal-throttled' })
+    ).toEqual({ quality: 'reduced', reason: 'thermal-throttled' })
 
     setNativeLiquidGlassCapabilities({
       tier: 'HARDWARE_AGSL',
@@ -294,7 +294,7 @@ describe('Liquid Glass quality', () => {
       shaderVersion: 'agsl-glisse-v1',
     })
     expect(document.documentElement.dataset.yachiyoLiquidGlassThermal).toBe('throttled')
-    expect(document.documentElement.dataset.yachiyoLiquidGlassQuality).toBe('balanced')
+    expect(document.documentElement.dataset.yachiyoLiquidGlassQuality).toBe('reduced')
 
     // Nominal recovery clears data-yachiyo-liquid-glass-thermal cleanly.
     setNativeLiquidGlassCapabilities({
@@ -321,10 +321,10 @@ describe('Liquid Glass quality', () => {
     expect(document.documentElement.dataset.yachiyoLiquidGlassThermal).toBe('throttled')
 
     // Live thermal override helper sets and clears data-yachiyo-liquid-glass-thermal consistently.
-    expect(setLiquidGlassThermalThrottled(true)).toBe('balanced')
+    expect(setLiquidGlassThermalThrottled(true)).toBe('reduced')
     expect(document.documentElement.dataset.yachiyoLiquidGlassThermal).toBe('throttled')
     expect(getLiquidGlassQualitySnapshot()).toMatchObject({
-      quality: 'balanced',
+      quality: 'reduced',
       reason: 'thermal-throttled',
       thermalThrottled: true,
     })

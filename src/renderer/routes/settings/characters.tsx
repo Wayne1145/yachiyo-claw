@@ -349,12 +349,37 @@ function CharactersSettings() {
             <IconChevronDown size={16} className="settings-inline-disclosure-chevron" aria-hidden="true" />
           </summary>
           <div className="settings-inline-disclosure-body">
-            <TextInput
-              aria-label={String(t('头像地址或 data URL'))}
-              value={editing.avatar}
-              placeholder="/live2d/yachiyo/avatar.png"
-              onChange={(e) => update({ avatar: e.currentTarget.value })}
-            />
+            {editing.avatar.trim().startsWith('data:image/') ? (
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  flexWrap: 'wrap',
+                  padding: '8px 12px',
+                  borderRadius: 'var(--yachiyo-r-sm, 10px)',
+                  border: '1px solid var(--settings-line)',
+                }}
+              >
+                <Text size="xs" c="chatbox-secondary">
+                  {t('已使用本地上传图片作为头像')}
+                </Text>
+                <Button
+                  variant="subtle"
+                  size="xs"
+                  onClick={() => update({ avatar: DEFAULT_CHARACTER.avatar })}
+                >
+                  {t('改用图片链接')}
+                </Button>
+              </div>
+            ) : (
+              <TextInput
+                aria-label={String(t('头像地址或 data URL'))}
+                value={editing.avatar}
+                placeholder="/live2d/yachiyo/avatar.png"
+                onChange={(e) => update({ avatar: e.currentTarget.value })}
+              />
+            )}
           </div>
         </details>
       </SettingsSection>
@@ -426,6 +451,11 @@ function CharactersSettings() {
           />
         </div>
       </SettingsSection>
+      {isBuiltIn && dirty && (
+        <Text size="xs" c="chatbox-secondary" px={4}>
+          {t('内置默认角色不可直接覆盖，保存时将自动另存为新角色。')}
+        </Text>
+      )}
       <SettingsActions>
         <Button onClick={save} disabled={!editing.name.trim() || (isBuiltIn && !dirty)}>
           {isBuiltIn && dirty ? t('新建副本') : t('保存角色')}
@@ -441,7 +471,7 @@ function CharactersSettings() {
           </Button>
         )}
         {!isBuiltIn && !isDraft && (
-          <Button variant="subtle" color="red" onClick={() => void remove()}>
+          <Button variant="subtle" color="chatbox-error" onClick={() => void remove()}>
             {t('删除')}
           </Button>
         )}

@@ -8,7 +8,17 @@ import {
   resolveThemeVariables,
   type ThemeManifest,
 } from '@shared/themes/theme'
-import { IconCheck, IconDownload, IconEye, IconEyeOff, IconLink, IconTrash, IconUpload } from '@tabler/icons-react'
+import {
+  IconCheck,
+  IconChevronDown,
+  IconDownload,
+  IconEye,
+  IconEyeOff,
+  IconLink,
+  IconPalette,
+  IconTrash,
+  IconUpload,
+} from '@tabler/icons-react'
 import { LayoutGroup, motion, useReducedMotion } from 'framer-motion'
 import type { TFunction } from 'i18next'
 import { useEffect, useRef, useState } from 'react'
@@ -117,7 +127,7 @@ export function ThemeCenter() {
   const [error, setError] = useState<string | null>(null)
   const [removeTarget, setRemoveTarget] = useState<ThemeManifest | null>(null)
   const [glassQuality, setGlassQuality] = useState<LiquidGlassQualitySnapshot>(() => getLiquidGlassQualitySnapshot())
-  const flowGlassActive = activeThemeId === null && !previewingTheme
+  const flowGlassActive = activeThemeId !== MOON_PAPER_THEME_ID && !previewingTheme
   const mountedRef = useRef(true)
 
   useEffect(() => {
@@ -517,9 +527,23 @@ export function ThemeCenter() {
           </div>
         </LayoutGroup>
         {installed.length === 0 && (
-          <Text c="dimmed" ta="center" py="md">
-            {t('尚未安装第三方主题')}
-          </Text>
+          <Stack
+            align="center"
+            gap={6}
+            py="lg"
+            px="md"
+            mt="xs"
+            className="yachiyo-settings-panel"
+            style={{ textAlign: 'center' }}
+          >
+            <IconPalette size={24} stroke={1.6} style={{ color: 'var(--chatbox-tint-tertiary)' }} aria-hidden="true" />
+            <Text fw={600} size="sm">
+              {t('尚未安装第三方主题')}
+            </Text>
+            <Text c="dimmed" size="xs" style={{ maxWidth: 300, lineHeight: 1.55 }}>
+              {t('展开下方「导入主题」即可粘贴 JSON、选择本地文件或从网址导入自定义配色。')}
+            </Text>
+          </Stack>
         )}
       </section>
 
@@ -542,7 +566,7 @@ export function ThemeCenter() {
               {t('取消')}
             </Button>
             <Button
-              color="red"
+              color="chatbox-error"
               onClick={() => {
                 if (!removeTarget) return
                 remove(removeTarget.id)
@@ -554,16 +578,16 @@ export function ThemeCenter() {
           </AdaptiveModal.Actions>
         </Stack>
       </AdaptiveModal>
-      <details className="settings-advanced">
-        <summary>{t('导入主题')}</summary>
+      <details className="settings-inline-disclosure">
+        <summary>
+          <span>{t('导入主题')}</span>
+          <IconChevronDown size={16} className="settings-inline-disclosure-chevron" aria-hidden="true" />
+        </summary>
         <section className="yachiyo-settings-panel yachiyo-theme-import">
           <Stack gap="sm">
-            <div>
-              <Text fw={650}>{t('导入主题')}</Text>
-              <Text size="xs" c="dimmed">
-                {t('支持不超过 64 KB 的 JSON 主题清单，可先预览再安装')}
-              </Text>
-            </div>
+            <Text size="xs" c="dimmed">
+              {t('支持不超过 64 KB 的 JSON 主题清单，可先预览再安装')}
+            </Text>
             <Textarea
               value={draft}
               onChange={(event) => handleDraftChange(event.currentTarget.value)}

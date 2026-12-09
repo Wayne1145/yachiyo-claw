@@ -84,6 +84,9 @@ const BLOCKING_OVERLAY_SELECTOR = [
 
 const PORTAL_OVERLAY_SELECTOR = [
   '[data-yachiyo-glass-surface="popover"]',
+  '[data-vaul-drawer]',
+  '[data-menu-dropdown]',
+  '[data-rmiz-modal-overlay]',
   '.yachiyo-adaptive-overlay',
   '.yachiyo-mobile-model-sheet',
   '.mantine-Modal-root',
@@ -97,6 +100,9 @@ const PORTAL_OVERLAY_SELECTOR = [
   '[role="menu"]',
   '[role="listbox"]',
 ].join(',')
+
+const WATCHED_PORTAL_ATTRIBUTES = ['hidden', 'inert', 'aria-hidden', 'data-hidden', 'data-state', 'data-open', 'style', 'class']
+const IGNORED_PORTAL_HOST_TAGS = new Set(['SCRIPT', 'STYLE', 'LINK', 'NOSCRIPT', 'META', 'TEMPLATE'])
 
 const TRACKED_CHROME_SELECTOR = [
   '[data-yachiyo-glass-surface]',
@@ -666,6 +672,7 @@ export function hasBlockingLiquidGlassOverlay(root?: ParentNode | null, windowRe
 
 export interface MeasuredLiquidGlassChrome {
   regions: NativeLiquidGlassRegion[]
+  stationaryRegions: NativeLiquidGlassRegion[]
   observedElements: Element[]
   hasScrollCoupledRegions: boolean
 }
@@ -680,16 +687,17 @@ export function measureNativeLiquidGlassChrome(options?: {
   const windowRef = options?.windowRef ?? (typeof window === 'undefined' ? undefined : window)
   const transitioning = Boolean(options?.transitioning)
   const scrolling = Boolean(options?.scrolling)
-  if (!root) return { regions: [], observedElements: [], hasScrollCoupledRegions: false }
+  if (!root) return { regions: [], stationaryRegions: [], observedElements: [], hasScrollCoupledRegions: false }
 
   const viewport = readVisualViewportMetrics(windowRef)
   // Suspend native unscaled overlay while the user is pinch-zoomed so rims never decouple.
   if (viewport.scale > MAX_UNSCALED_VIEWPORT_SCALE) {
-    return { regions: [], observedElements: [], hasScrollCoupledRegions: false }
+    return { regions: [], stationaryRegions: [], observedElements: [], hasScrollCoupledRegions: false }
   }
 
   const frameCache = createMeasureFrameCache(windowRef)
   const regions: NativeLiquidGlassRegion[] = []
+  const stationaryRegions: NativeLiquidGlassRegion[] = []
   const observedElements: Element[] = []
   const seenElements = new Set<Element>()
   const acceptedElements: Element[] = []
@@ -782,7 +790,7 @@ export function measureNativeLiquidGlassChrome(options?: {
       })
     }
 
-    regions.push({
+    const region: NativeLiquidGlassRegion = {
       id,
       x: quantizeHalfPx(measured.left),
       y: quantizeHalfPx(measured.top),
@@ -791,7 +799,11 @@ export function measureNativeLiquidGlassChrome(options?: {
       cornerRadius,
       shape,
       role,
-    })
+    }
+    regions.push(region)
+    if (!autoScrollCoupled) {
+      stationaryRegions.push(region)
+    }
     return true
   }
 
@@ -807,7 +819,7 @@ export function measureNativeLiquidGlassChrome(options?: {
   // During an active horizontal pager drag/settle, omit moving page-interior and cross-fading header regions
   // so native AGSL rims never lag behind GPU-translated tab content.
   if (transitioning) {
-    return { regions, observedElements, hasScrollCoupledRegions: false }
+    return { regions, stationaryRegions, observedElements, hasScrollCoupledRegions: false }
   }
 
   // 2. Floating header glass capsules inside .yachiyo-mobile-header-drawer.
@@ -1224,6 +1236,7 @@ export function measureNativeLiquidGlassChrome(options?: {
 
   return {
     regions,
+    stationaryRegions,
     observedElements,
     hasScrollCoupledRegions: scrollCoupledCount > 0,
   }
@@ -1259,6 +1272,32 @@ function mutationsMatchSelector(mutations: readonly MutationRecord[], selector: 
       }
       for (const removed of Array.from(mutation.removedNodes)) {
         if (nodeMatchesSelectorTree(removed, selector)) return true
+      }
+    }
+  }
+  return false
+}
+
+function mutationsMatchPortalOverlay(mutations: readonly MutationRecord[]): boolean {
+  for (const mutation of mutations) {
+    if (mutation.type === 'attributes') {
+      if (mutation.target instanceof Element) {
+        if (
+          mutation.target.matches(PORTAL_OVERLAY_SELECTOR) ||
+          mutation.target.closest(PORTAL_OVERLAY_SELECTOR) !== null ||
+          (mutation.target.childElementCount > 0 && mutation.target.querySelector(PORTAL_OVERLAY_SELECTOR) !== null)
+        ) {
+          return true
+        }
+      }
+      continue
+    }
+    if (mutation.type === 'childList') {
+      for (const added of Array.from(mutation.addedNodes)) {
+        if (nodeMatchesSelectorTree(added, PORTAL_OVERLAY_SELECTOR)) return true
+      }
+      for (const removed of Array.from(mutation.removedNodes)) {
+        if (nodeMatchesSelectorTree(removed, PORTAL_OVERLAY_SELECTOR)) return true
       }
     }
   }
@@ -1307,12 +1346,15 @@ export function createNativeLiquidGlassRegionTracker(
   let lastSignature = ''
   let hasActiveNativeRegions = false
   let hasScrollCoupledRegions = false
+  let hasMeasuredSnapshot = false
+  let lastStationaryRegions: NativeLiquidGlassRegion[] = []
   let bridgeEpoch = 0
   let lastViewport = readVisualViewportMetrics(win)
   let stateListenerHandle: PluginListenerHandle | undefined
 
   const observedResizeElements = new Set<Element>()
   const observedChromeContainers = new Set<Element>()
+  const observedPortalContainers = new Set<Element>()
   const lastScrollPositions = new WeakMap<EventTarget, { top: number; left: number }>()
 
   const resolveRoot = (): ParentNode | null => {
@@ -1353,6 +1395,8 @@ export function createNativeLiquidGlassRegionTracker(
     lastSignature = ''
     hasActiveNativeRegions = false
     hasScrollCoupledRegions = false
+    hasMeasuredSnapshot = false
+    lastStationaryRegions = []
     void Promise.resolve(clearRegionsFn())
       .catch(() => undefined)
       .finally(() => {
@@ -1383,11 +1427,48 @@ export function createNativeLiquidGlassRegionTracker(
     }
   }
 
-  // Scoped MutationObservers: NEVER attach a subtree observer to document.body, .yachiyo-mobile-content,
-  // .yachiyo-message-list, or .msg-content so 80 tok/s LLM streaming emits zero DOM mutation callbacks.
+  // Scoped MutationObservers: NEVER attach a subtree observer to document.body, #root,
+  // .yachiyo-mobile-shell, .yachiyo-message-list, or .msg-content so 80 tok/s LLM streaming emits
+  // zero DOM mutation callbacks, while Mantine/Vaul fixed portal containers under document.body ARE
+  // observed with subtree: true so modals/menus/drawers always dismiss native AGSL rims promptly.
   let portalObserver: MutationObserver | undefined
+  let portalContainerObserver: MutationObserver | undefined
   let shellObserver: MutationObserver | undefined
   let chromeSubtreeObserver: MutationObserver | undefined
+
+  const syncPortalContainerObservers = (portalHost: Element | null | undefined, appRoot: ParentNode | null) => {
+    if (!portalContainerObserver || !portalHost) return
+    const nextContainers = new Set<Element>()
+    for (const child of Array.from(portalHost.children)) {
+      if (IGNORED_PORTAL_HOST_TAGS.has(child.tagName)) continue
+      if (child.id === 'root') continue
+      if (appRoot instanceof Node && (child === appRoot || child.contains(appRoot))) continue
+      nextContainers.add(child)
+    }
+
+    let changed = nextContainers.size !== observedPortalContainers.size
+    if (!changed) {
+      for (const el of nextContainers) {
+        if (!observedPortalContainers.has(el)) {
+          changed = true
+          break
+        }
+      }
+    }
+    if (!changed) return
+
+    portalContainerObserver.disconnect()
+    observedPortalContainers.clear()
+    for (const container of nextContainers) {
+      portalContainerObserver.observe(container, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: WATCHED_PORTAL_ATTRIBUTES,
+      })
+      observedPortalContainers.add(container)
+    }
+  }
 
   const syncChromeSubtreeObservers = (root: ParentNode | null) => {
     if (!chromeSubtreeObserver || !root) return
@@ -1417,33 +1498,7 @@ export function createNativeLiquidGlassRegionTracker(
     }
   }
 
-  const flushNow = () => {
-    cancelPendingRaf()
-    if (disposed) return
-
-    if (nativeDegraded) {
-      setNativeLiquidGlassRegionsActiveAttribute(doc, false)
-      return
-    }
-
-    if (suspended || viewportAnimating || doc?.hidden || hasBlockingLiquidGlassOverlay(doc, win)) {
-      clearIfNeeded(false)
-      return
-    }
-
-    lastViewport = readVisualViewportMetrics(win)
-    const root = resolveRoot()
-    syncChromeSubtreeObservers(root)
-
-    const { regions, observedElements, hasScrollCoupledRegions: nextHasScrollCoupled } =
-      measureNativeLiquidGlassChrome({
-        root,
-        windowRef: win,
-        transitioning,
-        scrolling: contentScrolling || scrollBouncing,
-      })
-    syncResizeObservations(observedElements)
-
+  const commitRegions = (regions: NativeLiquidGlassRegion[], nextHasScrollCoupled: boolean) => {
     const nextSignature = serializeNativeLiquidGlassRegions(regions)
     if (nextSignature === lastSignature) return
 
@@ -1465,6 +1520,12 @@ export function createNativeLiquidGlassRegionTracker(
             hasActiveNativeRegions = false
             hasScrollCoupledRegions = false
             lastSignature = ''
+            if (outcome.activeTier === 'SURFACE_FALLBACK') {
+              nativeDegraded = true
+              hasMeasuredSnapshot = false
+              lastStationaryRegions = []
+              cancelPendingRaf()
+            }
             setNativeLiquidGlassRegionsActiveAttribute(doc, false)
             return
           }
@@ -1478,6 +1539,41 @@ export function createNativeLiquidGlassRegionTracker(
         lastSignature = ''
         setNativeLiquidGlassRegionsActiveAttribute(doc, false)
       })
+  }
+
+  const flushNow = () => {
+    cancelPendingRaf()
+    if (disposed) return
+
+    if (nativeDegraded) {
+      setNativeLiquidGlassRegionsActiveAttribute(doc, false)
+      return
+    }
+
+    if (suspended || viewportAnimating || doc?.hidden || hasBlockingLiquidGlassOverlay(doc, win)) {
+      clearIfNeeded(false)
+      return
+    }
+
+    lastViewport = readVisualViewportMetrics(win)
+    const root = resolveRoot()
+    syncChromeSubtreeObservers(root)
+
+    const {
+      regions,
+      stationaryRegions,
+      observedElements,
+      hasScrollCoupledRegions: nextHasScrollCoupled,
+    } = measureNativeLiquidGlassChrome({
+      root,
+      windowRef: win,
+      transitioning,
+      scrolling: contentScrolling || scrollBouncing,
+    })
+    syncResizeObservations(observedElements)
+    lastStationaryRegions = stationaryRegions
+    hasMeasuredSnapshot = true
+    commitRegions(regions, nextHasScrollCoupled)
   }
 
   const scheduleSync = () => {
@@ -1572,7 +1668,13 @@ export function createNativeLiquidGlassRegionTracker(
 
     if (!contentScrolling) {
       contentScrolling = true
-      flushNow()
+      // Push cached stationary snapshot immediately with zero DOM queries / zero sync reflow on scroll frame 0.
+      if (hasMeasuredSnapshot && hasActiveNativeRegions && !suspended && !doc?.hidden) {
+        cancelPendingRaf()
+        commitRegions(lastStationaryRegions, false)
+      } else {
+        scheduleSync()
+      }
     }
     cancelScrollSettleTimer()
     if (scrollSettleMs <= 0) {
@@ -1596,8 +1698,14 @@ export function createNativeLiquidGlassRegionTracker(
     scrollBouncing = nextBouncing
     cancelScrollSettleTimer()
     if (scrollBouncing) {
-      if (!viewportAnimating && !nativeDegraded && !suspended) {
-        flushNow()
+      if (!viewportAnimating && !nativeDegraded && !suspended && !doc?.hidden) {
+        // Push cached stationary snapshot immediately with zero DOM queries / zero sync reflow on bounce frame 0.
+        if (hasMeasuredSnapshot && hasActiveNativeRegions) {
+          cancelPendingRaf()
+          commitRegions(lastStationaryRegions, false)
+        } else {
+          scheduleSync()
+        }
       }
       return
     }
@@ -1634,6 +1742,8 @@ export function createNativeLiquidGlassRegionTracker(
       lastSignature = ''
       hasActiveNativeRegions = false
       hasScrollCoupledRegions = false
+      hasMeasuredSnapshot = false
+      lastStationaryRegions = []
       setNativeLiquidGlassRegionsActiveAttribute(doc, false)
       return
     }
@@ -1662,10 +1772,17 @@ export function createNativeLiquidGlassRegionTracker(
   }
 
   if (typeof MutationObserver !== 'undefined') {
+    const shellRoot = resolveRoot()
     const portalHost = doc?.body ?? doc?.documentElement
     if (portalHost) {
+      portalContainerObserver = new MutationObserver((mutations) => {
+        if (mutationsMatchPortalOverlay(mutations)) {
+          scheduleSync()
+        }
+      })
       portalObserver = new MutationObserver((mutations) => {
-        if (mutationsMatchSelector(mutations, PORTAL_OVERLAY_SELECTOR)) {
+        syncPortalContainerObservers(portalHost, resolveRoot())
+        if (mutationsMatchPortalOverlay(mutations)) {
           scheduleSync()
         }
       })
@@ -1673,9 +1790,9 @@ export function createNativeLiquidGlassRegionTracker(
         childList: true,
         subtree: false,
       })
+      syncPortalContainerObservers(portalHost, shellRoot)
     }
 
-    const shellRoot = resolveRoot()
     if (shellRoot instanceof Element) {
       shellObserver = new MutationObserver(() => {
         scheduleSync()
@@ -1756,6 +1873,8 @@ export function createNativeLiquidGlassRegionTracker(
       resizeObserver?.disconnect()
       observedResizeElements.clear()
       portalObserver?.disconnect()
+      portalContainerObserver?.disconnect()
+      observedPortalContainers.clear()
       shellObserver?.disconnect()
       chromeSubtreeObserver?.disconnect()
       observedChromeContainers.clear()

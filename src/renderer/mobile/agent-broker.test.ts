@@ -226,6 +226,34 @@ describe('Android Agent Tool Broker', () => {
     expect(execute).toHaveBeenCalledTimes(1)
   })
 
+  it('never permanently deduplicates by parameters across the fallback android-agent taskId', async () => {
+    const checkpointStore = new AgentCheckpointStore({ storage: new MemoryCheckpointStorage() })
+    const execute = vi.fn().mockResolvedValue({ accepted: true, jobId: 'job-1' })
+    const baseRequest = {
+      featureId: 'sandbox',
+      principal: CORE_AGENT_PRINCIPAL,
+      toolId: 'sandbox.command.start_background' as const,
+      backend: 'sandbox' as const,
+      parameters: { command: 'npm run build', workingDirectory: 'coding:proj-1' },
+      taskId: 'android-agent',
+      deadline: Date.now() + 30_000,
+      sideEffect: true,
+      dedupeByParameters: true,
+      checkpointStore,
+      execute,
+    }
+
+    await expect(executeAgentAction({ ...baseRequest, stepId: 'build-1', callId: 'call-1' })).resolves.toEqual({
+      accepted: true,
+      jobId: 'job-1',
+    })
+    await expect(executeAgentAction({ ...baseRequest, stepId: 'build-2', callId: 'call-2' })).resolves.toEqual({
+      accepted: true,
+      jobId: 'job-1',
+    })
+    expect(execute).toHaveBeenCalledTimes(2)
+  })
+
   it('serializes concurrent parameter-bound calls before checking the applied checkpoint', async () => {
     const checkpointStore = new AgentCheckpointStore({ storage: new MemoryCheckpointStorage() })
     let release!: () => void

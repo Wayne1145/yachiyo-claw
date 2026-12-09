@@ -28,6 +28,18 @@ function refreshBoundedEntry<T>(store: Map<string, T>, key: string, value: T): v
   }
 }
 
+export function clearAndroidRetainedState(key: string): void {
+  retainedValues.delete(key)
+}
+
+export function getAndroidRetainedState<T>(key: string): T | undefined {
+  return retainedValues.get(key) as T | undefined
+}
+
+export function setAndroidRetainedState<T>(key: string, value: T): void {
+  refreshBoundedEntry(retainedValues, key, value)
+}
+
 export function useAndroidRetainedState<T>(
   key: string | undefined,
   initialValue: T | (() => T)
@@ -68,10 +80,41 @@ export function useAndroidRetainedState<T>(
   return [value, setValue]
 }
 
+const KNOWN_RETAINED_SCROLLER_SELECTOR = [
+  '[data-yachiyo-retained-scroll]',
+  '[data-yachiyo-rubberband-container]',
+  '.yachiyo-settings-detail',
+  '.yachiyo-settings-home',
+  '.yachiyo-workspace',
+  '.yachiyo-history-list',
+  '.schedule-agenda',
+  '.schedule-detail-body',
+  '.coding-home-scroll',
+  '.coding-code-scroll',
+  '.coding-run-log-scroll',
+  'main',
+  'section',
+  'aside',
+].join(', ')
+
+const EXCLUDED_RETAINED_SCROLLER_SELECTOR =
+  '[data-virtuoso-scroller], .message-list, #message-list, [data-yachiyo-message-list], .yachiyo-message-list'
+
 function getScrollableDescendants(root: HTMLElement): HTMLElement[] {
-  return [root, ...Array.from(root.querySelectorAll<HTMLElement>('*'))].filter(
-    (element) => element.scrollHeight > element.clientHeight + 1 || element.scrollWidth > element.clientWidth + 1
-  )
+  const candidates = new Set<HTMLElement>([root])
+  for (const node of Array.from(root.querySelectorAll<HTMLElement>(KNOWN_RETAINED_SCROLLER_SELECTOR))) {
+    candidates.add(node)
+  }
+  const result: HTMLElement[] = []
+  for (const element of candidates) {
+    if (element.matches(EXCLUDED_RETAINED_SCROLLER_SELECTOR) || element.closest(EXCLUDED_RETAINED_SCROLLER_SELECTOR)) {
+      continue
+    }
+    if (element.scrollHeight > element.clientHeight + 1 || element.scrollWidth > element.clientWidth + 1) {
+      result.push(element)
+    }
+  }
+  return result
 }
 
 export function useAndroidRetainedScroll(key: string): RefObject<HTMLDivElement> {

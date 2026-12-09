@@ -326,7 +326,24 @@ html[data-yachiyo-appearance="moon-paper"] .schedule-filter-option[data-active="
   cursor: pointer;
   transition:
     background-color 180ms var(--yachiyo-ease-apple, cubic-bezier(0.22, 1, 0.36, 1)),
-    transform 240ms var(--yachiyo-ease-spring, cubic-bezier(0.34, 1.56, 0.64, 1));
+    transform 240ms var(--yachiyo-ease-spring, cubic-bezier(0.22, 1.12, 0.36, 1));
+}
+
+@media (max-width: 390px) {
+  .schedule-day li::before {
+    left: calc(4.7rem + 20px);
+  }
+
+  [dir="rtl"] .schedule-day li::before {
+    left: auto;
+    right: calc(4.7rem + 20px);
+  }
+
+  .schedule-row {
+    grid-template-columns: 4.7rem 12px minmax(0, 1fr) 14px;
+    gap: 6px;
+    padding: 8px;
+  }
 }
 
 .schedule-row:active {
@@ -462,7 +479,7 @@ html[data-yachiyo-appearance="moon-paper"] .schedule-filter-option[data-active="
 
 .schedule-status[data-tone="error"] {
   background: rgba(215, 0, 21, 0.1);
-  background: color-mix(in srgb, var(--flow-red, #d70015) 11%, transparent);
+  background: color-mix(in srgb, var(--flow-red, var(--chatbox-tint-error, #d70015)) 11%, transparent);
 }
 
 .schedule-instruction,
@@ -598,7 +615,7 @@ html[data-yachiyo-appearance="moon-paper"] .schedule-filter-option[data-active="
   font-weight: 550;
   cursor: pointer;
   transition:
-    transform 240ms var(--yachiyo-ease-spring, cubic-bezier(0.34, 1.56, 0.64, 1)),
+    transform 240ms var(--yachiyo-ease-spring, cubic-bezier(0.22, 1.12, 0.36, 1)),
     background-color 180ms var(--yachiyo-ease-apple, cubic-bezier(0.22, 1, 0.36, 1));
 }
 
@@ -681,7 +698,7 @@ html[data-yachiyo-appearance="moon-paper"] .schedule-filter-option[data-active="
   cursor: pointer;
   transition:
     color 180ms var(--yachiyo-ease-apple, cubic-bezier(0.22, 1, 0.36, 1)),
-    transform 240ms var(--yachiyo-ease-spring, cubic-bezier(0.34, 1.56, 0.64, 1));
+    transform 240ms var(--yachiyo-ease-spring, cubic-bezier(0.22, 1.12, 0.36, 1));
 }
 
 .schedule-repeat-option:active {
@@ -740,10 +757,10 @@ html[data-yachiyo-appearance="moon-paper"] .schedule-repeat-option[data-active="
   padding: 12px 14px;
   border: 1px solid rgba(215, 0, 21, 0.22);
   border-color: rgba(215, 0, 21, 0.22);
-  border-color: color-mix(in srgb, var(--flow-red, #d70015) 26%, var(--schedule-line));
+  border-color: color-mix(in srgb, var(--flow-red, var(--chatbox-tint-error, #d70015)) 26%, var(--schedule-line));
   border-radius: var(--yachiyo-r-control, 14px);
   background: rgba(215, 0, 21, 0.06);
-  background: color-mix(in srgb, var(--flow-red, #d70015) 7%, transparent);
+  background: color-mix(in srgb, var(--flow-red, var(--chatbox-tint-error, #d70015)) 7%, transparent);
 }
 
 .schedule-error-card p {

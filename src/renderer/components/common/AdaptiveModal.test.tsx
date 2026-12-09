@@ -4,7 +4,7 @@ import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AndroidAppShellContext } from '@/components/yachiyo/AndroidAppShellContext'
-import { AdaptiveModal } from './AdaptiveModal'
+import { AdaptiveModal, setMobileSheetDepthProgress } from './AdaptiveModal'
 
 const adaptiveModalTestState = vi.hoisted(() => ({
   isSmallScreen: false,
@@ -266,6 +266,39 @@ describe('AdaptiveModal.Actions', () => {
       expect(shell.classList.contains('yachiyo-shell-sheet-depth')).toBe(true)
 
       first.unmount()
+      expect(shell.classList.contains('yachiyo-shell-sheet-depth')).toBe(false)
+    } finally {
+      shell.remove()
+    }
+  })
+
+  it('live-interpolates shell depth transform during Vaul drag and marks fullScreen sheets via data-fullscreen', () => {
+    adaptiveModalTestState.isSmallScreen = true
+    const shell = document.createElement('div')
+    shell.className = 'yachiyo-mobile-shell'
+    document.body.appendChild(shell)
+
+    try {
+      const rendered = render(
+        <MantineProvider>
+          <AdaptiveModal opened={true} onClose={vi.fn()} fullScreen={true} title="Full Screen Sheet">
+            <div>Full Screen Body</div>
+          </AdaptiveModal>
+        </MantineProvider>
+      )
+
+      expect(adaptiveModalTestState.lastDrawerContentProps?.['data-fullscreen']).toBe('true')
+      expect(shell.classList.contains('yachiyo-shell-sheet-depth')).toBe(true)
+
+      setMobileSheetDepthProgress(0.5)
+      expect(shell.dataset.sheetDragging).toBe('true')
+      expect(shell.style.transform).toBe('scale3d(0.9825, 0.9825, 1)')
+
+      setMobileSheetDepthProgress(null)
+      expect(shell.dataset.sheetDragging).toBeUndefined()
+      expect(shell.style.transform).toBe('')
+
+      rendered.unmount()
       expect(shell.classList.contains('yachiyo-shell-sheet-depth')).toBe(false)
     } finally {
       shell.remove()

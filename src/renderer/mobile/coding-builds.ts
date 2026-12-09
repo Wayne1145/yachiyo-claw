@@ -21,6 +21,9 @@ export interface BuildLogLine {
   severity: BuildLogLineSeverity
 }
 
+export const MAX_BUILD_LOG_BUFFER_CHARS = 256 * 1024
+export const MAX_BUILD_LOG_STORED_LINES = 6_000
+
 export interface BuildLogAnalysis {
   totalLines: number
   errorCount: number
@@ -30,6 +33,137 @@ export interface BuildLogAnalysis {
   errorContextLines: BuildLogLine[]
   warningLines: BuildLogLine[]
   summaryTail: string
+}
+
+export interface IncrementalBuildLogState {
+  completedLines: BuildLogLine[]
+  lines: BuildLogLine[]
+  pendingPartial: string
+  pendingCarriageReturn: boolean
+  nextLineNumber: number
+  completedErrorCount: number
+  completedWarningCount: number
+  errorCount: number
+  warningCount: number
+  totalLines: number
+  rawText: string
+  truncated: boolean
+}
+
+export function createEmptyBuildLogState(): IncrementalBuildLogState {
+  return {
+    completedLines: [],
+    lines: [],
+    pendingPartial: '',
+    pendingCarriageReturn: false,
+    nextLineNumber: 1,
+    completedErrorCount: 0,
+    completedWarningCount: 0,
+    errorCount: 0,
+    warningCount: 0,
+    totalLines: 0,
+    rawText: '',
+    truncated: false,
+  }
+}
+
+/**
+ * Incrementally appends a raw stdout/stderr chunk into a bounded ring buffer, classifying ONLY newly
+ * arrived lines so 1.5s polling never re-scans megabytes of historical build logs.
+ */
+export function appendBuildLogChunk(
+  prev: IncrementalBuildLogState,
+  chunk: string,
+  options?: { maxLines?: number; maxChars?: number }
+): IncrementalBuildLogState {
+  if (!chunk) return prev
+  const maxLines = Math.max(1, options?.maxLines ?? MAX_BUILD_LOG_STORED_LINES)
+  const maxChars = Math.max(64, options?.maxChars ?? MAX_BUILD_LOG_BUFFER_CHARS)
+
+  const normalizedChunk = chunk.replace(/\r\n/g, '\n')
+  const basePartial =
+    prev.pendingCarriageReturn && normalizedChunk.startsWith('\n')
+      ? prev.pendingPartial.slice(0, -1)
+      : prev.pendingPartial
+  const combined = basePartial + normalizedChunk
+  const nextPendingCarriageReturn = normalizedChunk.endsWith('\r')
+
+  const parts = combined.split('\n')
+  const nextPendingPartial = parts.pop() ?? ''
+
+  let completedLines = prev.completedLines
+  let nextLineNumber = prev.nextLineNumber
+  let completedErrorCount = prev.completedErrorCount
+  let completedWarningCount = prev.completedWarningCount
+  let truncated = prev.truncated
+
+  if (parts.length > 0) {
+    completedLines = [...prev.completedLines]
+    for (const rawLine of parts) {
+      const text = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine
+      const severity = classifyBuildLogLine(text)
+      completedLines.push({ number: nextLineNumber, text, severity })
+      nextLineNumber += 1
+      if (severity === 'error') completedErrorCount += 1
+      else if (severity === 'warning') completedWarningCount += 1
+    }
+    if (completedLines.length > maxLines) {
+      const dropCount = completedLines.length - maxLines
+      for (let i = 0; i < dropCount; i += 1) {
+        const dropped = completedLines[i]
+        if (dropped.severity === 'error') completedErrorCount = Math.max(0, completedErrorCount - 1)
+        else if (dropped.severity === 'warning') completedWarningCount = Math.max(0, completedWarningCount - 1)
+      }
+      completedLines = completedLines.slice(dropCount)
+      truncated = true
+    }
+  }
+
+  let rawText = prev.rawText + chunk
+  if (rawText.length > maxChars) {
+    rawText = rawText.slice(-maxChars)
+    const firstNewline = rawText.indexOf('\n')
+    if (firstNewline >= 0 && firstNewline < 256 && firstNewline + 1 < rawText.length) {
+      rawText = rawText.slice(firstNewline + 1)
+    }
+    truncated = true
+  }
+
+  let lines = completedLines
+  let errorCount = completedErrorCount
+  let warningCount = completedWarningCount
+  let totalLines = nextLineNumber - 1
+
+  if (nextPendingPartial.length > 0) {
+    const visiblePartial = nextPendingPartial.endsWith('\r')
+      ? nextPendingPartial.slice(0, -1)
+      : nextPendingPartial
+    const partialSeverity = classifyBuildLogLine(visiblePartial)
+    const partialLine: BuildLogLine = {
+      number: nextLineNumber,
+      text: visiblePartial,
+      severity: partialSeverity,
+    }
+    lines = [...completedLines, partialLine]
+    if (partialSeverity === 'error') errorCount += 1
+    else if (partialSeverity === 'warning') warningCount += 1
+    totalLines = nextLineNumber
+  }
+
+  return {
+    completedLines,
+    lines,
+    pendingPartial: nextPendingPartial,
+    pendingCarriageReturn: nextPendingCarriageReturn,
+    nextLineNumber,
+    completedErrorCount,
+    completedWarningCount,
+    errorCount,
+    warningCount,
+    totalLines,
+    rawText,
+    truncated,
+  }
 }
 
 const ERROR_LINE_PATTERN =

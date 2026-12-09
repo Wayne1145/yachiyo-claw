@@ -15,6 +15,7 @@ import { useAndroidPagerGestureLock } from '@/components/yachiyo/android-pager-g
 import { resolveMobileTransition, SPRING_SNAPPY } from '@/components/yachiyo/mobile-motion'
 import { attachAppleRubberBand } from '@/components/yachiyo/useAppleRubberBand'
 import { ModelIcon } from '../icons/ModelIcon'
+import { useMobileSheetDepth } from '../common/AdaptiveModal'
 import { ScalableIcon } from '../common/ScalableIcon'
 import {
   fuzzyScoreModel,
@@ -102,6 +103,7 @@ export const MobileModelSelector = forwardRef<HTMLDivElement, MobileModelSelecto
     const [listScrollerEl, setListScrollerEl] = useState<HTMLDivElement | null>(null)
     const [listContentEl, setListContentEl] = useState<HTMLDivElement | null>(null)
     useAndroidPagerGestureLock(open)
+    useMobileSheetDepth(open)
 
     // Keep top edge free for Vaul sheet drag-to-dismiss while adding Apple rubber-band at the bottom edge.
     useEffect(() => {
@@ -274,7 +276,7 @@ export const MobileModelSelector = forwardRef<HTMLDivElement, MobileModelSelecto
                         >
                           {isActive && (
                             <motion.span
-                              layoutId="yachiyo-mobile-model-tab-pill"
+                              layoutId={reduceMotion ? undefined : 'yachiyo-mobile-model-tab-pill'}
                               className="yachiyo-mobile-model-tab-pill"
                               transition={tabPillTransition}
                               aria-hidden="true"

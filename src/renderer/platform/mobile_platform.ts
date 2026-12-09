@@ -11,10 +11,9 @@ import { v4 as uuidv4 } from 'uuid'
 import { getLocalforage } from '@/storage/lazy-localforage'
 import { parseLocale } from '@/i18n/parser'
 import { executeAgentAction, getAgentWorkingDirectory, setAgentWorkingDirectory } from '@/mobile/agent-broker'
-import { getActiveAgentRun, getActiveAgentSession, requestAgentApproval } from '@/mobile/agent-approval'
+import { getActiveAgentRun, requestAgentApproval } from '@/mobile/agent-approval'
 import { runWorkspaceBrokeredAction } from '@/mobile/workspace-action-broker'
 import { yachiyoArtifactNative } from '@/platform/native/yachiyo_artifact'
-import { NativeMobileRagEmbeddingProvider } from '@/platform/native/yachiyo_model_manager'
 import { yachiyoSandboxNative } from '@/platform/native/yachiyo_sandbox'
 import { yachiyoUpdateNative } from '@/platform/native/yachiyo_update'
 import { parseBrowserEvaluation, yachiyoWorkspaceNative } from '@/platform/native/yachiyo_workspace'
@@ -31,7 +30,6 @@ import type { KnowledgeBaseController } from './knowledge-base/interface'
 import { acceptMobileDeepLink, consumePendingMcpOAuthCallback } from './mobile_deep_link'
 import MobileExporter from './mobile_exporter'
 import mobileLogger from './mobile_logger'
-import { MobileKnowledgeBaseController, MobileSessionAttachmentRagController } from './mobile-rag-controller'
 import type { SessionAttachmentRagController } from './session-attachment-rag/interface'
 import { MobileSQLiteStorage } from './storages'
 import { parseTextFileLocally } from './web_platform_utils'
@@ -46,9 +44,19 @@ export default class MobilePlatform extends MobileSQLiteStorage implements Platf
   private _imageGenerationStorage: ImageGenerationStorage | null = null
   private _taskSessionStorage: TaskSessionStorage | null = null
   private _sessionMetaStorage: SessionMetaStorage | null = null
-  private _mobileKnowledgeBaseController: MobileKnowledgeBaseController | null = null
-  private _mobileSessionAttachmentRagController: MobileSessionAttachmentRagController | null = null
-  private readonly mobileRagEmbeddingProvider = new NativeMobileRagEmbeddingProvider()
+  private _mobileRagRuntimePromise: Promise<{
+    knowledgeBaseController: KnowledgeBaseController
+    sessionAttachmentRagController: SessionAttachmentRagController
+  }> | null = null
+  private _lazyKnowledgeBaseController: KnowledgeBaseController | null = null
+  private _lazySessionAttachmentRagController: SessionAttachmentRagController | null = null
+  private readonly windowFocusListeners = new Set<() => void>()
+  private lastWindowFocusedAt = 0
+  private readonly handleVisibilityFocus = () => {
+    if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+      this.notifyWindowFocused()
+    }
+  }
   private agentWorkingDirectory = getAgentWorkingDirectory()
   private pendingUpdate: YachiyoAndroidRelease | null = null
   private updateCheckRunning = false
@@ -67,6 +75,12 @@ export default class MobilePlatform extends MobileSQLiteStorage implements Platf
     // 监听深度链接 (Deep Links)
     App.addListener('appUrlOpen', (event) => {
       this.handleDeepLink(event.url)
+    })
+    // 监听前后台恢复，供 APK 安装返回校验等场景复用 onWindowFocused 契约
+    App.addListener('appStateChange', ({ isActive }) => {
+      if (isActive) {
+        this.notifyWindowFocused()
+      }
     })
     if (Capacitor.isNativePlatform()) {
       void yachiyoUpdateNative.addListener('progress', (event) => {
@@ -140,11 +154,33 @@ export default class MobilePlatform extends MobileSQLiteStorage implements Platf
       window.matchMedia('(prefers-color-scheme: dark)').removeEventListener('change', callback)
     }
   }
+  private notifyWindowFocused(): void {
+    const now = Date.now()
+    if (now - this.lastWindowFocusedAt < 150) return
+    this.lastWindowFocusedAt = now
+    for (const listener of this.windowFocusListeners) {
+      try {
+        listener()
+      } catch (error) {
+        console.error('Window focus listener failed:', error)
+      }
+    }
+  }
+
   public onWindowShow(callback: () => void): () => void {
-    return () => null
+    return this.onWindowFocused(callback)
   }
   public onWindowFocused(callback: () => void): () => void {
-    return () => null
+    this.windowFocusListeners.add(callback)
+    if (typeof document !== 'undefined' && this.windowFocusListeners.size === 1) {
+      document.addEventListener('visibilitychange', this.handleVisibilityFocus)
+    }
+    return () => {
+      this.windowFocusListeners.delete(callback)
+      if (typeof document !== 'undefined' && this.windowFocusListeners.size === 0) {
+        document.removeEventListener('visibilitychange', this.handleVisibilityFocus)
+      }
+    }
   }
   public onUpdateDownloaded(callback: () => void): () => void {
     const listener = () => callback()
@@ -385,22 +421,91 @@ export default class MobilePlatform extends MobileSQLiteStorage implements Platf
     if (result.permissionRequired) throw new Error('install_permission_required')
   }
 
-  public getKnowledgeBaseController(): KnowledgeBaseController {
-    if (!this._mobileKnowledgeBaseController) {
-      this._mobileKnowledgeBaseController = new MobileKnowledgeBaseController(this, {
-        embeddingProvider: this.mobileRagEmbeddingProvider,
-      })
+  private loadMobileRagRuntime() {
+    if (!this._mobileRagRuntimePromise) {
+      this._mobileRagRuntimePromise = Promise.all([
+        import('./mobile-rag-controller'),
+        import('@/platform/native/yachiyo_model_manager'),
+      ])
+        .then(
+          ([
+            { MobileKnowledgeBaseController, MobileSessionAttachmentRagController },
+            { NativeMobileRagEmbeddingProvider },
+          ]) => {
+            const embeddingProvider = new NativeMobileRagEmbeddingProvider()
+            return {
+              knowledgeBaseController: new MobileKnowledgeBaseController(this, { embeddingProvider }),
+              sessionAttachmentRagController: new MobileSessionAttachmentRagController(this, { embeddingProvider }),
+            }
+          }
+        )
+        .catch((error) => {
+          this._mobileRagRuntimePromise = null
+          throw error
+        })
     }
-    return this._mobileKnowledgeBaseController
+    return this._mobileRagRuntimePromise
+  }
+
+  public getKnowledgeBaseController(): KnowledgeBaseController {
+    if (!this._lazyKnowledgeBaseController) {
+      this._lazyKnowledgeBaseController = {
+        list: async () => (await this.loadMobileRagRuntime()).knowledgeBaseController.list(),
+        create: async (params) => (await this.loadMobileRagRuntime()).knowledgeBaseController.create(params),
+        delete: async (id) => (await this.loadMobileRagRuntime()).knowledgeBaseController.delete(id),
+        listFiles: async (kbId) => (await this.loadMobileRagRuntime()).knowledgeBaseController.listFiles(kbId),
+        countFiles: async (kbId) => (await this.loadMobileRagRuntime()).knowledgeBaseController.countFiles(kbId),
+        listFilesPaginated: async (kbId, offset, limit) =>
+          (await this.loadMobileRagRuntime()).knowledgeBaseController.listFilesPaginated(kbId, offset, limit),
+        uploadFile: async (kbId, file) =>
+          (await this.loadMobileRagRuntime()).knowledgeBaseController.uploadFile(kbId, file),
+        deleteFile: async (fileId) => (await this.loadMobileRagRuntime()).knowledgeBaseController.deleteFile(fileId),
+        retryFile: async (fileId, useRemoteParsing) =>
+          (await this.loadMobileRagRuntime()).knowledgeBaseController.retryFile(fileId, useRemoteParsing),
+        pauseFile: async (fileId) => (await this.loadMobileRagRuntime()).knowledgeBaseController.pauseFile(fileId),
+        resumeFile: async (fileId) => (await this.loadMobileRagRuntime()).knowledgeBaseController.resumeFile(fileId),
+        search: async (kbId, query) => (await this.loadMobileRagRuntime()).knowledgeBaseController.search(kbId, query),
+        update: async (params) => (await this.loadMobileRagRuntime()).knowledgeBaseController.update(params),
+        getFilesMeta: async (kbId, fileIds) =>
+          (await this.loadMobileRagRuntime()).knowledgeBaseController.getFilesMeta(kbId, fileIds),
+        readFileChunks: async (kbId, chunks) =>
+          (await this.loadMobileRagRuntime()).knowledgeBaseController.readFileChunks(kbId, chunks),
+        testMineruConnection: async (apiToken) =>
+          (await this.loadMobileRagRuntime()).knowledgeBaseController.testMineruConnection(apiToken),
+      }
+    }
+    return this._lazyKnowledgeBaseController
   }
 
   public getSessionAttachmentRagController(): SessionAttachmentRagController {
-    if (!this._mobileSessionAttachmentRagController) {
-      this._mobileSessionAttachmentRagController = new MobileSessionAttachmentRagController(this, {
-        embeddingProvider: this.mobileRagEmbeddingProvider,
-      })
+    if (!this._lazySessionAttachmentRagController) {
+      this._lazySessionAttachmentRagController = {
+        create: async (params) => (await this.loadMobileRagRuntime()).sessionAttachmentRagController.create(params),
+        getAttachments: async (ids) =>
+          (await this.loadMobileRagRuntime()).sessionAttachmentRagController.getAttachments(ids),
+        retryAttachment: async (attachmentId) =>
+          (await this.loadMobileRagRuntime()).sessionAttachmentRagController.retryAttachment(attachmentId),
+        rebindAttachment: async (params) =>
+          (await this.loadMobileRagRuntime()).sessionAttachmentRagController.rebindAttachment(params),
+        deleteAttachment: async (attachmentId) =>
+          (await this.loadMobileRagRuntime()).sessionAttachmentRagController.deleteAttachment(attachmentId),
+        deleteMessageAttachments: async (messageId) =>
+          (await this.loadMobileRagRuntime()).sessionAttachmentRagController.deleteMessageAttachments(messageId),
+        deleteSessionAttachments: async (sessionId) =>
+          (await this.loadMobileRagRuntime()).sessionAttachmentRagController.deleteSessionAttachments(sessionId),
+        cleanupOrphans: async (params) =>
+          (await this.loadMobileRagRuntime()).sessionAttachmentRagController.cleanupOrphans(params),
+        getDebugSnapshot: async () =>
+          (await this.loadMobileRagRuntime()).sessionAttachmentRagController.getDebugSnapshot(),
+        clearAll: async () => (await this.loadMobileRagRuntime()).sessionAttachmentRagController.clearAll(),
+        runMaintenance: async (params) =>
+          (await this.loadMobileRagRuntime()).sessionAttachmentRagController.runMaintenance(params),
+        query: async (params) => (await this.loadMobileRagRuntime()).sessionAttachmentRagController.query(params),
+        readParents: async (params) =>
+          (await this.loadMobileRagRuntime()).sessionAttachmentRagController.readParents(params),
+      }
     }
-    return this._mobileSessionAttachmentRagController
+    return this._lazySessionAttachmentRagController
   }
 
   public getImageGenerationStorage(): ImageGenerationStorage {
@@ -424,6 +529,17 @@ export default class MobilePlatform extends MobileSQLiteStorage implements Platf
     return this._sessionMetaStorage
   }
 
+  private resolveSandboxExecutionScope(): { taskId: string; dedupeByParameters: boolean } {
+    const activeAgentRun = getActiveAgentRun()
+    if (activeAgentRun) {
+      return { taskId: activeAgentRun, dedupeByParameters: true }
+    }
+    // Interactive user actions from Coding IDE (build / test / install / preview / git)
+    // run outside an automated Agent retry loop and must get an isolated run id without
+    // permanent cross-run parameter deduplication.
+    return { taskId: `manual-${uuidv4()}`, dedupeByParameters: false }
+  }
+
   public async sandboxInit(config: { workingDirectory: string }) {
     this.agentWorkingDirectory = config.workingDirectory
     return yachiyoSandboxNative.init(config)
@@ -443,15 +559,16 @@ export default class MobilePlatform extends MobileSQLiteStorage implements Platf
       alwaysAsk: params.alwaysAsk,
     })
     if (!approved) return { stdout: '', stderr: '用户拒绝了此操作', exitCode: 126 }
+    const scope = this.resolveSandboxExecutionScope()
     return executeAgentAction({
       featureId: 'sandbox',
       principal: CORE_AGENT_PRINCIPAL,
       toolId: 'sandbox.command.exec',
       backend: 'sandbox',
       parameters: params,
-      taskId: getActiveAgentRun() || getActiveAgentSession() || 'android-agent',
+      taskId: scope.taskId,
       sideEffect: true,
-      dedupeByParameters: true,
+      dedupeByParameters: scope.dedupeByParameters,
       execute: () =>
         yachiyoSandboxNative.exec({
           command: params.command,
@@ -476,15 +593,16 @@ export default class MobilePlatform extends MobileSQLiteStorage implements Platf
       alwaysAsk: params.alwaysAsk,
     })
     if (!approved) throw new Error('sandbox_background_approval_denied')
+    const scope = this.resolveSandboxExecutionScope()
     return executeAgentAction({
       featureId: 'sandbox',
       principal: CORE_AGENT_PRINCIPAL,
       toolId: 'sandbox.command.start_background',
       backend: 'sandbox',
       parameters: params,
-      taskId: getActiveAgentRun() || getActiveAgentSession() || 'android-agent',
+      taskId: scope.taskId,
       sideEffect: true,
-      dedupeByParameters: true,
+      dedupeByParameters: scope.dedupeByParameters,
       execute: () =>
         yachiyoSandboxNative.startBackground({
           command: params.command,
@@ -516,15 +634,16 @@ export default class MobilePlatform extends MobileSQLiteStorage implements Platf
       risk: 'safe',
     })
     if (!approved) throw new Error('sandbox_stop_approval_denied')
+    const scope = this.resolveSandboxExecutionScope()
     return executeAgentAction({
       featureId: 'sandbox',
       principal: CORE_AGENT_PRINCIPAL,
       toolId: 'sandbox.command.stop_background',
       backend: 'sandbox',
       parameters: params,
-      taskId: getActiveAgentRun() || getActiveAgentSession() || 'android-agent',
+      taskId: scope.taskId,
       sideEffect: true,
-      dedupeByParameters: true,
+      dedupeByParameters: scope.dedupeByParameters,
       execute: () => yachiyoSandboxNative.stopJob(params),
       isSuccess: (result) => result.accepted,
     })
@@ -538,15 +657,16 @@ export default class MobilePlatform extends MobileSQLiteStorage implements Platf
       risk: 'dangerous',
     })
     if (!approved) return { accepted: false, reason: 'android_toolchain_approval_denied' }
+    const scope = this.resolveSandboxExecutionScope()
     return executeAgentAction({
       featureId: 'sandbox',
       principal: CORE_AGENT_PRINCIPAL,
       toolId: 'sandbox.toolchain.install_android',
       backend: 'sandbox',
       parameters: { version: 1 },
-      taskId: getActiveAgentRun() || getActiveAgentSession() || 'android-agent',
+      taskId: scope.taskId,
       sideEffect: true,
-      dedupeByParameters: true,
+      dedupeByParameters: scope.dedupeByParameters,
       execute: () => yachiyoSandboxNative.installAndroidToolchain(),
       isSuccess: (result) => result.accepted,
     })
@@ -607,15 +727,16 @@ export default class MobilePlatform extends MobileSQLiteStorage implements Platf
       })
       if (!approved) return { stdout: '', stderr: 'coding_git_approval_denied', exitCode: 126 }
     }
+    const scope = this.resolveSandboxExecutionScope()
     return executeAgentAction({
       featureId: 'sandbox',
       principal: CORE_AGENT_PRINCIPAL,
       toolId: 'sandbox.command.exec',
       backend: 'sandbox',
       parameters: { command, timeout: 120_000 },
-      taskId: getActiveAgentRun() || getActiveAgentSession() || 'android-agent',
+      taskId: scope.taskId,
       sideEffect: mutating,
-      dedupeByParameters: mutating,
+      dedupeByParameters: mutating && scope.dedupeByParameters,
       execute: () => yachiyoSandboxNative.exec({ command, timeout: 120_000 }),
       resultToJson: (result) => ({ exitCode: result.exitCode }),
     })

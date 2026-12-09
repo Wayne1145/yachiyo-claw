@@ -398,4 +398,60 @@ describe('createOpenAIOAuthFetch', () => {
       { role: 'user', content: [{ type: 'input_text', text: 'Continue.' }] },
     ])
   })
+
+  it('auto-refreshes and retries once on 401 without clearing credentials, and clears only on invalid_grant', async () => {
+    const { apiRequest, dependencies } = createDependencies()
+    apiRequest
+      .mockResolvedValueOnce(new Response('unauthorized', { status: 401 }))
+      .mockResolvedValueOnce(
+        new Response('data: {"type":"response.completed","response":{"id":"resp_retried"}}\n\ndata: [DONE]\n', {
+          status: 200,
+        })
+      )
+
+    const clear = vi.fn()
+    const forceRefresh = vi.fn().mockResolvedValue({
+      accessToken: 'oauth-fresh',
+      extra: { accountId: 'acct_fresh' },
+    })
+    const fetcher = createOpenAIOAuthFetch(
+      dependencies,
+      {
+        getCredential: vi.fn().mockResolvedValue({ accessToken: 'oauth-stale', extra: { accountId: 'acct_stale' } }),
+        getAccessToken: vi.fn(),
+        forceRefresh,
+        clear,
+      },
+      { accountId: 'acct_stale' }
+    )
+
+    const response = await fetcher(
+      new Request('https://api.openai.com/v1/responses', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ input: 'retry test' }),
+      })
+    )
+
+    expect(response.status).toBe(200)
+    await expect(response.json()).resolves.toEqual({ id: 'resp_retried' })
+    expect(forceRefresh).toHaveBeenCalledWith('oauth-stale')
+    expect(apiRequest).toHaveBeenCalledTimes(2)
+    expect(apiRequest.mock.calls[1][0].headers.authorization).toBe('Bearer oauth-fresh')
+    expect(apiRequest.mock.calls[1][0].headers['chatgpt-account-id']).toBe('acct_fresh')
+    expect(clear).not.toHaveBeenCalled()
+
+    // Explicit invalid_grant during 401 refresh clears credentials
+    apiRequest.mockResolvedValueOnce(new Response('unauthorized', { status: 401 }))
+    forceRefresh.mockRejectedValueOnce(new Error('invalid_grant'))
+    const failed = await fetcher(
+      new Request('https://api.openai.com/v1/responses', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ input: 'revoked' }),
+      })
+    )
+    expect(failed.status).toBe(401)
+    expect(clear).toHaveBeenCalledTimes(1)
+  })
 })

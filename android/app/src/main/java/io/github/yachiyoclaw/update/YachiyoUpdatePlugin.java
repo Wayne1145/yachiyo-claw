@@ -9,8 +9,10 @@ import android.net.Uri;
 import android.os.Build;
 import android.provider.Settings;
 import androidx.core.content.FileProvider;
+import androidx.work.Constraints;
 import androidx.work.Data;
 import androidx.work.ExistingWorkPolicy;
+import androidx.work.NetworkType;
 import androidx.work.OneTimeWorkRequest;
 import androidx.work.WorkManager;
 import com.getcapacitor.JSArray;
@@ -35,16 +37,22 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
 import java.util.TimeZone;
 import java.util.concurrent.CompletionService;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorCompletionService;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
+import okhttp3.Call;
 import okhttp3.ConnectionPool;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
@@ -69,6 +77,7 @@ public final class YachiyoUpdatePlugin extends Plugin {
     static final String PREF_PENDING_SIZE = "pending-size";
     static final String PREF_PENDING_DIGEST = "pending-digest";
     static final String PREF_PENDING_SIDECAR = "pending-sidecar";
+    static final String PREF_PENDING_WIFI_ONLY = "pending-wifi-only";
     static final String PREF_ACTIVE_SOURCE_KIND = "active-source-kind";
     static final String PREF_ACTIVE_SOURCE_HOST = "active-source-host";
     static final String PREF_SOURCE_MODE = "source-mode";
@@ -85,6 +94,11 @@ public final class YachiyoUpdatePlugin extends Plugin {
     private static final int MANIFEST_READ_TIMEOUT_MS = 6_000;
     private static final long MANIFEST_TOTAL_WAIT_MS = 9_000L;
     private static final long MANIFEST_NEWER_GRACE_MS = 700L;
+    static final long MANIFEST_CONSENSUS_GRACE_MS = 2_000L;
+    static final int MANIFEST_CONSENSUS_MIN_MIRRORS = 2;
+    private static final int OFFICIAL_PROBE_CONNECT_TIMEOUT_MS = 2_500;
+    private static final int OFFICIAL_PROBE_READ_TIMEOUT_MS = 3_000;
+    private static final long OFFICIAL_PROBE_TOTAL_WAIT_MS = 3_500L;
 
     /**
      * Shared OkHttp 4.12 transport client providing HTTP/2 multiplexing, TLS 1.3 session resumption,
@@ -103,6 +117,34 @@ public final class YachiyoUpdatePlugin extends Plugin {
         thread.setDaemon(true);
         return thread;
     });
+    private volatile VerifiedApkSnapshot verifiedApkCache = null;
+
+    /** Pure-JVM cache entry avoiding redundant 150MB+ SHA-256 re-hashing on frequent getDownloadStatus polls. */
+    static final class VerifiedApkSnapshot {
+        final String canonicalPath;
+        final long size;
+        final long lastModified;
+        final String expectedDigest;
+        final long installedVersionCode;
+
+        VerifiedApkSnapshot(String canonicalPath, long size, long lastModified, String expectedDigest, long installedVersionCode) {
+            this.canonicalPath = canonicalPath;
+            this.size = size;
+            this.lastModified = lastModified;
+            this.expectedDigest = expectedDigest;
+            this.installedVersionCode = installedVersionCode;
+        }
+
+        boolean matches(String path, long size, long lastModified, String digest, long installedVersionCode) {
+            return canonicalPath != null
+                && canonicalPath.equals(path)
+                && this.size == size
+                && this.lastModified == lastModified
+                && expectedDigest != null
+                && expectedDigest.equalsIgnoreCase(digest)
+                && this.installedVersionCode == installedVersionCode;
+        }
+    }
 
     static String workName(String version) { return "yachiyo-update-" + version; }
 
@@ -178,10 +220,27 @@ public final class YachiyoUpdatePlugin extends Plugin {
 
     static String activeSourceMode(Context context) {
         String configured = configuredSourceMode(context);
-        if (!configured.isEmpty()) return configured;
-        return shouldPreferMirror(context)
+        return configured.isEmpty() ? UpdateDownloadPolicy.SOURCE_MODE_AUTO : configured;
+    }
+
+    /** Keeps updater source routing in sync when the user explicitly toggles GitHub Mirror in Download Settings. */
+    public static void syncFromGlobalGithubMirror(Context context, boolean githubMirror) {
+        if (context == null) return;
+        String nextMode = githubMirror ? UpdateDownloadPolicy.SOURCE_MODE_AUTO : UpdateDownloadPolicy.SOURCE_MODE_DIRECT;
+        boolean preferMirror = githubMirror && !isVpnOrProxyActive(context);
+        String effectiveKind = preferMirror
             ? UpdateDownloadPolicy.SOURCE_MODE_MIRROR
             : UpdateDownloadPolicy.SOURCE_MODE_DIRECT;
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(PREF_SOURCE_MODE, nextMode)
+            .putString(PREF_ACTIVE_SOURCE_KIND, effectiveKind)
+            .putString(PREF_ACTIVE_SOURCE_HOST, UpdateDownloadPolicy.SOURCE_MODE_DIRECT.equals(effectiveKind) ? UpdateDownloadPolicy.GITHUB_HOST : "")
+            .apply();
+        reapplyActiveDownloadConstraints(context);
+    }
+
+    static boolean requiresUnmeteredNetwork(boolean taskWifiOnly, boolean globalWifiOnly) {
+        return taskWifiOnly || globalWifiOnly;
     }
 
     static void recordActiveTransferSource(Context context, URL candidate) {
@@ -231,12 +290,11 @@ public final class YachiyoUpdatePlugin extends Plugin {
     @PluginMethod
     public void getDownloadSource(PluginCall call) {
         Context context = getContext();
-        String configured = configuredSourceMode(context);
+        String mode = activeSourceMode(context);
         boolean preferMirror = shouldPreferMirror(context);
         String effectiveKind = preferMirror
             ? UpdateDownloadPolicy.SOURCE_MODE_MIRROR
             : UpdateDownloadPolicy.SOURCE_MODE_DIRECT;
-        String mode = configured.isEmpty() ? effectiveKind : configured;
         SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         String activeKind = prefs.getString(PREF_ACTIVE_SOURCE_KIND, effectiveKind);
         String activeHost = prefs.getString(PREF_ACTIVE_SOURCE_HOST, "");
@@ -310,72 +368,94 @@ public final class YachiyoUpdatePlugin extends Plugin {
                     boolean vpnActive = YachiyoDownloadSettingsPlugin.isVpnTransportActive(appContext);
                     boolean vpnOrProxyActive = isVpnOrProxyActive(appContext);
                     boolean preferMirror = shouldPreferMirror(appContext);
-                    String effectiveMode = preferMirror
-                        ? UpdateDownloadPolicy.SOURCE_MODE_MIRROR
-                        : UpdateDownloadPolicy.SOURCE_MODE_DIRECT;
-                    String reportedMode = configuredMode.isEmpty() ? effectiveMode : configuredMode;
+                    String reportedMode = configuredMode.isEmpty() ? UpdateDownloadPolicy.SOURCE_MODE_AUTO : configuredMode;
 
                     ReleaseFetchOutcome staleMirrorFallback = null;
                     if (!directOnly && (preferMirror || vpnOrProxyActive)) {
                         List<URL> manifestUrls = UpdateDownloadPolicy.manifestCandidateUrls(preferMirror, vpnOrProxyActive);
-                        ReleaseFetchOutcome manifestOutcome = tryFetchLatestManifestJson(appContext, manifestUrls, currentVersion, vpnActive);
-                        if (manifestOutcome != null && !manifestOutcome.notFound) {
-                            if (!manifestOutcome.needsOfficialCrossCheck) {
-                                JSObject response = buildManifestReleaseCheckResponse(
-                                    manifestOutcome.body,
+                        URL officialApiUrl = new URL(UpdateDownloadPolicy.LATEST_RELEASE_API_URL);
+                        Set<Call> parallelApiCalls = ConcurrentHashMap.newKeySet();
+                        long raceStartedAt = System.currentTimeMillis();
+                        // Probe official api.github.com in parallel with a short timeout during round 1 so
+                        // CN up-to-date checks avoid a 15-21s two-stage serial stall while still allowing
+                        // reachable official GitHub to override stale mirrors.
+                        Future<ReleaseFetchOutcome> parallelOfficialApi = metadataExecutor.submit(() ->
+                            fetchSingleReleaseEndpoint(
+                                appContext,
+                                officialApiUrl,
+                                vpnActive,
+                                OFFICIAL_PROBE_CONNECT_TIMEOUT_MS,
+                                OFFICIAL_PROBE_READ_TIMEOUT_MS,
+                                parallelApiCalls
+                            )
+                        );
+                        try {
+                            ReleaseFetchOutcome manifestOutcome = tryFetchLatestManifestJson(appContext, manifestUrls, currentVersion, vpnActive);
+                            if (manifestOutcome != null && !manifestOutcome.notFound) {
+                                if (!manifestOutcome.needsOfficialCrossCheck) {
+                                    JSObject response = buildManifestReleaseCheckResponse(
+                                        manifestOutcome.body,
+                                        currentVersion,
+                                        installedVersionCode,
+                                        primaryAbi,
+                                        reportedMode,
+                                        manifestOutcome.host
+                                    );
+                                    call.resolve(response);
+                                    return;
+                                }
+                                staleMirrorFallback = manifestOutcome;
+                                long remainingProbeMs = Math.max(
+                                    250L,
+                                    OFFICIAL_PROBE_TOTAL_WAIT_MS - (System.currentTimeMillis() - raceStartedAt)
+                                );
+                                try {
+                                    ReleaseFetchOutcome officialOutcome = parallelOfficialApi.get(remainingProbeMs, TimeUnit.MILLISECONDS);
+                                    if (officialOutcome != null && !officialOutcome.notFound) {
+                                        JSObject response = buildReleaseCheckResponse(
+                                            officialOutcome.body,
+                                            currentVersion,
+                                            primaryAbi,
+                                            reportedMode,
+                                            officialOutcome.host
+                                        );
+                                        call.resolve(response);
+                                        return;
+                                    }
+                                } catch (Exception ignored) {
+                                    // Official API unreachable/timed out; fall back to multi-mirror manifest immediately.
+                                }
+                                JSObject fallbackResponse = buildManifestReleaseCheckResponse(
+                                    staleMirrorFallback.body,
                                     currentVersion,
                                     installedVersionCode,
                                     primaryAbi,
                                     reportedMode,
-                                    manifestOutcome.host
+                                    staleMirrorFallback.host
                                 );
-                                call.resolve(response);
+                                call.resolve(fallbackResponse);
                                 return;
                             }
-                            // All responding third-party mirrors claimed no newer version; cross-check official
-                            // api.github.com once so a stale or hijacked mirror CDN can never freeze updates.
-                            staleMirrorFallback = manifestOutcome;
+                            // Manifest unavailable on all mirrors; try already-in-flight official API result first.
+                            try {
+                                ReleaseFetchOutcome officialOutcome = parallelOfficialApi.get(
+                                    Math.max(500L, OFFICIAL_PROBE_TOTAL_WAIT_MS - (System.currentTimeMillis() - raceStartedAt)),
+                                    TimeUnit.MILLISECONDS
+                                );
+                                if (officialOutcome != null) {
+                                    resolveApiOutcome(call, officialOutcome, currentVersion, primaryAbi, reportedMode);
+                                    return;
+                                }
+                            } catch (Exception ignored) {}
+                        } finally {
+                            cancelCalls(parallelApiCalls);
+                            parallelOfficialApi.cancel(true);
                         }
                     }
 
                     List<URL> endpoints = UpdateDownloadPolicy.releaseApiCandidateUrls(preferMirror);
-                    ReleaseFetchOutcome outcome;
-                    try {
-                        outcome = fetchLatestReleaseJson(appContext, endpoints, vpnActive);
-                    } catch (Exception officialError) {
-                        if (staleMirrorFallback != null) {
-                            JSObject response = buildManifestReleaseCheckResponse(
-                                staleMirrorFallback.body,
-                                currentVersion,
-                                installedVersionCode,
-                                primaryAbi,
-                                reportedMode,
-                                staleMirrorFallback.host
-                            );
-                            call.resolve(response);
-                            return;
-                        }
-                        throw officialError;
-                    }
-                    if (outcome.notFound) {
-                        JSObject upToDate = new JSObject();
-                        upToDate.put("available", false)
-                            .put("upToDate", true)
-                            .put("currentVersion", currentVersion)
-                            .put("primaryAbi", primaryAbi)
-                            .put("sourceMode", reportedMode)
-                            .put("metadataHost", outcome.host);
-                        call.resolve(upToDate);
-                        return;
-                    }
-                    JSObject response = buildReleaseCheckResponse(
-                        outcome.body,
-                        currentVersion,
-                        primaryAbi,
-                        reportedMode,
-                        outcome.host
-                    );
-                    call.resolve(response);
+                    ReleaseFetchOutcome outcome = fetchLatestReleaseJson(appContext, endpoints, vpnActive);
+                    resolveApiOutcome(call, outcome, currentVersion, primaryAbi, reportedMode);
                 } catch (Exception error) {
                     call.reject(fixedReason(error, "update_check_failed"));
                 }
@@ -383,6 +463,34 @@ public final class YachiyoUpdatePlugin extends Plugin {
         } catch (RejectedExecutionException rejected) {
             call.reject("update_plugin_disposed");
         }
+    }
+
+    private static void resolveApiOutcome(
+        PluginCall call,
+        ReleaseFetchOutcome outcome,
+        String currentVersion,
+        String primaryAbi,
+        String reportedMode
+    ) throws Exception {
+        if (outcome.notFound) {
+            JSObject upToDate = new JSObject();
+            upToDate.put("available", false)
+                .put("upToDate", true)
+                .put("currentVersion", currentVersion)
+                .put("primaryAbi", primaryAbi)
+                .put("sourceMode", reportedMode)
+                .put("metadataHost", outcome.host);
+            call.resolve(upToDate);
+            return;
+        }
+        JSObject response = buildReleaseCheckResponse(
+            outcome.body,
+            currentVersion,
+            primaryAbi,
+            reportedMode,
+            outcome.host
+        );
+        call.resolve(response);
     }
 
     private static String resolveInstalledVersion(Context context, String fallback) {
@@ -449,16 +557,24 @@ public final class YachiyoUpdatePlugin extends Plugin {
     }
 
     private ReleaseFetchOutcome fetchLatestReleaseJson(Context context, List<URL> endpoints, boolean vpnActive) throws Exception {
-        ExecutorService racePool = Executors.newFixedThreadPool(Math.min(endpoints.size(), 6), runnable -> {
+        ExecutorService racePool = Executors.newFixedThreadPool(Math.min(endpoints.size(), 8), runnable -> {
             Thread thread = new Thread(runnable, "yachiyo-update-api-race");
             thread.setDaemon(true);
             return thread;
         });
         CompletionService<ReleaseFetchOutcome> completion = new ExecutorCompletionService<>(racePool);
         List<Future<ReleaseFetchOutcome>> futures = new ArrayList<>();
+        Set<Call> trackedCalls = ConcurrentHashMap.newKeySet();
         try {
             for (URL endpoint : endpoints) {
-                futures.add(completion.submit(() -> fetchSingleReleaseEndpoint(context, endpoint, vpnActive)));
+                futures.add(completion.submit(() -> fetchSingleReleaseEndpoint(
+                    context,
+                    endpoint,
+                    vpnActive,
+                    RELEASE_CHECK_CONNECT_TIMEOUT_MS,
+                    RELEASE_CHECK_READ_TIMEOUT_MS,
+                    trackedCalls
+                )));
             }
             long deadline = System.currentTimeMillis() + RELEASE_CHECK_TOTAL_WAIT_MS;
             Exception lastError = null;
@@ -484,6 +600,7 @@ public final class YachiyoUpdatePlugin extends Plugin {
             }
             throw lastError != null ? lastError : new IOException("update_check_timeout");
         } finally {
+            cancelCalls(trackedCalls);
             for (Future<ReleaseFetchOutcome> future : futures) future.cancel(true);
             racePool.shutdownNow();
         }
@@ -495,12 +612,15 @@ public final class YachiyoUpdatePlugin extends Plugin {
         String currentVersion,
         boolean vpnActive
     ) {
+        Set<Call> trackedCalls = ConcurrentHashMap.newKeySet();
         return raceManifestEndpoints(
             endpoints,
             currentVersion,
             MANIFEST_TOTAL_WAIT_MS,
             MANIFEST_NEWER_GRACE_MS,
-            endpoint -> fetchSingleManifestEndpoint(context, endpoint, vpnActive)
+            MANIFEST_CONSENSUS_GRACE_MS,
+            endpoint -> fetchSingleManifestEndpoint(context, endpoint, vpnActive, trackedCalls),
+            () -> cancelCalls(trackedCalls)
         );
     }
 
@@ -518,8 +638,20 @@ public final class YachiyoUpdatePlugin extends Plugin {
         long newerGraceMs,
         ManifestFetcher fetcher
     ) {
+        return raceManifestEndpoints(endpoints, currentVersion, totalWaitMs, newerGraceMs, MANIFEST_CONSENSUS_GRACE_MS, fetcher, null);
+    }
+
+    static ReleaseFetchOutcome raceManifestEndpoints(
+        List<URL> endpoints,
+        String currentVersion,
+        long totalWaitMs,
+        long newerGraceMs,
+        long consensusGraceMs,
+        ManifestFetcher fetcher,
+        Runnable cancelActiveCalls
+    ) {
         if (endpoints == null || endpoints.isEmpty()) return null;
-        ExecutorService racePool = Executors.newFixedThreadPool(Math.min(endpoints.size(), 6), runnable -> {
+        ExecutorService racePool = Executors.newFixedThreadPool(Math.min(endpoints.size(), 8), runnable -> {
             Thread thread = new Thread(runnable, "yachiyo-update-manifest-race");
             thread.setDaemon(true);
             return thread;
@@ -532,8 +664,10 @@ public final class YachiyoUpdatePlugin extends Plugin {
             }
             long hardDeadline = System.currentTimeMillis() + Math.max(1L, totalWaitMs);
             long firstNewerAt = -1L;
+            long consensusReachedAt = -1L;
             ReleaseFetchOutcome bestNewer = null;
             ReleaseFetchOutcome bestAny = null;
+            Map<String, Set<String>> mirrorHostsByTag = new HashMap<>();
             int completed = 0;
             while (completed < futures.size()) {
                 long now = System.currentTimeMillis();
@@ -543,6 +677,8 @@ public final class YachiyoUpdatePlugin extends Plugin {
                     if (firstNewerAt > 0) {
                         remaining = Math.min(remaining, (firstNewerAt + Math.max(0L, newerGraceMs)) - now);
                     }
+                } else if (consensusReachedAt > 0 && consensusGraceMs >= 0L) {
+                    remaining = Math.min(remaining, (consensusReachedAt + consensusGraceMs) - now);
                 }
                 if (remaining <= 0) break;
                 Future<ReleaseFetchOutcome> ready = completion.poll(remaining, TimeUnit.MILLISECONDS);
@@ -559,6 +695,12 @@ public final class YachiyoUpdatePlugin extends Plugin {
                     } else if (outcome.officialSource && bestNewer == null) {
                         // Official GitHub manifest itself confirms no newer release is published.
                         return outcome;
+                    } else if (!outcome.officialSource && !outcome.tagName.isEmpty()) {
+                        Set<String> hosts = mirrorHostsByTag.computeIfAbsent(outcome.tagName, ignored -> new HashSet<>());
+                        if (outcome.host != null && !outcome.host.isEmpty()) hosts.add(outcome.host);
+                        if (consensusReachedAt < 0 && hosts.size() >= MANIFEST_CONSENSUS_MIN_MIRRORS) {
+                            consensusReachedAt = System.currentTimeMillis();
+                        }
                     }
                 } catch (Exception ignored) {}
             }
@@ -571,9 +713,18 @@ public final class YachiyoUpdatePlugin extends Plugin {
             Thread.currentThread().interrupt();
             return null;
         } finally {
+            if (cancelActiveCalls != null) cancelActiveCalls.run();
             for (Future<ReleaseFetchOutcome> future : futures) future.cancel(true);
             racePool.shutdownNow();
         }
+    }
+
+    private static void cancelCalls(Set<Call> calls) {
+        if (calls == null || calls.isEmpty()) return;
+        for (Call call : calls) {
+            try { call.cancel(); } catch (Exception ignored) {}
+        }
+        calls.clear();
     }
 
     private static ReleaseFetchOutcome pickFresherOutcome(ReleaseFetchOutcome currentBest, ReleaseFetchOutcome candidate) {
@@ -584,7 +735,12 @@ public final class YachiyoUpdatePlugin extends Plugin {
         return currentBest;
     }
 
-    private static ReleaseFetchOutcome fetchSingleManifestEndpoint(Context context, URL initial, boolean vpnActive) throws Exception {
+    private static ReleaseFetchOutcome fetchSingleManifestEndpoint(
+        Context context,
+        URL initial,
+        boolean vpnActive,
+        Set<Call> trackedCalls
+    ) throws Exception {
         URL current = initial;
         for (int redirects = 0; redirects <= UpdateDownloadPolicy.MAX_REDIRECTS; redirects++) {
             UpdateDownloadPolicy.requireAllowedManifestRedirect(current);
@@ -595,7 +751,9 @@ public final class YachiyoUpdatePlugin extends Plugin {
                 .header("Accept-Encoding", "identity")
                 .header("User-Agent", "Yachiyo-Claw-Android-Updater")
                 .build();
-            try (Response response = client.newCall(request).execute()) {
+            Call call = client.newCall(request);
+            if (trackedCalls != null) trackedCalls.add(call);
+            try (Response response = call.execute()) {
                 int status = response.code();
                 if (status >= 300 && status < 400) {
                     String location = response.header("Location");
@@ -655,23 +813,34 @@ public final class YachiyoUpdatePlugin extends Plugin {
                         false
                     );
                 }
+            } finally {
+                if (trackedCalls != null) trackedCalls.remove(call);
             }
         }
         throw new IllegalStateException("update_redirect_limit");
     }
 
-    private static ReleaseFetchOutcome fetchSingleReleaseEndpoint(Context context, URL initial, boolean vpnActive) throws Exception {
+    private static ReleaseFetchOutcome fetchSingleReleaseEndpoint(
+        Context context,
+        URL initial,
+        boolean vpnActive,
+        int connectTimeoutMs,
+        int readTimeoutMs,
+        Set<Call> trackedCalls
+    ) throws Exception {
         URL current = initial;
         for (int redirects = 0; redirects <= UpdateDownloadPolicy.MAX_REDIRECTS; redirects++) {
             UpdateDownloadPolicy.requireAllowedReleaseApiUrl(current);
-            OkHttpClient client = httpClientFor(context, current, RELEASE_CHECK_CONNECT_TIMEOUT_MS, RELEASE_CHECK_READ_TIMEOUT_MS, vpnActive);
+            OkHttpClient client = httpClientFor(context, current, connectTimeoutMs, readTimeoutMs, vpnActive);
             Request request = new Request.Builder()
                 .url(current)
                 .header("Accept", "application/vnd.github+json")
                 .header("Accept-Encoding", "identity")
                 .header("User-Agent", "Yachiyo-Claw-Android-Updater")
                 .build();
-            try (Response response = client.newCall(request).execute()) {
+            Call call = client.newCall(request);
+            if (trackedCalls != null) trackedCalls.add(call);
+            try (Response response = call.execute()) {
                 int status = response.code();
                 if (status >= 300 && status < 400) {
                     String location = response.header("Location");
@@ -706,6 +875,8 @@ public final class YachiyoUpdatePlugin extends Plugin {
                     }
                     return new ReleaseFetchOutcome(false, body, UpdateDownloadPolicy.sourceHostForUrl(initial));
                 }
+            } finally {
+                if (trackedCalls != null) trackedCalls.remove(call);
             }
         }
         throw new IllegalStateException("update_redirect_limit");
@@ -871,11 +1042,13 @@ public final class YachiyoUpdatePlugin extends Plugin {
         final URL canonicalSidecarUrl;
         final String providedDigest;
         final long expectedSize = Math.max(0L, NativeCallValues.getLong(call, "size", 0L));
+        final boolean taskWifiOnly = Boolean.TRUE.equals(call.getBoolean("wifiOnly", false));
         try {
             version = UpdateDownloadPolicy.safeVersion(call.getString("version"));
             String requestedMode = call.getString("sourceMode");
             if (requestedMode != null && !requestedMode.trim().isEmpty()) {
-                persistDownloadSourcePreference(getContext(), UpdateDownloadPolicy.normalizeSourceMode(requestedMode));
+                // Validate syntax only: NEVER overwrite persisted auto/mirror/direct preference on download click.
+                UpdateDownloadPolicy.normalizeSourceMode(requestedMode);
             }
             // Persist the canonical official GitHub release URL so the worker can probe & fail over
             // across CN mirrors and official GitHub dynamically, and honor live source switches.
@@ -897,7 +1070,7 @@ public final class YachiyoUpdatePlugin extends Plugin {
         }
 
         try {
-            File ready = loadAndVerifyPersistedFile();
+            File ready = loadAndVerifyPersistedFile(true);
             if (ready.getName().equals("update-" + version + ".apk")) {
                 JSObject event = new JSObject().put("version", version);
                 notifyListeners("downloaded", event, true);
@@ -907,7 +1080,7 @@ public final class YachiyoUpdatePlugin extends Plugin {
         } catch (Exception ignored) {}
 
         clearVerifiedUpdateIfDifferent(version);
-        persistPendingUpdate(version, canonicalApkUrl, expectedSize, providedDigest, canonicalSidecarUrl);
+        persistPendingUpdate(version, canonicalApkUrl, expectedSize, providedDigest, canonicalSidecarUrl, taskWifiOnly);
         File partial = new File(new File(getContext().getFilesDir(), UPDATE_DIR), "update-" + version + ".apk.partial");
         long resumable = DownloadTransfer.resumableBytes(partial, expectedSize);
         DownloadTaskStore.update(
@@ -952,7 +1125,7 @@ public final class YachiyoUpdatePlugin extends Plugin {
                     .put("activeSourceKind", activeKind == null || activeKind.isEmpty() ? effectiveKind : activeKind)
                     .put("activeSourceHost", activeHost == null ? "" : activeHost);
                 try {
-                    File apk = loadAndVerifyPersistedFile();
+                    File apk = loadAndVerifyPersistedFile(false);
                     String name = apk.getName();
                     String version = name.startsWith("update-") && name.endsWith(".apk")
                         ? name.substring(7, name.length() - 4)
@@ -1027,7 +1200,14 @@ public final class YachiyoUpdatePlugin extends Plugin {
         DownloadTransfer.discard(partial);
     }
 
-    private void persistPendingUpdate(String version, URL canonicalApkUrl, long size, String digest, URL canonicalSidecarUrl) {
+    private void persistPendingUpdate(
+        String version,
+        URL canonicalApkUrl,
+        long size,
+        String digest,
+        URL canonicalSidecarUrl,
+        boolean taskWifiOnly
+    ) {
         String effectiveKind = shouldPreferMirror(getContext())
             ? UpdateDownloadPolicy.SOURCE_MODE_MIRROR
             : UpdateDownloadPolicy.SOURCE_MODE_DIRECT;
@@ -1037,6 +1217,7 @@ public final class YachiyoUpdatePlugin extends Plugin {
             .putLong(PREF_PENDING_SIZE, size)
             .putString(PREF_PENDING_DIGEST, digest)
             .putString(PREF_PENDING_SIDECAR, canonicalSidecarUrl == null ? "" : canonicalSidecarUrl.toString())
+            .putBoolean(PREF_PENDING_WIFI_ONLY, taskWifiOnly)
             .putString(PREF_ACTIVE_SOURCE_KIND, effectiveKind)
             .putString(PREF_ACTIVE_SOURCE_HOST, UpdateDownloadPolicy.SOURCE_MODE_DIRECT.equals(effectiveKind) ? UpdateDownloadPolicy.GITHUB_HOST : "")
             .apply();
@@ -1080,6 +1261,12 @@ public final class YachiyoUpdatePlugin extends Plugin {
         }
         boolean preferMirror = shouldPreferMirror(context);
         String sourceMode = configuredSourceMode(context);
+        boolean taskWifiOnly = prefs.getBoolean(PREF_PENDING_WIFI_ONLY, false);
+        boolean requireUnmetered = requiresUnmeteredNetwork(taskWifiOnly, YachiyoDownloadSettingsPlugin.wifiOnly(context));
+        Constraints constraints = new Constraints.Builder()
+            .setRequiredNetworkType(requireUnmetered ? NetworkType.UNMETERED : NetworkType.CONNECTED)
+            .setRequiresStorageNotLow(true)
+            .build();
         Data input = new Data.Builder()
             .putString(YachiyoUpdateWorker.VERSION, version)
             .putString(YachiyoUpdateWorker.URL_KEY, canonicalUrl)
@@ -1091,7 +1278,7 @@ public final class YachiyoUpdatePlugin extends Plugin {
             .build();
         OneTimeWorkRequest request = new OneTimeWorkRequest.Builder(YachiyoUpdateWorker.class)
             .setInputData(input)
-            .setConstraints(YachiyoDownloadSettingsPlugin.constraints(context))
+            .setConstraints(constraints)
             .addTag("yachiyo-update")
             .build();
         // Claim active worker UUID before ExistingWorkPolicy.REPLACE so Android 11 (API 30) superseded
@@ -1110,7 +1297,7 @@ public final class YachiyoUpdatePlugin extends Plugin {
 
     private void clearVerifiedUpdateIfDifferent(String version) {
         try {
-            File verified = loadAndVerifyPersistedFile();
+            File verified = loadAndVerifyPersistedFile(false);
             if (verified.getName().equals("update-" + version + ".apk")) return;
             if (!verified.delete()) verified.deleteOnExit();
         } catch (Exception ignored) {}
@@ -1118,6 +1305,7 @@ public final class YachiyoUpdatePlugin extends Plugin {
     }
 
     private void clearUninstallableVerifiedUpdate() {
+        verifiedApkCache = null;
         SharedPreferences prefs = getContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         String path = prefs.getString(PREF_FILE, null);
         if (path != null) {
@@ -1134,7 +1322,7 @@ public final class YachiyoUpdatePlugin extends Plugin {
             if ("completed".equals(status)) {
                 DownloadTaskStore.remove(getContext(), "update-" + pendingVersion);
                 editor.remove(PREF_PENDING_VERSION).remove(PREF_PENDING_URL).remove(PREF_PENDING_SIZE)
-                    .remove(PREF_PENDING_DIGEST).remove(PREF_PENDING_SIDECAR);
+                    .remove(PREF_PENDING_DIGEST).remove(PREF_PENDING_SIDECAR).remove(PREF_PENDING_WIFI_ONLY);
             }
         }
         editor.apply();
@@ -1181,8 +1369,8 @@ public final class YachiyoUpdatePlugin extends Plugin {
         try {
             executor.submit(() -> {
                 try {
-                    // loadAndVerifyPersistedFile() verifies path containment, SHA-256, signing lineage, and versionCode.
-                    File apk = loadAndVerifyPersistedFile();
+                    // loadAndVerifyPersistedFile(true) forces fresh SHA-256, signing lineage, and versionCode checks.
+                    File apk = loadAndVerifyPersistedFile(true);
                     Uri uri = FileProvider.getUriForFile(getContext(), getContext().getPackageName() + ".fileprovider", apk);
                     Intent install = new Intent(Intent.ACTION_VIEW);
                     install.setDataAndType(uri, APK_MIME);
@@ -1218,16 +1406,27 @@ public final class YachiyoUpdatePlugin extends Plugin {
 
     /**
      * Resolves the persisted verified APK, re-checking its SHA-256 and that it lives inside the
-     * app-private verified-updates directory (the same {@code filesDir} location the worker writes to).
+     * app-private verified-updates directory. Status polls may hit the {@code (path, size, mtime)}
+     * cache; installation ALWAYS passes {@code forceFullVerify = true}.
      */
-    private File loadAndVerifyPersistedFile() throws Exception {
+    private File loadAndVerifyPersistedFile(boolean forceFullVerify) throws Exception {
         SharedPreferences prefs = getContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         String path = prefs.getString(PREF_FILE, null);
         String expected = UpdateDownloadPolicy.parseSha256(prefs.getString(PREF_DIGEST, null));
         File verifiedRoot = new File(getContext().getFilesDir(), UPDATE_DIR).getCanonicalFile();
         File apk = path == null ? null : new File(path).getCanonicalFile();
         if (apk == null || expected == null || !apk.isFile() || !apk.getParentFile().equals(verifiedRoot)) {
+            verifiedApkCache = null;
             throw new IOException("verified_update_missing");
+        }
+        long size = apk.length();
+        long mtime = apk.lastModified();
+        long installedVersionCode = resolveInstalledVersionCode(getContext());
+        if (!forceFullVerify) {
+            VerifiedApkSnapshot cached = verifiedApkCache;
+            if (cached != null && cached.matches(apk.getPath(), size, mtime, expected, installedVersionCode)) {
+                return apk;
+            }
         }
         MessageDigest digest = MessageDigest.getInstance("SHA-256");
         try (InputStream input = new BufferedInputStream(new FileInputStream(apk))) {
@@ -1235,10 +1434,14 @@ public final class YachiyoUpdatePlugin extends Plugin {
             int read;
             while ((read = input.read(buffer)) != -1) digest.update(buffer, 0, read);
         }
-        if (!MessageDigest.isEqual(hexBytes(expected), digest.digest())) throw new IOException("update_digest_mismatch");
+        if (!MessageDigest.isEqual(hexBytes(expected), digest.digest())) {
+            verifiedApkCache = null;
+            throw new IOException("update_digest_mismatch");
+        }
         // A verified package must still be newer than the app currently installed. This also
         // invalidates a previously downloaded APK immediately after a successful upgrade.
         UpdatePackageVerifier.requireTrusted(getContext(), apk);
+        verifiedApkCache = new VerifiedApkSnapshot(apk.getPath(), size, mtime, expected, installedVersionCode);
         return apk;
     }
 

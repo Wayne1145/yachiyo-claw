@@ -2,6 +2,7 @@ import type { Message, Session } from '@shared/types'
 import { v4 as uuidv4 } from 'uuid'
 import * as chatStore from '../chatStore'
 import type { MessageForkEntry, MessageLocation } from './types'
+import { sanitizeArchivedMessages } from './utils'
 
 /**
  * Find the location of a message within a session (root messages or thread messages)
@@ -197,14 +198,18 @@ function switchForkInMessages(
   const newPosition =
     direction === 'next' ? (adjustedCurrentPosition + 1) % total : (adjustedCurrentPosition - 1 + total) % total
 
-  const branchMessages = updatedLists[newPosition]?.messages ?? []
+  const branchMessages = sanitizeArchivedMessages(updatedLists[newPosition]?.messages ?? [])
+  const sanitizedCurrentTail =
+    !isCurrentBranchEmpty && adjustedCurrentPosition !== newPosition
+      ? sanitizeArchivedMessages(currentTail)
+      : currentTail
 
   const finalLists = updatedLists.map((list, index) => {
-    // If we didn't remove current branch, save currentTail to it
+    // If we didn't remove current branch, cancel active streams and save sanitized currentTail to it
     if (!isCurrentBranchEmpty && index === adjustedCurrentPosition && adjustedCurrentPosition !== newPosition) {
       return {
         ...list,
-        messages: currentTail,
+        messages: sanitizedCurrentTail,
       }
     }
     if (index === newPosition) {
@@ -253,6 +258,7 @@ function buildCreateForkPatch(session: Session, forkMessageId: string): Partial<
       if (backupMessages.length === 0) {
         return null
       }
+      const sanitizedBackupMessages = sanitizeArchivedMessages(backupMessages)
 
       const storedListId = `fork_list_${uuidv4()}`
       const newBranchId = `fork_list_${uuidv4()}`
@@ -260,7 +266,7 @@ function buildCreateForkPatch(session: Session, forkMessageId: string): Partial<
         index === forkEntry.position
           ? {
               id: storedListId,
-              messages: backupMessages,
+              messages: sanitizedBackupMessages,
             }
           : list
       )
@@ -296,6 +302,10 @@ function buildDeleteForkPatch(session: Session, forkMessageId: string): Partial<
         return null
       }
 
+      const discardedMessages = messages.slice(forkMessageIndex + 1)
+      if (discardedMessages.length > 0) {
+        sanitizeArchivedMessages(discardedMessages)
+      }
       const trimmedMessages = messages.slice(0, forkMessageIndex + 1)
       const remainingLists = forkEntry.lists.filter((_, index) => index !== forkEntry.position)
 
@@ -307,7 +317,7 @@ function buildDeleteForkPatch(session: Session, forkMessageId: string): Partial<
       }
 
       const nextPosition = Math.min(forkEntry.position, remainingLists.length - 1)
-      const carryMessages = remainingLists[nextPosition]?.messages ?? []
+      const carryMessages = sanitizeArchivedMessages(remainingLists[nextPosition]?.messages ?? [])
       const updatedLists = remainingLists.map((list, index) =>
         index === nextPosition
           ? {
@@ -340,15 +350,16 @@ function buildExpandForkPatch(session: Session, forkMessageId: string): Partial<
         return null
       }
 
-      const mergedMessages = forkEntry.lists.flatMap((list) => list.messages)
+      const sanitizedMessages = sanitizeArchivedMessages(messages)
+      const mergedMessages = sanitizeArchivedMessages(forkEntry.lists.flatMap((list) => list.messages))
       if (mergedMessages.length === 0) {
         return {
-          messages,
+          messages: sanitizedMessages,
           forkEntry: null,
         }
       }
       return {
-        messages: messages.concat(mergedMessages),
+        messages: sanitizedMessages.concat(mergedMessages),
         forkEntry: null,
       }
     }

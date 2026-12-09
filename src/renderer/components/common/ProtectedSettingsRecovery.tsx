@@ -49,7 +49,7 @@ export function ProtectedSettingsRecovery({ onReset }: ProtectedSettingsRecovery
     <MantineProvider defaultColorScheme="auto">
       <Box
         component="main"
-        mih="100dvh"
+        className="yachiyo-viewport-min-screen"
         px="md"
         style={{
           alignItems: 'center',
@@ -60,9 +60,9 @@ export function ProtectedSettingsRecovery({ onReset }: ProtectedSettingsRecovery
           paddingTop: 'max(24px, env(safe-area-inset-top))',
         }}
       >
-        <Paper withBorder radius="md" shadow="sm" p={{ base: 'lg', sm: 'xl' }} w="100%" maw={440}>
+        <Paper withBorder radius="lg" shadow="sm" p={{ base: 'lg', sm: 'xl' }} w="100%" maw={440}>
           <Stack gap="lg">
-            <ThemeIcon color="teal" variant="light" size={48} radius="md">
+            <ThemeIcon color="blue" variant="light" size={48} radius="md">
               <IconLockExclamation size={26} stroke={1.8} />
             </ThemeIcon>
 
@@ -76,7 +76,13 @@ export function ProtectedSettingsRecovery({ onReset }: ProtectedSettingsRecovery
             </Stack>
 
             {!confirming ? (
-              <Button leftSection={<IconRefresh size={18} />} onClick={() => setConfirming(true)} fullWidth>
+              <Button
+                leftSection={<IconRefresh size={18} />}
+                onClick={() => setConfirming(true)}
+                fullWidth
+                radius="xl"
+                mih={44}
+              >
                 {labels.reset}
               </Button>
             ) : (
@@ -91,18 +97,22 @@ export function ProtectedSettingsRecovery({ onReset }: ProtectedSettingsRecovery
                     loading={resetting}
                     onClick={handleReset}
                     fullWidth
+                    radius="xl"
                     styles={{
                       label: { lineHeight: 1.35, whiteSpace: 'normal' },
-                      root: { height: 'auto', minHeight: 40 },
+                      root: { height: 'auto', minHeight: 44 },
                     }}
                   >
                     {labels.confirm}
                   </Button>
                   <Button
-                    variant="default"
+                    color="gray"
+                    variant="light"
                     leftSection={<IconX size={18} />}
                     disabled={resetting}
                     fullWidth
+                    radius="xl"
+                    mih={44}
                     onClick={() => {
                       setConfirming(false)
                       setFailed(false)

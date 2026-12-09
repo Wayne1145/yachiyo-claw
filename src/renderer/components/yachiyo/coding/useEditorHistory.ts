@@ -1,6 +1,7 @@
 import { useCallback, useRef, useState } from 'react'
 
 export const EDITOR_HISTORY_MAX_STEPS = 100
+export const EDITOR_HISTORY_MAX_BYTES = 16 * 1024 * 1024
 export const EDITOR_HISTORY_COALESCE_MS = 350
 
 export interface EditorHistorySnapshot {
@@ -15,6 +16,47 @@ export interface EditorHistoryState {
   future: EditorHistorySnapshot[]
   lastEditAt: number
   lastEditKind: 'typing' | 'immediate' | null
+}
+
+/** Estimates UTF-16 memory footprint of a snapshot in bytes. */
+export function estimateSnapshotBytes(snapshot: EditorHistorySnapshot): number {
+  return snapshot.value.length * 2 + 64
+}
+
+export function estimateHistoryBytes(state: EditorHistoryState): number {
+  let total = estimateSnapshotBytes(state.present)
+  for (const item of state.past) total += estimateSnapshotBytes(item)
+  for (const item of state.future) total += estimateSnapshotBytes(item)
+  return total
+}
+
+function enforceHistoryBudget(
+  past: EditorHistorySnapshot[],
+  present: EditorHistorySnapshot,
+  future: EditorHistorySnapshot[],
+  maxBytes = EDITOR_HISTORY_MAX_BYTES
+): { past: EditorHistorySnapshot[]; future: EditorHistorySnapshot[] } {
+  const trimmedPast =
+    past.length > EDITOR_HISTORY_MAX_STEPS ? past.slice(past.length - EDITOR_HISTORY_MAX_STEPS) : [...past]
+  const trimmedFuture =
+    future.length > EDITOR_HISTORY_MAX_STEPS ? future.slice(0, EDITOR_HISTORY_MAX_STEPS) : [...future]
+
+  let totalBytes = estimateSnapshotBytes(present)
+  for (const item of trimmedPast) totalBytes += estimateSnapshotBytes(item)
+  for (const item of trimmedFuture) totalBytes += estimateSnapshotBytes(item)
+
+  while (totalBytes > maxBytes && trimmedFuture.length > 0) {
+    const removed = trimmedFuture.pop()
+    if (removed) totalBytes -= estimateSnapshotBytes(removed)
+  }
+  while (totalBytes > maxBytes && trimmedPast.length > 1) {
+    const removed = trimmedPast.shift()
+    if (removed) totalBytes -= estimateSnapshotBytes(removed)
+  }
+  if (totalBytes > maxBytes && trimmedPast.length === 1 && estimateSnapshotBytes(trimmedPast[0]) > maxBytes) {
+    trimmedPast.shift()
+  }
+  return { past: trimmedPast, future: trimmedFuture }
 }
 
 /** Defaults cursor to 0,0 so undoing an edit near the top of a large file never jumps to EOF. */
@@ -86,15 +128,12 @@ export function pushEditorHistory(
       }
     : state.present
 
-  const nextPast =
-    state.past.length >= EDITOR_HISTORY_MAX_STEPS
-      ? [...state.past.slice(state.past.length - EDITOR_HISTORY_MAX_STEPS + 1), snapshotToSave]
-      : [...state.past, snapshotToSave]
+  const bounded = enforceHistoryBudget([...state.past, snapshotToSave], next, [])
 
   return {
-    past: nextPast,
+    past: bounded.past,
     present: next,
-    future: [],
+    future: bounded.future,
     lastEditAt: now,
     lastEditKind: immediate ? 'immediate' : 'typing',
   }
@@ -131,14 +170,11 @@ export function commitCompositionHistory(
       present: committed,
     }
   }
-  const nextPast =
-    state.past.length >= EDITOR_HISTORY_MAX_STEPS
-      ? [...state.past.slice(state.past.length - EDITOR_HISTORY_MAX_STEPS + 1), preComposition]
-      : [...state.past, preComposition]
+  const bounded = enforceHistoryBudget([...state.past, preComposition], committed, [])
   return {
-    past: nextPast,
+    past: bounded.past,
     present: committed,
-    future: [],
+    future: bounded.future,
     lastEditAt: now,
     lastEditKind: 'immediate',
   }
@@ -181,13 +217,12 @@ export function undoEditorHistory(
 ): { state: EditorHistoryState; snapshot: EditorHistorySnapshot } | null {
   if (state.past.length === 0) return null
   const previous = state.past[state.past.length - 1]
-  const nextPast = state.past.slice(0, -1)
-  const nextFuture = [state.present, ...state.future].slice(0, EDITOR_HISTORY_MAX_STEPS)
+  const bounded = enforceHistoryBudget(state.past.slice(0, -1), previous, [state.present, ...state.future])
   return {
     state: {
-      past: nextPast,
+      past: bounded.past,
       present: previous,
-      future: nextFuture,
+      future: bounded.future,
       lastEditAt: 0,
       lastEditKind: null,
     },
@@ -200,12 +235,12 @@ export function redoEditorHistory(
 ): { state: EditorHistoryState; snapshot: EditorHistorySnapshot } | null {
   if (state.future.length === 0) return null
   const [next, ...restFuture] = state.future
-  const nextPast = [...state.past, state.present].slice(-EDITOR_HISTORY_MAX_STEPS)
+  const bounded = enforceHistoryBudget([...state.past, state.present], next, restFuture)
   return {
     state: {
-      past: nextPast,
+      past: bounded.past,
       present: next,
-      future: restFuture,
+      future: bounded.future,
       lastEditAt: 0,
       lastEditKind: null,
     },
@@ -213,8 +248,18 @@ export function redoEditorHistory(
   }
 }
 
+function syncTextareaDomValue(el: HTMLTextAreaElement | null, value: string): void {
+  if (!el || el.value === value) return
+  el.value = value
+}
+
 function restoreTextareaSelection(el: HTMLTextAreaElement | null, start: number, end: number): void {
   if (!el) return
+  try {
+    el.setSelectionRange(start, end)
+  } catch {
+    // Ignore synchronous selection errors before focus settles.
+  }
   requestAnimationFrame(() => {
     try {
       el.setSelectionRange(start, end)
@@ -227,7 +272,6 @@ function restoreTextareaSelection(el: HTMLTextAreaElement | null, start: number,
 export function useEditorHistory(initialValue = '') {
   const [history, setHistory] = useState<EditorHistoryState>(() => createEditorHistoryState(initialValue, 0, 0))
   const historyRef = useRef(history)
-  historyRef.current = history
   const selectionRef = useRef<{ start: number; end: number }>({ start: 0, end: 0 })
   const composingRef = useRef(false)
   const preCompositionRef = useRef<EditorHistorySnapshot | null>(null)
@@ -298,8 +342,10 @@ export function useEditorHistory(initialValue = '') {
       options?: { immediate?: boolean; previousSelection?: { start: number; end: number } }
     ) => {
       if (composingRef.current) {
+        // Keep interim IME composition purely in ref so React never re-writes textarea DOM during Android composing span.
         const interim = updateCompositionBuffer(historyRef.current, next)
-        commit(interim)
+        historyRef.current = interim
+        selectionRef.current = { start: next.selectionStart, end: next.selectionEnd }
         return
       }
       const updated = pushEditorHistory(historyRef.current, next, {
@@ -337,6 +383,7 @@ export function useEditorHistory(initialValue = '') {
         caretOffsetFromStart
       )
       commit(updated)
+      syncTextareaDomValue(el, updated.present.value)
       if (el && document.activeElement !== el) {
         el.focus()
       }
@@ -353,6 +400,7 @@ export function useEditorHistory(initialValue = '') {
       if (!result) return false
       if (el && document.activeElement !== el) el.focus()
       commit(result.state)
+      syncTextareaDomValue(el, result.snapshot.value)
       restoreTextareaSelection(el, result.snapshot.selectionStart, result.snapshot.selectionEnd)
       return true
     },
@@ -367,6 +415,7 @@ export function useEditorHistory(initialValue = '') {
       if (!result) return false
       if (el && document.activeElement !== el) el.focus()
       commit(result.state)
+      syncTextareaDomValue(el, result.snapshot.value)
       restoreTextareaSelection(el, result.snapshot.selectionStart, result.snapshot.selectionEnd)
       return true
     },

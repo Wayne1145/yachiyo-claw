@@ -1452,21 +1452,30 @@ mod cold_start_and_pragma_tests {
             let engine = StorageEngine::open_with_keystore(&db_str, Arc::new(DummyKs))
                 .expect("open encrypted db");
 
-            // Verify WAL journal_size_limit = 8 MiB on writer and cache_size = -4000 on read pool.
+            // Verify cold-start keeps 0 eager WAL readers, writer uses 4 MiB cache & 8 MiB WAL cap,
+            // and contended read lazily opens 2 readers with 2 MiB cache each (8 MiB peak total).
+            assert_eq!(engine.read_pool_size(), 0);
             {
                 let writer = engine.conn.lock();
                 let limit: i64 = writer
                     .query_row("PRAGMA journal_size_limit", [], |row| row.get(0))
                     .expect("journal_size_limit");
                 assert_eq!(limit, 8_388_608);
+                let writer_cache: i64 = writer
+                    .query_row("PRAGMA cache_size", [], |row| row.get(0))
+                    .expect("writer cache_size");
+                assert_eq!(writer_cache, -4_000);
+
+                // While writer lock is held, with_read_conn lazily opens the 2-reader WAL pool.
+                let reader_cache: i64 = engine
+                    .with_read_conn(|r| {
+                        r.query_row("PRAGMA cache_size", [], |row| row.get(0))
+                            .map_err(map_sql_err)
+                    })
+                    .expect("read pool cache_size");
+                assert_eq!(reader_cache, -2_000);
+                assert_eq!(engine.read_pool_size(), 2);
             }
-            let reader_cache: i64 = engine
-                .with_read_conn(|r| {
-                    r.query_row("PRAGMA cache_size", [], |row| row.get(0))
-                        .map_err(map_sql_err)
-                })
-                .expect("read pool cache_size");
-            assert_eq!(reader_cache, -4_000);
 
             // Insert a row then simulate an old whitespace-only encrypted category with category_blind = NULL.
             let rec = engine

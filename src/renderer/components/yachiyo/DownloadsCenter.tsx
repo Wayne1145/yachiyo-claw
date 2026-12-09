@@ -3,6 +3,7 @@ import {
   Alert,
   Badge,
   Button,
+  Loader,
   NumberInput,
   Progress,
   Stack,
@@ -10,11 +11,18 @@ import {
   Text,
   TextInput,
   Title,
+  UnstyledButton,
 } from '@mantine/core'
+import { YACHIYO_LATEST_RELEASE_URL, YACHIYO_RELEASES_URL } from '@shared/releases/yachiyo'
+import { type AutoDownloadUpdateMode, DEFAULT_AUTO_DOWNLOAD_UPDATE } from '@shared/types/settings'
 import {
   IconArrowLeft,
+  IconBrandGithub,
+  IconCheck,
   IconChevronDown,
+  IconChevronRight,
   IconDownload,
+  IconExternalLink,
   IconPlayerPause,
   IconPlayerPlay,
   IconRefresh,
@@ -27,11 +35,27 @@ import type { TFunction } from 'i18next'
 import type { DownloadJob, ModelArtifact } from '@shared/models/model-catalog'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { AdaptiveSelect } from '@/components/AdaptiveSelect'
 import { AdaptiveModal } from '@/components/common/AdaptiveModal'
+import '@/components/settings/settings.css'
 import { useSettingsConfirmation } from '@/components/settings/useSettingsConfirmation'
+import { triggerHaptic } from '@/mobile/haptics'
+import platform from '@/platform'
 import { router } from '@/router'
+import { useSettingsStore } from '@/stores/settingsStore'
 import { add as addToast } from '@/stores/toastActions'
-import { reopenUpdateDialog, requestInstallUpdate } from '@/stores/updateStore'
+import {
+  cancelStartupUpdateCheck,
+  checkForUpdates,
+  openUpdateInstallPermissionSettings,
+  refreshUpdateDownloadSource,
+  reopenUpdateDialog,
+  requestInstallUpdate,
+  restorePendingInstall,
+  retryUpdateAction,
+  switchUpdateDownloadSource,
+  useUpdateStore,
+} from '@/stores/updateStore'
 import {
   subscribeNativeModelProgress,
   yachiyoModelManagerNative,
@@ -39,7 +63,7 @@ import {
 import { syncInstalledLocalModelsIntoSettings } from '@/mobile/local-model-provider-sync'
 import { type NativeDownloadTask, yachiyoDownloadsNative } from '@/platform/native/yachiyo_downloads'
 import { yachiyoSandboxNative } from '@/platform/native/yachiyo_sandbox'
-import { yachiyoUpdateNative } from '@/platform/native/yachiyo_update'
+import { type UpdateSourceMode, yachiyoUpdateNative } from '@/platform/native/yachiyo_update'
 import { useInAndroidAppShell } from './AndroidAppShellContext'
 import { downloadProgress, humanizeDownloadError, requireAcceptedDownloadAction } from './download-ui'
 import { formatModelBytes } from './format-model-bytes'
@@ -230,18 +254,6 @@ export function DownloadsCenter() {
   }, [refresh])
 
   useEffect(() => {
-    if (typeof window === 'undefined') return
-    const params = new URLSearchParams(window.location.search)
-    if (params.get('openUpdate') === 'true') {
-      reopenUpdateDialog()
-      params.delete('openUpdate')
-      const nextSearch = params.toString()
-      const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`
-      window.history.replaceState(null, '', nextUrl)
-    }
-  }, [])
-
-  useEffect(() => {
     if (!hasActiveDownloads) return
     const id = window.setInterval(() => void refresh(false, true), 1200)
     return () => window.clearInterval(id)
@@ -310,7 +322,7 @@ export function DownloadsCenter() {
             ? await yachiyoUpdateNative.cancelDownload({ version })
             : await yachiyoUpdateNative.resumeDownload({ version })
       requireAcceptedDownloadAction(result)
-      await refresh(true)
+      await Promise.all([refresh(true), restorePendingInstall()])
     } catch (cause) {
       setError(cause instanceof Error ? translatedDownloadError(cause.message, t) : t('更新下载操作失败'))
     }
@@ -389,6 +401,7 @@ export function DownloadsCenter() {
       setSettingsError(null)
       setSettingsOpen(false)
       setError(null)
+      void refreshUpdateDownloadSource()
       addToast(t('下载设置已保存'))
     } catch (cause) {
       if (!mountedRef.current) return
@@ -397,6 +410,97 @@ export function DownloadsCenter() {
       if (mountedRef.current) setSavingSettings(false)
     }
   }
+
+  const autoUpdate = useSettingsStore((state) => state.autoUpdate)
+  const autoDownloadUpdate = useSettingsStore((state) => state.autoDownloadUpdate ?? DEFAULT_AUTO_DOWNLOAD_UPDATE)
+  const setSettings = useSettingsStore((state) => state.setSettings)
+  const updateStatus = useUpdateStore((state) => state.status)
+  const updateProgress = useUpdateStore((state) => state.progress)
+  const updateVersion = useUpdateStore((state) => state.version)
+  const updateError = useUpdateStore((state) => state.error)
+  const updatePaused = useUpdateStore((state) => state.paused)
+  const sourceMode = useUpdateStore((state) => state.sourceMode)
+  const switchingSource = useUpdateStore((state) => state.switchingSource)
+
+  const handleUpdateAction = () => {
+    triggerHaptic('selection')
+    if (updateStatus === 'available' || updateStatus === 'downloading' || updateStatus === 'checking') {
+      void reopenUpdateDialog()
+      return
+    }
+    if (updateStatus === 'downloaded') {
+      void requestInstallUpdate()
+      return
+    }
+    if (updateStatus === 'permission-required') {
+      void openUpdateInstallPermissionSettings()
+      return
+    }
+    if (updateStatus === 'error') {
+      void retryUpdateAction()
+      return
+    }
+    void checkForUpdates({ manual: true })
+  }
+
+  const updateSubtitle = (() => {
+    switch (updateStatus) {
+      case 'checking':
+        return String(t('正在检查更新…'))
+      case 'available':
+        if (updatePaused) {
+          return String(t('下载已暂停 ({{progress}}%)', { progress: updateProgress }))
+        }
+        return updateVersion
+          ? String(t('发现新版本 v{{version}}', { version: updateVersion }))
+          : String(t('发现新版本'))
+      case 'downloading':
+        return String(t('正在下载 {{progress}}%', { progress: updateProgress }))
+      case 'downloaded':
+        return updateVersion
+          ? String(t('已就绪 v{{version}}', { version: updateVersion }))
+          : String(t('安装包已就绪'))
+      case 'permission-required':
+        return String(t('需要安装权限'))
+      case 'error':
+        return updateError || String(t('检查更新失败'))
+      case 'up-to-date':
+        return String(t('已是最新版本'))
+      default:
+        return String(t('点击检查更新'))
+    }
+  })()
+
+  const updateSummaryBadge = (() => {
+    switch (updateStatus) {
+      case 'available':
+        return { text: updatePaused ? String(t('继续下载')) : String(t('查看更新')), tone: 'positive' as const }
+      case 'downloading':
+        return { text: `${Math.max(0, Math.min(100, Math.round(updateProgress)))}%`, tone: 'accent' as const }
+      case 'downloaded':
+        return { text: String(t('立即安装')), tone: 'positive' as const }
+      case 'permission-required':
+        return { text: String(t('前往授权')), tone: 'positive' as const }
+      case 'error':
+        return { text: String(t('重试')), tone: 'default' as const }
+      case 'up-to-date':
+        return { text: String(t('已是最新')), tone: 'default' as const }
+      default:
+        return { text: String(t('检查更新')), tone: 'default' as const }
+    }
+  })()
+
+  const UpdateIcon =
+    updateStatus === 'downloaded' || updateStatus === 'permission-required'
+      ? IconShieldCheck
+      : updateStatus === 'downloading'
+        ? IconDownload
+        : updateStatus === 'up-to-date'
+          ? IconCheck
+          : IconRefresh
+
+  const showUpdateProgress =
+    updateStatus === 'downloading' || (updateStatus === 'available' && updatePaused && updateProgress > 0)
 
   return (
     <main className="settings-surface local-model-center local-model-download-queue">
@@ -475,6 +579,13 @@ export function DownloadsCenter() {
             onChange={(event) => setWifiOnly(event.currentTarget.checked)}
             label={t('仅在 Wi-Fi 下下载')}
           />
+          <TextInput
+            value={proxy}
+            onChange={(event) => setProxy(event.currentTarget.value)}
+            label={t('代理服务器（HTTP / SOCKS5）')}
+            placeholder="http://127.0.0.1:7890"
+            description={t('支持 http:// 与 socks5://；若已开启 Clash TUN 模式，留空即可自动接管。')}
+          />
           <Stack gap="sm">
             <Text size="xs" fw={700} c="dimmed">
               {t('国内镜像加速')}
@@ -489,7 +600,7 @@ export function DownloadsCenter() {
               checked={githubMirror}
               onChange={(event) => setGithubMirror(event.currentTarget.checked)}
               label={t('使用 GitHub 镜像')}
-              description={t('软件更新安装包通过 ghfast.top 下载；版本信息仍从 GitHub 获取。')}
+              description={t('软件更新安装包优先通过多节点国内加速镜像下载，失败自动回退官方源。')}
             />
             <Switch
               checked={linuxMirror}
@@ -513,12 +624,6 @@ export function DownloadsCenter() {
             </button>
             {advancedSettingsOpen && (
               <Stack gap="sm" className="yachiyo-download-settings-advanced">
-                <TextInput
-                  value={proxy}
-                  onChange={(event) => setProxy(event.currentTarget.value)}
-                  label={t('HTTP 代理服务器')}
-                  placeholder="http://127.0.0.1:7890"
-                />
                 <NumberInput
                   value={threads}
                   onChange={(value) => setThreads(typeof value === 'number' ? value : 8)}
@@ -546,7 +651,7 @@ export function DownloadsCenter() {
             </Alert>
           )}
           <AdaptiveModal.Actions>
-            <Button radius="xl" variant="subtle" color="gray" onClick={closeSettingsModal}>
+            <Button radius="xl" variant="default" onClick={closeSettingsModal}>
               {t('取消')}
             </Button>
             <Button radius="xl" loading={savingSettings} onClick={() => void saveSettings()}>
@@ -574,7 +679,7 @@ export function DownloadsCenter() {
             </Button>
             <Button
               radius="xl"
-              color="red"
+              color="chatbox-error"
               onClick={() => {
                 const target = cancelTarget
                 setCancelTarget(null)
@@ -595,6 +700,140 @@ export function DownloadsCenter() {
           </AdaptiveModal.Actions>
         </Stack>
       </AdaptiveModal>
+
+      <section className="settings-nav-group" aria-label={String(t('软件更新'))} data-group="model" data-testid="downloads-software-update">
+        <h2>{t('软件更新')}</h2>
+        <div className="settings-nav-list">
+          <UnstyledButton
+            type="button"
+            className="settings-nav-row"
+            style={{ width: '100%', textAlign: 'left' }}
+            aria-label={String(t('软件更新'))}
+            onClick={handleUpdateAction}
+          >
+            <span className="settings-nav-icon" aria-hidden="true">
+              <UpdateIcon size={20} stroke={1.75} />
+            </span>
+            <span className="settings-nav-copy">
+              <strong>{t('软件更新')}</strong>
+              <small>{updateSubtitle}</small>
+            </span>
+            {updateStatus === 'checking' ? (
+              <Loader size={16} color="chatbox-brand" style={{ marginLeft: 8, flexShrink: 0 }} />
+            ) : (
+              <>
+                <span className="settings-nav-summary" data-tone={updateSummaryBadge.tone}>
+                  {updateSummaryBadge.tone === 'positive' && (
+                    <span className="settings-nav-summary-dot" aria-hidden="true" />
+                  )}
+                  <span className="settings-nav-summary-text">{updateSummaryBadge.text}</span>
+                </span>
+                <IconChevronRight size={17} className="settings-nav-chevron" aria-hidden="true" />
+              </>
+            )}
+          </UnstyledButton>
+          {showUpdateProgress && (
+            <div style={{ padding: '0 15px 12px' }} aria-label={String(t('更新下载进度'))}>
+              <Progress
+                value={updateProgress}
+                size="xs"
+                radius="xl"
+                color="chatbox-brand"
+                animated={updateStatus === 'downloading'}
+              />
+            </div>
+          )}
+
+          <div
+            className="settings-row-group"
+            style={{
+              borderTop: '1px solid var(--settings-line)',
+              padding: '12px 15px 15px',
+            }}
+          >
+            <div className="settings-row-item">
+              <Switch
+                label={t('启动时自动检查更新')}
+                description={t('应用启动后在后台静默检查官方新版本。')}
+                checked={autoUpdate}
+                onChange={(event) => {
+                  const checked = event.currentTarget.checked
+                  triggerHaptic('selection')
+                  setSettings({ autoUpdate: checked })
+                  if (!checked) {
+                    cancelStartupUpdateCheck()
+                  }
+                }}
+              />
+            </div>
+            <div className="settings-row-item">
+              <AdaptiveSelect
+                label={t('自动下载更新包')}
+                description={
+                  !autoUpdate
+                    ? String(t('请先开启「启动时自动检查更新」以启用后台自动下载。'))
+                    : undefined
+                }
+                disabled={!autoUpdate}
+                value={autoDownloadUpdate}
+                data={[
+                  { value: 'off', label: String(t('关闭（仅提醒）')) },
+                  { value: 'wifi', label: String(t('仅 Wi-Fi 自动下载（推荐）')) },
+                  { value: 'always', label: String(t('始终自动下载')) },
+                ]}
+                onChange={(value) => {
+                  if (value === 'wifi' || value === 'off' || value === 'always') {
+                    triggerHaptic('selection')
+                    setSettings({ autoDownloadUpdate: value as AutoDownloadUpdateMode })
+                  }
+                }}
+              />
+            </div>
+            <div className="settings-row-item">
+              <AdaptiveSelect
+                label={t('更新下载通道')}
+                value={sourceMode}
+                disabled={switchingSource}
+                data={[
+                  { value: 'auto', label: String(t('智能优选（推荐）')) },
+                  { value: 'mirror', label: String(t('国内加速镜像')) },
+                  { value: 'direct', label: String(t('GitHub 官方直连')) },
+                ]}
+                onChange={(value) => {
+                  if (value === 'auto' || value === 'mirror' || value === 'direct') {
+                    triggerHaptic('selection')
+                    void switchUpdateDownloadSource(value as UpdateSourceMode)
+                  }
+                }}
+              />
+            </div>
+          </div>
+
+          <UnstyledButton
+            type="button"
+            className="settings-nav-row"
+            style={{
+              width: '100%',
+              textAlign: 'left',
+              borderTop: '1px solid var(--settings-line)',
+            }}
+            aria-label="GitHub Releases"
+            onClick={() => {
+              triggerHaptic('selection')
+              void platform.openLink(updateVersion ? YACHIYO_LATEST_RELEASE_URL : YACHIYO_RELEASES_URL)
+            }}
+          >
+            <span className="settings-nav-icon" aria-hidden="true">
+              <IconBrandGithub size={20} stroke={1.75} />
+            </span>
+            <span className="settings-nav-copy">
+              <strong>GitHub Releases</strong>
+              <small>{t('手动备用下载')}</small>
+            </span>
+            <IconExternalLink size={16} className="settings-nav-chevron" aria-hidden="true" />
+          </UnstyledButton>
+        </div>
+      </section>
 
       <Stack gap="sm">
         {nativeTasks.length === 0 && (

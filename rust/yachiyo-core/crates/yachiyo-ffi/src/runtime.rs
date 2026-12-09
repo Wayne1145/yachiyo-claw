@@ -38,6 +38,9 @@ use yachiyo_types::{
 };
 
 static GLOBAL_RUNTIME: OnceCell<CoreRuntime> = OnceCell::new();
+/// Keep background Tokio runtime lean on mobile (2 async epoll workers handle concurrent
+/// HTTP/SSE/MCP/headless I/O while halving cold-start native stacks & ART-attached threads).
+const TOKIO_WORKER_THREADS: usize = 2;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -82,23 +85,19 @@ struct CoreState {
 }
 
 impl CoreState {
-    fn new() -> Self {
+    fn try_new() -> YachiyoResult<Self> {
         yachiyo_net::init_tls_provider();
-        let net = Arc::new(
-            NetEngine::new(None).unwrap_or_else(|_| {
-                NetEngine::new(None).expect("NetEngine::new(None) must be infallible")
-            }),
-        );
+        let net = Arc::new(NetEngine::new(None)?);
         let hosts = PlatformHostBundle::default();
         let agent = Arc::new(AgentEngine::new(net.clone(), None, hosts.clone()));
-        Self {
+        Ok(Self {
             initialized: false,
             db_path: None,
             storage: None,
             net,
             agent,
             hosts,
-        }
+        })
     }
 
     fn rebuild_agent(&mut self) {
@@ -215,22 +214,28 @@ pub struct CoreRuntime {
 }
 
 impl CoreRuntime {
-    pub fn global() -> &'static Self {
-        GLOBAL_RUNTIME.get_or_init(Self::create)
+    pub fn try_global() -> YachiyoResult<&'static Self> {
+        GLOBAL_RUNTIME.get_or_try_init(Self::try_create)
     }
 
-    pub fn create() -> Self {
+    pub fn try_create() -> YachiyoResult<Self> {
         let tokio_rt = Builder::new_multi_thread()
-            .worker_threads(4)
+            .worker_threads(TOKIO_WORKER_THREADS)
             .thread_name("yachiyo-core-rt")
             .enable_all()
             .build()
-            .expect("failed to build yachiyo-core tokio runtime");
-        Self {
+            .or_else(|_| Builder::new_current_thread().enable_all().build())
+            .map_err(|e| YachiyoError::Internal(format!("tokio_runtime_init_failed: {e}")))?;
+        Ok(Self {
             tokio_rt,
-            state: RwLock::new(CoreState::new()),
+            state: RwLock::new(CoreState::try_new()?),
             cancels: RequestCancelRegistry::default(),
-        }
+        })
+    }
+
+    #[cfg(test)]
+    pub fn create() -> Self {
+        Self::try_create().expect("CoreRuntime::try_create must succeed in tests")
     }
 
     pub fn init(&self, db_path: &str, proxy_url: Option<String>) -> YachiyoResult<CoreStatus> {

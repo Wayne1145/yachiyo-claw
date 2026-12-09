@@ -1,5 +1,6 @@
 import { SystemProviders } from '@shared/defaults'
 import {
+  IconAlertTriangle,
   IconChevronRight,
   IconDownload,
   IconPuzzle,
@@ -22,7 +23,7 @@ import { normalizeAndroidShellPathname } from '@/mobile/android-app-shell'
 import { triggerHaptic } from '@/mobile/haptics'
 import { getSharedUserContext } from '@/mobile/shared-user-context'
 import platform from '@/platform'
-import { usePluginStore } from '@/plugins/plugin-manager'
+import { usePluginStore } from '@/plugins/plugin-store'
 import { useSettingsStore } from '@/stores/settingsStore'
 import { useThemeStore } from '@/stores/themeStore'
 import { reopenUpdateDialog, useUpdateStore } from '@/stores/updateStore'
@@ -74,6 +75,7 @@ export function SettingsNavigation({
   const updateVersion = useUpdateStore((state) => state.version)
   const updateProgress = useUpdateStore((state) => state.progress)
   const updatePaused = useUpdateStore((state) => state.paused)
+  const updateError = useUpdateStore((state) => state.error)
   const [appVersion, setAppVersion] = useState('')
   const [hasUserMemory, setHasUserMemory] = useState<boolean>(() => (compact ? false : hasConfiguredSharedMemory()))
   const systemProviders = useMemo(() => (compact ? [] : SystemProviders()), [compact])
@@ -172,49 +174,62 @@ export function SettingsNavigation({
     (updateStatus === 'available' ||
       updateStatus === 'downloading' ||
       updateStatus === 'downloaded' ||
-      updateStatus === 'permission-required')
+      updateStatus === 'permission-required' ||
+      (updateStatus === 'error' && Boolean(updateError)))
   const bannerTone =
-    updateStatus === 'downloaded' || updateStatus === 'permission-required' ? 'positive' : 'accent'
-  const bannerTitle =
-    updateStatus === 'downloaded'
-      ? updateVersion
-        ? t('更新已就绪 · v{{version}}', { version: updateVersion })
-        : t('更新安装包已就绪')
-      : updateStatus === 'permission-required'
-        ? t('软件更新待授权安装')
-        : updateStatus === 'downloading'
-          ? updateVersion
-            ? t('正在下载 v{{version}}', { version: updateVersion })
-            : t('正在下载软件更新')
-          : updateVersion
-            ? t('软件更新 · v{{version}}', { version: updateVersion })
-            : t('发现新版本')
-  const bannerDesc =
-    updateStatus === 'downloaded'
-      ? t('安装包已通过安全校验，点击立即安装')
-      : updateStatus === 'permission-required'
-        ? t('允许安装未知应用权限后即可继续升级')
-        : updateStatus === 'downloading'
-          ? t('正在后台高速下载，点击查看进度与线路')
-          : updatePaused
-            ? t('下载已暂停，点击继续下载新版本')
-            : t('点击查看更新日志、切换通道或立即下载')
-  const bannerBadge =
-    updateStatus === 'downloaded'
-      ? t('立即安装')
-      : updateStatus === 'permission-required'
-        ? t('前往授权')
-        : updateStatus === 'downloading'
-          ? `${Math.max(0, Math.min(100, Math.round(updateProgress)))}%`
-          : updatePaused
-            ? t('继续下载')
-            : t('查看更新')
-  const BannerIcon =
     updateStatus === 'downloaded' || updateStatus === 'permission-required'
-      ? IconShieldCheck
-      : updateStatus === 'downloading'
-        ? IconDownload
-        : IconRefresh
+      ? 'positive'
+      : updateStatus === 'error'
+        ? 'warning'
+        : 'accent'
+  const bannerTitle =
+    updateStatus === 'error'
+      ? t('软件更新遇到问题')
+      : updateStatus === 'downloaded'
+        ? updateVersion
+          ? t('更新已就绪 · v{{version}}', { version: updateVersion })
+          : t('更新安装包已就绪')
+        : updateStatus === 'permission-required'
+          ? t('软件更新待授权安装')
+          : updateStatus === 'downloading'
+            ? updateVersion
+              ? t('正在下载 v{{version}}', { version: updateVersion })
+              : t('正在下载软件更新')
+            : updateVersion
+              ? t('软件更新 · v{{version}}', { version: updateVersion })
+              : t('发现新版本')
+  const bannerDesc =
+    updateStatus === 'error'
+      ? updateError || t('点击切换下载线路或重试更新')
+      : updateStatus === 'downloaded'
+        ? t('安装包已通过安全校验，点击立即安装')
+        : updateStatus === 'permission-required'
+          ? t('允许安装未知应用权限后即可继续升级')
+          : updateStatus === 'downloading'
+            ? t('正在后台高速下载，点击查看进度与线路')
+            : updatePaused
+              ? t('下载已暂停，点击继续下载新版本')
+              : t('点击查看更新日志、切换通道或立即下载')
+  const bannerBadge =
+    updateStatus === 'error'
+      ? t('重试')
+      : updateStatus === 'downloaded'
+        ? t('立即安装')
+        : updateStatus === 'permission-required'
+          ? t('前往授权')
+          : updateStatus === 'downloading'
+            ? `${Math.max(0, Math.min(100, Math.round(updateProgress)))}%`
+            : updatePaused
+              ? t('继续下载')
+              : t('查看更新')
+  const BannerIcon =
+    updateStatus === 'error'
+      ? IconAlertTriangle
+      : updateStatus === 'downloaded' || updateStatus === 'permission-required'
+        ? IconShieldCheck
+        : updateStatus === 'downloading'
+          ? IconDownload
+          : IconRefresh
   const showBannerProgress =
     updateStatus === 'downloading' || (updateStatus === 'available' && updatePaused && updateProgress > 0)
 

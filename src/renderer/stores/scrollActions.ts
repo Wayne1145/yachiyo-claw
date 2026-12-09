@@ -1,6 +1,55 @@
+import type { Message } from '@shared/types'
+import platform from '@/platform'
 import { getSession } from './chatStore'
 import { getAllMessageList } from './sessionHelpers'
 import { uiStore } from './uiStore'
+
+/**
+ * Resolves a message's Virtuoso item index matching `MessageList.tsx`'s visible-message
+ * filtering (`role !== 'system'` on Android/mobile) and last-turn `[user, assistant]` grouping.
+ */
+export function findMessageRenderIndex(
+  messages: readonly Pick<Message, 'id' | 'role'>[],
+  msgId: string,
+  options?: { hideSystemMessages?: boolean }
+): number {
+  const visible = options?.hideSystemMessages ? messages.filter((message) => message.role !== 'system') : messages
+
+  let latestUserIndex = -1
+  for (let i = visible.length - 1; i >= 0; i--) {
+    if (visible[i].role === 'user') {
+      latestUserIndex = i
+      break
+    }
+  }
+
+  const shouldGroupLastTurn =
+    latestUserIndex >= 0 &&
+    (latestUserIndex === visible.length - 1 ||
+      (latestUserIndex + 1 < visible.length && visible[latestUserIndex + 1].role === 'assistant'))
+
+  let renderIndex = 0
+  for (let i = 0; i < visible.length; i++) {
+    if (shouldGroupLastTurn && i === latestUserIndex) {
+      const pairedAssistant =
+        latestUserIndex + 1 < visible.length && visible[latestUserIndex + 1].role === 'assistant'
+      if (visible[i].id === msgId || (pairedAssistant && visible[i + 1].id === msgId)) {
+        return renderIndex
+      }
+      if (pairedAssistant) {
+        i++
+      }
+      renderIndex++
+      continue
+    }
+    if (visible[i].id === msgId) {
+      return renderIndex
+    }
+    renderIndex++
+  }
+
+  return -1
+}
 
 // scrollToMessage 滚动到指定消息，如果消息不存在则返回 false
 export async function scrollToMessage(
@@ -17,7 +66,9 @@ export async function scrollToMessage(
   if (!currentMessages) {
     return false
   }
-  const index = currentMessages.findIndex((msg) => msg.id === msgId)
+  const index = findMessageRenderIndex(currentMessages, msgId, {
+    hideSystemMessages: platform.type === 'mobile',
+  })
   if (index === -1) {
     return false
   }

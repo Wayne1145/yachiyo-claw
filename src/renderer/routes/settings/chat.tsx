@@ -69,7 +69,8 @@ function RouteComponent() {
               <ActionIcon
                 variant="subtle"
                 color="gray"
-                size="xs"
+                size={36}
+                radius="xl"
                 aria-label={String(t('Temperature'))}
               >
                 <ScalableIcon icon={IconInfoCircle} size={17} />
@@ -96,7 +97,7 @@ function RouteComponent() {
               zIndex={3000}
               events={{ hover: true, focus: true, touch: true }}
             >
-              <ActionIcon variant="subtle" color="gray" size="xs" aria-label={String(t('Top P'))}>
+              <ActionIcon variant="subtle" color="gray" size={36} radius="xl" aria-label={String(t('Top P'))}>
                 <ScalableIcon icon={IconInfoCircle} size={17} />
               </ActionIcon>
             </Tooltip>
@@ -539,7 +540,8 @@ function ContextManagementSection() {
               <ActionIcon
                 variant="subtle"
                 color="gray"
-                size="xs"
+                size={36}
+                radius="xl"
                 aria-label={String(t('Compaction Threshold'))}
               >
                 <ScalableIcon icon={IconInfoCircle} size={17} />

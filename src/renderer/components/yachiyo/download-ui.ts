@@ -41,6 +41,17 @@ const EXACT_DOWNLOAD_ERRORS: Record<string, string> = {
   sandbox_download_url_rejected: 'Linux 沙箱下载地址无效或不符合安全要求',
   update_sidecar_too_large: '更新校验文件大小异常',
   update_sidecar_invalid: '更新校验文件无效',
+  update_redirect_not_allowed: '更新跳转地址不在允许的安全范围内，已阻止下载',
+  update_url_not_allowed: '更新包地址不在官方受信任范围内，已阻止下载',
+  update_source_stalled: '当前下载线路长时间无数据响应，请切换线路或检查网络后重试',
+  update_source_slow: '当前下载线路速度过慢，请切换其他线路后重试',
+  update_digest_mismatch: '更新包完整性校验失败，请重新下载',
+  update_signature_mismatch: '更新包签名与当前应用不一致，安装已阻止',
+  update_package_invalid: '更新包不是有效的 Yachiyo Claw 安装包',
+  update_version_not_newer: '更新包版本不高于当前版本，已清理旧安装包',
+  update_metadata_missing: '更新下载信息已失效，请重新检查更新',
+  download_probe_size_invalid: '下载源返回的文件大小异常，请更换下载源或代理后重试',
+  download_proxy_unsupported: '暂不支持 https:// 代理协议，请改用 http:// 或 socks5:// 代理',
 }
 
 export function humanizeDownloadError(error: string | undefined): string {

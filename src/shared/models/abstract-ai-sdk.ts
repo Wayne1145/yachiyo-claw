@@ -164,11 +164,63 @@ export function pruneOrphanedReasoningMessages(messages: ModelMessage[]): ModelM
   return result
 }
 
-function createAgentStepHook(options: {
+function hasAnthropicThinkingEnabled(providerOptions: Record<string, unknown> | undefined): boolean {
+  if (!providerOptions) return false
+  for (const key of ['anthropic', 'claude'] as const) {
+    const scope = providerOptions[key]
+    if (!scope || typeof scope !== 'object') continue
+    const thinking = (scope as { thinking?: unknown }).thinking
+    if (!thinking || typeof thinking !== 'object') continue
+    const record = thinking as { type?: unknown; budgetTokens?: unknown }
+    if (record.type === 'enabled') return true
+    if (record.type !== 'disabled' && typeof record.budgetTokens === 'number' && record.budgetTokens > 0) {
+      return true
+    }
+  }
+  return false
+}
+
+/**
+ * Anthropic API (direct or via OpenRouter) rejects HTTP 400 when `thinking: { type: 'enabled' }`
+ * is combined with forced tool choice (`tool_choice: { type: 'any' }` / `toolChoice: 'required'`).
+ */
+export function isThinkingIncompatibleWithForcedToolChoice(
+  callSettings: CallSettings | undefined,
+  options: { providerOptions?: Record<string, unknown> } | undefined,
+  modelId?: string
+): boolean {
+  if (
+    hasAnthropicThinkingEnabled(callSettings?.providerOptions) ||
+    hasAnthropicThinkingEnabled(options?.providerOptions)
+  ) {
+    return true
+  }
+  const isAnthropicModel = typeof modelId === 'string' && /(?:^|\/)claude|anthropic/i.test(modelId)
+  if (isAnthropicModel) {
+    for (const scope of [callSettings?.providerOptions?.openrouter, options?.providerOptions?.openrouter]) {
+      if (!scope || typeof scope !== 'object') continue
+      const reasoning = (scope as { reasoning?: unknown }).reasoning
+      if (!reasoning || typeof reasoning !== 'object') continue
+      const record = reasoning as { enabled?: unknown; effort?: unknown; max_tokens?: unknown; exclude?: unknown }
+      if (record.enabled === false || record.effort === 'none') continue
+      if (
+        record.enabled === true ||
+        (typeof record.effort === 'string' && record.effort.trim().length > 0) ||
+        (typeof record.max_tokens === 'number' && record.max_tokens > 0)
+      ) {
+        return true
+      }
+    }
+  }
+  return false
+}
+
+export function createAgentStepHook(options: {
   agentMode?: boolean
   onAgentRequest?: (stepNumber: number) => void | Promise<void>
   activeTools?: string[]
   tools?: ToolSet
+  disableForcedToolChoice?: boolean
   beforeRequest?: (event: AgentRequestEvent) => void | Promise<void>
 }) {
   if (!options.agentMode) return undefined
@@ -195,13 +247,15 @@ function createAgentStepHook(options: {
       tools: options.tools,
       activeTools,
     })
+    const toolChoice = options.disableForcedToolChoice ? ('auto' as const) : ('required' as const)
     // Keep the latest semantic observation and its paired tool call, while
     // pruning older screen trees from subsequent model requests.
     return {
       messages: prunedMessages,
       activeTools,
-      // Agent runs terminate through agent_complete/agent_blocked, so a plain text-only step is not accepted as completion.
-      ...(options.tools && Object.keys(options.tools).length > 0 ? { toolChoice: 'required' as const } : {}),
+      // Agent runs terminate through agent_complete/agent_blocked; downgrade forced
+      // toolChoice to `auto` when provider thinking forbids forced tool use.
+      ...(options.tools && Object.keys(options.tools).length > 0 ? { toolChoice } : {}),
     }
   }
 }
@@ -397,6 +451,13 @@ export default abstract class AbstractAISDKModel implements ModelInterface {
     }
   }
 
+  protected shouldDisableForcedAgentToolChoice(
+    callSettings: CallSettings,
+    options: CallChatCompletionOptions
+  ): boolean {
+    return isThinkingIncompatibleWithForcedToolChoice(callSettings, options, this.modelId)
+  }
+
   public async *chatStream<T extends ToolSet>(
     messages: ModelMessage[],
     options: ChatStreamOptions,
@@ -469,6 +530,7 @@ export default abstract class AbstractAISDKModel implements ModelInterface {
       prepareStep: createAgentStepHook({
         ...options,
         tools: options.tools,
+        disableForcedToolChoice: this.shouldDisableForcedAgentToolChoice(callSettings, options),
         beforeRequest: options.agentLifecycle?.beforeRequest,
       }),
       activeTools: options.activeTools,
@@ -923,6 +985,7 @@ export default abstract class AbstractAISDKModel implements ModelInterface {
       prepareStep: createAgentStepHook({
         ...options,
         tools: options.tools,
+        disableForcedToolChoice: this.shouldDisableForcedAgentToolChoice(callSettings, options),
         beforeRequest: options.agentLifecycle?.beforeRequest,
       }),
       activeTools: options.activeTools,

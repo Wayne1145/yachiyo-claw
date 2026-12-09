@@ -12,6 +12,7 @@ import react from '@vitejs/plugin-react'
 import { visualizer } from 'rollup-plugin-visualizer'
 import { defineConfig, type Plugin } from 'vite'
 import packageJson from './package.json'
+import { addVhFallbackForDvh } from './src/renderer/setup/dvh_fallback'
 import { shouldUploadSentryArtifacts, stripUpstreamTelemetryHtml } from './src/renderer/setup/telemetry_policy'
 
 const bundleStatsDir = resolve(__dirname, '.cache/bundle-stats')
@@ -56,15 +57,77 @@ function injectViewportContent(): Plugin {
   }
 }
 
-/** Android 11 WebViews predate dvh; the layout tests assert the fallback stays in place. */
+/** Android 11 WebViews predate dvh; emit paired `vh` + `dvh` declarations instead of erasing `dvh`. */
 function dvhToVh(): Plugin {
   return {
     name: 'dvh-to-vh',
     transform(code, id) {
-      if (id.endsWith('.css') || id.endsWith('.scss') || id.endsWith('.sass')) {
-        return { code: code.replace(/(\d+)dvh/g, '$1vh'), map: null }
+      const cleanId = id.split('?')[0]
+      if (cleanId.endsWith('.css') || cleanId.endsWith('.scss') || cleanId.endsWith('.sass')) {
+        const next = addVhFallbackForDvh(code)
+        if (next !== code) {
+          return { code: next, map: null }
+        }
       }
       return null
+    },
+    generateBundle(_options, bundle) {
+      for (const item of Object.values(bundle)) {
+        if (item.type === 'asset' && item.fileName.endsWith('.css') && typeof item.source === 'string') {
+          const next = addVhFallbackForDvh(item.source)
+          if (next !== item.source) {
+            item.source = next
+          }
+        }
+      }
+    },
+  }
+}
+
+/**
+ * Mobile production builds never initialize upstream Sentry (`telemetry_policy.ts` always returns false),
+ * so aliasing `@sentry/react` to a tiny no-op shim strips ~31 KiB raw (~10 KiB gz) from the cold-start entry.
+ */
+function stripMobileSentryInProduction(): Plugin {
+  const virtualId = '\u0000yachiyo:mobile-sentry-stub'
+  return {
+    name: 'strip-mobile-sentry-in-production',
+    enforce: 'pre',
+    resolveId(source) {
+      if (source === '@sentry/react' || source.startsWith('@sentry/react/')) {
+        return virtualId
+      }
+      return null
+    },
+    load(id) {
+      if (id !== virtualId) return null
+      return [
+        'const noop = () => {};',
+        'const noopScope = {',
+        '  setTag: noop, setTags: noop, setExtra: noop, setExtras: noop,',
+        '  setContext: noop, setUser: noop, setLevel: noop, setFingerprint: noop, addBreadcrumb: noop,',
+        '};',
+        'export const init = noop;',
+        'export const captureException = () => "";',
+        'export const captureMessage = () => "";',
+        'export const withScope = (callback) => { if (typeof callback === "function") return callback(noopScope); };',
+        'export const getCurrentScope = () => noopScope;',
+        'export const setTag = noop;',
+        'export const setTags = noop;',
+        'export const setExtra = noop;',
+        'export const setExtras = noop;',
+        'export const setContext = noop;',
+        'export const setUser = noop;',
+        'export const addBreadcrumb = noop;',
+        'export const ErrorBoundary = ({ children }) => children;',
+        'export const withErrorBoundary = (Component) => Component;',
+        'const Sentry = {',
+        '  init, captureException, captureMessage, withScope, getCurrentScope,',
+        '  setTag, setTags, setExtra, setExtras, setContext, setUser, addBreadcrumb,',
+        '  ErrorBoundary, withErrorBoundary,',
+        '};',
+        'export default Sentry;',
+      ].join('\n')
     },
   }
 }
@@ -146,11 +209,13 @@ export default defineConfig(({ mode }) => {
         autoCodeSplitting: true,
         routesDirectory: './src/renderer/routes',
         generatedRouteTree: './src/renderer/routeTree.gen.ts',
+        routeFileIgnorePattern: '\\.(test|spec)\\.(ts|tsx|js|jsx)$',
       }),
       react({}),
       dvhToVh(),
       isProduction ? stripDevOnlyFakerInProduction() : undefined,
       isProduction ? deduplicatePdfWorkerInProduction() : undefined,
+      isProduction && isMobile ? stripMobileSentryInProduction() : undefined,
       injectViewportContent(),
       isWeb ? injectBaseTag() : undefined,
       injectReleaseDate(),

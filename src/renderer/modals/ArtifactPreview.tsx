@@ -78,11 +78,9 @@ const ArtifactPreview = NiceModal.create(({ htmlCode }: ArtifactPreviewProps) =>
         <Artifact htmlCode={htmlCode} reloadSign={reloadSign} className="flex-1 min-h-0" />
         {!isSmallScreen && (
           <AdaptiveModal.Actions>
-            <Button variant="subtle" onClick={onReload}>
+            <AdaptiveModal.CloseButton onClick={onClose}>{t('Close')}</AdaptiveModal.CloseButton>
+            <Button variant="light" color="chatbox-brand" onClick={onReload}>
               {t('Refresh')}
-            </Button>
-            <Button variant="default" onClick={onClose}>
-              {t('Close')}
             </Button>
           </AdaptiveModal.Actions>
         )}

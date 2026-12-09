@@ -51,7 +51,11 @@ import { useSettingsStore } from '@/stores/settingsStore'
 import { useUIStore } from '@/stores/uiStore'
 import '../../static/Block.css'
 import { generateMore, modifyMessage, regenerateInNewFork, removeMessage } from '@/stores/sessionActions'
-import { hasVisibleTextAfterLastWorkTool, isAgentTerminalTool } from '@/stores/session/stream-chunk-processor'
+import {
+  formatAgentTerminalMarkdown,
+  hasVisibleTextAfterLastWorkTool,
+  isAgentTerminalTool,
+} from '@/stores/session/stream-chunk-processor'
 import * as toastActions from '@/stores/toastActions'
 import ActionMenu, { type ActionMenuItemProps } from '../ActionMenu'
 import { AssistantAvatar, SystemAvatar, UserAvatar } from '../common/Avatar'
@@ -194,7 +198,21 @@ const _Message: FC<Props> = (props) => {
   )
 
   const onCopyMsg = useCallback(() => {
-    copyToClipboard(getMessageText(msg, true, false))
+    let text = getMessageText(msg, true, false)
+    if (!text.trim()) {
+      for (let i = (msg.contentParts?.length ?? 0) - 1; i >= 0; i -= 1) {
+        const part = msg.contentParts[i]
+        if (part.type === 'tool-call' && part.state === 'result' && isAgentTerminalTool(part.toolName)) {
+          const fallback = formatAgentTerminalMarkdown(part)
+          if (fallback) {
+            text = fallback
+            break
+          }
+        }
+      }
+    }
+    if (!text.trim()) return
+    copyToClipboard(text)
     toastActions.add(t('copied to clipboard'), 2000)
     setCopiedMsg(true)
     if (copyFeedbackTimerRef.current) clearTimeout(copyFeedbackTimerRef.current)

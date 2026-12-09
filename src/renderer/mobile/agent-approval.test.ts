@@ -1,6 +1,13 @@
 import { Capacitor } from '@capacitor/core'
 import { CORE_AGENT_PRINCIPAL } from '@shared/agent'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+const addToastMock = vi.hoisted(() => vi.fn())
+vi.mock('@/stores/toastActions', () => ({
+  add: addToastMock,
+  remove: vi.fn(),
+}))
+
 import { yachiyoDeviceAccessNative } from '@/platform/native/yachiyo_device_access'
 import {
   type AgentApprovalRequest,
@@ -27,6 +34,7 @@ describe('Agent approval queue', () => {
 
   afterEach(() => {
     cancelPendingAgentApprovals()
+    addToastMock.mockClear()
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
   })
@@ -253,5 +261,63 @@ describe('Agent approval queue', () => {
     expect(events.map((event) => event.state)).toEqual(['requested', 'resolved'])
     expect(events[1]?.decision).toBe('deny')
     unsubscribe()
+  })
+
+  it('prefers the in-app dialog over native overlay for foreground non-device sessions and exposes runId/rememberConversationApproval', async () => {
+    saveAgentSessionConfig('chat-fg', { approvalMode: 'manual', deviceControlEnabled: false })
+    vi.stubGlobal('document', { visibilityState: 'visible' })
+    vi.spyOn(Capacitor, 'isNativePlatform').mockReturnValue(true)
+    const nativePerm = vi.spyOn(yachiyoDeviceAccessNative, 'getPermissionStatus')
+
+    const requests: AgentApprovalRequest[] = []
+    const unsubscribe = onAgentApprovalRequest((request) => requests.push(request))
+
+    const approval = requestAgentApproval({
+      principal: { kind: 'plugin', pluginId: 'demo-plugin', entrySha256: 'b'.repeat(64) },
+      sessionId: 'chat-fg',
+      runId: 'run-fg-1',
+      title: 'Run plugin command',
+      detail: 'echo hi',
+      risk: 'dangerous',
+    })
+
+    await vi.waitFor(() => expect(requests).toHaveLength(1))
+    expect(nativePerm).not.toHaveBeenCalled()
+    expect(requests[0].runId).toBe('run-fg-1')
+    expect(requests[0].rememberConversationApproval).toBe(false)
+    resolveAgentApproval(requests[0].id, 'once')
+    await expect(approval).resolves.toBe(true)
+    unsubscribe()
+  })
+
+  it('notifies user with overlay permission guidance when bindingDigest lacks native overlay permission', async () => {
+    saveAgentSessionConfig('chat-bind', { approvalMode: 'manual' })
+    vi.spyOn(Capacitor, 'isNativePlatform').mockReturnValue(true)
+    vi.spyOn(yachiyoDeviceAccessNative, 'getPermissionStatus').mockResolvedValue({
+      overlay: false,
+      batteryOptimizationIgnored: true,
+      notificationsGranted: true,
+      autoStartSettingsAvailable: false,
+      deviceManufacturer: 'generic',
+      allFiles: false,
+      accessibility: true,
+      shizukuInstalled: true,
+      shizukuRunning: true,
+      shizukuGranted: true,
+    })
+
+    await expect(
+      requestAgentApproval({
+        principal: CORE_AGENT_PRINCIPAL,
+        sessionId: 'chat-bind',
+        runId: 'run-bind-1',
+        title: 'Privileged operation',
+        detail: 'shell',
+        risk: 'dangerous',
+        bindingDigest: 'sha256-test-digest',
+      })
+    ).resolves.toBe(false)
+
+    await vi.waitFor(() => expect(addToastMock).toHaveBeenCalledWith(expect.stringContaining('悬浮窗')))
   })
 })

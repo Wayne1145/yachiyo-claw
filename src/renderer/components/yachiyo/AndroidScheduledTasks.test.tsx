@@ -395,4 +395,22 @@ describe('scheduled task agenda', () => {
     expect(sessionStorage.getItem(pendingKey)).toBeNull()
     expect(screen.queryByRole('dialog')).toBeNull()
   })
+
+  it('keeps the create modal open and surfaces an error alert when native persistence fails', async () => {
+    api.create.mockImplementationOnce((fields: Partial<ScheduledAgentTask>) => {
+      const task = record('FailedSave', fields)
+      const failingSync = Promise.reject(new Error('native_room_write_failed'))
+      failingSync.catch(() => undefined)
+      return { ...task, nativeSync: failingSync }
+    })
+    render(view())
+    fireEvent.click(screen.getByRole('button', { name: 'New scheduled task' }))
+    const sheet = screen.getByRole('dialog')
+    fireEvent.change(within(sheet).getByLabelText('Name'), { target: { value: 'Failing task' } })
+    fireEvent.change(within(sheet).getByLabelText(/^Agent instruction/), { target: { value: 'Run check' } })
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Save task' }))
+
+    await waitFor(() => expect(within(sheet).getByRole('alert').textContent).toContain('native_room_write_failed'))
+    expect(screen.getByRole('dialog')).toBeTruthy()
+  })
 })

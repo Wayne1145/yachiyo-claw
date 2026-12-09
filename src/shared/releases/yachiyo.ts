@@ -53,26 +53,81 @@ export function normalizeYachiyoSha256(value?: string | null): string | undefine
   return /^[a-f0-9]{64}$/.test(normalized) ? normalized : undefined
 }
 
-export function isAllowedYachiyoReleaseAssetUrl(value: string): boolean {
+const RELEASE_FETCH_TIMEOUT_MS = 12_000
+
+function isSafeReleaseTag(tag: string): boolean {
+  const trimmed = tag.trim()
+  return trimmed.length > 0 && trimmed.length <= 64 && /^[a-zA-Z0-9._-]+$/.test(trimmed) && !trimmed.includes('..')
+}
+
+export function isAllowedYachiyoReleaseAssetUrl(value: string, expectedTag?: string): boolean {
   try {
+    // Reject dot-segments, encoded dots, or backslashes BEFORE URL normalization can collapse them.
+    if (/(?:^|[/?#])\.{1,2}(?:[/?#]|$)|%2e|%5c|\\/i.test(value)) {
+      return false
+    }
     const url = new URL(value)
-    if (url.protocol !== 'https:' || url.hostname.toLowerCase() !== 'github.com' || url.port) return false
+    if (
+      url.protocol !== 'https:' ||
+      url.username ||
+      url.password ||
+      url.hostname.toLowerCase() !== 'github.com' ||
+      url.port
+    ) {
+      return false
+    }
+    const lowerPath = url.pathname.toLowerCase()
     const expectedPrefix = `/${YACHIYO_GITHUB_OWNER}/${YACHIYO_GITHUB_REPO}/releases/download/`.toLowerCase()
-    return url.pathname.toLowerCase().startsWith(expectedPrefix)
+    if (!lowerPath.startsWith(expectedPrefix)) return false
+    const remainder = url.pathname.slice(expectedPrefix.length)
+    const segments = remainder.split('/')
+    if (segments.length !== 2) return false
+    const [tagSegment, fileSegment] = segments
+    if (!tagSegment || !fileSegment || !isSafeReleaseTag(tagSegment)) return false
+    if (fileSegment === '.' || fileSegment === '..' || /%2f|%5c/i.test(fileSegment)) return false
+    if (expectedTag) {
+      if (!isSafeReleaseTag(expectedTag)) return false
+      const tagLower = tagSegment.toLowerCase()
+      const expectedLower = expectedTag.trim().toLowerCase()
+      const altExpected = expectedLower.startsWith('v') ? expectedLower.slice(1) : `v${expectedLower}`
+      if (tagLower !== expectedLower && tagLower !== altExpected) return false
+    }
+    return true
   } catch {
     return false
   }
 }
 
-function apkPreference(asset: GitHubReleaseAsset): number {
+function apkPreference(asset: GitHubReleaseAsset, preferredAbi = 'arm64'): number {
   const name = asset.name?.toLowerCase() ?? ''
   if (!name.endsWith('.apk') || name.includes('debug')) return -1
   let score = 0
-  if (name.includes('yachiyo')) score += 8
-  if (name.includes('release')) score += 4
-  if (name.includes('universal')) score += 2
-  if (name.includes('arm64')) score += 1
+  if (name.includes('yachiyo')) score += 16
+  if (name.includes('release')) score += 8
+  const abiLower = preferredAbi.toLowerCase()
+  if (abiLower.includes('x86_64') && name.includes('x86_64')) score += 6
+  else if (abiLower.includes('arm64') && (name.includes('arm64') || name.includes('aarch64'))) score += 6
+  else if (name.includes('universal')) score += 3
+  if (name.includes('slim')) score += 4
   return score
+}
+
+async function fetchReleaseWithTimeout(url: string, fetchImpl: typeof fetch): Promise<Response> {
+  const controller = typeof AbortController === 'function' ? new AbortController() : undefined
+  const timer = controller ? setTimeout(() => controller.abort(), RELEASE_FETCH_TIMEOUT_MS) : undefined
+  try {
+    return await fetchImpl(url, {
+      headers: { Accept: 'application/vnd.github+json' },
+      ...(controller ? { signal: controller.signal } : {}),
+    })
+  } catch (error) {
+    if (controller?.signal.aborted) {
+      throw new Error('update_check_timeout')
+    }
+    throw error
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
 }
 
 function findSha256Sidecar(assets: GitHubReleaseAsset[], apkName: string): GitHubReleaseAsset | undefined {
@@ -86,16 +141,15 @@ function findSha256Sidecar(assets: GitHubReleaseAsset[], apkName: string): GitHu
 
 export async function getLatestYachiyoAndroidRelease(
   currentVersion: string,
-  fetchImpl: typeof fetch = globalThis.fetch
+  fetchImpl: typeof fetch = globalThis.fetch,
+  preferredAbi = 'arm64'
 ): Promise<YachiyoAndroidRelease | null> {
-  const response = await fetchImpl(YACHIYO_LATEST_RELEASE_API, {
-    headers: { Accept: 'application/vnd.github+json' },
-  })
+  const response = await fetchReleaseWithTimeout(YACHIYO_LATEST_RELEASE_API, fetchImpl)
   if (response.status === 404) return null
   if (!response.ok) throw new Error(`github_release_http_${response.status}`)
 
   const release = (await response.json()) as GitHubRelease
-  if (release.draft || release.prerelease || !release.tag_name) return null
+  if (release.draft || release.prerelease || !release.tag_name || !isSafeReleaseTag(release.tag_name)) return null
   if (!isNewerYachiyoVersion(currentVersion, release.tag_name)) return null
 
   const assets = release.assets ?? []
@@ -105,19 +159,26 @@ export async function getLatestYachiyoAndroidRelease(
       const sidecarUrl = sidecar?.browser_download_url
       return {
         asset,
-        score: apkPreference(asset),
+        score: apkPreference(asset, preferredAbi),
         sha256: normalizeYachiyoSha256(asset.digest),
-        sha256SidecarUrl: sidecarUrl && isAllowedYachiyoReleaseAssetUrl(sidecarUrl) ? sidecarUrl : undefined,
+        sha256SidecarUrl:
+          sidecarUrl && isAllowedYachiyoReleaseAssetUrl(sidecarUrl, release.tag_name) ? sidecarUrl : undefined,
       }
     })
     .filter(({ asset, score }) => score >= 0 && Boolean(asset.name && asset.browser_download_url))
     .filter(
       ({ asset }) =>
-        typeof asset.browser_download_url === 'string' && isAllowedYachiyoReleaseAssetUrl(asset.browser_download_url)
+        typeof asset.browser_download_url === 'string' &&
+        isAllowedYachiyoReleaseAssetUrl(asset.browser_download_url, release.tag_name)
     )
     // Never advertise an APK that the native downloader cannot authenticate.
     .filter(({ sha256, sha256SidecarUrl }) => Boolean(sha256 || sha256SidecarUrl))
-    .sort((left, right) => right.score - left.score || (right.asset.size ?? 0) - (left.asset.size ?? 0))[0]
+    .sort((left, right) => {
+      if (right.score !== left.score) return right.score - left.score
+      const leftSize = left.asset.size && left.asset.size > 0 ? left.asset.size : Number.MAX_SAFE_INTEGER
+      const rightSize = right.asset.size && right.asset.size > 0 ? right.asset.size : Number.MAX_SAFE_INTEGER
+      return leftSize - rightSize
+    })[0]
   const apk = selected?.asset
   if (!apk?.name || !apk.browser_download_url) return null
 
@@ -148,13 +209,11 @@ export async function checkYachiyoGitHubUpdate(
   currentVersion: string,
   fetchImpl: typeof fetch = globalThis.fetch
 ): Promise<boolean> {
-  const response = await fetchImpl(YACHIYO_LATEST_RELEASE_API, {
-    headers: { Accept: 'application/vnd.github+json' },
-  })
+  const response = await fetchReleaseWithTimeout(YACHIYO_LATEST_RELEASE_API, fetchImpl)
   // A new repository legitimately has no Releases yet.
   if (response.status === 404) return false
   if (!response.ok) throw new Error(`github_release_http_${response.status}`)
   const release = (await response.json()) as GitHubRelease
-  if (release.draft || release.prerelease || !release.tag_name) return false
+  if (release.draft || release.prerelease || !release.tag_name || !isSafeReleaseTag(release.tag_name)) return false
   return isNewerYachiyoVersion(currentVersion, release.tag_name)
 }

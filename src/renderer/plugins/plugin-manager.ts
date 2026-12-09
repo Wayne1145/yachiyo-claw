@@ -1,4 +1,3 @@
-import { create } from 'zustand'
 import { Capacitor } from '@capacitor/core'
 import { AgentPrincipalSchema, TOOL_IDS, type AgentPrincipal, type JsonValue } from '@shared/agent'
 import { z } from 'zod'
@@ -15,7 +14,7 @@ import type { PluginManifest } from '@shared/plugins/manifest'
 import { isPluginCapabilityImplemented, isTrustedUbuntuPlugin } from '@shared/plugins/device-policy'
 import { parsePluginView, type PluginView } from '@shared/plugins/view-schema'
 import { checkWriteWithinQuota, isValidStorageKey, pluginStorageKey, utf8ByteLength } from '@shared/plugins/storage'
-import type { PluginSource, VerifiedPluginPackage } from '@shared/plugins/verify'
+import type { PluginSource } from '@shared/plugins/verify'
 import platform from '@/platform'
 import { appendAgentAudit, digestAgentJson, executeAgentAction, isAgentFullAccessEnabled } from '@/mobile/agent-broker'
 import { cancelPendingPluginApprovals, requestAgentAuthorization } from '@/mobile/agent-approval'
@@ -36,17 +35,19 @@ import {
   assertPluginUpdateProvenance,
   assertPluginVersionUpgrade,
   type InstalledPluginRecord,
-  type PluginUpdateSource,
   PluginInstaller,
   pluginInstallDir,
 } from './installer'
 import { PluginNetworkQuota, pluginFetch } from './network-proxy'
 import type { PluginHostCallContext, PluginInvocationContext, PluginRuntime } from './plugin-runtime'
 import { isPluginUserDenial } from './plugin-consent-errors'
+import { registerPluginStoreActions, usePluginStore } from './plugin-store'
 import { PLUGIN_RPC_PROTOCOL_VERSION } from './rpc-protocol'
 import { initPluginToolset } from './plugin-toolset'
 import { settingsStore } from '@/stores/settingsStore'
 import { clearPendingPluginInstall, discardPendingPluginArtifact } from './pending-install'
+
+export { usePluginStore } from './plugin-store'
 
 /**
  * Plugin manager (platform-27/22/23 wiring).
@@ -57,7 +58,8 @@ import { clearPendingPluginInstall, discardPendingPluginArtifact } from './pendi
  * whitelisted, capability-gated methods below — grants themselves are not reachable from plugins.
  */
 
-const installer = new PluginInstaller(capacitorPluginFileStore, localforagePluginRegistry)
+export const pluginInstaller = new PluginInstaller(capacitorPluginFileStore, localforagePluginRegistry)
+const installer = pluginInstaller
 
 const runtimes = new Map<string, PluginRuntime>()
 const runtimeStarts = new Map<string, Promise<{ runtime: PluginRuntime; tools: { name: string }[] }>>()
@@ -195,45 +197,10 @@ async function waitForPluginSandboxJob(
   }
 }
 
-interface PluginStoreState {
-  installed: InstalledPluginRecord[]
-  /** Plugins whose host-rendered navigation contributions currently pass every runtime gate. */
-  contributionPluginIds: string[]
-  /** Pending consent request: verified package waiting for the user's decision. */
-  pendingConsent: {
-    verified: VerifiedPluginPackage
-    bytes: Uint8Array
-    preservedCapabilities: string[]
-    verification?: Pick<import('@shared/plugins/verify').VerifyPluginPackageInput, 'expectedSha256' | 'signature'>
-    updateSource?: PluginUpdateSource
-    /** Native artifact retained until the user confirms or cancels installation. */
-    artifactId?: string
-  } | null
-  refresh(): Promise<void>
-  /** Step 1: verify a package and surface the consent sheet. Throws PluginInstallError on bad packages. */
-  requestInstall(
-    bytes: Uint8Array,
-    source: PluginSource,
-    metadata?: Pick<import('@shared/plugins/verify').VerifyPluginPackageInput, 'expectedSha256' | 'signature'> & {
-      updateSource?: PluginUpdateSource
-      artifactId?: string
-      expectedPlugin?: { id: string; version?: string }
-    }
-  ): Promise<void>
-  /** Step 2a: user approved — install, persist granted capabilities, refresh. */
-  confirmInstall(grantedCapabilities: string[]): Promise<void>
-  /** Step 2b: user declined — nothing was written; drop the pending state. */
-  cancelInstall(): Promise<void>
-  uninstall(pluginId: string): Promise<void>
-  setEnabled(pluginId: string, enabled: boolean): Promise<void>
-  rollback(pluginId: string, version?: string): Promise<void>
-}
+const set = usePluginStore.setState
+const get = usePluginStore.getState
 
-export const usePluginStore = create<PluginStoreState>((set, get) => ({
-  installed: [],
-  contributionPluginIds: [],
-  pendingConsent: null,
-
+registerPluginStoreActions({
   async refresh() {
     if (!pluginCodeReconciled) {
       try {
@@ -459,7 +426,7 @@ export const usePluginStore = create<PluginStoreState>((set, get) => ({
     })
     await get().refresh()
   },
-}))
+})
 
 async function evaluateHostCallAuthorization(
   record: InstalledPluginRecord,

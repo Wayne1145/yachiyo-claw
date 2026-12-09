@@ -155,6 +155,7 @@ export const yachiyoCodingEnglish: Record<string, string> = {
   '无法初始化沙箱工作区，请检查开发环境状态。':
     'Could not initialize the sandbox workspace. Check your development environment status.',
   '二进制文件无法作为文本编辑。': 'Binary files cannot be edited as plain text.',
+  '文件已存在，请使用其他路径或直接打开编辑。': 'File already exists. Choose a different path or open it directly.',
   '该项目的外部目录授权已失效，请重新导入目录后再写回。':
     'External folder permission for this project is no longer valid. Re-import the folder before writing back.',
   '预览服务启动后异常退出，请查看下方日志。':
@@ -238,6 +239,9 @@ export const yachiyoCodingEnglish: Record<string, string> = {
   '文件已创建。': 'File created.',
   '创建文件失败。': 'Failed to create file.',
   创建: 'Create',
+  完成: 'Done',
+  '文件数量超过 {{limit}} 个，仅展示前 {{limit}} 个文件，请使用上方筛选查找。':
+    'More than {{limit}} files found. Showing the first {{limit}} — use the filter above to find others.',
   自动换行: 'Wrap',
   '读取文件失败。': 'Failed to read file.',
   '快捷键 Ctrl/Cmd + S 保存': 'Ctrl/Cmd + S to save',
@@ -466,6 +470,7 @@ export const yachiyoCodingTraditionalChinese: Record<string, string> = {
   '请输入项目名称。': '請輸入專案名稱。',
   '无法初始化沙箱工作区，请检查开发环境状态。': '無法初始化沙箱工作區，請檢查開發環境狀態。',
   '二进制文件无法作为文本编辑。': '二進位檔案無法以純文字編輯。',
+  '文件已存在，请使用其他路径或直接打开编辑。': '檔案已存在，請使用其他路徑或直接開啟編輯。',
   '该项目的外部目录授权已失效，请重新导入目录后再写回。':
     '此專案的外部目錄授權已失效，請重新匯入目錄後再寫回。',
   '预览服务启动后异常退出，请查看下方日志。': '預覽服務啟動後異常退出，請檢視下方日誌。',
@@ -547,6 +552,9 @@ export const yachiyoCodingTraditionalChinese: Record<string, string> = {
   '文件已创建。': '檔案已建立。',
   '创建文件失败。': '建立檔案失敗。',
   创建: '建立',
+  完成: '完成',
+  '文件数量超过 {{limit}} 个，仅展示前 {{limit}} 个文件，请使用上方筛选查找。':
+    '檔案數量超過 {{limit}} 個，僅顯示前 {{limit}} 個檔案，請使用上方篩選尋找。',
   自动换行: '自動換行',
   '读取文件失败。': '讀取檔案失敗。',
   '快捷键 Ctrl/Cmd + S 保存': '快捷鍵 Ctrl/Cmd + S 儲存',

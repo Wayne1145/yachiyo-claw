@@ -10,6 +10,7 @@ import {
 } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { AndroidInteractive } from './AndroidInteractive'
+import { extractCompleteSpeechSentences } from './interactive/useInteractiveSpeech'
 
 vi.mock('@tanstack/react-router', () => ({ useNavigate: () => vi.fn() }))
 
@@ -189,6 +190,9 @@ vi.mock('@/mobile/live2d-models', () => ({
   clearInteractiveBackground: mocks.clearInteractiveBackground,
   completeLive2DOnboarding: vi.fn(),
   deleteLive2DModel: mocks.deleteLive2DModel,
+  getInitialLive2DModelsSync: () => [
+    { id: 'built-in', name: 'Built in', source: 'model.json', actions: [], builtIn: true },
+  ],
   getLive2DActionLabelKey: (action: { token: string }) => action.token,
   getSelectedLive2DModelId: () => 'model-1',
   hasCompletedLive2DOnboarding: () => true,
@@ -899,5 +903,59 @@ describe('AndroidInteractive transient resources', () => {
     render(<AndroidInteractive sessionId="session-qa-2" onSessionChange={vi.fn()} activity="active" />)
     await waitFor(() => expect(sessionStorage.getItem(pendingKey)).toBeNull())
     expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('interrupts TTS on PTT pointerdown, discards recognition on pointercancel, hides controls in move mode, and catches model delete errors', async () => {
+    let resolveSpeech: ((text: string) => void) | undefined
+    mocks.recognizeAndroidSpeech.mockImplementationOnce(
+      () =>
+        new Promise<string>((resolve) => {
+          resolveSpeech = resolve
+        })
+    )
+    mocks.listLive2DModels.mockResolvedValue([
+      { id: 'model-1', name: 'Built in', source: 'model.json', actions: [], builtIn: true },
+      { id: 'custom-err', name: 'Broken Model', source: 'broken.json', actions: [], builtIn: false },
+    ])
+    mocks.deleteLive2DModel.mockRejectedValueOnce(new Error('idb_delete_failed'))
+
+    const { container } = render(<AndroidInteractive sessionId="session-ptt" onSessionChange={vi.fn()} activity="active" />)
+    fireEvent.click(screen.getByRole('button', { name: '聊天' }))
+    const microphone = await screen.findByRole('button', { name: /按住说话/ })
+    mocks.stopSpeaking.mockClear()
+
+    // Pressing PTT immediately interrupts any active TTS to avoid mic echo feedback.
+    dispatchPointerEvent(microphone, 'pointerdown', { pointerId: 41, button: 0, isPrimary: true })
+    expect(mocks.stopSpeaking).toHaveBeenCalledTimes(1)
+
+    // Cancelling the pointer invalidates the attempt so any late ASR result is discarded without sending.
+    dispatchPointerEvent(microphone, 'pointercancel', { pointerId: 41 })
+    resolveSpeech?.('半截误触语音')
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(mocks.submitNewUserMessage).not.toHaveBeenCalled()
+
+    // Entering Live2D move mode hides the bottom composer controls to maximize canvas area.
+    const footer = container.querySelector('.yachiyo-interactive-controls') as HTMLElement
+    expect(footer.getAttribute('data-hidden')).toBe('false')
+    fireEvent.click(screen.getByRole('button', { name: '交互设置' }))
+    fireEvent.click(await screen.findByRole('button', { name: '调整角色位置' }))
+    expect(footer.getAttribute('data-hidden')).toBe('true')
+    fireEvent.click(screen.getByRole('button', { name: '取消' }))
+    expect(footer.getAttribute('data-hidden')).toBe('false')
+
+    // Failing model deletion is caught and surfaced cleanly without an unhandled promise rejection.
+    fireEvent.click(screen.getByRole('button', { name: '切换形象' }))
+    await screen.findByText('Broken Model')
+    fireEvent.click(screen.getByRole('button', { name: '删除 {{name}}' }))
+    const confirmDialog = await screen.findByRole('alertdialog', { name: '确认删除' })
+    fireEvent.click(confirmDialog.querySelectorAll('button')[1])
+    await waitFor(() => expect(mocks.deleteLive2DModel).toHaveBeenCalledWith('custom-err'))
+  })
+
+  it('keeps version numbers and decimals intact when segmenting incremental TTS sentences', () => {
+    const res = extractCompleteSpeechSentences('已升级到 v0.0.34，圆周率约为 3.14。下一句还没结束')
+    expect(res.sentences).toEqual(['已升级到 v0.0.34，圆周率约为 3.14。'])
+    expect('已升级到 v0.0.34，圆周率约为 3.14。下一句还没结束'.slice(res.consumed)).toBe('下一句还没结束')
   })
 })

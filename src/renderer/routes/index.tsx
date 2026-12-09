@@ -4,13 +4,15 @@ import { createMessage, type ReasoningStrength, type Session } from '@shared/typ
 import { IconX } from '@tabler/icons-react'
 import { createFileRoute } from '@tanstack/react-router'
 import { zodValidator } from '@tanstack/zod-adapter'
-import { lazy, Suspense, useCallback, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { z } from 'zod'
 import { ScalableIcon } from '@/components/common/ScalableIcon'
 import InputBox, { type InputBoxPayload, type InputBoxRef } from '@/components/InputBox/InputBox'
 import Page from '@/components/layout/Page'
 import { useInAndroidAppShell } from '@/components/yachiyo/AndroidAppShellContext'
+import { clearAndroidRetainedState } from '@/components/yachiyo/android-retained-state'
+import { attachAppleRubberBand } from '@/components/yachiyo/useAppleRubberBand'
 import { YachiyoChatLanding } from '@/components/yachiyo/YachiyoChatLanding'
 import { useIsSmallScreen } from '@/hooks/useScreenChange'
 import { DEFAULT_CHARACTER, getSessionCharacter } from '@/mobile/character-profiles'
@@ -67,6 +69,18 @@ function Index() {
   const setSessionWebBrowsing = useUIStore((s) => s.setSessionWebBrowsing)
   const clearSessionWebBrowsing = useUIStore((s) => s.clearSessionWebBrowsing)
   const inputBoxRef = useRef<InputBoxRef>(null)
+  const [landingScrollerEl, setLandingScrollerEl] = useState<HTMLDivElement | null>(null)
+  const [landingContentEl, setLandingContentEl] = useState<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    if (!(inAndroidAppShell || isSmallScreen) || !landingScrollerEl || !landingContentEl) return
+    return attachAppleRubberBand(landingScrollerEl, landingContentEl, {
+      allowTop: true,
+      allowBottom: true,
+      alwaysBounce: true,
+    })
+  }, [inAndroidAppShell, isSmallScreen, landingScrollerEl, landingContentEl])
+
   const [session, setSession] = useState<Session>({
     id: 'new',
     ...initEmptyChatSession(),
@@ -135,8 +149,12 @@ function Index() {
           clearSessionWebBrowsing('new')
         }
 
-        switchCurrentSession(newSession.id)
+        // Clear the 'new' composer draft synchronously BEFORE switchCurrentSession unmounts Index
+        // so returning to `/` never resurrects the sent text as a ghost draft.
+        inputBoxRef.current?.clearDraft()
+        clearAndroidRetainedState('input-box:new')
         localStorage.removeItem('new-chat')
+        switchCurrentSession(newSession.id)
 
         void submitNewUserMessage(newSession.id, {
           newUserMsg: constructedMessage,
@@ -190,18 +208,21 @@ function Index() {
       <div className={inAndroidAppShell ? 'yachiyo-chat-session-shell p-0 flex flex-col h-full' : 'p-0 flex flex-col h-full'}>
         {inAndroidAppShell || messageLayout ? (
           <Stack
+            ref={setLandingScrollerEl}
             align="center"
             justify="center"
             gap="sm"
             flex={1}
             className={inAndroidAppShell ? 'yachiyo-chat-landing-slot' : undefined}
           >
-            <YachiyoChatLanding
-              selectedModel={selectedModel}
-              isSmallScreen={isSmallScreen || inAndroidAppShell}
-              onPickPrompt={handlePickStarterPrompt}
-              exiting={isLeavingLanding}
-            />
+            <div ref={setLandingContentEl} className="flex flex-1 flex-col items-center justify-center w-full">
+              <YachiyoChatLanding
+                selectedModel={selectedModel}
+                isSmallScreen={isSmallScreen || inAndroidAppShell}
+                onPickPrompt={handlePickStarterPrompt}
+                exiting={isLeavingLanding}
+              />
+            </div>
           </Stack>
         ) : (
           <Stack align="center" justify="center" gap="sm" flex={1} p="sm">

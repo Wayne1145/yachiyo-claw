@@ -86,6 +86,22 @@ export default class Claude extends AbstractAISDKModel {
     return callSettings
   }
 
+  protected override shouldDisableForcedAgentToolChoice(
+    callSettings: CallSettings,
+    options: CallChatCompletionOptions
+  ): boolean {
+    const thinking = (
+      callSettings.providerOptions?.anthropic as { thinking?: { type?: string; budgetTokens?: number } } | undefined
+    )?.thinking
+    if (
+      thinking?.type === 'enabled' ||
+      (thinking?.type !== 'disabled' && typeof thinking?.budgetTokens === 'number' && thinking.budgetTokens > 0)
+    ) {
+      return true
+    }
+    return super.shouldDisableForcedAgentToolChoice(callSettings, options)
+  }
+
   public async chat(messages: ModelMessage[], options: CallChatCompletionOptions): Promise<StreamTextResult> {
     return super.chat(addAnthropicCacheControl(messages), options)
   }

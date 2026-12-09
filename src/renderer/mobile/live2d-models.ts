@@ -208,11 +208,46 @@ export async function loadLive2DModelBlob(
   return blob instanceof Blob ? blob : null
 }
 
+export function getInitialLive2DModelsSync(): Live2DModelDescriptor[] {
+  const storedModels = readStoredRegistry()
+  const available: Live2DModelDescriptor[] = [BUILT_IN_YACHIYO_MODEL]
+  for (const stored of storedModels) {
+    if (!stored?.id || !stored?.blobKey) continue
+    available.push({
+      id: stored.id,
+      name: stored.name,
+      source: `${STORED_LIVE2D_PROTOCOL}${stored.id}`,
+      blobKey: stored.blobKey,
+      builtIn: false,
+      actions: Array.isArray(stored.actions) ? stored.actions : [],
+      mocVersion: stored.mocVersion,
+    })
+  }
+  return available
+}
+
 export async function listLive2DModels(): Promise<Live2DModelDescriptor[]> {
   const storedModels = readStoredRegistry()
   const imported = storedModels.length
     ? await (async () => {
         const modelStorage = await getModelStorage()
+        // Check key presence via IndexedDB keys() to avoid loading multi-hundred-MB ZIP Blobs on cold start.
+        if (typeof modelStorage.keys === 'function') {
+          const existingKeys = new Set(await modelStorage.keys())
+          return storedModels.map((stored) =>
+            existingKeys.has(stored.blobKey)
+              ? ({
+                  id: stored.id,
+                  name: stored.name,
+                  source: `${STORED_LIVE2D_PROTOCOL}${stored.id}`,
+                  blobKey: stored.blobKey,
+                  builtIn: false,
+                  actions: stored.actions,
+                  mocVersion: stored.mocVersion,
+                } as Live2DModelDescriptor)
+              : null
+          )
+        }
         return Promise.all(
           storedModels.map(async (stored) => {
             const blob = await modelStorage.getItem<Blob>(stored.blobKey)

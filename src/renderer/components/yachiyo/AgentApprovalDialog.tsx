@@ -3,13 +3,26 @@ import { IconAlertTriangle, IconShieldCheck } from '@tabler/icons-react'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AdaptiveModal } from '@/components/common/AdaptiveModal'
-import { type AgentApprovalRequest, onAgentApprovalRequest, resolveAgentApproval } from '@/mobile/agent-approval'
+import {
+  type AgentApprovalRequest,
+  onAgentApprovalLifecycle,
+  onAgentApprovalRequest,
+  resolveAgentApproval,
+} from '@/mobile/agent-approval'
 
 export function AgentApprovalDialog() {
   const { t } = useTranslation()
   const [request, setRequest] = useState<AgentApprovalRequest | null>(null)
 
   useEffect(() => onAgentApprovalRequest(setRequest), [])
+  useEffect(
+    () =>
+      onAgentApprovalLifecycle((event) => {
+        if (event.state !== 'resolved') return
+        setRequest((current) => (current && current.sessionId === event.sessionId ? null : current))
+      }),
+    []
+  )
 
   const decide = (decision: 'once' | 'conversation' | 'deny') => {
     if (!request) return
@@ -18,6 +31,11 @@ export function AgentApprovalDialog() {
   }
 
   const isLoopWarning = request?.kind === 'loop'
+  const canRememberConversation =
+    isLoopWarning ||
+    (request?.principal.kind === 'core' &&
+      (request as AgentApprovalRequest & { rememberConversationApproval?: boolean }).rememberConversationApproval !==
+        false)
 
   return (
     <AdaptiveModal
@@ -54,7 +72,9 @@ export function AgentApprovalDialog() {
           <Text size="xs" c="dimmed">
             {isLoopWarning
               ? t('“继续一次”允许下一次重复；“更换策略”会要求模型改用不同的方法。')
-              : t('“此对话允许”仅作用于当前对话，可以在 Agent 设置中重新恢复审批。')}
+              : canRememberConversation
+                ? t('“此对话允许”仅作用于当前对话，可以在 Agent 设置中重新恢复审批。')
+                : t('此操作需每次单独确认，不会记住对话级授权。')}
           </Text>
           <AdaptiveModal.Actions>
             <Button variant="default" onClick={() => decide('deny')}>
@@ -63,7 +83,9 @@ export function AgentApprovalDialog() {
             <Button variant="light" onClick={() => decide('once')}>
               {t(isLoopWarning ? '继续一次' : '仅本次允许')}
             </Button>
-            <Button onClick={() => decide('conversation')}>{t(isLoopWarning ? '更换策略' : '此对话允许')}</Button>
+            {canRememberConversation && (
+              <Button onClick={() => decide('conversation')}>{t(isLoopWarning ? '更换策略' : '此对话允许')}</Button>
+            )}
           </AdaptiveModal.Actions>
         </Stack>
       )}

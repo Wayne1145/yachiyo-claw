@@ -82,4 +82,59 @@ public final class LiteRtLmRunnerPolicyTest {
         assertFalse(LiteRtLmRunner.fitsMediaBudget(4 * 1024 * 1024, 2 * 1024 * 1024));
         assertFalse(LiteRtLmRunner.fitsMediaBudget(0, twelveMib));
     }
+
+    @Test
+    public void conversationLifecycleGuardPreventsCancelAfterCloseAndSerializesInFlightCancel() throws Exception {
+        java.util.concurrent.CountDownLatch cancelEntered = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch releaseCancel = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicBoolean closed = new java.util.concurrent.atomic.AtomicBoolean(false);
+        java.util.concurrent.atomic.AtomicBoolean cancelSawClosed = new java.util.concurrent.atomic.AtomicBoolean(false);
+        java.util.concurrent.atomic.AtomicInteger closeCount = new java.util.concurrent.atomic.AtomicInteger(0);
+        java.util.concurrent.atomic.AtomicInteger cancelCount = new java.util.concurrent.atomic.AtomicInteger(0);
+
+        LiteRtLmRunner.ConversationLifecycleGuard guard = new LiteRtLmRunner.ConversationLifecycleGuard(
+            () -> {
+                if (closed.get()) cancelSawClosed.set(true);
+                cancelCount.incrementAndGet();
+                cancelEntered.countDown();
+                try {
+                    releaseCancel.await(5, java.util.concurrent.TimeUnit.SECONDS);
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                }
+                if (closed.get()) cancelSawClosed.set(true);
+            },
+            () -> {
+                closed.set(true);
+                closeCount.incrementAndGet();
+            }
+        );
+
+        Thread cancelThread = new Thread(guard::cancelProcessSafely);
+        cancelThread.start();
+        assertTrue(cancelEntered.await(5, java.util.concurrent.TimeUnit.SECONDS));
+
+        Thread closeThread = new Thread(guard::closeSafely);
+        closeThread.start();
+        // Close must wait until the in-flight cancel finishes before flipping closed=true.
+        Thread.sleep(40L);
+        assertFalse(closed.get());
+        assertEquals(0, closeCount.get());
+
+        releaseCancel.countDown();
+        cancelThread.join(5_000L);
+        closeThread.join(5_000L);
+
+        assertTrue(closed.get());
+        assertFalse(cancelSawClosed.get());
+        assertEquals(1, cancelCount.get());
+        assertEquals(1, closeCount.get());
+
+        // Subsequent cancel/close calls after close must be strict no-ops.
+        guard.cancelProcessSafely();
+        guard.closeSafely();
+        assertEquals(1, cancelCount.get());
+        assertEquals(1, closeCount.get());
+        assertFalse(cancelSawClosed.get());
+    }
 }

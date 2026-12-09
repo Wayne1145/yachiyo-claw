@@ -25,6 +25,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Environment;
 import android.os.Handler;
+import android.os.IBinder;
 import android.os.LocaleList;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
@@ -67,11 +68,13 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 import moe.shizuku.server.IRemoteProcess;
 import moe.shizuku.server.IShizukuService;
 import org.json.JSONArray;
@@ -91,9 +94,13 @@ public class YachiyoDeviceAccessPlugin extends Plugin {
     private static final int SHIZUKU_REQUEST_CODE = 8_000;
     private static final int MAX_OUTPUT_BYTES = 2 * 1024 * 1024;
     private static final int MAX_CANCELLED_SHIZUKU_IDS = 256;
-    private final ExecutorService executor = Executors.newCachedThreadPool();
+    private static final int MAX_DEVICE_ACCESS_THREADS = 16;
+    private static final int MAX_DEVICE_ACCESS_QUEUE = 64;
+    private static final AtomicInteger WORKER_SEQUENCE = new AtomicInteger(1);
+    private final ExecutorService executor = createBoundedExecutor();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private Shizuku.OnRequestPermissionResultListener permissionListener;
+    private Shizuku.OnBinderDeadListener binderDeadListener;
     private WindowManager windowManager;
     private View edgeGlowView;
     private LinearLayout capsuleRoot;
@@ -111,9 +118,42 @@ public class YachiyoDeviceAccessPlugin extends Plugin {
     private final ShizukuCommandPolicy.BoundedCancellationSet cancelledShizukuExecutions =
         new ShizukuCommandPolicy.BoundedCancellationSet(MAX_CANCELLED_SHIZUKU_IDS);
 
+    private static ExecutorService createBoundedExecutor() {
+        ThreadPoolExecutor pool = new ThreadPoolExecutor(
+            MAX_DEVICE_ACCESS_THREADS,
+            MAX_DEVICE_ACCESS_THREADS,
+            30L,
+            TimeUnit.SECONDS,
+            new LinkedBlockingQueue<>(MAX_DEVICE_ACCESS_QUEUE),
+            runnable -> {
+                Thread thread = new Thread(runnable, "yachiyo-device-access-" + WORKER_SEQUENCE.getAndIncrement());
+                thread.setDaemon(true);
+                return thread;
+            }
+        );
+        pool.allowCoreThreadTimeOut(true);
+        return pool;
+    }
+
     @Override
     public void load() {
         super.load();
+        binderDeadListener = () -> {
+            for (IRemoteProcess process : activeShizukuProcesses.values()) {
+                destroyProcessQuietly(process);
+            }
+            activeShizukuProcesses.clear();
+            JSObject event = new JSObject();
+            event.put("shizukuRunning", false);
+            event.put("shizukuGranted", false);
+            event.put("observedAt", System.currentTimeMillis());
+            notifyListeners("shizukuStateChanged", event, false);
+        };
+        try {
+            Shizuku.addBinderDeadListener(binderDeadListener);
+        } catch (Throwable ignored) {
+            binderDeadListener = null;
+        }
         packageChangeReceiver = new BroadcastReceiver() {
             @Override
             public void onReceive(Context context, Intent intent) {
@@ -239,15 +279,26 @@ public class YachiyoDeviceAccessPlugin extends Plugin {
             call.resolve(result);
             return;
         }
-        if (permissionListener != null) Shizuku.removeRequestPermissionResultListener(permissionListener);
-        permissionListener = (requestCode, grantResult) -> {
+        if (permissionListener != null) {
+            try {
+                Shizuku.removeRequestPermissionResultListener(permissionListener);
+            } catch (Throwable ignored) {}
+            permissionListener = null;
+        }
+        final Shizuku.OnRequestPermissionResultListener[] holder = new Shizuku.OnRequestPermissionResultListener[1];
+        holder[0] = (requestCode, grantResult) -> {
             if (requestCode != SHIZUKU_REQUEST_CODE) return;
             JSObject result = new JSObject();
             result.put("granted", grantResult == PackageManager.PERMISSION_GRANTED);
             call.resolve(result);
-            Shizuku.removeRequestPermissionResultListener(permissionListener);
-            permissionListener = null;
+            try {
+                Shizuku.removeRequestPermissionResultListener(holder[0]);
+            } catch (Throwable ignored) {}
+            if (permissionListener == holder[0]) {
+                permissionListener = null;
+            }
         };
+        permissionListener = holder[0];
         Shizuku.addRequestPermissionResultListener(permissionListener);
         Shizuku.requestPermission(SHIZUKU_REQUEST_CODE);
     }
@@ -819,37 +870,46 @@ public class YachiyoDeviceAccessPlugin extends Plugin {
         ActivityInfo activityInfo,
         String primaryLabel
     ) {
-        for (Locale locale : APP_LABEL_LOCALES) {
-            addAlias(
-                aliases,
-                localizedLabel(packageName, activityInfo.labelRes, activityInfo.nonLocalizedLabel, locale),
-                primaryLabel
-            );
-            addAlias(
-                aliases,
-                localizedLabel(packageName, applicationInfo.labelRes, applicationInfo.nonLocalizedLabel, locale),
-                primaryLabel
-            );
+        int activityLabelRes = activityInfo.labelRes;
+        int appLabelRes = applicationInfo.labelRes;
+        if (activityLabelRes == 0 && activityInfo.nonLocalizedLabel != null) {
+            addAlias(aliases, activityInfo.nonLocalizedLabel, primaryLabel);
         }
-    }
-
-    private String localizedLabel(
-        String packageName,
-        int labelRes,
-        CharSequence nonLocalizedLabel,
-        Locale locale
-    ) {
-        if (nonLocalizedLabel != null && labelRes == 0) return nonLocalizedLabel.toString();
-        if (labelRes == 0) return "";
+        if (appLabelRes == 0 && applicationInfo.nonLocalizedLabel != null) {
+            addAlias(aliases, applicationInfo.nonLocalizedLabel, primaryLabel);
+        }
+        if (activityLabelRes == 0 && appLabelRes == 0) {
+            return;
+        }
+        Context packageContext;
         try {
-            Context packageContext = getContext().createPackageContext(packageName, Context.CONTEXT_IGNORE_SECURITY);
-            Configuration configuration = new Configuration(packageContext.getResources().getConfiguration());
-            configuration.setLocale(locale);
-            Context localizedContext = packageContext.createConfigurationContext(configuration);
-            CharSequence value = localizedContext.getResources().getText(labelRes);
-            return value == null ? "" : value.toString();
+            // Create at most ONE package context per installed app instead of 6x per app.
+            packageContext = getContext().createPackageContext(packageName, Context.CONTEXT_IGNORE_SECURITY);
         } catch (PackageManager.NameNotFoundException | RuntimeException ignored) {
-            return "";
+            return;
+        }
+        Locale defaultLocale = Locale.getDefault();
+        Configuration baseConfig = packageContext.getResources().getConfiguration();
+        for (Locale locale : APP_LABEL_LOCALES) {
+            if (defaultLocale != null && locale.getLanguage().equals(defaultLocale.getLanguage())
+                && locale.getCountry().equals(defaultLocale.getCountry())) {
+                continue;
+            }
+            try {
+                Configuration configuration = new Configuration(baseConfig);
+                configuration.setLocale(locale);
+                android.content.res.Resources localizedResources = packageContext.createConfigurationContext(configuration).getResources();
+                if (activityLabelRes != 0) {
+                    CharSequence activityText = localizedResources.getText(activityLabelRes);
+                    addAlias(aliases, activityText, primaryLabel);
+                }
+                if (appLabelRes != 0 && appLabelRes != activityLabelRes) {
+                    CharSequence appText = localizedResources.getText(appLabelRes);
+                    addAlias(aliases, appText, primaryLabel);
+                }
+            } catch (RuntimeException ignored) {
+                // Skip missing or OEM-restricted resource entries cleanly.
+            }
         }
     }
 
@@ -1023,7 +1083,12 @@ public class YachiyoDeviceAccessPlugin extends Plugin {
 
     private JSObject executeShizukuProcess(String[] command, String directory, byte[] stdin, int timeoutMs, String executionId) throws Exception {
         if (!hasShizukuPermission()) throw new SecurityException("shizuku_permission_required");
-        IShizukuService service = IShizukuService.Stub.asInterface(Shizuku.getBinder());
+        IBinder binder = Shizuku.getBinder();
+        if (binder == null || !binder.isBinderAlive()) {
+            throw new IOException("shizuku_binder_unavailable");
+        }
+        IShizukuService service = IShizukuService.Stub.asInterface(binder);
+        if (service == null) throw new IOException("shizuku_service_unavailable");
         IRemoteProcess process = service.newProcess(command, null, directory);
         if (process == null) throw new IOException("shizuku_process_unavailable");
         if (executionId != null) {
@@ -1709,6 +1774,18 @@ public class YachiyoDeviceAccessPlugin extends Plugin {
 
     @Override
     protected void handleOnDestroy() {
+        if (permissionListener != null) {
+            try {
+                Shizuku.removeRequestPermissionResultListener(permissionListener);
+            } catch (Throwable ignored) {}
+            permissionListener = null;
+        }
+        if (binderDeadListener != null) {
+            try {
+                Shizuku.removeBinderDeadListener(binderDeadListener);
+            } catch (Throwable ignored) {}
+            binderDeadListener = null;
+        }
         for (IRemoteProcess process : activeShizukuProcesses.values()) {
             try {
                 process.destroy();
@@ -1741,21 +1818,47 @@ public class YachiyoDeviceAccessPlugin extends Plugin {
     }
 
     private static final class EdgeGlowView extends View {
-        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint outerAuraPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint midGlowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint crispEdgePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF glowRect = new RectF();
+        private final float cornerRadiusPx;
 
         EdgeGlowView(Context context) {
             super(context);
-            setLayerType(View.LAYER_TYPE_SOFTWARE, null);
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(8f * getResources().getDisplayMetrics().density);
-            paint.setColor(Color.rgb(230, 142, 170));
-            paint.setShadowLayer(24f * getResources().getDisplayMetrics().density, 0, 0, Color.rgb(230, 142, 170));
+            // Render hardware-accelerated concentric glow strokes directly without LAYER_TYPE_SOFTWARE
+            // (avoids allocating an 18-20 MB full-screen CPU bitmap per overlay session).
+            float density = getResources().getDisplayMetrics().density;
+            cornerRadiusPx = 22f * density;
+            outerAuraPaint.setStyle(Paint.Style.STROKE);
+            outerAuraPaint.setStrokeWidth(20f * density);
+            outerAuraPaint.setColor(Color.argb(42, 230, 142, 170));
+
+            midGlowPaint.setStyle(Paint.Style.STROKE);
+            midGlowPaint.setStrokeWidth(10f * density);
+            midGlowPaint.setColor(Color.argb(96, 230, 142, 170));
+
+            crispEdgePaint.setStyle(Paint.Style.STROKE);
+            crispEdgePaint.setStrokeWidth(4f * density);
+            crispEdgePaint.setColor(Color.argb(220, 230, 142, 170));
         }
 
         @Override
         protected void onDraw(Canvas canvas) {
-            float inset = paint.getStrokeWidth() / 2f;
-            canvas.drawRoundRect(new RectF(inset, inset, getWidth() - inset, getHeight() - inset), 22f, 22f, paint);
+            float width = getWidth();
+            float height = getHeight();
+            if (width <= 0f || height <= 0f) return;
+            drawStrokeRing(canvas, outerAuraPaint, width, height);
+            drawStrokeRing(canvas, midGlowPaint, width, height);
+            drawStrokeRing(canvas, crispEdgePaint, width, height);
+        }
+
+        private void drawStrokeRing(Canvas canvas, Paint strokePaint, float width, float height) {
+            float inset = strokePaint.getStrokeWidth() * 0.5f;
+            if (width <= inset * 2f || height <= inset * 2f) return;
+            glowRect.set(inset, inset, width - inset, height - inset);
+            float radius = Math.max(0f, cornerRadiusPx - inset * 0.35f);
+            canvas.drawRoundRect(glowRect, radius, radius, strokePaint);
         }
     }
 }

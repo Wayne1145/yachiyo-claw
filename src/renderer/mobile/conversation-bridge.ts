@@ -1,8 +1,5 @@
 import type { Session, TaskSession } from '@shared/types'
-import { router } from '@/router'
 import * as chatStore from '@/stores/chatStore'
-import { switchCurrentSession } from '@/stores/sessionActions'
-import { cancelTaskGeneration, isTaskGenerating } from '@/stores/taskSessionActions'
 import {
   createTaskSession,
   getTaskSession,
@@ -90,6 +87,7 @@ export async function ensureAgentTaskForChat(sessionId: string): Promise<TaskSes
   const workingDirectory = getAgentSessionConfig(sessionId).workingDirectory || getAgentWorkingDirectory()
   const existing = await findTaskForChatSession(sessionId)
   if (existing) {
+    const { cancelTaskGeneration, isTaskGenerating } = await import('@/stores/taskSessionActions')
     if (isTaskGenerating()) {
       await cancelTaskGeneration(existing.id)
     }
@@ -119,6 +117,7 @@ export async function ensureAgentTaskForChat(sessionId: string): Promise<TaskSes
 export async function ensureChatSessionForTask(taskId: string): Promise<string> {
   // Actively stop any in-flight Agent loop before mirroring Task -> Chat so
   // background steps cannot keep running or overwrite Chat after switching.
+  const { cancelTaskGeneration } = await import('@/stores/taskSessionActions')
   await cancelTaskGeneration(taskId)
 
   const task = await getTaskSession(taskId)
@@ -143,6 +142,7 @@ export async function openChatSessionAsAgent(sessionId: string): Promise<void> {
   copyAgentSessionConfig(sessionId, task.id)
   saveAgentSessionConfig(task.id, { enabled: true, configured: true })
   taskSessionStore.getState().setCurrentTaskId(task.id)
+  const { router } = await import('@/router')
   await router.navigate({ to: '/task/$taskId', params: { taskId: task.id } })
 }
 
@@ -153,5 +153,6 @@ export async function openTaskSessionAsChat(taskId: string): Promise<void> {
   const sessionId = await ensureChatSessionForTask(taskId)
   copyAgentSessionConfig(taskId, sessionId)
   saveAgentSessionConfig(sessionId, { enabled: false, allowDangerousForConversation: false })
+  const { switchCurrentSession } = await import('@/stores/session/crud')
   switchCurrentSession(sessionId)
 }

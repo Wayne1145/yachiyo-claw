@@ -4,6 +4,7 @@ import { IconCircleCheckFilled, IconCode, IconCompass, IconListDetails, IconPenc
 import { motion, useReducedMotion } from 'framer-motion'
 import { memo, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
+import { triggerHaptic } from '@/mobile/haptics'
 import { useSettingsStore } from '@/stores/settingsStore'
 import { YachiyoMark } from './YachiyoMark'
 
@@ -97,10 +98,12 @@ export const YachiyoChatLanding = memo(function YachiyoChatLanding({
 
       {activeProviderId && activeModelId && (
         <div className="yachiyo-model-status">
-          <IconCircleCheckFilled size={15} aria-hidden="true" />
-          <span>{t(providerName || activeProviderId)}</span>
-          <span aria-hidden="true">·</span>
-          <span>{activeModelId}</span>
+          <IconCircleCheckFilled size={15} aria-hidden="true" className="shrink-0" style={{ flexShrink: 0 }} />
+          <span className="shrink-0">{t(providerName || activeProviderId)}</span>
+          <span aria-hidden="true" className="shrink-0">
+            ·
+          </span>
+          <span className="min-w-0 truncate">{activeModelId}</span>
         </div>
       )}
 
@@ -114,7 +117,10 @@ export const YachiyoChatLanding = memo(function YachiyoChatLanding({
                 type="button"
                 className="yachiyo-welcome-prompt-pill"
                 data-starter-prompt={item.id}
-                onClick={() => onPickPrompt(item.prompt)}
+                onClick={() => {
+                  triggerHaptic('selection')
+                  onPickPrompt(item.prompt)
+                }}
               >
                 <span className="yachiyo-welcome-prompt-icon" aria-hidden="true">
                   <PromptIcon size={14} stroke={1.9} />

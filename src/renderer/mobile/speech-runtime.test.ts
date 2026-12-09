@@ -36,11 +36,13 @@ import {
   getAndroidOfflineAsrStatus,
   getSpeechRecognitionErrorMessage,
   installAndroidOfflineAsrModel,
+  REMOTE_ASR_FETCH_TIMEOUT_MS,
+  REMOTE_SPEECH_MAX_RECORD_MS,
   recognizeAndroidSpeech,
   speakText,
   stopAndroidSpeechRecognition,
 } from './speech-runtime'
-import { getSpeechSettings } from './speech-settings'
+import { getSpeechSettings, resolveSpeechEndpoint } from './speech-settings'
 
 describe('Android speech runtime', () => {
   beforeEach(() => {
@@ -284,6 +286,202 @@ describe('Android speech runtime', () => {
       await speakPromise
     } finally {
       vi.useRealTimers()
+    }
+  })
+
+  it('uses a 60s remote recording ceiling, aborts hung remote ASR fetch after 30s timeout, and emits lifecycle states', async () => {
+    expect(REMOTE_SPEECH_MAX_RECORD_MS).toBe(60_000)
+    expect(REMOTE_ASR_FETCH_TIMEOUT_MS).toBe(30_000)
+
+    vi.useFakeTimers()
+    const originalNavigator = globalThis.navigator
+    const originalMediaRecorder = globalThis.MediaRecorder
+    const originalFetch = globalThis.fetch
+    const trackStop = vi.fn()
+    let activeRecorder: {
+      state: string
+      mimeType: string
+      ondataavailable?: (e: { data: Blob }) => void
+      onstop?: () => void
+      start: ReturnType<typeof vi.fn>
+      stop: () => void
+    } | null = null
+
+    class FakeMediaRecorder {
+      static isTypeSupported = vi.fn(() => true)
+      state = 'inactive'
+      mimeType = 'audio/webm'
+      ondataavailable?: (e: { data: Blob }) => void
+      onstop?: () => void
+      start = vi.fn(() => {
+        this.state = 'recording'
+        activeRecorder = this
+      })
+      stop = () => {
+        if (this.state === 'inactive') return
+        this.state = 'inactive'
+        this.ondataavailable?.({ data: new Blob(['audio-bytes'], { type: 'audio/webm' }) })
+        this.onstop?.()
+      }
+    }
+
+    vi.mocked(getSpeechSettings).mockReturnValue({
+      asrProvider: 'openai-compatible',
+      language: 'zh-CN',
+      asrBaseUrl: 'https://api.example.com/v1',
+      asrModel: 'whisper-1',
+      asrHeaders: '',
+    } as never)
+    vi.mocked(getSpeechCredentials).mockResolvedValue({ asrApiKey: 'sk-test', asrHeaders: '' } as never)
+    vi.mocked(resolveSpeechEndpoint).mockReturnValue('https://api.example.com/v1/audio/transcriptions')
+
+    vi.stubGlobal('navigator', {
+      mediaDevices: {
+        getUserMedia: vi.fn(async () => ({ getTracks: () => [{ stop: trackStop }] })),
+      },
+    })
+    vi.stubGlobal('MediaRecorder', FakeMediaRecorder as unknown as typeof MediaRecorder)
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((_url: string, init?: { signal?: AbortSignal }) => {
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), {
+            once: true,
+          })
+        })
+      })
+    )
+
+    try {
+      const states: string[] = []
+      const recognition = recognizeAndroidSpeech({ onStateChange: (s) => states.push(s) })
+      // Attach rejection handler immediately so advancing fake timers never triggers an unhandled rejection warning.
+      const settled = recognition.catch((err) => err as Error)
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(states).toEqual(['starting', 'listening'])
+
+      // Stop recording to move into remote ASR upload ('processing')
+      activeRecorder!.stop()
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(states).toEqual(['starting', 'listening', 'processing'])
+
+      // Advance past REMOTE_ASR_FETCH_TIMEOUT_MS -> times out cleanly with actionable message
+      await vi.advanceTimersByTimeAsync(REMOTE_ASR_FETCH_TIMEOUT_MS + 50)
+      const err = await settled
+      expect(err).toBeInstanceOf(Error)
+      expect((err as Error).message).toBe('语音识别网络连接超时。')
+      expect(states).toEqual(['starting', 'listening', 'processing', 'finished'])
+
+      // Now verify user stop during 'processing' cancels the hung fetch cleanly and returns ''
+      const stopStates: string[] = []
+      const secondRun = recognizeAndroidSpeech({ onStateChange: (s) => stopStates.push(s) })
+      await Promise.resolve()
+      await Promise.resolve()
+      activeRecorder!.stop()
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(stopStates).toEqual(['starting', 'listening', 'processing'])
+      await stopAndroidSpeechRecognition()
+      await expect(secondRun).resolves.toBe('')
+      expect(stopStates.at(-1)).toBe('finished')
+    } finally {
+      vi.useRealTimers()
+      vi.stubGlobal('navigator', originalNavigator)
+      vi.stubGlobal('MediaRecorder', originalMediaRecorder)
+      vi.stubGlobal('fetch', originalFetch)
+      vi.mocked(getSpeechSettings).mockReturnValue({
+        asrProvider: 'yachiyo-offline',
+        language: 'zh-CN',
+      } as never)
+    }
+  })
+
+  it('suspends shared AudioContext when the document transitions to hidden', async () => {
+    const originalWindow = globalThis.window
+    const originalDocument = globalThis.document
+    const originalFetch = globalThis.fetch
+    const originalAudio = globalThis.Audio
+    const originalRaf = globalThis.requestAnimationFrame
+    const originalCancelRaf = globalThis.cancelAnimationFrame
+    const originalCreateObjectURL = URL.createObjectURL
+    const originalRevokeObjectURL = URL.revokeObjectURL
+
+    const suspendMock = vi.fn().mockResolvedValue(undefined)
+    const visibilityHandlers: Array<() => void> = []
+    const fakeDocument = {
+      visibilityState: 'visible',
+      addEventListener: vi.fn((event: string, handler: () => void) => {
+        if (event === 'visibilitychange') visibilityHandlers.push(handler)
+      }),
+    }
+    class FakeAudioContext {
+      state = 'running'
+      suspend = suspendMock
+      resume = vi.fn().mockResolvedValue(undefined)
+      decodeAudioData = vi.fn(async () => ({
+        sampleRate: 25,
+        getChannelData: () => new Float32Array([0.1, 0.2]),
+      }))
+    }
+    class FakeAudio {
+      onplaying: (() => void) | null = null
+      onended: (() => void) | null = null
+      onerror: (() => void) | null = null
+      currentTime = 0
+      pause = vi.fn()
+      removeAttribute = vi.fn()
+      load = vi.fn()
+      play = vi.fn(async () => {
+        this.onplaying?.()
+        this.onended?.()
+      })
+    }
+
+    vi.mocked(getSpeechSettings).mockReturnValue({
+      asrProvider: 'yachiyo-offline',
+      ttsProvider: 'openai-compatible',
+      ttsBaseUrl: 'https://api.example.com/v1',
+      ttsModel: 'tts-1',
+      voice: 'alloy',
+      ttsHeaders: '',
+      language: 'zh-CN',
+    } as never)
+    vi.mocked(getSpeechCredentials).mockResolvedValue({ ttsApiKey: 'sk-test', ttsHeaders: '' } as never)
+    vi.mocked(resolveSpeechEndpoint).mockReturnValue('https://api.example.com/v1/audio/speech')
+
+    vi.stubGlobal('window', { AudioContext: FakeAudioContext })
+    vi.stubGlobal('document', fakeDocument)
+    vi.stubGlobal('Audio', FakeAudio)
+    vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1))
+    vi.stubGlobal('cancelAnimationFrame', vi.fn())
+    URL.createObjectURL = vi.fn(() => 'blob:test')
+    URL.revokeObjectURL = vi.fn()
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(new Uint8Array([1, 2, 3, 4]), { status: 200 }))
+    )
+
+    try {
+      await speakText('测试音频挂起', { onAudioLevel: vi.fn() })
+      expect(visibilityHandlers.length).toBeGreaterThan(0)
+      fakeDocument.visibilityState = 'hidden'
+      for (const handler of visibilityHandlers) handler()
+      expect(suspendMock).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.stubGlobal('window', originalWindow)
+      vi.stubGlobal('document', originalDocument)
+      vi.stubGlobal('fetch', originalFetch)
+      vi.stubGlobal('Audio', originalAudio)
+      vi.stubGlobal('requestAnimationFrame', originalRaf)
+      vi.stubGlobal('cancelAnimationFrame', originalCancelRaf)
+      URL.createObjectURL = originalCreateObjectURL
+      URL.revokeObjectURL = originalRevokeObjectURL
+      vi.mocked(getSpeechSettings).mockReturnValue({
+        asrProvider: 'yachiyo-offline',
+        language: 'zh-CN',
+      } as never)
     }
   })
 })

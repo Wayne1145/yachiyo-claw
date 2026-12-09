@@ -5,7 +5,7 @@ import storage from '@/storage'
 import { StorageKeyGenerator } from '@/storage/StoreStorage'
 import type * as chatStore from '../chatStore'
 import { settingsStore } from '../settingsStore'
-import { modifyMessage } from './messages'
+import { modifyMessage } from './message-store'
 import { handleGenerationError, initializeTargetMessage, trackGenerateEvent } from './utils'
 
 /**

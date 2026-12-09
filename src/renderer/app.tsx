@@ -6,9 +6,10 @@ import { RouterProvider } from '@tanstack/react-router'
 import { useAtomValue } from 'jotai'
 import { StrictMode, useState } from 'react'
 import ReactDOM from 'react-dom/client'
+import { useTranslation } from 'react-i18next'
 import { ErrorBoundary } from './components/common/ErrorBoundary'
 import { ProtectedSettingsRecovery } from './components/common/ProtectedSettingsRecovery'
-import i18n, { ensureLocaleLoaded } from './i18n'
+import i18n, { ensureLocaleLoaded, getPreferredInitialLanguage } from './i18n'
 import { getLogger } from './lib/utils'
 import platform from './platform'
 import { isProtectedMobileSettingsError } from './platform/storages'
@@ -34,11 +35,9 @@ import './setup/global_error_handler'
 import './setup/protect'
 import { QueryClientProvider } from '@tanstack/react-query'
 import { registerBuiltinFeatures } from '@/features/builtin-features'
-import { registerBuiltinFeatureLifecycles } from '@/features/builtin-lifecycles'
 import { getDesiredFeatureIds, getEnabledFeatureIds } from '@/features/feature-runtime'
 import { runFeatureAppResume, runFeatureInit } from '@/features/lifecycle-runner'
 import { runNativeFeatureSelfCheck } from '@/features/native-health'
-import { initSessionAttachmentRagMaintenance } from './setup/session_attachment_rag_maintenance'
 import { initLastUsedModelStore } from './stores/lastUsedModelStore'
 import { initOnboardingStore } from './stores/onboardingStore'
 import { initRecentDirectoriesStore } from './stores/recentDirectoriesStore'
@@ -68,6 +67,22 @@ function scheduleIdleTask(task: () => void, timeoutMs: number): void {
   setTimeout(task, Math.min(timeoutMs, 250))
 }
 
+let builtinFeatureLifecyclesPromise: Promise<void> | null = null
+
+function ensureBuiltinFeatureLifecyclesRegistered(): Promise<void> {
+  if (!builtinFeatureLifecyclesPromise) {
+    builtinFeatureLifecyclesPromise = import('@/features/builtin-lifecycles')
+      .then(({ registerBuiltinFeatureLifecycles }) => {
+        registerBuiltinFeatureLifecycles()
+      })
+      .catch((error) => {
+        builtinFeatureLifecyclesPromise = null
+        throw error
+      })
+  }
+  return builtinFeatureLifecyclesPromise
+}
+
 // ==========执行初始化==============
 async function initializeApp(): Promise<migration.MigrateResult> {
   log.info('initializeApp')
@@ -90,34 +105,30 @@ async function initializeApp(): Promise<migration.MigrateResult> {
 // ==========渲染节点==============
 
 function InitPage() {
-  const log = useAtomValue(initLogAtom)
+  const { t } = useTranslation()
+  const initLog = useAtomValue(initLogAtom)
   const [showLoadingLog, setShowLoadingLog] = useState(false)
   const migrationProcess = useAtomValue(migrationProcessAtom)
 
   return (
-    <div className="flex flex-col items-center absolute top-0 left-0 w-full h-full">
-      <p className="font-roboto font-normal opacity-40 mt-4 mb-2">
-        {migrationProcess ? `Migrating...(${migrationProcess})` : 'loading...'}
+    <div className="flex flex-col items-center absolute top-0 left-0 w-full h-full px-4">
+      <p className="font-roboto font-normal text-sm text-chatbox-tint-secondary mt-4 mb-2">
+        {migrationProcess ? t('正在迁移数据… ({{progress}})', { progress: migrationProcess }) : t('正在加载…')}
       </p>
-      <div className="">
-        <div
-          role="button"
-          tabIndex={0}
-          className="px-4 py-0 rounded-md cursor-pointer select-none text-sm text-blue-600"
+      <div>
+        <button
+          type="button"
+          className="min-h-[44px] border-0 bg-transparent px-4 py-2 rounded-full cursor-pointer select-none text-sm font-medium text-chatbox-tint-brand"
           onClick={() => setShowLoadingLog(!showLoadingLog)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' || e.key === ' ') {
-              setShowLoadingLog(!showLoadingLog)
-              e.preventDefault()
-            }
-          }}
         >
-          {showLoadingLog ? 'Hide Loading Log' : 'Show Loading Log'}
-        </div>
+          {showLoadingLog ? t('隐藏启动日志') : t('查看启动日志')}
+        </button>
       </div>
       {/* 倒叙展示，能够看到最新的日志 */}
       {showLoadingLog && (
-        <pre className="whitespace-pre-wrap flex-1 overflow-y-auto m-0 p-2">{[...log].reverse().join('\n')}</pre>
+        <pre className="whitespace-pre-wrap flex-1 w-full max-w-md overflow-y-auto m-0 p-2 text-xs text-chatbox-tint-secondary">
+          {[...initLog].reverse().join('\n')}
+        </pre>
       )}
     </div>
   )
@@ -178,8 +189,11 @@ async function resetProtectedMobileSettings() {
   window.location.reload()
 }
 
-function renderProtectedSettingsRecovery() {
+async function renderProtectedSettingsRecovery() {
   stopLoadingPage()
+  const preferredLanguage = getPreferredInitialLanguage()
+  await ensureLocaleLoaded(preferredLanguage).catch(() => undefined)
+  await i18n.changeLanguage(preferredLanguage).catch(() => undefined)
   appRoot.render(
     <StrictMode>
       <ProtectedSettingsRecovery onReset={resetProtectedMobileSettings} />
@@ -190,9 +204,11 @@ function renderProtectedSettingsRecovery() {
 
 function schedulePostPaintBackgroundWork(autoUpdate: boolean, enabledFeatureIds: ReadonlySet<string>) {
   // Run non-first-paint feature lifecycle initializers in parallel right after first paint
-  // instead of serially blocking initial React mount.
+  // instead of serially blocking initial React mount (and keep `builtin-lifecycles` -> `ai` off cold-start entry).
   window.setTimeout(() => {
-    void runFeatureInit(enabledFeatureIds)
+    void ensureBuiltinFeatureLifecyclesRegistered()
+      .then(() => runFeatureInit(enabledFeatureIds))
+      .catch((error) => log.warn('Deferred feature lifecycle init failed:', error))
   }, 0)
 
   // Defer non-critical background jobs & gallery stylesheet until after first paint so cold start stays instant.
@@ -212,7 +228,9 @@ function schedulePostPaintBackgroundWork(autoUpdate: boolean, enabledFeatureIds:
     scheduleIdleTask(() => {
       void import('./setup/storage_clear')
       if (platform.type === 'mobile') {
-        initSessionAttachmentRagMaintenance()
+        void import('./setup/session_attachment_rag_maintenance')
+          .then(({ initSessionAttachmentRagMaintenance }) => initSessionAttachmentRagMaintenance())
+          .catch((error) => log.warn('Failed to initialize session attachment RAG maintenance:', error))
       }
       if (window.navigator.storage) {
         void navigator.storage.persisted().then((persisted) => {
@@ -226,6 +244,12 @@ function schedulePostPaintBackgroundWork(autoUpdate: boolean, enabledFeatureIds:
 }
 
 async function startApp() {
+  // Prefetch only the cached/system active single locale in parallel with SQLite settings hydration.
+  const preferredLanguage = getPreferredInitialLanguage()
+  const initialLocaleLoad = ensureLocaleLoaded(preferredLanguage).catch((error) => {
+    log.warn('Failed to preload initial language bundle:', error)
+  })
+
   // Probe before Zustand hydration, which does not expose storage failures to its completion listener.
   // Run the read-only probe in parallel with storage migration checks to avoid a serial cold-start waterfall.
   if (platform.type === 'mobile') {
@@ -275,23 +299,26 @@ async function startApp() {
   }
 
   registerBuiltinFeatures()
-  registerBuiltinFeatureLifecycles()
   const initiallyEnabledFeatures = getDesiredFeatureIds(undefined, settings.featureOverrides)
   runNativeFeatureSelfCheck(initiallyEnabledFeatures)
   const enabledFeatureIds = getEnabledFeatureIds(undefined, settings.featureOverrides)
 
-  if (settings.language && i18n.language !== settings.language) {
-    await ensureLocaleLoaded(settings.language).catch((error) => {
+  await initialLocaleLoad
+  const targetLanguage = settings.language || preferredLanguage
+  if (targetLanguage && (i18n.language !== targetLanguage || !i18n.hasResourceBundle(targetLanguage, 'translation'))) {
+    await ensureLocaleLoaded(targetLanguage).catch((error) => {
       log.warn('Failed to load initial language bundle:', error)
     })
-    await i18n.changeLanguage(settings.language).catch((error) => {
+    await i18n.changeLanguage(targetLanguage).catch((error) => {
       log.warn('Failed to switch initial language:', error)
     })
   }
 
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') {
-      void runFeatureAppResume(getEnabledFeatureIds())
+      void ensureBuiltinFeatureLifecyclesRegistered()
+        .then(() => runFeatureAppResume(getEnabledFeatureIds()))
+        .catch((error) => log.warn('Feature resume lifecycle failed:', error))
     }
   })
   // Cleanup is intentionally not captured — listeners persist for the app lifetime
@@ -322,7 +349,7 @@ async function startApp() {
 
 void startApp().catch((error: unknown) => {
   if (platform.type === 'mobile' && isProtectedMobileSettingsError(error)) {
-    renderProtectedSettingsRecovery()
+    void renderProtectedSettingsRecovery()
     return
   }
 

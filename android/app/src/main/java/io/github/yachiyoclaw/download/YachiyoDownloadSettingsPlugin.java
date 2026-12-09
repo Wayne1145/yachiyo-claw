@@ -31,7 +31,9 @@ import java.net.ProxySelector;
 import java.net.URI;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
@@ -167,13 +169,16 @@ public final class YachiyoDownloadSettingsPlugin extends Plugin {
         if (systemProxyHost != null && !systemProxyHost.isBlank() && systemProxyPort > 0 && systemProxyPort <= 65535) {
             String targetHost = targetUri == null ? null : targetUri.getHost();
             if (!isExcludedFromProxy(targetHost, systemExclusionList)) {
-                return new Proxy(Proxy.Type.HTTP, new InetSocketAddress(systemProxyHost.trim(), systemProxyPort));
+                return new Proxy(Proxy.Type.HTTP, InetSocketAddress.createUnresolved(systemProxyHost.trim(), systemProxyPort));
             }
         }
         return null;
     }
 
-    /** Parses an explicit app proxy URL ({@code http/https/socks5/socks}); returns {@code null} when unset or invalid. */
+    /**
+     * Parses an explicit app proxy URL ({@code http://}, {@code socks5://}, {@code socks://}) without
+     * performing synchronous DNS on the calling thread; returns {@code null} when unset or invalid.
+     */
     public static Proxy parseExplicitProxy(String value) {
         if (value == null || value.isBlank()) return null;
         String trimmed = value.trim();
@@ -184,11 +189,11 @@ public final class YachiyoDownloadSettingsPlugin extends Plugin {
             boolean socks = "socks5".equals(scheme) || "socks".equals(scheme);
             int port = uri.getPort();
             if (port <= 0) {
-                port = socks ? 1080 : ("https".equals(scheme) ? 443 : 80);
+                port = socks ? 1080 : 80;
             }
             return new Proxy(
                 socks ? Proxy.Type.SOCKS : Proxy.Type.HTTP,
-                new InetSocketAddress(uri.getHost(), port)
+                InetSocketAddress.createUnresolved(uri.getHost(), port)
             );
         } catch (Exception ignored) {
             return null;
@@ -232,7 +237,25 @@ public final class YachiyoDownloadSettingsPlugin extends Plugin {
     public static boolean isIpLiteralHost(String host) {
         if (host == null || host.isEmpty()) return false;
         String lower = host.trim().toLowerCase(Locale.ROOT);
+        while (lower.endsWith(".")) lower = lower.substring(0, lower.length() - 1);
         return lower.startsWith("[") || lower.contains(":") || IPV4_LITERAL.matcher(lower).matches();
+    }
+
+    /**
+     * Rejects bare IP literals and local/intranet hostnames (including trailing-dot FQDN forms)
+     * across both direct and proxied transports so a proxy with DIRECT LAN rules cannot be abused for SSRF.
+     */
+    public static boolean isForbiddenHostLiteral(String host) {
+        if (host == null || host.isBlank()) return true;
+        String lower = host.trim().toLowerCase(Locale.ROOT);
+        while (lower.endsWith(".")) lower = lower.substring(0, lower.length() - 1);
+        if (lower.isEmpty() || isIpLiteralHost(lower)) return true;
+        return "localhost".equals(lower)
+            || lower.endsWith(".localhost")
+            || lower.endsWith(".local")
+            || lower.endsWith(".internal")
+            || lower.endsWith(".lan")
+            || lower.endsWith(".arpa");
     }
 
     /**
@@ -283,10 +306,11 @@ public final class YachiyoDownloadSettingsPlugin extends Plugin {
     }
 
     /**
-     * Identifies standard Fake-IP pools used by Clash/Mihomo/sing-box/OpenClash/KernelSU TProxy
-     * ({@code 198.18.0.0/15}, {@code 2001:2::/48}, {@code fc00::/18}), plus VPN-only pools
-     * ({@code fd00::/8}, {@code 100.64.0.0/10}) when {@code vpnActive == true}.
-     * Real LAN, loopback, link-local, cloud metadata, TEST-NET, NAT64, and 6to4 NEVER match.
+     * Identifies standard Fake-IP pools used by Clash/Mihomo/sing-box/OpenClash/KernelSU TProxy/Box4
+     * ({@code 198.18.0.0/15}, {@code 2001:2::/48}, {@code fc00::/18}, and Clash default IPv6 Fake-IP
+     * {@code fdfe:dcba:9876::/64}), plus VPN-only pools ({@code fd00::/8}, {@code 100.64.0.0/10}) when
+     * {@code vpnActive == true}. Real LAN, loopback, link-local, cloud metadata, TEST-NET, NAT64, and
+     * 6to4 NEVER match.
      */
     public static boolean isFakeIpAddress(InetAddress address, boolean vpnActive) {
         if (address == null) return false;
@@ -305,11 +329,17 @@ public final class YachiyoDownloadSettingsPlugin extends Plugin {
             int b3 = raw[3] & 0xFF;
             int b4 = raw[4] & 0xFF;
             int b5 = raw[5] & 0xFF;
+            int b6 = raw[6] & 0xFF;
+            int b7 = raw[7] & 0xFF;
             if (b0 == 0x20 && b1 == 0x01 && b2 == 0x00 && b3 == 0x02 && b4 == 0x00 && b5 == 0x00) {
                 return true; // 2001:2::/48
             }
             if (b0 == 0xFC && b1 == 0x00 && (b2 & 0xC0) == 0x00) {
                 return true; // fc00::/18 (RFC 4193 L=0, standard sing-box/Mihomo IPv6 Fake-IP)
+            }
+            if (b0 == 0xFD && b1 == 0xFE && b2 == 0xDC && b3 == 0xBA
+                && b4 == 0x98 && b5 == 0x76 && b6 == 0x00 && b7 == 0x00) {
+                return true; // fdfe:dcba:9876::/64 (Clash/Mihomo/OpenClash/Box4 default IPv6 Fake-IP)
             }
             if (vpnActive && b0 == 0xFD) {
                 return true; // fd00::/8 under active VPN
@@ -327,6 +357,22 @@ public final class YachiyoDownloadSettingsPlugin extends Plugin {
         if (address == null) return true;
         if (allowFakeIp && isFakeIpAddress(address, vpnActive)) return false;
         return isPrivateOrNonGlobalAddress(address);
+    }
+
+    /**
+     * Filters DNS results to only SSRF-safe addresses (for OkHttp {@code Dns.lookup}).
+     * Prevents dual-stack AdGuard/MosDNS AAAA zeroing ({@code ::} / {@code ::1}) or mixed side-router
+     * responses from failing a host that still has valid IPv4/IPv6 addresses, without ever dialing a blocked IP.
+     */
+    public static List<InetAddress> filterAllowedAddresses(InetAddress[] addresses, boolean allowFakeIp, boolean vpnActive) {
+        if (addresses == null || addresses.length == 0) return Collections.emptyList();
+        List<InetAddress> allowed = new ArrayList<>(addresses.length);
+        for (InetAddress address : addresses) {
+            if (!isBlockedResolvedAddress(address, allowFakeIp, vpnActive)) {
+                allowed.add(address);
+            }
+        }
+        return Collections.unmodifiableList(allowed);
     }
 
     private static boolean allZero(byte[] raw, int startInclusive, int endExclusive) {
@@ -452,6 +498,14 @@ public final class YachiyoDownloadSettingsPlugin extends Plugin {
         return result;
     }
 
+    /** Pure-JVM rule: do not lock non-CN regionInitialized=true when first launch runs over a VPN or proxy. */
+    static boolean shouldPersistRegionInitialization(String detectedCountry, boolean vpnOrProxyActive) {
+        if (vpnOrProxyActive && !"CN".equalsIgnoreCase(detectedCountry)) {
+            return false;
+        }
+        return detectedCountry != null && !detectedCountry.isBlank();
+    }
+
     /** Applies regional defaults once, and never overwrites a user's saved mirror choices. */
     @PluginMethod
     public void initializeRegionalDefaults(PluginCall call) {
@@ -459,11 +513,20 @@ public final class YachiyoDownloadSettingsPlugin extends Plugin {
             call.resolve(settings(getContext()));
             return;
         }
+        final Context appContext = getContext().getApplicationContext();
         regionExecutor.submit(() -> {
             try {
+                boolean vpnOrProxyActive = isVpnTransportActive(appContext)
+                    || hasActiveProxy(appContext, new URL(COUNTRY_TRACE_URL));
                 String country = detectCountry();
+                if (!shouldPersistRegionInitialization(country, vpnOrProxyActive)) {
+                    // First launch ran through a VPN/proxy (e.g. Clash JP/SG exit): do not permanently
+                    // lock regionInitialized=true with mirrors disabled so turning VPN off still detects CN.
+                    call.resolve(settings(appContext));
+                    return;
+                }
                 boolean mainlandChina = "CN".equals(country);
-                boolean saved = preferences(getContext()).edit()
+                boolean saved = preferences(appContext).edit()
                     .putBoolean(HUGGING_FACE_MIRROR, mainlandChina)
                     .putBoolean(GITHUB_MIRROR, mainlandChina)
                     .putBoolean(LINUX_MIRROR, mainlandChina)
@@ -471,10 +534,10 @@ public final class YachiyoDownloadSettingsPlugin extends Plugin {
                     .putString(DETECTED_COUNTRY, country)
                     .commit();
                 if (!saved) throw new IllegalStateException("download_region_defaults_save_failed");
-                call.resolve(settings(getContext()));
+                call.resolve(settings(appContext));
             } catch (Exception error) {
                 // A network failure is non-fatal and remains retryable on the next app launch.
-                call.resolve(settings(getContext()));
+                call.resolve(settings(appContext));
             }
         });
     }
@@ -639,6 +702,7 @@ public final class YachiyoDownloadSettingsPlugin extends Plugin {
             return;
         }
         boolean previousWifiOnly = wifiOnly(getContext());
+        boolean previousGithubMirror = githubMirror(getContext());
         boolean saved = preferences(getContext()).edit()
             .putString(PROXY, proxy)
             .putInt(THREADS, threads)
@@ -652,6 +716,9 @@ public final class YachiyoDownloadSettingsPlugin extends Plugin {
         if (!saved) {
             call.reject("download_settings_save_failed");
             return;
+        }
+        if (previousGithubMirror != githubMirror) {
+            io.github.yachiyoclaw.update.YachiyoUpdatePlugin.syncFromGlobalGithubMirror(getContext(), githubMirror);
         }
         if (previousWifiOnly != wifiOnly) {
             try {
@@ -667,13 +734,17 @@ public final class YachiyoDownloadSettingsPlugin extends Plugin {
         call.resolve(settings(getContext()));
     }
 
+    /**
+     * Validates app proxy URLs. Supports {@code http://}, {@code socks5://}, and {@code socks://};
+     * rejects {@code https://} because Java/OkHttp {@link Proxy.Type#HTTP} speaks plaintext CONNECT
+     * rather than TLS-to-proxy.
+     */
     public static boolean isValidProxy(String value) {
         try {
             URI uri = new URI(value);
             String scheme = uri.getScheme();
             int port = uri.getPort();
             boolean validScheme = "http".equalsIgnoreCase(scheme)
-                || "https".equalsIgnoreCase(scheme)
                 || "socks5".equalsIgnoreCase(scheme)
                 || "socks".equalsIgnoreCase(scheme);
             return validScheme

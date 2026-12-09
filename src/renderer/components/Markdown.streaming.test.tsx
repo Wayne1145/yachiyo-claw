@@ -224,12 +224,12 @@ describe('Markdown streaming performance & Shiki guards', () => {
     expect(container.textContent).toContain(hugeChunk)
   })
 
-  it('toggles soft-wrap on code blocks, keeps streaming long blocks open, and auto-collapses finished blocks over 36 lines', () => {
+  it('toggles soft-wrap, keeps live-streamed long code blocks open after finishing, and auto-collapses historical >36-line blocks', () => {
     const longCode = Array.from({ length: 42 }, (_, idx) => `const line_${idx + 1} = ${idx + 1}`).join('\n')
     mocks.highlightSync.mockReturnValue(null)
     mocks.highlight.mockResolvedValue('<pre class="shiki"><code>highlighted</code></pre>')
 
-    const { container, rerender } = render(
+    const { container, rerender, unmount } = render(
       wrap(<Markdown uniqueId="msg-long" generating={true}>{`\`\`\`ts\n${longCode}\n`}</Markdown>)
     )
 
@@ -245,13 +245,52 @@ describe('Markdown streaming performance & Shiki guards', () => {
     expect(wrapButton?.getAttribute('aria-pressed')).toBe('true')
     expect(container.querySelector('.shiki-code-wrapper')?.classList.contains('shiki-code-wrapped')).toBe(true)
 
-    // Once streaming finishes, >36-line code block smoothly collapses with 1-tap expand pill
+    // Round-7: once streaming finishes in the active turn, >36-line block stays open (zero viewport jump)
     rerender(wrap(<Markdown uniqueId="msg-long" generating={false}>{`\`\`\`ts\n${longCode}\n\`\`\``}</Markdown>))
-    expect(container.querySelector('.yachiyo-code-card')?.getAttribute('data-collapsed')).toBe('true')
-    const expandAllBtn = container.querySelector<HTMLButtonElement>('[data-code-action="expand-all"]')
+    expect(container.querySelector('.yachiyo-code-card')?.getAttribute('data-collapsed')).toBe('false')
+    expect(container.querySelector<HTMLButtonElement>('[data-code-action="wrap"]')?.getAttribute('aria-pressed')).toBe(
+      'true'
+    )
+    unmount()
+
+    // Historical non-streaming >36-line code block still auto-collapses with 1-tap expand pill
+    const historical = render(
+      wrap(<Markdown uniqueId="msg-history-long" generating={false}>{`\`\`\`ts\n${longCode}\n\`\`\``}</Markdown>)
+    )
+    expect(historical.container.querySelector('.yachiyo-code-card')?.getAttribute('data-collapsed')).toBe('true')
+    const expandAllBtn = historical.container.querySelector<HTMLButtonElement>('[data-code-action="expand-all"]')
     expect(expandAllBtn).not.toBeNull()
     if (expandAllBtn) fireEvent.click(expandAllBtn)
-    expect(container.querySelector('.yachiyo-code-card')?.getAttribute('data-collapsed')).toBe('false')
+    expect(historical.container.querySelector('.yachiyo-code-card')?.getAttribute('data-collapsed')).toBe('false')
+  })
+
+  it('Round-7: keeps split chunk structure stable across streaming end, supports c++/c# languages, and renders single-line fenced blocks as BlockCode', () => {
+    mocks.highlightSync.mockReturnValue(null)
+    mocks.highlight.mockResolvedValue('<pre class="shiki"><code>highlighted</code></pre>')
+
+    // Single-line fenced c++ block without trailing newline must render as BlockCode with full language badge
+    const singleLine = render(wrap(<Markdown uniqueId="msg-cpp" generating={true}>{'```c++\nint main() {}'}</Markdown>))
+    expect(singleLine.container.querySelector('.yachiyo-code-card')).not.toBeNull()
+    expect(singleLine.container.querySelector('.yachiyo-code-lang')?.textContent).toBe('C++')
+    singleLine.unmount()
+
+    // Long multi-block message split while generating preserves BlockCode state when generating flips false
+    const leadParagraph = 'Alpha '.repeat(80).trim()
+    const streamedWithCode = `${leadParagraph}\n\n\`\`\`c#\nConsole.WriteLine("hi");\n\`\`\`\n\nTail paragraph streaming`
+    const { container, rerender } = render(
+      wrap(<Markdown uniqueId="msg-split" generating={true}>{streamedWithCode}</Markdown>)
+    )
+    expect(container.querySelector('.yachiyo-code-lang')?.textContent).toBe('C#')
+    const wrapBtn = container.querySelector<HTMLButtonElement>('[data-code-action="wrap"]')
+    expect(wrapBtn).not.toBeNull()
+    if (wrapBtn) fireEvent.click(wrapBtn)
+    expect(wrapBtn?.getAttribute('aria-pressed')).toBe('true')
+
+    rerender(wrap(<Markdown uniqueId="msg-split" generating={false}>{`${streamedWithCode} done.`}</Markdown>))
+    // Same BlockCode instance stayed mounted — wrap toggle was NOT lost to unmount/remount
+    expect(container.querySelector<HTMLButtonElement>('[data-code-action="wrap"]')?.getAttribute('aria-pressed')).toBe(
+      'true'
+    )
   })
 
   it('adds async lazy attributes to markdown images and wraps tables in a horizontal scroll container', () => {

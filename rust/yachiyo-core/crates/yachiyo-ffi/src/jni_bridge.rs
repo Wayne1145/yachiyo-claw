@@ -41,9 +41,17 @@ fn read_optional_jstring(
 }
 
 fn return_jstring(env: &mut JNIEnv<'_>, json: String) -> jstring {
+    if env.exception_check().unwrap_or(false) {
+        let _ = env.exception_clear();
+    }
     match env.new_string(json) {
         Ok(s) => s.into_raw(),
-        Err(_) => std::ptr::null_mut(),
+        Err(_) => {
+            if env.exception_check().unwrap_or(false) {
+                let _ = env.exception_clear();
+            }
+            std::ptr::null_mut()
+        }
     }
 }
 
@@ -57,18 +65,25 @@ fn panic_payload_message(payload: Box<dyn std::any::Any + Send>) -> String {
     }
 }
 
-fn guarded_json_call<'local, F>(env: &mut JNIEnv<'local>, f: F) -> jstring
+pub(crate) fn catch_panic_to_json<F>(f: F) -> String
 where
-    F: FnOnce(&mut JNIEnv<'local>) -> String,
+    F: FnOnce() -> String,
 {
-    let json = match catch_unwind(AssertUnwindSafe(|| f(env))) {
+    match catch_unwind(AssertUnwindSafe(f)) {
         Ok(out) => out,
         Err(panic_payload) => {
             let msg = panic_payload_message(panic_payload);
             FfiEnvelope::<()>::err(&YachiyoError::Internal(format!("rust_ffi_panic: {msg}")))
                 .to_json_string()
         }
-    };
+    }
+}
+
+fn guarded_json_call<'local, F>(env: &mut JNIEnv<'local>, f: F) -> jstring
+where
+    F: FnOnce(&mut JNIEnv<'local>) -> String,
+{
+    let json = catch_panic_to_json(|| f(env));
     return_jstring(env, json)
 }
 
@@ -78,7 +93,10 @@ fn dispatch_single_payload<'local>(
     payload: JString<'local>,
 ) -> jstring {
     guarded_json_call(env, |env| match read_optional_jstring(env, &payload) {
-        Ok(raw) => CoreRuntime::global().dispatch_command(command, raw.as_deref().unwrap_or("{}")),
+        Ok(raw) => match CoreRuntime::try_global() {
+            Ok(rt) => rt.dispatch_command(command, raw.as_deref().unwrap_or("{}")),
+            Err(err) => FfiEnvelope::<()>::err(&err).to_json_string(),
+        },
         Err(err) => FfiEnvelope::<()>::err(&err).to_json_string(),
     })
 }
@@ -93,7 +111,7 @@ pub extern "system" fn Java_io_github_yachiyoclaw_rustcore_RustCoreNative_native
     guarded_json_call(&mut env, |env| {
         let result = read_required_jstring(env, &db_path, "dbPath").and_then(|path| {
             let proxy = read_optional_jstring(env, &proxy_url)?;
-            CoreRuntime::global().init(&path, proxy)
+            CoreRuntime::try_global()?.init(&path, proxy)
         });
         envelope_json(result)
     })
@@ -107,7 +125,7 @@ pub extern "system" fn Java_io_github_yachiyoclaw_rustcore_RustCoreNative_native
 ) -> jstring {
     guarded_json_call(&mut env, |env| {
         let result = read_optional_jstring(env, &proxy_url)
-            .map(|proxy| CoreRuntime::global().set_proxy(proxy));
+            .and_then(|proxy| Ok(CoreRuntime::try_global()?.set_proxy(proxy)));
         envelope_json(result)
     })
 }
@@ -121,12 +139,14 @@ pub extern "system" fn Java_io_github_yachiyoclaw_rustcore_RustCoreNative_native
     host_bridge: JObject<'local>,
 ) -> jstring {
     guarded_json_call(&mut env, |env| {
-        let result = if host_bridge.is_null() {
-            Ok(CoreRuntime::global().set_host_bundle(PlatformHostBundle::default()))
-        } else {
-            JniHostBridge::from_jobject(env, &host_bridge)
-                .map(|bridge| CoreRuntime::global().set_host_bundle(bridge.into_host_bundle()))
-        };
+        let result = CoreRuntime::try_global().and_then(|rt| {
+            if host_bridge.is_null() {
+                Ok(rt.set_host_bundle(PlatformHostBundle::default()))
+            } else {
+                JniHostBridge::from_jobject(env, &host_bridge)
+                    .map(|bridge| rt.set_host_bundle(bridge.into_host_bundle()))
+            }
+        });
         envelope_json(result)
     })
 }
@@ -137,7 +157,7 @@ pub extern "system" fn Java_io_github_yachiyoclaw_rustcore_RustCoreNative_native
     _class: JClass<'local>,
 ) -> jstring {
     guarded_json_call(&mut env, |_| {
-        FfiEnvelope::ok(CoreRuntime::global().shutdown()).to_json_string()
+        envelope_json(CoreRuntime::try_global().map(CoreRuntime::shutdown))
     })
 }
 
@@ -147,7 +167,7 @@ pub extern "system" fn Java_io_github_yachiyoclaw_rustcore_RustCoreNative_native
     _class: JClass<'local>,
 ) -> jstring {
     guarded_json_call(&mut env, |_| {
-        FfiEnvelope::ok(CoreRuntime::global().status()).to_json_string()
+        envelope_json(CoreRuntime::try_global().map(CoreRuntime::status))
     })
 }
 
@@ -161,9 +181,10 @@ pub extern "system" fn Java_io_github_yachiyoclaw_rustcore_RustCoreNative_native
     guarded_json_call(&mut env, |env| {
         match read_required_jstring(env, &command, "command") {
             Ok(cmd) => match read_optional_jstring(env, &payload_json) {
-                Ok(raw) => {
-                    CoreRuntime::global().dispatch_command(&cmd, raw.as_deref().unwrap_or("{}"))
-                }
+                Ok(raw) => match CoreRuntime::try_global() {
+                    Ok(rt) => rt.dispatch_command(&cmd, raw.as_deref().unwrap_or("{}")),
+                    Err(err) => FfiEnvelope::<()>::err(&err).to_json_string(),
+                },
                 Err(err) => FfiEnvelope::<()>::err(&err).to_json_string(),
             },
             Err(err) => FfiEnvelope::<()>::err(&err).to_json_string(),
@@ -181,7 +202,7 @@ pub extern "system" fn Java_io_github_yachiyoclaw_rustcore_RustCoreNative_native
 ) -> jstring {
     guarded_json_call(&mut env, |env| {
         let result = read_required_jstring(env, &request_id, "requestId")
-            .map(|id| CoreRuntime::global().cancel_request(&id));
+            .and_then(|id| Ok(CoreRuntime::try_global()?.cancel_request(&id)));
         envelope_json(result)
     })
 }
@@ -204,8 +225,9 @@ pub extern "system" fn Java_io_github_yachiyoclaw_rustcore_RustCoreNative_native
     mut env: JNIEnv<'local>,
     _class: JClass<'local>,
 ) -> jstring {
-    guarded_json_call(&mut env, |_| {
-        CoreRuntime::global().dispatch_command("memoryClear", "{}")
+    guarded_json_call(&mut env, |_| match CoreRuntime::try_global() {
+        Ok(rt) => rt.dispatch_command("memoryClear", "{}"),
+        Err(err) => FfiEnvelope::<()>::err(&err).to_json_string(),
     })
 }
 
@@ -352,7 +374,12 @@ pub extern "system" fn Java_io_github_yachiyoclaw_rustcore_RustCoreNative_native
             } else {
                 None
             };
-            CoreRuntime::global().extract_document_bytes(&name, mime.as_deref(), &bytes, limit)
+            CoreRuntime::try_global()?.extract_document_bytes(
+                &name,
+                mime.as_deref(),
+                &bytes,
+                limit,
+            )
         });
         envelope_json(result)
     })
@@ -525,7 +552,8 @@ pub extern "system" fn Java_io_github_yachiyoclaw_rustcore_RustCoreNative_native
         } else {
             env.convert_byte_array(&payload).ok()?
         };
-        let encoded = CoreRuntime::global()
+        let encoded = CoreRuntime::try_global()
+            .ok()?
             .local_encode_frame(
                 version as u8,
                 request_id as u32,
@@ -557,7 +585,7 @@ pub extern "system" fn Java_io_github_yachiyoclaw_rustcore_RustCoreNative_native
                 .map_err(|e| {
                     YachiyoError::InvalidArgument(format!("read_frame_bytes_failed: {e}"))
                 })
-                .and_then(|bytes| CoreRuntime::global().local_decode_frame(&bytes))
+                .and_then(|bytes| CoreRuntime::try_global()?.local_decode_frame(&bytes))
         };
         envelope_json(result)
     })

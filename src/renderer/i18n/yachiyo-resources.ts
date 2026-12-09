@@ -456,6 +456,17 @@ const english: Record<string, string> = {
   语音输入: 'Voice input',
   开始语音输入: 'Start voice input',
   自动播放回答: 'Automatically play responses',
+  '正在加载…': 'Loading...',
+  '正在迁移数据… ({{progress}})': 'Migrating data... ({{progress}})',
+  查看启动日志: 'Show startup log',
+  隐藏启动日志: 'Hide startup log',
+  页面加载失败: 'Failed to load page',
+  '当前页面遇到意外错误，可以重试或返回聊天主页。':
+    'This page encountered an unexpected error. You can retry or return to chat.',
+  重试: 'Retry',
+  返回聊天: 'Back to chat',
+  查看错误详情: 'Show error details',
+  隐藏错误详情: 'Hide error details',
 }
 
 const simplifiedChinese = Object.fromEntries(Object.keys(english).map((key) => [key, key]))
@@ -501,6 +512,16 @@ const traditionalChinese: Record<string, string> = {
   '描述你希望完成的任务，Agent 可使用内部工具、Skills、MCP 和 Linux 沙箱。':
     '描述你希望完成的任務，Agent 可使用內部工具、Skills、MCP 和 Linux 沙箱。',
   '仅聊天：当前模型未声明 Agent 工具调用能力': '僅聊天：目前模型未宣告 Agent 工具呼叫能力',
+  '正在加载…': '正在載入…',
+  '正在迁移数据… ({{progress}})': '正在遷移資料… ({{progress}})',
+  查看启动日志: '檢視啟動日誌',
+  隐藏启动日志: '隱藏啟動日誌',
+  页面加载失败: '頁面載入失敗',
+  '当前页面遇到意外错误，可以重试或返回聊天主页。': '目前頁面遇到非預期錯誤，您可以重試或返回聊天主頁。',
+  重试: '重試',
+  返回聊天: '返回聊天',
+  查看错误详情: '檢視錯誤詳情',
+  隐藏错误详情: '隱藏錯誤詳情',
 }
 
 export const yachiyoResources = {

@@ -16,18 +16,48 @@ import '../yachiyo/adaptive-action-cluster.css'
 
 let activeSheetDepthCount = 0
 
+function isReducedMotionPreferred(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false
+  try {
+    return window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  } catch {
+    return false
+  }
+}
+
 function syncShellSheetDepth(active: boolean) {
   if (typeof document === 'undefined') return
-  const shell = document.querySelector('.yachiyo-mobile-shell')
+  const shell = document.querySelector<HTMLElement>('.yachiyo-mobile-shell')
   if (!shell) return
   if (active) {
     shell.classList.add('yachiyo-shell-sheet-depth')
   } else {
+    shell.removeAttribute('data-sheet-dragging')
+    shell.style.removeProperty('transform')
     shell.classList.remove('yachiyo-shell-sheet-depth')
   }
 }
 
-function useMobileSheetDepth(active: boolean) {
+/**
+ * Live-couples Vaul drag progress (0 = fully open, 1 = fully dismissed) to the
+ * background shell scale at 120Hz on the GPU compositor. Pass `null` on release.
+ */
+export function setMobileSheetDepthProgress(progress: number | null) {
+  if (typeof document === 'undefined') return
+  const shell = document.querySelector<HTMLElement>('.yachiyo-mobile-shell')
+  if (!shell) return
+  if (progress === null || isReducedMotionPreferred()) {
+    shell.removeAttribute('data-sheet-dragging')
+    shell.style.removeProperty('transform')
+    return
+  }
+  const clamped = Math.max(0, Math.min(1, progress))
+  const scale = 0.965 + 0.035 * clamped
+  shell.setAttribute('data-sheet-dragging', 'true')
+  shell.style.transform = `scale3d(${scale.toFixed(4)}, ${scale.toFixed(4)}, 1)`
+}
+
+export function useMobileSheetDepth(active: boolean) {
   useEffect(() => {
     if (!active) return
     activeSheetDepthCount += 1
@@ -35,12 +65,30 @@ function useMobileSheetDepth(active: boolean) {
       syncShellSheetDepth(true)
     }
     return () => {
+      setMobileSheetDepthProgress(null)
       activeSheetDepthCount = Math.max(0, activeSheetDepthCount - 1)
       if (activeSheetDepthCount === 0) {
         syncShellSheetDepth(false)
       }
     }
   }, [active])
+}
+
+function AdaptiveModalWideScrollBody({ children }: { children: ReactNode }) {
+  const innerRef = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    const inner = innerRef.current
+    const scroller = inner?.closest<HTMLElement>('.mantine-Modal-body')
+    if (!inner || !scroller) return
+    return attachAppleRubberBand(scroller, inner, { allowTop: true, allowBottom: true })
+  }, [])
+
+  return (
+    <div ref={innerRef} className="yachiyo-adaptive-scroll-inner">
+      {children}
+    </div>
+  )
 }
 
 function AdaptiveSheetScrollBody({ title, children }: { title?: ReactNode; children: ReactNode }) {
@@ -118,11 +166,26 @@ export function AdaptiveModal({
       shouldPreserveSheetOnOutsideEvent(event)
     }
 
+    const isFullScreen = Boolean(props.fullScreen)
+
     return (
       <Drawer.Root
         open={opened}
         dismissible={allowOutsideDismiss}
-        onOpenChange={(open) => !open && onClose()}
+        onOpenChange={(open) => {
+          if (!open) {
+            setMobileSheetDepthProgress(null)
+            onClose()
+          }
+        }}
+        onDrag={(_event, percentageDragged) => {
+          if (!isFullScreen) {
+            setMobileSheetDepthProgress(percentageDragged)
+          }
+        }}
+        onRelease={() => {
+          setMobileSheetDepthProgress(null)
+        }}
         noBodyStyles
         repositionInputs={false}
       >
@@ -131,6 +194,7 @@ export function AdaptiveModal({
           <Drawer.Content
             className={`yachiyo-adaptive-surface yachiyo-adaptive-sheet flex flex-col h-fit fixed bottom-0 left-0 right-0 outline-none bg-chatbox-background-primary ${className ?? ''}`.trim()}
             data-glass="sheet"
+            data-fullscreen={isFullScreen ? 'true' : undefined}
             data-yachiyo-tab-swipe="block"
             onPointerDownOutside={handleOutsideEvent}
             onInteractOutside={handleOutsideEvent}
@@ -140,7 +204,7 @@ export function AdaptiveModal({
               }
             }}
           >
-            <Drawer.Handle className="yachiyo-adaptive-handle" />
+            {!isFullScreen && <Drawer.Handle className="yachiyo-adaptive-handle" />}
             <AdaptiveSheetScrollBody title={title}>{children}</AdaptiveSheetScrollBody>
           </Drawer.Content>
         </Drawer.Portal>
@@ -169,7 +233,7 @@ export function AdaptiveModal({
       classNames={modalClassNames}
       {...props}
     >
-      {children}
+      {inAndroidAppShell ? <AdaptiveModalWideScrollBody>{children}</AdaptiveModalWideScrollBody> : children}
     </Modal>
   )
 }

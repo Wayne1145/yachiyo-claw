@@ -37,10 +37,104 @@ final class HeadlessAgentRuntime {
         ForegroundRequiredException(String message) { super(message); }
     }
 
-    record Result(String text, JSONArray messages, int steps) {
-        JSONObject toJson() throws Exception {
-            return new JSONObject().put("text", text).put("steps", steps).put("messages", messages);
+    static final int MAX_RESULT_JSON_CHARS = 128 * 1024;
+    private static final int MAX_PERSISTED_TOOL_MESSAGE_CHARS = 4 * 1024;
+    private static final int MAX_PERSISTED_OTHER_MESSAGE_CHARS = 16 * 1024;
+
+    record Result(String text, JSONArray messages, int steps, long runAt, long completedAt) {
+        Result(String text, JSONArray messages, int steps) {
+            this(text, messages, steps, System.currentTimeMillis(), System.currentTimeMillis());
         }
+
+        JSONObject toJson() throws Exception {
+            return buildBoundedResultJson(text, messages, steps, runAt, completedAt, MAX_RESULT_JSON_CHARS);
+        }
+    }
+
+    static String clampTextForResultJson(String text, int maxChars) {
+        if (text == null) return "";
+        if (maxChars <= 0) return "";
+        if (text.length() <= maxChars) return text;
+        String suffix = "\n[truncated]";
+        if (maxChars <= suffix.length()) return text.substring(0, maxChars);
+        return text.substring(0, maxChars - suffix.length()) + suffix;
+    }
+
+    static JSONObject buildBoundedResultJson(
+        String text,
+        JSONArray messages,
+        int steps,
+        long runAt,
+        long completedAt,
+        int maxChars
+    ) throws Exception {
+        String safeText = text == null ? "" : text;
+        long effectiveCompletedAt = completedAt > 0L ? completedAt : System.currentTimeMillis();
+        long effectiveRunAt = runAt > 0L ? runAt : effectiveCompletedAt;
+        int totalMessages = messages == null ? 0 : messages.length();
+
+        JSONArray compactMessages = new JSONArray();
+        if (messages != null) {
+            for (int i = 0; i < messages.length(); i++) {
+                Object entry = messages.opt(i);
+                if (entry instanceof JSONObject msg) {
+                    JSONObject copy = new JSONObject(msg.toString());
+                    String role = copy.optString("role", "");
+                    Object content = copy.opt("content");
+                    if (content instanceof String contentStr) {
+                        int cap = "tool".equals(role)
+                            ? MAX_PERSISTED_TOOL_MESSAGE_CHARS
+                            : MAX_PERSISTED_OTHER_MESSAGE_CHARS;
+                        if (contentStr.length() > cap) {
+                            copy.put("content", clampTextForResultJson(contentStr, cap));
+                        }
+                    }
+                    compactMessages.put(copy);
+                } else if (entry != null) {
+                    compactMessages.put(entry);
+                }
+            }
+        }
+
+        JSONObject full = new JSONObject()
+            .put("text", safeText)
+            .put("steps", steps)
+            .put("runAt", effectiveRunAt)
+            .put("completedAt", effectiveCompletedAt)
+            .put("messages", compactMessages);
+        String serialized = full.toString();
+        if (serialized != null && serialized.length() <= maxChars) {
+            return full;
+        }
+
+        // Preserve final answer text and execution timestamps even when tool outputs exceed the budget.
+        JSONObject compact = new JSONObject()
+            .put("text", safeText)
+            .put("steps", steps)
+            .put("runAt", effectiveRunAt)
+            .put("completedAt", effectiveCompletedAt)
+            .put("messageCount", totalMessages)
+            .put("truncated", true);
+        String compactSerialized = compact.toString();
+        if (compactSerialized != null && compactSerialized.length() <= maxChars) {
+            return compact;
+        }
+
+        int overhead = 512;
+        int textBudget = Math.max(256, maxChars - overhead);
+        String trimmedText = clampTextForResultJson(safeText, textBudget);
+        JSONObject bounded = new JSONObject()
+            .put("text", trimmedText)
+            .put("steps", steps)
+            .put("runAt", effectiveRunAt)
+            .put("completedAt", effectiveCompletedAt)
+            .put("messageCount", totalMessages)
+            .put("truncated", true);
+        while (bounded.toString() != null && bounded.toString().length() > maxChars && textBudget > 64) {
+            textBudget = textBudget / 2;
+            bounded.put("text", clampTextForResultJson(safeText, textBudget));
+        }
+        return bounded;
     }
 
     record CheckpointEvent(
@@ -97,7 +191,8 @@ final class HeadlessAgentRuntime {
     }
 
     Result execute(String prompt) throws Exception {
-        Result rustResult = tryExecuteViaRustCore(prompt);
+        long startedAt = System.currentTimeMillis();
+        Result rustResult = tryExecuteViaRustCore(prompt, startedAt);
         if (rustResult != null) {
             return rustResult;
         }
@@ -118,7 +213,7 @@ final class HeadlessAgentRuntime {
             if (calls == null || calls.length() == 0) {
                 if (content.isEmpty()) throw new IOException("headless_empty_model_response");
                 save(step, "completed", messages, content);
-                return new Result(content, messages, step + 1);
+                return new Result(content, messages, step + 1, startedAt, System.currentTimeMillis());
             }
             for (int index = 0; index < calls.length(); index++) {
                 JSONObject call = calls.getJSONObject(index);
@@ -147,7 +242,7 @@ final class HeadlessAgentRuntime {
         throw new ForegroundRequiredException("headless_step_limit_reached");
     }
 
-    private Result tryExecuteViaRustCore(String prompt) throws Exception {
+    private Result tryExecuteViaRustCore(String prompt, long startedAt) throws Exception {
         if (!RustCoreRuntime.isNativeLibraryAvailable()) {
             return null;
         }
@@ -270,7 +365,7 @@ final class HeadlessAgentRuntime {
                 throw new IOException("headless_empty_model_response");
             }
             save(steps - 1, "completed", messages, text);
-            return new Result(text, messages, steps);
+            return new Result(text, messages, steps, startedAt, System.currentTimeMillis());
         } finally {
             rustRuntime.unregisterDeviceToolDelegate(executionId, scopedDelegate);
             rustRuntime.unregisterStreamEventListener(executionId, scopedStreamListener);

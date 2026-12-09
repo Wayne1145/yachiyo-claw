@@ -47,7 +47,7 @@ import okhttp3.ResponseBody;
  * Races official GitHub alongside curated CN release mirrors using 256 KB / 1.5s real body throughput
  * probing, caches post-302 CDN direct URLs (auto-refreshing on 403/410), runs work-stealing chunked
  * {@link DownloadTransfer} with differentiated concurrency, enforces an 8s sliding-window low-speed
- * failover + 8s zero-byte stall watchdog, and requires mandatory SHA-256 + {@link UpdatePackageVerifier}
+ * failover + 16s zero-byte stall watchdog, and requires mandatory SHA-256 + {@link UpdatePackageVerifier}
  * signing-lineage verification before promoting any APK.
  */
 public final class YachiyoUpdateWorker extends Worker {
@@ -73,7 +73,7 @@ public final class YachiyoUpdateWorker extends Worker {
     static final long LOW_SPEED_FLOOR_BPS = 256L * 1024L;
     static final long LOW_SPEED_WINDOW_MS = 8_000L;
     static final long LOW_SPEED_GRACE_MS = 3_000L;
-    static final long ZERO_BYTE_STALL_MS = 8_000L;
+    static final long ZERO_BYTE_STALL_MS = 16_000L;
     private static final long WATCHDOG_TICK_MS = 500L;
     private static final long STORAGE_HEADROOM_BYTES = 64L * 1024L * 1024L;
     static final int MIRROR_MAX_THREADS = 3;
@@ -267,25 +267,45 @@ public final class YachiyoUpdateWorker extends Worker {
                 preferMirror = false;
             }
 
-            String digest = UpdateDownloadPolicy.parseSha256(getInputData().getString(DIGEST));
-            String sidecarValue = getInputData().getString(SIDECAR);
-            if (digest == null) {
-                List<URL> sidecarCandidates = UpdateDownloadPolicy.candidateUrls(sidecarValue, sourceMode, preferMirror, vpnOrProxyActive);
-                digest = fetchSidecarDigestFromResponses(
-                    sidecarCandidates,
-                    (url, start, end, finalUrlRef) -> openResponse(appContext, url, start, end, PROBE_CONNECT_TIMEOUT_MS, PROBE_READ_TIMEOUT_MS, vpnActive, null, finalUrlRef)
-                );
-            }
             File directory = new File(appContext.getFilesDir(), "verified-updates");
             if (!directory.isDirectory() && !directory.mkdirs()) {
                 throw new IllegalStateException("update_storage_unavailable");
             }
-            File partial = new File(directory, "update-" + version + ".apk.partial");
-            final String expectedDigest = digest;
+            cleanupStaleUpdatePartials(directory, version);
             DownloadTransfer.StopSignal stopSignal = () ->
                 isStopped()
                     || DownloadTaskStore.shouldStop(appContext, taskId)
                     || DownloadTaskStore.isSupersededWorker(appContext, taskId, workerId);
+
+            String digest = UpdateDownloadPolicy.parseSha256(getInputData().getString(DIGEST));
+            String sidecarValue = getInputData().getString(SIDECAR);
+            if (digest == null) {
+                List<URL> sidecarCandidates = UpdateDownloadPolicy.candidateUrls(sidecarValue, sourceMode, preferMirror, vpnOrProxyActive);
+                Set<Call> sidecarCalls = ConcurrentHashMap.newKeySet();
+                try {
+                    digest = fetchSidecarDigestFromResponses(
+                        sidecarCandidates,
+                        (url, start, end, finalUrlRef) -> openResponse(
+                            appContext,
+                            url,
+                            start,
+                            end,
+                            PROBE_CONNECT_TIMEOUT_MS,
+                            PROBE_READ_TIMEOUT_MS,
+                            vpnActive,
+                            sidecarCalls,
+                            finalUrlRef,
+                            true
+                        ),
+                        stopSignal,
+                        () -> cancelCalls(sidecarCalls)
+                    );
+                } finally {
+                    cancelCalls(sidecarCalls);
+                }
+            }
+            File partial = new File(directory, "update-" + version + ".apk.partial");
+            final String expectedDigest = digest;
             boolean reconciledReady = DownloadTransfer.reconcileStalePart(partial, size, expectedDigest, stopSignal);
             if (reconciledReady) {
                 try {
@@ -419,12 +439,51 @@ public final class YachiyoUpdateWorker extends Worker {
                 DownloadTransfer.discard(partial);
                 bytes = 0;
             }
-            DownloadTaskStore.update(appContext, taskId, "update", "Yachiyo Claw 更新", status, bytes, size, 0, reason);
+            String taskTitle = (version != null && !version.isBlank()) ? ("Yachiyo Claw " + version) : "Yachiyo Claw 更新";
+            String storedError = "failed".equals(status) ? reason : null;
+            DownloadTaskStore.update(appContext, taskId, "update", taskTitle, status, bytes, size, 0, storedError);
             DownloadTaskStore.releaseActiveWorker(appContext, taskId, workerId);
-            if ("failed".equals(status)) DownloadNotifications.failed(appContext, taskId, "Yachiyo Claw 更新");
+            if ("failed".equals(status)) DownloadNotifications.failed(appContext, taskId, taskTitle);
             else DownloadNotifications.cancel(appContext, taskId);
             return "failed".equals(status) ? Result.failure() : Result.success();
         }
+    }
+
+    /**
+     * Removes abandoned cross-version {@code update-*.apk.partial*} files and segment directories
+     * left behind when a newer version supersedes an older unfinished update. Pure-JVM testable.
+     */
+    static void cleanupStaleUpdatePartials(File directory, String currentVersion) {
+        if (directory == null || !directory.isDirectory()) return;
+        File[] entries = directory.listFiles();
+        if (entries == null) return;
+        String currentPrefix = (currentVersion != null && !currentVersion.isBlank())
+            ? ("update-" + currentVersion + ".apk.partial")
+            : "";
+        Set<String> discardedBases = new LinkedHashSet<>();
+        for (File entry : entries) {
+            String name = entry.getName();
+            if (!name.startsWith("update-") || !name.contains(".apk.partial")) continue;
+            if (!currentPrefix.isEmpty() && name.startsWith(currentPrefix)) continue;
+            int marker = name.indexOf(".apk.partial");
+            String baseName = name.substring(0, marker + ".apk.partial".length());
+            if (discardedBases.add(baseName)) {
+                DownloadTransfer.discard(new File(directory, baseName));
+            }
+            if (entry.exists()) {
+                deleteQuietly(entry);
+            }
+        }
+    }
+
+    private static void deleteQuietly(File file) {
+        if (file.isDirectory()) {
+            File[] children = file.listFiles();
+            if (children != null) {
+                for (File child : children) deleteQuietly(child);
+            }
+        }
+        file.delete();
     }
 
     /**
@@ -466,7 +525,8 @@ public final class YachiyoUpdateWorker extends Worker {
 
     static long requiredFreeBytes(long remainingBytes, long expectedSize, int threads) {
         long remaining = Math.max(0L, remainingBytes);
-        long mergePeak = DownloadTransfer.mergePeakBytes(expectedSize, threads);
+        // Chunked FileChannel transfer writes in-place and promotes via atomic rename (0 extra merge peak).
+        long mergePeak = DownloadTransfer.mergePeakBytes(expectedSize, 1);
         return remaining + mergePeak + STORAGE_HEADROOM_BYTES;
     }
 
@@ -730,16 +790,33 @@ public final class YachiyoUpdateWorker extends Worker {
     }
 
     /**
-     * Fetches the SHA-256 sidecar across candidate sources with automatic failover.
+     * Fetches the SHA-256 sidecar across candidate sources with automatic failover and cancellation support.
      * Pure-JVM testable.
      */
     static String fetchSidecarDigest(List<URL> candidates, SourceConnectionFactory opener) throws Exception {
-        return fetchSidecarDigestFromResponses(candidates, adaptConnectionFactory(opener));
+        return fetchSidecarDigestFromResponses(candidates, adaptConnectionFactory(opener), null, null);
     }
 
-    private static String fetchSidecarDigestFromResponses(List<URL> candidates, SourceResponseFactory opener) throws Exception {
+    static String fetchSidecarDigest(
+        List<URL> candidates,
+        SourceConnectionFactory opener,
+        DownloadTransfer.StopSignal stop
+    ) throws Exception {
+        return fetchSidecarDigestFromResponses(candidates, adaptConnectionFactory(opener), stop, null);
+    }
+
+    private static String fetchSidecarDigestFromResponses(
+        List<URL> candidates,
+        SourceResponseFactory opener,
+        DownloadTransfer.StopSignal stop,
+        Runnable cancelCalls
+    ) throws Exception {
         Exception lastError = null;
         for (URL candidate : candidates) {
+            if (stop != null && stop.stopped()) {
+                if (cancelCalls != null) cancelCalls.run();
+                throw new InterruptedException("download_paused");
+            }
             try (DownloadTransfer.TransferResponse response = opener.open(candidate, -1L, -1L, null)) {
                 int status = response.statusCode();
                 if (status != HttpURLConnection.HTTP_OK) {
@@ -751,6 +828,10 @@ public final class YachiyoUpdateWorker extends Worker {
                     int read;
                     int total = 0;
                     while ((read = input.read(buffer)) >= 0) {
+                        if (stop != null && stop.stopped()) {
+                            if (cancelCalls != null) cancelCalls.run();
+                            throw new InterruptedException("download_paused");
+                        }
                         total += read;
                         if (total > UpdateDownloadPolicy.MAX_SIDECAR_BYTES) {
                             throw new IllegalStateException("update_sidecar_too_large");
@@ -761,7 +842,10 @@ public final class YachiyoUpdateWorker extends Worker {
                     if (result == null) throw new IllegalStateException("update_sidecar_invalid");
                     return result;
                 }
+            } catch (InterruptedException interrupted) {
+                throw interrupted;
             } catch (Exception error) {
+                if (stop != null && stop.stopped()) throw new InterruptedException("download_paused");
                 lastError = error;
             }
         }
@@ -853,6 +937,7 @@ public final class YachiyoUpdateWorker extends Worker {
 
                 AtomicBoolean slowTriggered = new AtomicBoolean(false);
                 AtomicBoolean stallTriggered = new AtomicBoolean(false);
+                AtomicBoolean transferComplete = new AtomicBoolean(false);
                 long sourceStartedAt = System.currentTimeMillis();
                 long initialBytes = DownloadTransfer.resumableBytes(partial, expectedSize);
                 SlidingSpeedWindow speedWindow = new SlidingSpeedWindow(
@@ -870,25 +955,31 @@ public final class YachiyoUpdateWorker extends Worker {
                         thread.setDaemon(true);
                         return thread;
                     });
+                    final ScheduledExecutorService watchdogRef = watchdog;
                     watchdog.scheduleAtFixedRate(() -> {
+                        if (transferComplete.get()) {
+                            watchdogRef.shutdownNow();
+                            return;
+                        }
                         if (externalStop != null && externalStop.stopped()) {
                             if (cancelActiveCalls != null) cancelActiveCalls.run();
                             return;
                         }
                         long now = System.currentTimeMillis();
                         if (hasMoreSources && speedWindow.shouldFailoverSlow(now, lowSpeedGraceMs, lowSpeedWindowMs, lowSpeedFloorBps)) {
-                            if (slowTriggered.compareAndSet(false, true) && cancelActiveCalls != null) {
+                            if (!transferComplete.get() && slowTriggered.compareAndSet(false, true) && cancelActiveCalls != null) {
                                 cancelActiveCalls.run();
                             }
                             return;
                         }
                         if (zeroByteStallMs > 0L && speedWindow.isZeroByteStalled(now, zeroByteStallMs)) {
-                            if (stallTriggered.compareAndSet(false, true) && cancelActiveCalls != null) {
+                            if (!transferComplete.get() && stallTriggered.compareAndSet(false, true) && cancelActiveCalls != null) {
                                 cancelActiveCalls.run();
                             }
                         }
                     }, WATCHDOG_TICK_MS, WATCHDOG_TICK_MS, TimeUnit.MILLISECONDS);
                 }
+                final ScheduledExecutorService activeWatchdog = watchdog;
 
                 DownloadTransfer.ResponseFactory perSourceFactory = (start, end) ->
                     openWithCachedDirectRefresh(candidate.initialUrl, cachedDirectUrl, start, end, opener);
@@ -906,34 +997,58 @@ public final class YachiyoUpdateWorker extends Worker {
                         (bytes, total, speed) -> {
                             long now = System.currentTimeMillis();
                             speedWindow.record(now, bytes);
+                            if (total > 0L && bytes >= total) {
+                                // Stop transfer watchdog IMMEDIATELY once 100% network bytes arrive so slow
+                                // eMMC fsync + SHA-256 + signing verification can never be killed as a stall.
+                                if (transferComplete.compareAndSet(false, true) && activeWatchdog != null) {
+                                    activeWatchdog.shutdownNow();
+                                }
+                            }
                             long reportedSpeed = speed > 0L ? speed : speedWindow.averageBytesPerSecond(now);
                             if (listener != null) listener.onProgress(bytes, total, reportedSpeed);
-                            if (hasMoreSources && lowSpeedFloorBps > 0L && bytes < total
+                            if (!transferComplete.get() && hasMoreSources && lowSpeedFloorBps > 0L && bytes < total
                                 && speedWindow.shouldFailoverSlow(now, lowSpeedGraceMs, lowSpeedWindowMs, lowSpeedFloorBps)) {
                                 if (slowTriggered.compareAndSet(false, true) && cancelActiveCalls != null) {
                                     cancelActiveCalls.run();
                                 }
                             }
                         },
-                        () -> (externalStop != null && externalStop.stopped()) || slowTriggered.get() || stallTriggered.get()
+                        () -> (externalStop != null && externalStop.stopped())
+                            || (!transferComplete.get() && (slowTriggered.get() || stallTriggered.get())),
+                        cancelActiveCalls
                     );
+                    transferComplete.set(true);
+                    if (activeWatchdog != null) activeWatchdog.shutdownNow();
                     if (validator != null) validator.verify(partial);
                     return candidate.initialUrl;
                 } catch (Exception error) {
                     if (externalStop != null && externalStop.stopped()) throw error;
-                    if ((slowTriggered.get() || stallTriggered.get()) && hasMoreSources) {
-                        if (DownloadTransfer.resumableBytes(partial, expectedSize) > 0L) {
-                            reusedUpstreamSegments = true;
+                    if (stallTriggered.get()) {
+                        if (hasMoreSources) {
+                            if (DownloadTransfer.resumableBytes(partial, expectedSize) > 0L) {
+                                reusedUpstreamSegments = true;
+                            }
+                            lastError = new IOException("update_source_stalled");
+                            break;
                         }
-                        lastError = new IOException(stallTriggered.get() ? "update_source_stalled" : "update_source_slow");
-                        break;
+                        if (!stallReconnectUsedForSource) {
+                            // Even on the final/direct source, recover once from a wedged TCP stream while keeping completed chunks.
+                            stallReconnectUsedForSource = true;
+                            cachedDirectUrl.set(null);
+                            lastError = new IOException("update_source_stalled");
+                            continue;
+                        }
+                        throw new IOException("update_source_stalled");
                     }
-                    if (stallTriggered.get() && !hasMoreSources && !stallReconnectUsedForSource) {
-                        // Even on the final/direct source, recover once from a wedged TCP stream while keeping completed chunks.
-                        stallReconnectUsedForSource = true;
-                        cachedDirectUrl.set(null);
-                        lastError = new IOException("update_source_stalled");
-                        continue;
+                    if (slowTriggered.get()) {
+                        if (hasMoreSources) {
+                            if (DownloadTransfer.resumableBytes(partial, expectedSize) > 0L) {
+                                reusedUpstreamSegments = true;
+                            }
+                            lastError = new IOException("update_source_slow");
+                            break;
+                        }
+                        throw new IOException("update_source_slow");
                     }
                     if (error instanceof SecurityException || "update_version_not_newer".equals(error.getMessage())) {
                         DownloadTransfer.discard(partial);
@@ -1025,9 +1140,28 @@ public final class YachiyoUpdateWorker extends Worker {
         Set<Call> trackedCalls,
         AtomicReference<URL> resolvedFinalUrl
     ) throws Exception {
+        return openResponse(appContext, initial, start, end, connectTimeoutMs, readTimeoutMs, vpnActive, trackedCalls, resolvedFinalUrl, false);
+    }
+
+    private static DownloadTransfer.TransferResponse openResponse(
+        Context appContext,
+        URL initial,
+        long start,
+        long end,
+        int connectTimeoutMs,
+        int readTimeoutMs,
+        boolean vpnActive,
+        Set<Call> trackedCalls,
+        AtomicReference<URL> resolvedFinalUrl,
+        boolean manifestStrictRedirect
+    ) throws Exception {
         URL current = initial;
         for (int redirects = 0; redirects <= UpdateDownloadPolicy.MAX_REDIRECTS; redirects++) {
-            UpdateDownloadPolicy.requireAllowedRedirect(current);
+            if (manifestStrictRedirect) {
+                UpdateDownloadPolicy.requireAllowedManifestRedirect(current);
+            } else {
+                UpdateDownloadPolicy.requireAllowedRedirect(current);
+            }
             OkHttpClient client = YachiyoUpdatePlugin.httpClientFor(
                 appContext,
                 current,

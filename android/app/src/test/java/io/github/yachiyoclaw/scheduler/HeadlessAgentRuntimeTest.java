@@ -67,4 +67,12 @@ public final class HeadlessAgentRuntimeTest {
         assertFalse(HeadlessAgentRuntime.shouldFallbackToLegacyJavaLoop("internal_error", true));
         assertFalse(HeadlessAgentRuntime.shouldFallbackToLegacyJavaLoop("timeout", true));
     }
+
+    @Test public void clampsOversizedResultTextDeterministically() {
+        assertEquals("short", HeadlessAgentRuntime.clampTextForResultJson("short", 100));
+        String big = "x".repeat(500);
+        String clamped = HeadlessAgentRuntime.clampTextForResultJson(big, 64);
+        assertEquals(64, clamped.length());
+        assertTrue(clamped.endsWith("\n[truncated]"));
+    }
 }

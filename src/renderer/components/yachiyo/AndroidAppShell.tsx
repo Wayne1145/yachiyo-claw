@@ -11,11 +11,11 @@ import {
   IconDots,
   IconDownload,
   IconHistory,
-  IconInfoCircle,
   IconMessagePlus,
   IconPalette,
   IconPlugConnected,
   IconPuzzle,
+  IconRefresh,
   IconSearch,
   IconSettings,
   IconSparkles,
@@ -43,6 +43,7 @@ import {
   resolveAndroidShellWorkspaceView,
 } from '@/mobile/android-app-shell'
 import { ensureAgentTaskForChat, ensureChatSessionForTask } from '@/mobile/conversation-bridge'
+import { triggerHaptic } from '@/mobile/haptics'
 import { removeBuiltInDemoSessions } from '@/mobile/demo-session-cleanup'
 import { syncInstalledLocalModelsIntoSettings } from '@/mobile/local-model-provider-sync'
 import { refreshYachiyoModels } from '@/mobile/yachiyo-model-refresh'
@@ -68,8 +69,10 @@ import {
 } from '@/platform/native/yachiyo_live_island'
 import type { InstalledPluginRecord } from '@/plugins/installer'
 import { router } from '@/router'
-import { pruneAbandonedEmptySessions, useSession } from '@/stores/chatStore'
-import { createEmpty, switchCurrentSession } from '@/stores/sessionActions'
+import { createSession, pruneAbandonedEmptySessions, useSession } from '@/stores/chatStore'
+import { lastUsedModelStore } from '@/stores/lastUsedModelStore'
+import { createEmpty, switchCurrentSession } from '@/stores/session/crud'
+import { initEmptyChatSession } from '@/stores/sessionHelpers'
 import { persistSettingsPatch, useSettingsStore } from '@/stores/settingsStore'
 import { getTaskSession, listAllTaskSessions, taskSessionStore, useTaskSessionRecord } from '@/stores/taskSessionStore'
 import { initThemeApplication, resolveSystemBarNavigationColor, useThemeStore } from '@/stores/themeStore'
@@ -114,7 +117,12 @@ import {
   hasOpenAndroidPagerBlockingLayer,
   useAndroidPagerGesturesLocked,
 } from './android-pager-gesture-lock'
-import { AndroidRetainedTabSurface } from './android-retained-state'
+import {
+  AndroidRetainedTabSurface,
+  clearAndroidRetainedState,
+  getAndroidRetainedState,
+  setAndroidRetainedState,
+} from './android-retained-state'
 import type { AndroidTabPageActivity } from './android-tab-page-activity'
 import {
   createNativeLiquidGlassRegionTracker,
@@ -122,7 +130,7 @@ import {
   type NativeLiquidGlassRegionTracker,
   shouldTrackNativeLiquidGlassRegions,
 } from './liquid-glass-regions'
-import { resolveMobileTransition, SPRING_SNAPPY } from './mobile-motion'
+import { resolveMobileTransition, SPRING_SHEET } from './mobile-motion'
 import { YachiyoApiOnboarding } from './YachiyoApiOnboarding'
 import { YachiyoChatLanding } from './YachiyoChatLanding'
 import { YachiyoMark } from './YachiyoMark'
@@ -147,6 +155,45 @@ const AndroidAboutWorkspace = lazy(() =>
 
 const LAZY_TAB_FALLBACK = <div className="yachiyo-lazy-fallback" aria-busy="true" />
 const DOCK_MENU_TRANSITION_FALLBACK_MS = 360
+
+const prewarmedChunkKeys = new Set<string>()
+
+function runOncePrewarm(key: string, task: () => Promise<unknown>): void {
+  if (prewarmedChunkKeys.has(key)) return
+  prewarmedChunkKeys.add(key)
+  void task().catch(() => {
+    prewarmedChunkKeys.delete(key)
+  })
+}
+
+function preloadShellTabResources(tab: AndroidShellTab): void {
+  if (tab === 'interactive') {
+    runOncePrewarm('chunk:interactive', () => import('./AndroidInteractive'))
+    runOncePrewarm('route:/interactive', () =>
+      router.preloadRoute({ to: '/interactive', search: { sessionId: undefined } })
+    )
+    return
+  }
+  if (tab === 'develop') {
+    runOncePrewarm('chunk:coding-home', () => import('./coding/CodingHome'))
+    runOncePrewarm('route:/develop', () => router.preloadRoute({ to: '/develop' }))
+    return
+  }
+  if (tab === 'tasks') {
+    runOncePrewarm('chunk:workspace-home', () => import('./AndroidWorkspaceHome'))
+    runOncePrewarm('route:/tasks', () => router.preloadRoute({ to: '/tasks' }))
+    return
+  }
+  if (tab === 'settings') {
+    runOncePrewarm('chunk:theme-center', () => import('./ThemeCenter'))
+    runOncePrewarm('chunk:workspace-home', () => import('./AndroidWorkspaceHome'))
+    runOncePrewarm('route:/settings/themes', () => router.preloadRoute({ to: '/settings/themes' }))
+    return
+  }
+  if (tab === 'chat') {
+    runOncePrewarm('chunk:history', () => import('./AndroidConversationHistory'))
+  }
+}
 
 function recordPendingDockQuickAction(eventName: string, action: string): void {
   try {
@@ -913,6 +960,57 @@ export function AndroidAppShell({ children }: { children: ReactNode }) {
   }, [activeTab, historyOpened, layout, navigateBackToConversation, normalizedPathname, returnToConversationSettingsSource])
 
   useEffect(() => {
+    // Staggered post-first-paint idle prewarming of secondary tab chunks & common settings routes
+    // so switching between the first 3 tabs mounts instantaneously without touching cold-start sync JS.
+    if (typeof window === 'undefined') return
+    let cancelled = false
+    const timers: Array<ReturnType<typeof setTimeout>> = []
+    const idleHandles: number[] = []
+
+    const scheduleIdle = (delayMs: number, fn: () => void) => {
+      const timer = setTimeout(() => {
+        if (cancelled) return
+        const ric = (window as Window & { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number })
+          .requestIdleCallback
+        if (typeof ric === 'function') {
+          const handle = ric(
+            () => {
+              if (!cancelled) fn()
+            },
+            { timeout: 1200 }
+          )
+          idleHandles.push(handle)
+        } else {
+          fn()
+        }
+      }, delayMs)
+      timers.push(timer)
+    }
+
+    scheduleIdle(200, () => preloadShellTabResources('interactive'))
+    scheduleIdle(320, () => preloadShellTabResources('develop'))
+    scheduleIdle(440, () => preloadShellTabResources('tasks'))
+    scheduleIdle(560, () => {
+      preloadShellTabResources('chat')
+      preloadShellTabResources('settings')
+    })
+    scheduleIdle(760, () => {
+      runOncePrewarm('route:/settings/provider', () => router.preloadRoute({ to: '/settings/provider' }))
+      runOncePrewarm('route:/settings/downloads', () => router.preloadRoute({ to: '/settings/downloads' }))
+      runOncePrewarm('route:/settings/general', () => router.preloadRoute({ to: '/settings/general' }))
+    })
+
+    return () => {
+      cancelled = true
+      for (const timer of timers) clearTimeout(timer)
+      const cic = (window as Window & { cancelIdleCallback?: (handle: number) => void }).cancelIdleCallback
+      if (typeof cic === 'function') {
+        for (const handle of idleHandles) cic(handle)
+      }
+    }
+  }, [])
+
+  useEffect(() => {
     void removeBuiltInDemoSessions()
   }, [])
 
@@ -965,7 +1063,10 @@ export function AndroidAppShell({ children }: { children: ReactNode }) {
         }
       }
       if (!sessionId) {
-        sessionId = (await createEmpty('chat')).id
+        // Create the backing session silently without switching routes so returning to Chat
+        // preserves `/` Welcome landing instead of leaving the user on an empty "Untitled" session.
+        const silentSession = await createSession(initEmptyChatSession())
+        sessionId = silentSession.id
         if (!isCurrentTransaction()) return
       }
       if (!isCurrentTransaction()) return
@@ -988,6 +1089,7 @@ export function AndroidAppShell({ children }: { children: ReactNode }) {
       return
     }
     if (taskMatch?.[1]) {
+      taskSessionStore.getState().setCurrentTaskId(null)
       const sessionId = await ensureChatSessionForTask(taskMatch[1])
       if (!isCurrentTransaction()) return
       copyAgentSessionConfig(taskMatch[1], sessionId)
@@ -1044,7 +1146,15 @@ export function AndroidAppShell({ children }: { children: ReactNode }) {
   const conversationConfigId = taskMatch?.[1] || chatMatch?.[1] || 'new'
   const { session: headerChatSession } = useSession(chatMatch?.[1] || null)
   const { data: headerTaskSession } = useTaskSessionRecord(taskMatch?.[1] || null)
-  const conversationTitle = headerTaskSession?.name || headerChatSession?.name
+  const rawChatTitle = headerChatSession?.name?.trim()
+  const hasVisibleChatMessages = Boolean(
+    headerChatSession?.messages?.some((message) => message.role === 'user' || message.role === 'assistant')
+  )
+  const sanitizedChatTitle =
+    !hasVisibleChatMessages && (!rawChatTitle || rawChatTitle.toLowerCase() === 'untitled')
+      ? undefined
+      : rawChatTitle
+  const conversationTitle = headerTaskSession?.name || sanitizedChatTitle
   const toolbarSessionId = chatMatch?.[1] || headerTaskSession?.linkedSessionId
   const showConversationTools = activeTab === 'chat'
   const interactiveSearch = location.search as Record<string, unknown>
@@ -1056,15 +1166,57 @@ export function AndroidAppShell({ children }: { children: ReactNode }) {
       agentToggleInFlightRef.current = true
       try {
         if (enabled) {
+          const fromLanding = !chatMatch?.[1]
           let chatSessionId = chatMatch?.[1]
           if (!chatSessionId) {
-            const session = await createEmpty('chat')
+            const baseChat = initEmptyChatSession()
+            const lastChatModel = lastUsedModelStore.getState().chat
+            const effectiveSettings = {
+              ...baseChat.settings,
+              ...(lastChatModel?.provider && lastChatModel?.modelId
+                ? { provider: lastChatModel.provider, modelId: lastChatModel.modelId }
+                : {}),
+            }
+            const session = await createSession({ ...baseChat, settings: effectiveSettings })
             chatSessionId = session.id
             copyAgentSessionConfig('new', session.id)
           }
           const task = await ensureAgentTaskForChat(chatSessionId)
           copyAgentSessionConfig(chatSessionId, task.id)
           saveAgentSessionConfig(task.id, { enabled: true, configured: true })
+
+          // Migrate unsent composer draft & session toggles into the newly activated Agent task.
+          const sourceDraftKey = fromLanding ? 'input-box:new' : `input-box:${chatSessionId}`
+          let migratedDraft = getAndroidRetainedState<string>(sourceDraftKey) || ''
+          if (fromLanding && !migratedDraft) {
+            try {
+              migratedDraft = localStorage.getItem('new-chat') || ''
+            } catch {
+              // Ignore storage restrictions.
+            }
+          }
+          if (migratedDraft) {
+            setAndroidRetainedState(`input-box:${task.id}`, migratedDraft)
+          }
+          clearAndroidRetainedState(sourceDraftKey)
+          if (fromLanding) {
+            try {
+              localStorage.removeItem('new-chat')
+            } catch {
+              // Ignore storage restrictions.
+            }
+            const uiState = uiStore.getState()
+            if (uiState.newSessionState.knowledgeBase) {
+              uiState.addSessionKnowledgeBase(task.id, uiState.newSessionState.knowledgeBase)
+              uiState.setNewSessionState({})
+            }
+            const newWebBrowsing = uiState.sessionWebBrowsingMap.new
+            if (newWebBrowsing !== undefined) {
+              uiState.setSessionWebBrowsing(task.id, newWebBrowsing)
+              uiState.clearSessionWebBrowsing('new')
+            }
+          }
+
           taskSessionStore.getState().setCurrentTaskId(task.id)
           setConversationHeaderCollapsed(true)
           await router.navigate({ to: '/task/$taskId', params: { taskId: task.id } })
@@ -1072,13 +1224,20 @@ export function AndroidAppShell({ children }: { children: ReactNode }) {
         }
 
         if (!taskMatch?.[1]) return
-        const task = await getTaskSession(taskMatch[1])
-        const sessionId = await ensureChatSessionForTask(taskMatch[1])
-        copyAgentSessionConfig(taskMatch[1], sessionId)
+        const activeTaskId = taskMatch[1]
+        taskSessionStore.getState().setCurrentTaskId(null)
+        const task = await getTaskSession(activeTaskId)
+        const sessionId = await ensureChatSessionForTask(activeTaskId)
+        const targetChatId = task?.linkedSessionId || sessionId
+        const taskDraft = getAndroidRetainedState<string>(`input-box:${activeTaskId}`)
+        if (taskDraft) {
+          setAndroidRetainedState(`input-box:${targetChatId}`, taskDraft)
+          clearAndroidRetainedState(`input-box:${activeTaskId}`)
+        }
+        copyAgentSessionConfig(activeTaskId, sessionId)
         saveAgentSessionConfig(sessionId, { enabled: false, allowDangerousForConversation: false })
         setConversationHeaderCollapsed(true)
-        if (task?.linkedSessionId) switchCurrentSession(task.linkedSessionId)
-        else switchCurrentSession(sessionId)
+        switchCurrentSession(targetChatId)
       } catch (error) {
         const detail = error instanceof Error && error.message ? `：${error.message}` : ''
         addToast(t('切换 Agent 模式失败{{detail}}', { detail }))
@@ -1417,23 +1576,29 @@ export function AndroidAppShell({ children }: { children: ReactNode }) {
           updateState.status === 'available' ||
           updateState.status === 'downloading' ||
           updateState.status === 'downloaded' ||
-          updateState.status === 'permission-required'
+          updateState.status === 'permission-required' ||
+          updateState.status === 'error' ||
+          updateState.status === 'checking'
         return [
           {
             id: 'settings-update',
             label: String(hasPendingUpdate ? t('查看软件更新') : t('检查软件更新')),
-            icon: <IconDownload size={18} />,
+            icon: <IconRefresh size={18} />,
             active: hasPendingUpdate,
             badge: updateState.version && hasPendingUpdate ? `v${updateState.version}` : undefined,
             onSelect: () => {
               if (hasPendingUpdate) {
                 reopenUpdateDialog()
               } else {
-                useUpdateStore.setState({ dismissedVersion: null })
-                void checkForUpdates()
+                void checkForUpdates({ manual: true })
               }
-              void router.navigate({ to: '/about' })
             },
+          },
+          {
+            id: 'settings-downloads',
+            label: String(t('下载与更新')),
+            icon: <IconDownload size={18} />,
+            onSelect: () => void router.navigate({ to: '/settings/downloads' }),
           },
           {
             id: 'settings-themes',
@@ -1446,12 +1611,6 @@ export function AndroidAppShell({ children }: { children: ReactNode }) {
             label: String(t('模型供应商')),
             icon: <IconPlugConnected size={18} />,
             onSelect: () => void router.navigate({ to: '/settings/provider' }),
-          },
-          {
-            id: 'settings-about',
-            label: String(t('关于与更新')),
-            icon: <IconInfoCircle size={18} />,
-            onSelect: () => void router.navigate({ to: '/about' }),
           },
         ]
       }
@@ -1488,7 +1647,11 @@ export function AndroidAppShell({ children }: { children: ReactNode }) {
             <AndroidAboutWorkspace />
           </Suspense>
         ) : (
-          <div className="yachiyo-settings-detail settings-surface">{children}</div>
+          <div className="yachiyo-settings-detail settings-surface">
+            <div className="yachiyo-settings-detail-inner" style={{ minHeight: '100%', width: '100%' }}>
+              {children}
+            </div>
+          </div>
         )
       return (
         <AndroidSettingsPanes home={workspaceView === 'settings'}>
@@ -1547,10 +1710,20 @@ export function AndroidAppShell({ children }: { children: ReactNode }) {
   }
 
   const standardHeaderTransition = pagerTransition?.targetId === 'interactive' ? undefined : pagerTransition
+  const pagerTargetTitle = (() => {
+    if (!pagerTarget) return conversationTitle || 'Yachiyo Claw'
+    if (pagerTarget.id === 'settings') {
+      return resolveSettingsHeaderTitle(pagerTargetPath ?? '/settings', (key) => String(t(key)))
+    }
+    if (pagerTarget.id === 'chat') {
+      return conversationTitle || 'Yachiyo Claw'
+    }
+    return pagerTargetLabel
+  })()
   const showAgentDisclosureBar = activeTab === 'chat' && (isAgentTaskPath || !conversationHeaderCollapsed)
   const nativeGlassSyncKey = `${normalizedPathname}|${activeTab}|${layout}|${dockHistory ? 'dock' : 'float'}|${conversationHeaderCollapsed ? '1' : '0'}|${headerActions.length}|${shellTabs.length}|${isSettingsDetail ? '1' : '0'}|${dockMenuState.open ? '1' : '0'}|${realTheme}`
   const nativeGlassSuspended = historyOpened || openSearchDialog || openAboutDialog || hasPictureShow
-  const disclosureTransition = resolveMobileTransition(SPRING_SNAPPY, reduceMotion)
+  const disclosureTransition = resolveMobileTransition(SPRING_SHEET, reduceMotion)
 
   const defaultStandardHeaderContent = (
     <>
@@ -1562,7 +1735,10 @@ export function AndroidAppShell({ children }: { children: ReactNode }) {
               color="gray"
               size={44}
               aria-label={String(t('返回设置'))}
-              onClick={handleSettingsBack}
+              onClick={() => {
+                triggerHaptic('selection')
+                handleSettingsBack()
+              }}
             >
               <IconChevronLeft size={22} />
             </ActionIcon>
@@ -1578,7 +1754,7 @@ export function AndroidAppShell({ children }: { children: ReactNode }) {
           <AndroidPagerHeaderTitle
             title={settingsHeaderTitle}
             subtitle={String(t('Settings'))}
-            targetTitle="Yachiyo Claw"
+            targetTitle={pagerTargetTitle}
             targetSubtitle={pagerTargetLabel}
             connected={hasProvider}
             transition={standardHeaderTransition}
@@ -1588,7 +1764,7 @@ export function AndroidAppShell({ children }: { children: ReactNode }) {
         <AndroidPagerHeaderTitle
           title={conversationTitle || 'Yachiyo Claw'}
           subtitle={String(isAgentTaskPath ? t('Agent 对话') : activeTabLabel)}
-          targetTitle="Yachiyo Claw"
+          targetTitle={pagerTargetTitle}
           targetSubtitle={pagerTargetLabel}
           connected={hasProvider}
           transition={standardHeaderTransition}
@@ -1676,7 +1852,10 @@ export function AndroidAppShell({ children }: { children: ReactNode }) {
                           type="button"
                           className="yachiyo-agent-disclosure-trigger"
                           aria-expanded={!conversationHeaderCollapsed}
-                          onClick={() => setConversationHeaderCollapsed((value) => !value)}
+                          onClick={() => {
+                            triggerHaptic('selection')
+                            setConversationHeaderCollapsed((value) => !value)
+                          }}
                         >
                           <IconBolt size={18} aria-hidden />
                           <span>{describeAgentMode(conversationConfigId, isAgentTaskPath, (key) => String(t(key)))}</span>
@@ -1731,6 +1910,7 @@ export function AndroidAppShell({ children }: { children: ReactNode }) {
                 renderPreview={renderTabPreview}
                 renderSource={renderSourceContent}
                 onChange={handleTabChange}
+                onPreloadTab={preloadShellTabResources}
                 beforeChange={handleBeforeTabChange}
                 onReselectTab={handleTabReselect}
                 onTransitionChange={setPagerTransition}

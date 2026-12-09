@@ -364,31 +364,28 @@ final class UpdateDownloadPolicy {
     }
 
     /**
-     * Zero-TOCTOU DNS resolver for OkHttp {@code Dns}: resolves {@code host} once, validates every
-     * returned IP against the SSRF + Fake-IP policy, and hands the exact validated addresses to OkHttp.
+     * Zero-TOCTOU DNS resolver for OkHttp {@code Dns}: resolves {@code host} once, filters out blocked
+     * addresses (so dual-stack AdGuard/MosDNS AAAA zeroing or mixed side-router records keep working
+     * with zero SSRF degradation), and throws only if zero allowed addresses remain.
      */
     static List<InetAddress> resolveAllowedAddresses(String host, boolean vpnActive) throws UnknownHostException {
         if (host == null || host.isEmpty() || isForbiddenHostLiteral(host.toLowerCase(Locale.ROOT))) {
             throw new IllegalArgumentException("update_redirect_not_allowed");
         }
         InetAddress[] addresses = InetAddress.getAllByName(host);
-        requireAllowedAddresses(host, addresses, vpnActive);
-        return Arrays.asList(addresses);
+        return requireAllowedAddresses(host, addresses, vpnActive);
     }
 
-    /** Pure-JVM validation of DNS resolution results for a domain host. */
-    static void requireAllowedAddresses(String host, InetAddress[] addresses, boolean vpnActive) {
+    /** Pure-JVM filtering validation of DNS resolution results for a domain host. */
+    static List<InetAddress> requireAllowedAddresses(String host, InetAddress[] addresses, boolean vpnActive) {
         if (host == null || host.isEmpty() || isForbiddenHostLiteral(host.toLowerCase(Locale.ROOT))) {
             throw new IllegalArgumentException("update_redirect_not_allowed");
         }
-        if (addresses == null || addresses.length == 0) {
+        List<InetAddress> allowed = YachiyoDownloadSettingsPlugin.filterAllowedAddresses(addresses, true, vpnActive);
+        if (allowed.isEmpty()) {
             throw new IllegalArgumentException("update_redirect_not_allowed");
         }
-        for (InetAddress address : addresses) {
-            if (isBlockedAddress(address, true, vpnActive)) {
-                throw new IllegalArgumentException("update_redirect_not_allowed");
-            }
-        }
+        return allowed;
     }
 
     static boolean isPrivateOrNonGlobalAddress(InetAddress address) {
@@ -404,15 +401,7 @@ final class UpdateDownloadPolicy {
     }
 
     static boolean isForbiddenHostLiteral(String host) {
-        if (host == null || host.isEmpty()) return true;
-        String lower = host.toLowerCase(Locale.ROOT);
-        if (YachiyoDownloadSettingsPlugin.isIpLiteralHost(lower)) return true;
-        return "localhost".equals(lower)
-            || lower.endsWith(".localhost")
-            || lower.endsWith(".local")
-            || lower.endsWith(".internal")
-            || lower.endsWith(".lan")
-            || lower.endsWith(".arpa");
+        return YachiyoDownloadSettingsPlugin.isForbiddenHostLiteral(host);
     }
 
     static String normalizeSourceMode(String mode) {

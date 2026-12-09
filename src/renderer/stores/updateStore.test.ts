@@ -8,29 +8,29 @@ const nativeMocks = vi.hoisted(() => ({
   checkLatestRelease: vi.fn(),
   downloadUpdate: vi.fn(),
   networkStatus: vi.fn(),
+  getDownloadStatus: vi.fn().mockResolvedValue({ ready: false, status: 'idle', version: '', progress: 0 }),
+  openInstallPermissionSettings: vi.fn().mockResolvedValue(undefined),
+  cancelDownload: vi.fn().mockResolvedValue({ accepted: true }),
+  setDownloadSource: vi.fn(),
 }))
 
 vi.mock('@/platform/native/yachiyo_update', () => ({
   yachiyoUpdateNative: {
     checkLatestRelease: nativeMocks.checkLatestRelease,
     downloadUpdate: nativeMocks.downloadUpdate,
+    getDownloadStatus: nativeMocks.getDownloadStatus,
+    openInstallPermissionSettings: nativeMocks.openInstallPermissionSettings,
     getDownloadSource: vi.fn().mockResolvedValue({
-      mode: 'mirror',
+      mode: 'auto',
       githubMirror: true,
       activeSourceKind: 'mirror',
       activeSourceHost: '',
       availableMirrors: [],
     }),
-    setDownloadSource: vi.fn().mockResolvedValue({
-      mode: 'direct',
-      githubMirror: false,
-      switchedActiveDownload: false,
-      activeSourceKind: 'direct',
-      activeSourceHost: 'github.com',
-    }),
+    setDownloadSource: nativeMocks.setDownloadSource,
     pauseDownload: vi.fn().mockResolvedValue({ accepted: true }),
     resumeDownload: vi.fn().mockResolvedValue({ accepted: true }),
-    cancelDownload: vi.fn().mockResolvedValue({ accepted: true }),
+    cancelDownload: nativeMocks.cancelDownload,
   },
 }))
 
@@ -41,17 +41,22 @@ vi.mock('@/platform/native/yachiyo_downloads', () => ({
 }))
 import {
   applyNativeUpdateDownloadStatus,
+  cancelUpdateDownload,
   checkForUpdates,
+  downloadUpdate,
   formatUpdateBytes,
   formatUpdateEta,
   formatUpdatePackageSummary,
   formatUpdateRouteSummary,
   formatUpdateSpeed,
   getUpdateIndicator,
+  initUpdateListeners,
   openUpdateDialog,
+  openUpdateInstallPermissionSettings,
   parseUntrustedHttpsHref,
   reopenUpdateDialog,
   requestInstallUpdate,
+  retryUpdateAction,
   sanitizeUpdateExternalHref,
   selectUpdateApkVariant,
   switchUpdateDownloadSource,
@@ -70,12 +75,13 @@ function resetStore() {
     releaseUrl: null,
     apk: null,
     variants: [],
-    sourceMode: 'mirror',
+    sourceMode: 'auto',
     activeSourceKind: '',
     activeSourceHost: '',
     switchingSource: false,
     paused: false,
     error: null,
+    lastErrorCode: null,
     dismissedVersion: null,
     dialogOpen: false,
   })
@@ -84,6 +90,16 @@ function resetStore() {
 describe('updateStore', () => {
   beforeEach(() => {
     resetStore()
+    nativeMocks.getDownloadStatus.mockReset().mockResolvedValue({ ready: false, status: 'idle', version: '', progress: 0 })
+    nativeMocks.openInstallPermissionSettings.mockReset().mockResolvedValue(undefined)
+    nativeMocks.cancelDownload.mockReset().mockResolvedValue({ accepted: true })
+    nativeMocks.setDownloadSource.mockReset().mockImplementation(async ({ mode }: { mode: string }) => ({
+      mode,
+      githubMirror: mode !== 'direct',
+      switchedActiveDownload: false,
+      activeSourceKind: mode === 'direct' ? 'direct' : 'mirror',
+      activeSourceHost: mode === 'direct' ? 'github.com' : 'ghfast.top',
+    }))
   })
 
   afterEach(() => {
@@ -293,8 +309,8 @@ describe('updateStore', () => {
   })
 
   describe('CN acceleration route & formatting helpers', () => {
-    it('switches between CN mirror and direct GitHub source modes', async () => {
-      expect(useUpdateStore.getState().sourceMode).toBe('mirror')
+    it('switches cleanly across auto, direct, and mirror source modes', async () => {
+      expect(useUpdateStore.getState().sourceMode).toBe('auto')
       await switchUpdateDownloadSource()
       expect(useUpdateStore.getState()).toMatchObject({
         sourceMode: 'direct',
@@ -307,6 +323,12 @@ describe('updateStore', () => {
       expect(useUpdateStore.getState()).toMatchObject({
         sourceMode: 'mirror',
         activeSourceKind: 'mirror',
+        switchingSource: false,
+      })
+
+      await switchUpdateDownloadSource('auto')
+      expect(useUpdateStore.getState()).toMatchObject({
+        sourceMode: 'auto',
         switchingSource: false,
       })
     })
@@ -323,7 +345,7 @@ describe('updateStore', () => {
 
       const directRoute = formatUpdateRouteSummary('direct', 'direct', 'github.com', 'en')
       expect(directRoute.isMirror).toBe(false)
-      expect(directRoute.switchLabel).toContain('CN Mirror')
+      expect(directRoute.switchLabel).toContain('Smart Auto')
 
       expect(formatUpdateBytes(42 * 1024 * 1024)).toBe('42.0 MB')
       expect(formatUpdateSpeed(8 * 1024 * 1024)).toBe('8.0 MB/s')
@@ -465,6 +487,154 @@ describe('updateStore', () => {
         hasBadge: true,
         tone: 'ready',
       })
+      expect(
+        getUpdateIndicator({ status: 'error', progress: 0, version: '0.0.33', error: 'download failed' })
+      ).toMatchObject({
+        hasBadge: true,
+        tone: 'error',
+      })
+    })
+
+    it('omits sourceMode when auto and forwards explicit wifiOnly flag on downloadUpdate (#639 P0-4/P0-5)', async () => {
+      const originalPlatformType = platform.type
+      const apk = {
+        name: 'yachiyo-claw-v0.0.34-arm64-slim-release.apk',
+        url: 'https://github.com/Wayne1145/yachiyo-claw/releases/download/v0.0.34/yachiyo-claw-v0.0.34-arm64-slim-release.apk',
+        size: 42_000_000,
+        abi: 'arm64-v8a',
+        isSlim: true,
+      }
+      ;(platform as { type: string }).type = 'mobile'
+      vi.spyOn(Capacitor, 'isNativePlatform').mockReturnValue(true)
+      nativeMocks.downloadUpdate.mockReset().mockResolvedValue({ accepted: true, version: '0.0.34' })
+
+      try {
+        useUpdateStore.setState({ status: 'available', version: '0.0.34', apk, sourceMode: 'auto' })
+        await downloadUpdate({ silent: true, wifiOnly: true })
+        const callArg = nativeMocks.downloadUpdate.mock.calls[0]?.[0] as Record<string, unknown>
+        expect(callArg.sourceMode).toBeUndefined()
+        expect(callArg.wifiOnly).toBe(true)
+      } finally {
+        ;(platform as { type: string }).type = originalPlatformType
+      }
+    })
+
+    it('restores persisted ready APK on openUpdateDialog from idle without triggering network check (#639 P0-6)', async () => {
+      const originalPlatformType = platform.type
+      ;(platform as { type: string }).type = 'mobile'
+      vi.spyOn(Capacitor, 'isNativePlatform').mockReturnValue(true)
+      nativeMocks.getDownloadStatus.mockResolvedValueOnce({
+        ready: true,
+        version: '0.0.34',
+        status: 'completed',
+        progress: 100,
+      })
+
+      try {
+        await openUpdateDialog()
+        expect(nativeMocks.getDownloadStatus).toHaveBeenCalledTimes(1)
+        expect(nativeMocks.checkLatestRelease).not.toHaveBeenCalled()
+        expect(useUpdateStore.getState()).toMatchObject({
+          status: 'downloaded',
+          version: '0.0.34',
+          dialogOpen: true,
+          dismissedVersion: null,
+        })
+      } finally {
+        ;(platform as { type: string }).type = originalPlatformType
+      }
+    })
+
+    it('cancels active download cleanly and resets dialog/dismiss state', async () => {
+      const originalPlatformType = platform.type
+      ;(platform as { type: string }).type = 'mobile'
+      vi.spyOn(Capacitor, 'isNativePlatform').mockReturnValue(true)
+      useUpdateStore.setState({
+        status: 'downloading',
+        version: '0.0.34',
+        progress: 55,
+        dialogOpen: true,
+        dismissedVersion: '0.0.34',
+      })
+
+      try {
+        await cancelUpdateDownload()
+        expect(nativeMocks.cancelDownload).toHaveBeenCalledTimes(1)
+        expect(useUpdateStore.getState()).toMatchObject({
+          status: 'idle',
+          progress: 0,
+          dialogOpen: false,
+          dismissedVersion: null,
+        })
+      } finally {
+        ;(platform as { type: string }).type = originalPlatformType
+      }
+    })
+
+    it('forces re-check on update_metadata_missing and humanizes permission-settings errors', async () => {
+      const originalPlatformType = platform.type
+      ;(platform as { type: string }).type = 'mobile'
+      vi.spyOn(Capacitor, 'isNativePlatform').mockReturnValue(true)
+      vi.spyOn(platform, 'getVersion').mockResolvedValue('0.0.33')
+      nativeMocks.checkLatestRelease.mockReset().mockResolvedValue({ available: false })
+
+      try {
+        useUpdateStore.setState({
+          status: 'error',
+          version: '0.0.34',
+          bytesTotal: 42_000_000,
+          lastErrorCode: 'update_metadata_missing',
+          error: '元数据缺失',
+        })
+        await retryUpdateAction()
+        expect(nativeMocks.checkLatestRelease).toHaveBeenCalledTimes(1)
+
+        nativeMocks.openInstallPermissionSettings.mockRejectedValueOnce(new Error('activity_not_found'))
+        useUpdateStore.setState({ status: 'permission-required', version: '0.0.34', dialogOpen: false, dismissedVersion: '0.0.34' })
+        await openUpdateInstallPermissionSettings()
+        expect(useUpdateStore.getState()).toMatchObject({
+          status: 'error',
+          dialogOpen: true,
+          dismissedVersion: null,
+        })
+        expect(useUpdateStore.getState().error).toBeTruthy()
+      } finally {
+        ;(platform as { type: string }).type = originalPlatformType
+      }
+    })
+
+    it('only auto-retries install on visibilitychange after explicit openUpdateInstallPermissionSettings (#639 P1-3)', async () => {
+      const originalPlatformType = platform.type
+      ;(platform as { type: string }).type = 'mobile'
+      vi.spyOn(Capacitor, 'isNativePlatform').mockReturnValue(true)
+      const installSpy = vi.spyOn(platform, 'installUpdate').mockResolvedValue(undefined)
+      const listeners = new Set<() => void>()
+      const fakeDocument = {
+        visibilityState: 'visible',
+        addEventListener: (_type: string, cb: () => void) => listeners.add(cb),
+        removeEventListener: (_type: string, cb: () => void) => listeners.delete(cb),
+      }
+      vi.stubGlobal('document', fakeDocument)
+      const cleanupListeners = initUpdateListeners()
+
+      try {
+        useUpdateStore.setState({ status: 'permission-required', version: '0.0.34', dialogOpen: true })
+        // Dismiss without visiting settings -> returning to foreground must NOT pop installer.
+        useUpdateStore.getState().dismiss()
+        for (const cb of listeners) cb()
+        await Promise.resolve()
+        expect(installSpy).not.toHaveBeenCalled()
+
+        // Explicitly tap "前往授权" -> returning to foreground retries install once.
+        await openUpdateInstallPermissionSettings()
+        for (const cb of listeners) cb()
+        await Promise.resolve()
+        expect(installSpy).toHaveBeenCalledTimes(1)
+      } finally {
+        cleanupListeners()
+        vi.unstubAllGlobals()
+        ;(platform as { type: string }).type = originalPlatformType
+      }
     })
 
     it('defaults autoDownloadUpdate to off and never auto-downloads a dismissed version (docs/ANDROID_IN_APP_UPDATE.md:58)', async () => {

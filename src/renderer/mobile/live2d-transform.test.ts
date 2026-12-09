@@ -167,4 +167,43 @@ describe('Live2D transform persistence', () => {
     expect(damped.offsetY).toBeLessThan(clamped.offsetY)
     expect(damped.offsetY).toBeGreaterThan(clamped.offsetY - 0.28)
   })
+
+  it('defers hard scale clamp when allowOvershoot is enabled so pinch rubber-band engages past 4x and 0.25x', () => {
+    const stageRect = { left: 0, top: 0, width: 400, height: 800 }
+    const bounds = { stageWidth: 400, stageHeight: 800, modelWidth: 400, modelHeight: 800 }
+
+    const rawZoomIn = computeLive2DGestureTransform({
+      startTransform: { offsetX: 0, offsetY: 0, scale: 3.5 },
+      startCenterX: 200,
+      startCenterY: 400,
+      currentCenterX: 200,
+      currentCenterY: 400,
+      startDistance: 100,
+      currentDistance: 200,
+      pinching: true,
+      stageRect,
+      allowOvershoot: true,
+    })
+    expect(rawZoomIn.scale).toBeGreaterThan(4)
+    const dampedZoomIn = rubberBandLive2DTransformToStage(rawZoomIn, bounds)
+    expect(dampedZoomIn.scale).toBeGreaterThan(4)
+    expect(dampedZoomIn.scale).toBeLessThan(4.35)
+
+    const rawZoomOut = computeLive2DGestureTransform({
+      startTransform: { offsetX: 0, offsetY: 0, scale: 0.3 },
+      startCenterX: 200,
+      startCenterY: 400,
+      currentCenterX: 200,
+      currentCenterY: 400,
+      startDistance: 200,
+      currentDistance: 100,
+      pinching: true,
+      stageRect,
+      allowOvershoot: true,
+    })
+    expect(rawZoomOut.scale).toBeLessThan(0.25)
+    const dampedZoomOut = rubberBandLive2DTransformToStage(rawZoomOut, bounds)
+    expect(dampedZoomOut.scale).toBeLessThan(0.25)
+    expect(dampedZoomOut.scale).toBeGreaterThan(0.1)
+  })
 })

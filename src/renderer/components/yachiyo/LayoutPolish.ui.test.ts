@@ -22,8 +22,8 @@ describe('Round 3 Layout, Typography & Android 11 CSS Contracts', () => {
     const codingCss = readRenderer('components/yachiyo/coding-workspace.css')
     const previewCardCss = readRenderer('components/yachiyo/project-preview-card.css')
 
-    // Edge-docked base radius, floating Flow Glass full radius + sheen, and Android 11 color-mix fallbacks
-    expect(modelSheetCss).toContain('border-radius: var(--yachiyo-r-shell) var(--yachiyo-r-shell) 0 0;')
+    // Unified 34px top sheet radius, floating Flow Glass full radius + sheen, and Android 11 color-mix fallbacks
+    expect(modelSheetCss).toContain('border-radius: var(--yachiyo-r-sheet-top, var(--yachiyo-r-sheet, 34px)) var(--yachiyo-r-sheet-top, var(--yachiyo-r-sheet, 34px)) 0 0;')
     expect(modelSheetCss).toContain('border-radius: var(--flow-r-sheet);')
     expect(modelSheetCss).toContain('background-image: var(--flow-glass-sheen);')
     expect(modelSheetCss).toContain('background: var(--chatbox-background-primary);')
@@ -122,8 +122,11 @@ describe('Round 3 Layout, Typography & Android 11 CSS Contracts', () => {
     expect(scheduleCss).not.toMatch(/\d+dvh/)
     expect(scheduleCss).toContain('.schedule-day li::before')
     const modelSheetCss = readRenderer('components/ModelSelector/mobile-model-selector.css')
-    expect(modelSheetCss).toContain('height: min(64vh, 680px);')
     expect(modelSheetCss).toContain('height: min(88vh, 780px);')
+    expect(modelSheetCss).toContain('height: min(88dvh, 780px);')
+    expect(modelSheetCss).toContain('transform: translate3d(0, 20vh, 0);')
+    expect(modelSheetCss).toContain('transform: translate3d(0, 20dvh, 0);')
+    expect(modelSheetCss).not.toContain('transition: height')
     const searchCss = readRenderer('pages/search-dialog.css')
     expect(searchCss).toContain('max-height: min(76vh, 680px);')
     expect(searchCss).toContain('max-height: min(56vh, 520px);')

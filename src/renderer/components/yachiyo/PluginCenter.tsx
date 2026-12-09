@@ -15,6 +15,7 @@ import {
   Title,
 } from '@mantine/core'
 import {
+  IconAlertTriangle,
   IconArrowBackUp,
   IconArrowLeft,
   IconBrandGithub,
@@ -24,6 +25,7 @@ import {
   IconPuzzle,
   IconRefresh,
   IconSearch,
+  IconShieldCheck,
   IconTrash,
   IconUpload,
   IconX,
@@ -506,6 +508,7 @@ export function PluginCenter({ focusPluginId }: { focusPluginId?: string } = {})
   const [sourceUrl, setSourceUrl] = useState('')
   const [marketplaceUrl, setMarketplaceUrl] = useState(readPluginMarketplaceUrl)
   const [marketplace, setMarketplace] = useState<PluginMarketplaceEntry[] | null>(null)
+  const [marketError, setMarketError] = useState<string | null>(null)
   const [marketAction, setMarketAction] = useState<string | null>(null)
   const [marketSearch, setMarketSearch] = useState('')
   const [notice, setNotice] = useState<string | null>(null)
@@ -545,13 +548,19 @@ export function PluginCenter({ focusPluginId }: { focusPluginId?: string } = {})
   const openMarketplace = async () => {
     const catalogUrl = marketplaceUrl.trim() || DEFAULT_PLUGIN_MARKETPLACE_URL
     setMarketAction('browse-market')
+    setMarketError(null)
     setError(null)
     try {
       const entries = await loadPluginMarketplace(catalogUrl)
       setMarketplace(entries)
+      setMarketError(null)
       setMarketplaceUrl(savePluginMarketplaceUrl(catalogUrl))
-    } catch (marketError) {
-      setError(pluginCenterErrorMessage(t, marketError, t('插件市场加载失败，请检查市场地址后重试。')))
+    } catch (marketLoadError) {
+      const message = pluginCenterErrorMessage(t, marketLoadError, t('插件市场加载失败，请检查市场地址后重试。'))
+      setMarketError(message)
+      if (marketplace !== null) {
+        setError(message)
+      }
     } finally {
       setMarketAction((current) => (current === 'browse-market' ? null : current))
     }
@@ -1043,17 +1052,28 @@ export function PluginCenter({ focusPluginId }: { focusPluginId?: string } = {})
           {
             id: 'details',
             label: detailLabel,
-            icon: IconPuzzle,
-            priority: 30,
-            collapseStrategy: 'overflow',
-            renderControl: () => (
-              <Button
-                variant="default"
-                onClick={() => setDetailId(detailId === record.manifest.id ? null : record.manifest.id)}
-              >
-                {detailLabel}
-              </Button>
-            ),
+            icon: IconShieldCheck,
+            priority: 70,
+            collapseStrategy: 'icon-then-overflow',
+            renderControl: ({ presentation }) =>
+              presentation === 'labelled' ? (
+                <Button
+                  variant="default"
+                  leftSection={<IconShieldCheck size={15} />}
+                  onClick={() => setDetailId(detailId === record.manifest.id ? null : record.manifest.id)}
+                >
+                  {detailLabel}
+                </Button>
+              ) : (
+                <ActionIcon
+                  size={44}
+                  variant="default"
+                  aria-label={detailLabel}
+                  onClick={() => setDetailId(detailId === record.manifest.id ? null : record.manifest.id)}
+                >
+                  <IconShieldCheck size={18} />
+                </ActionIcon>
+              ),
             menuAction: {
               onSelect: () => setDetailId(detailId === record.manifest.id ? null : record.manifest.id),
             },
@@ -1216,6 +1236,34 @@ export function PluginCenter({ focusPluginId }: { focusPluginId?: string } = {})
           </section>
         )
       })}
+
+      {marketplace === null && marketError ? (
+        <section className="local-model-queue-row" data-testid="plugin-marketplace-error">
+          <Stack gap="sm" align="center" py="md">
+            <IconAlertTriangle size={28} stroke={1.6} style={{ color: 'var(--chatbox-tint-warning)' }} aria-hidden="true" />
+            <Text fw={650} size="sm">
+              {t('插件市场')}
+            </Text>
+            <Text
+              size="xs"
+              c="dimmed"
+              role="alert"
+              ta="center"
+              style={{ maxWidth: 320, lineHeight: 1.55, overflowWrap: 'anywhere' }}
+            >
+              {marketError}
+            </Text>
+            <Button
+              variant="default"
+              leftSection={<IconRefresh size={16} />}
+              loading={marketAction === 'browse-market'}
+              onClick={() => void openMarketplace()}
+            >
+              {t('重试')}
+            </Button>
+          </Stack>
+        </section>
+      ) : null}
 
       {marketplace && (
         <section className="local-model-queue-row">
@@ -1401,7 +1449,8 @@ export function PluginCenter({ focusPluginId }: { focusPluginId?: string } = {})
                 {t('取消')}
               </Button>
               <Button
-                variant="default"
+                variant="light"
+                color="chatbox-brand"
                 onClick={() => {
                   const targetId = uninstallTarget.manifest.id
                   void setEnabled(targetId, false)
@@ -1418,7 +1467,7 @@ export function PluginCenter({ focusPluginId }: { focusPluginId?: string } = {})
                 {t('仅停用并保留数据')}
               </Button>
               <Button
-                color="red"
+                color="chatbox-error"
                 loading={busyAction === `uninstall:${uninstallTarget.manifest.id}`}
                 disabled={busy && busyAction !== `uninstall:${uninstallTarget.manifest.id}`}
                 onClick={() => void uninstallPlugin(uninstallTarget).finally(() => setUninstallTarget(null))}

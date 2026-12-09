@@ -180,3 +180,96 @@ object LiquidGlassCapabilityPolicy {
         )
     }
 }
+
+/** Result of filtering raw OS thermal status transitions through recovery hysteresis. */
+data class ThermalHysteresisDecision(
+    val effectiveThermalStatus: Int,
+    val scheduleRecoveryDelayMs: Long,
+)
+
+/**
+ * Pure-JVM thermal recovery hysteresis filter preventing `GONE <-> VISIBLE` overlay flicker
+ * when Android's thermal HAL oscillates rapidly on the `MODERATE <-> SEVERE` boundary:
+ * - Escalation to `>= THERMAL_STATUS_SEVERE` applies immediately (0ms delay).
+ * - Recovery out of `SEVERE` requires sustained cooling dwell (`8_000ms` at `MODERATE`,
+ *   or `2_000ms` at `<= LIGHT`) without bouncing back to `SEVERE`.
+ */
+class LiquidGlassThermalHysteresis(
+    private val moderateRecoveryDwellMs: Long = DEFAULT_MODERATE_RECOVERY_DWELL_MS,
+    private val coolRecoveryDwellMs: Long = DEFAULT_COOL_RECOVERY_DWELL_MS,
+) {
+    private var effectiveStatus: Int = LiquidGlassCapabilityPolicy.THERMAL_STATUS_NONE
+    private var lastRawStatus: Int = LiquidGlassCapabilityPolicy.THERMAL_STATUS_NONE
+    private var pendingRecoveryTarget: Int? = null
+    private var pendingRecoveryReadyAtMs: Long = -1L
+
+    fun currentEffectiveStatus(): Int = effectiveStatus
+
+    fun observe(rawStatus: Int, nowMs: Long): ThermalHysteresisDecision {
+        val clampedRaw = rawStatus.coerceAtLeast(LiquidGlassCapabilityPolicy.THERMAL_STATUS_NONE)
+        lastRawStatus = clampedRaw
+
+        if (clampedRaw >= LiquidGlassCapabilityPolicy.THERMAL_STATUS_SEVERE) {
+            effectiveStatus = clampedRaw
+            pendingRecoveryTarget = null
+            pendingRecoveryReadyAtMs = -1L
+            return ThermalHysteresisDecision(effectiveStatus, 0L)
+        }
+
+        if (effectiveStatus >= LiquidGlassCapabilityPolicy.THERMAL_STATUS_SEVERE) {
+            val requiredDwellMs = if (clampedRaw >= LiquidGlassCapabilityPolicy.THERMAL_STATUS_MODERATE) {
+                moderateRecoveryDwellMs
+            } else {
+                coolRecoveryDwellMs
+            }
+            if (requiredDwellMs <= 0L) {
+                effectiveStatus = clampedRaw
+                pendingRecoveryTarget = null
+                pendingRecoveryReadyAtMs = -1L
+                return ThermalHysteresisDecision(effectiveStatus, 0L)
+            }
+            val existingReadyAt = pendingRecoveryReadyAtMs
+            val candidateReadyAt = nowMs + requiredDwellMs
+            if (pendingRecoveryTarget == null || existingReadyAt < 0L) {
+                pendingRecoveryTarget = clampedRaw
+                pendingRecoveryReadyAtMs = candidateReadyAt
+            } else {
+                pendingRecoveryTarget = clampedRaw
+                // Dropping to <= LIGHT can shorten an ongoing MODERATE dwell, never extend past it.
+                if (candidateReadyAt < existingReadyAt) {
+                    pendingRecoveryReadyAtMs = candidateReadyAt
+                }
+            }
+            val remainingMs = pendingRecoveryReadyAtMs - nowMs
+            if (remainingMs <= 0L) {
+                effectiveStatus = clampedRaw
+                pendingRecoveryTarget = null
+                pendingRecoveryReadyAtMs = -1L
+                return ThermalHysteresisDecision(effectiveStatus, 0L)
+            }
+            return ThermalHysteresisDecision(effectiveStatus, remainingMs)
+        }
+
+        effectiveStatus = clampedRaw
+        pendingRecoveryTarget = null
+        pendingRecoveryReadyAtMs = -1L
+        return ThermalHysteresisDecision(effectiveStatus, 0L)
+    }
+
+    fun advance(nowMs: Long): ThermalHysteresisDecision {
+        val target = pendingRecoveryTarget ?: return ThermalHysteresisDecision(effectiveStatus, 0L)
+        val remainingMs = pendingRecoveryReadyAtMs - nowMs
+        if (remainingMs > 0L) {
+            return ThermalHysteresisDecision(effectiveStatus, remainingMs)
+        }
+        effectiveStatus = lastRawStatus.coerceAtMost(target)
+        pendingRecoveryTarget = null
+        pendingRecoveryReadyAtMs = -1L
+        return ThermalHysteresisDecision(effectiveStatus, 0L)
+    }
+
+    companion object {
+        const val DEFAULT_MODERATE_RECOVERY_DWELL_MS = 8_000L
+        const val DEFAULT_COOL_RECOVERY_DWELL_MS = 2_000L
+    }
+}

@@ -12,6 +12,7 @@ const appearanceSource = fs.readFileSync(path.join(__dirname, '../settings/Appea
 const settingsStackSource = fs.readFileSync(path.join(__dirname, 'AndroidSettingsStackSurface.tsx'), 'utf8')
 const workspaceHomeSource = fs.readFileSync(path.join(__dirname, 'AndroidWorkspaceHome.tsx'), 'utf8')
 const aboutRouteSource = fs.readFileSync(path.join(__dirname, '../../routes/about.tsx'), 'utf8')
+const downloadsCenterSource = fs.readFileSync(path.join(__dirname, 'DownloadsCenter.tsx'), 'utf8')
 const updateDialogSource = fs.readFileSync(path.join(__dirname, 'MobileUpdateDialog.tsx'), 'utf8')
 const mainActivitySource = fs.readFileSync(
   path.join(__dirname, '../../../../android/app/src/main/java/io/github/yachiyoclaw/MainActivity.java'),
@@ -105,7 +106,7 @@ describe('Android conversation chrome UI contract', () => {
     expect(shellSource).not.toContain('yachiyoLiquidGlassThermal')
     expect(shellSource).toContain('confirmAndroidDirtyGuards')
     expect(shellSource).toContain('hasActiveAndroidDirtyGuard')
-    expect(landscapeStyles).not.toContain('.yachiyo-bottom-nav-lens')
+    expect(landscapeStyles).toContain('border-radius: calc(var(--yachiyo-r-surface, 22px) - 6px);')
     expect(shellStyles).not.toContain('.yachiyo-interactive-llm-selector')
     expect(shellStyles).toMatch(/\.yachiyo-history-item\s*\{[^}]*padding:\s*9px 52px 9px 10px;/s)
   })
@@ -154,19 +155,26 @@ describe('Android conversation chrome UI contract', () => {
     expect(shellSource).toContain('navigateBackToConversation().then(() => {')
     expect(shellSource).toContain("route === 'downloads?openUpdate=true'")
     expect(shellSource).toContain("to: '/settings/downloads', search: { openUpdate: true }")
+    expect(shellSource).toContain("from '@/stores/session/crud'")
+    expect(shellSource).toContain('preloadShellTabResources')
+    expect(shellSource).toContain('onPreloadTab={preloadShellTabResources}')
+    expect(shellSource).toContain('checkForUpdates({ manual: true })')
+    expect(shellSource).toContain('taskSessionStore.getState().setCurrentTaskId(null)')
+    expect(shellSource).toContain('targetTitle={pagerTargetTitle}')
+    expect(shellSource).not.toContain('targetTitle="Yachiyo Claw"')
 
-    expect(workspaceHomeSource).toContain('useUpdateStore')
-    expect(workspaceHomeSource).toContain('reopenUpdateDialog')
-    expect(workspaceHomeSource).toContain('checkForUpdates')
+    // Per Round-7 #645/#647: About page is pure read-only info; update controls live in DownloadsCenter.
     expect(workspaceHomeSource).not.toContain('>AI chat and device agent<')
     expect(aboutRouteSource).not.toContain('gap-2.5')
     expect(aboutRouteSource).not.toContain('<Flex')
-    expect(aboutRouteSource).toContain('mih={buttonMinHeight}')
+    expect(downloadsCenterSource).toContain('useUpdateStore')
     expect(updateDialogSource).not.toContain('--flow-card-bg')
     expect(updateDialogSource).toContain('var(--flow-group-fill, var(--chatbox-background-secondary))')
     expect(updateDialogSource).not.toContain('minHeight: 40')
 
     expect(settingsStackSource).toContain('<AnimatePresence initial={false} custom={direction}>')
+    expect(settingsStackSource).toContain('initial={{ opacity: 0 }}')
+    expect(settingsStackSource).toContain('yachiyo-settings-stack-drag-layer')
     expect(settingsStackSource).toContain('getSettingsDepth(normalizedPath) < getSettingsDepth(previousEntry.pathname)')
     expect(historySource).toContain('<AnimatePresence mode="wait" initial={false}>')
     expect(historySource).toContain('className="yachiyo-history-subview-back"')
@@ -228,7 +236,7 @@ describe('Android conversation chrome UI contract', () => {
     expect(shellSource).toContain('data-state="expanded"')
     expect(shellStyles).toContain('@media (prefers-reduced-motion: reduce)')
     expect(flowStyles).toContain('@media (prefers-reduced-motion: reduce)')
-    expect(shellSource).toContain('onClick={() => setConversationHeaderCollapsed((value) => !value)}')
+    expect(shellSource).toContain('setConversationHeaderCollapsed((value) => !value)')
   })
 
   it('uses one compact mobile composer with tools in a menu and one stateful primary action', () => {
@@ -245,7 +253,8 @@ describe('Android conversation chrome UI contract', () => {
       inputBoxSource.indexOf('</AdaptiveModal>', mobileMenuStart)
     )
     expect(mobileMenuSource).not.toContain("t('New Thread')")
-    expect(mobileMenuSource.indexOf("t('Attach Link')")).toBeLessThan(mobileMenuSource.indexOf("t('Web Search')"))
+    expect(mobileMenuSource).not.toContain("t('Attach Link')")
+    expect(mobileMenuSource.indexOf("t('Select File')")).toBeLessThan(mobileMenuSource.indexOf("t('Web Search')"))
     expect(mobileMenuSource).not.toContain('<ModelSelector')
     expect(inputBoxSource).toContain('className="yachiyo-composer-model"')
     expect(inputBoxSource.indexOf('className="yachiyo-composer-model"')).toBeLessThan(
@@ -274,7 +283,9 @@ describe('Android conversation chrome UI contract', () => {
     expect(shellStyles).toMatch(
       /@media \(orientation: landscape\) and \(max-height: 700px\)[\s\S]*?\.yachiyo-chat-landing-slot\s*{[^}]*min-height:\s*0;[^}]*overflow:\s*hidden;/
     )
-    expect(shellStyles).toMatch(/\.yachiyo-chat-landing-slot \.yachiyo-chat-landing\s*{[^}]*display:\s*none;/)
+    expect(shellStyles).toMatch(
+      /\.yachiyo-chat-landing-slot \.yachiyo-welcome-subtitle,\s*\.yachiyo-chat-landing-slot \.yachiyo-welcome-prompts\s*\{[^}]*display:\s*none;/s
+    )
   })
 
   it('keeps the landscape rail and the workspace independently positioned on the Android 11 WebView', () => {

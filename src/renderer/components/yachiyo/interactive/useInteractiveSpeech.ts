@@ -18,6 +18,51 @@ export function safeSetPointerCapture(target: Element, pointerId: number): void 
   }
 }
 
+const NON_SENTENCE_ABBREV_PATTERN = /(?:^|[\s(])(?:e\.g|i\.e|etc|vs|dr|mr|mrs|ms|prof|sr|jr|st|no|fig|vol|v\d+(?:\.\d+)*)$/i
+
+/**
+ * Extracts complete sentences for incremental TTS without splitting version numbers (`v0.0.33`),
+ * decimals (`3.14`), domain names, or common English abbreviations.
+ */
+export function extractCompleteSpeechSentences(pending: string): { sentences: string[]; consumed: number } {
+  const sentences: string[] = []
+  let start = 0
+  let consumed = 0
+  const len = pending.length
+
+  for (let i = 0; i < len; i += 1) {
+    const ch = pending[i]
+    let isBoundary = false
+    if (ch === '\n' || ch === '\u3002' || ch === '\uff01' || ch === '\uff1f' || ch === '!' || ch === '?') {
+      isBoundary = true
+    } else if (ch === '.') {
+      const prev = i > 0 ? pending[i - 1] : ''
+      const next = i + 1 < len ? pending[i + 1] : ''
+      const betweenDigits = /\d/.test(prev) && /\d/.test(next)
+      const betweenIdentifierChars = /[A-Za-z0-9_-]/.test(prev) && /[A-Za-z0-9_-]/.test(next)
+      const followedBySentenceGap = next === '' || /[\s"'”’)\]}。\n]/.test(next)
+      const beforeDot = pending.slice(start, i)
+      if (!betweenDigits && !betweenIdentifierChars && followedBySentenceGap && !NON_SENTENCE_ABBREV_PATTERN.test(beforeDot)) {
+        isBoundary = true
+      }
+    }
+
+    if (!isBoundary) continue
+    // Include consecutive closing punctuation (e.g. `?!`, `...`, `。”`).
+    let end = i + 1
+    while (end < len && /[.!?\u3002\uff01\uff1f"'”’)\]]/.test(pending[end])) {
+      end += 1
+    }
+    const segment = pending.slice(start, end).trim()
+    if (segment) sentences.push(segment)
+    consumed = end
+    start = end
+    i = end - 1
+  }
+
+  return { sentences, consumed }
+}
+
 export function safeReleasePointerCapture(target: Element, pointerId: number): void {
   try {
     if (target.hasPointerCapture?.(pointerId)) {
@@ -98,7 +143,9 @@ export function useInteractiveSpeech({
     if (!latestAssistantId || latestAssistantId.startsWith('rt-')) {
       return
     }
-    const visible = selectedModel ? hideValidLive2DMarkers(latestText, selectedModel.actions) : latestText
+    const rawVisible = selectedModel ? hideValidLive2DMarkers(latestText, selectedModel.actions) : latestText
+    // Hold back any incomplete streaming `[marker` suffix so partial tags are never spoken or mis-indexed once closed.
+    const visible = generating ? rawVisible.replace(/\[[^\]\r\n]{0,80}$/, '') : rawVisible
     // Sync spoken cursor while muted or in Realtime so unmuting/hanging up never replays stale history messages.
     if (muted || realtimeState !== 'disconnected') {
       if (!generating) {
@@ -122,8 +169,11 @@ export function useInteractiveSpeech({
       speechQueueRef.current = stopSpeaking().catch(() => undefined)
     }
 
+    if (spokenRef.current.length > visible.length) {
+      spokenRef.current.length = visible.length
+    }
+
     const pending = visible.slice(spokenRef.current.length)
-    let consumed = 0
     const queueSpeech = (segment: string) => {
       const generation = speechGenerationRef.current
       speechQueueRef.current = speechQueueRef.current
@@ -152,10 +202,9 @@ export function useInteractiveSpeech({
         })
     }
 
-    for (const match of pending.matchAll(/[^.!?\n\u3002\uff01\uff1f]+[.!?\n\u3002\uff01\uff1f]+/g)) {
-      const segment = match[0].trim()
-      consumed = (match.index || 0) + match[0].length
-      if (segment) queueSpeech(segment)
+    const { sentences, consumed } = extractCompleteSpeechSentences(pending)
+    for (const segment of sentences) {
+      queueSpeech(segment)
     }
     spokenRef.current.length += consumed
     if (!generating && visible.length > spokenRef.current.length) {
@@ -239,6 +288,14 @@ export function useInteractiveSpeech({
     (event: PointerEvent<HTMLButtonElement>) => {
       if (realtimeState !== 'disconnected') return
       if (activityRef.current !== 'active' || interactiveRecognitionActiveRef.current) return
+      // Immediately interrupt active TTS playback so the microphone never picks up speaker echo.
+      speechGenerationRef.current += 1
+      speechQueueRef.current = Promise.resolve()
+      setTtsSpeaking(false)
+      onAudioLevel(undefined)
+      if (wasEverActiveRef.current) {
+        void stopSpeaking()
+      }
       safeSetPointerCapture(event.currentTarget, event.pointerId)
       const attempt = ++voiceRecognitionAttemptRef.current
       interactiveRecognitionActiveRef.current = true
@@ -273,7 +330,7 @@ export function useInteractiveSpeech({
           }
         })
     },
-    [activityRef, onNotice, onSubmitVoice, realtimeState, t]
+    [activityRef, onAudioLevel, onNotice, onSubmitVoice, realtimeState, t, wasEverActiveRef]
   )
 
   const handleMicPointerUp = useCallback(
@@ -288,7 +345,11 @@ export function useInteractiveSpeech({
 
   const handleMicPointerCancel = useCallback(() => {
     if (realtimeState !== 'disconnected') return
+    // Invalidate the active attempt so cancelled gestures (e.g. edge back / slide out) never send half-spoken fragments.
+    voiceRecognitionAttemptRef.current += 1
+    interactiveRecognitionActiveRef.current = false
     setRecording(false)
+    setVoiceTranscript('')
     void stopAndroidSpeechRecognition()
   }, [realtimeState])
 

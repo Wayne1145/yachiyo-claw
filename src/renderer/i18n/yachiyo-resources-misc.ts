@@ -9,6 +9,8 @@ export const yachiyoMiscEnglish: Record<string, string> = {
     '“Continue once” allows the next repeated action; “Change strategy” asks the model to use a different approach.',
   '“此对话允许”仅作用于当前对话，可以在 Agent 设置中重新恢复审批。':
     '“Allow for this conversation” applies only to the current conversation. You can restore approvals in Agent settings.',
+  '此操作需每次单独确认，不会记住对话级授权。':
+    'This action requires explicit confirmation each time and is not remembered per conversation.',
   停止: 'Stop',
   拒绝: 'Deny',
   继续一次: 'Continue once',

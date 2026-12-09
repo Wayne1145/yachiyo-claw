@@ -238,47 +238,73 @@ function scanBlockCommentState(
 }
 
 /**
- * Multi-line aware highlighter that preserves cross-line block comments (`/* ... *\/` and `<!-- ... -->`)
- * while remaining O(n) and zero-dependency.
+ * Highlights only `[startIndex, endIndex)` of a large file while accurately propagating
+ * cross-line block comment state from lines `0 .. startIndex - 1` using an O(n) delimiter scan.
  */
-export function highlightCodeLines(lines: readonly string[], langExt: string): CodeToken[][] {
+export function highlightCodeLinesSlice(
+  lines: readonly string[],
+  startIndex: number,
+  endIndex: number,
+  langExt: string
+): CodeToken[][] {
+  const start = Math.max(0, Math.min(startIndex, lines.length))
+  const end = Math.max(start, Math.min(endIndex, lines.length))
+  if (start >= end) return []
   const ext = langExt.toUpperCase()
   const isMarkup = MARKUP_EXTS.has(ext)
-  const supportsBlockComment = isMarkup || (!DATA_EXTS.has(ext) && !HASH_COMMENT_EXTS.has(ext) && ext !== 'TXT' && ext !== 'MD')
+  const supportsBlockComment =
+    isMarkup || (!DATA_EXTS.has(ext) && !HASH_COMMENT_EXTS.has(ext) && ext !== 'TXT' && ext !== 'MD')
   if (!supportsBlockComment) {
-    return lines.map((line) => highlightCodeLine(line, ext))
+    const out: CodeToken[][] = []
+    for (let i = start; i < end; i += 1) out.push(highlightCodeLine(lines[i], ext))
+    return out
   }
   const openDelim = isMarkup ? '<!--' : '/*'
   const closeDelim = isMarkup ? '-->' : '*/'
   let inBlockComment = false
+  for (let i = 0; i < start; i += 1) {
+    const line = lines[i]
+    if (line) {
+      inBlockComment = scanBlockCommentState(line, inBlockComment, openDelim, closeDelim)
+    }
+  }
 
-  return lines.map((line) => {
+  const out: CodeToken[][] = []
+  for (let i = start; i < end; i += 1) {
+    const line = lines[i]
     if (!line) {
-      return [{ kind: inBlockComment ? 'comment' : 'plain', text: '' }]
+      out.push([{ kind: inBlockComment ? 'comment' : 'plain', text: '' }])
+      continue
     }
     if (line.length > MAX_HIGHLIGHT_LINE_LENGTH) {
       if (inBlockComment) {
         const endIdx = line.indexOf(closeDelim)
         if (endIdx < 0) {
-          return [{ kind: 'comment', text: line }]
+          out.push([{ kind: 'comment', text: line }])
+          continue
         }
         const splitAt = endIdx + closeDelim.length
         const rest = line.slice(splitAt)
         inBlockComment = scanBlockCommentState(rest, false, openDelim, closeDelim)
-        return rest
-          ? [
-              { kind: 'comment', text: line.slice(0, splitAt) },
-              { kind: 'plain', text: rest },
-            ]
-          : [{ kind: 'comment', text: line }]
+        out.push(
+          rest
+            ? [
+                { kind: 'comment', text: line.slice(0, splitAt) },
+                { kind: 'plain', text: rest },
+              ]
+            : [{ kind: 'comment', text: line }]
+        )
+        continue
       }
       inBlockComment = scanBlockCommentState(line, false, openDelim, closeDelim)
-      return [{ kind: 'plain', text: line }]
+      out.push([{ kind: 'plain', text: line }])
+      continue
     }
     if (inBlockComment) {
       const endIdx = line.indexOf(closeDelim)
       if (endIdx < 0) {
-        return [{ kind: 'comment', text: line }]
+        out.push([{ kind: 'comment', text: line }])
+        continue
       }
       const splitAt = endIdx + closeDelim.length
       inBlockComment = false
@@ -288,13 +314,23 @@ export function highlightCodeLines(lines: readonly string[], langExt: string): C
       if (lastRest && lastRest.kind === 'comment' && isUnclosedBlockCommentToken(lastRest.text, openDelim, closeDelim)) {
         inBlockComment = true
       }
-      return [{ kind: 'comment', text: line.slice(0, splitAt) }, ...restTokens]
+      out.push([{ kind: 'comment', text: line.slice(0, splitAt) }, ...restTokens])
+      continue
     }
     const tokens = highlightCodeLine(line, ext)
     const last = tokens[tokens.length - 1]
     if (last && last.kind === 'comment' && isUnclosedBlockCommentToken(last.text, openDelim, closeDelim)) {
       inBlockComment = true
     }
-    return tokens
-  })
+    out.push(tokens)
+  }
+  return out
+}
+
+/**
+ * Multi-line aware highlighter that preserves cross-line block comments (`/* ... *\/` and `<!-- ... -->`)
+ * while remaining O(n) and zero-dependency.
+ */
+export function highlightCodeLines(lines: readonly string[], langExt: string): CodeToken[][] {
+  return highlightCodeLinesSlice(lines, 0, lines.length, langExt)
 }

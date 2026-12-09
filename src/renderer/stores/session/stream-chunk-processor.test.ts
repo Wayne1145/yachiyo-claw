@@ -469,4 +469,56 @@ describe('processStreamChunk', () => {
     // Re-running materialization does not append again.
     expect(materializeAgentTerminalReply(finished.state.contentParts)).toBe(finished.state.contentParts)
   })
+
+  it('produces new immutable part references on tool-result, tool-error, text-delta, and reasoning-delta so React.memo updates', async () => {
+    // tool-call -> tool-result must replace the part object reference
+    const call1 = await processStreamChunk(
+      chunk('tool-call', { toolCallId: 'tc-imm-1', toolName: 'sandbox_bash', args: { command: 'ls' } }),
+      createInitialState(),
+      callbacks
+    )
+    const callPartBefore = call1.state.contentParts[0]
+    const res1 = await processStreamChunk(
+      chunk('tool-result', { toolCallId: 'tc-imm-1', result: { stdout: 'ok' } }),
+      call1.state,
+      callbacks
+    )
+    expect(res1.state.contentParts[0]).not.toBe(callPartBefore)
+    expect(callPartBefore).toMatchObject({ state: 'call' })
+    expect(res1.state.contentParts[0]).toMatchObject({ state: 'result', result: { stdout: 'ok' } })
+
+    // tool-call -> tool-error must replace the part object reference
+    const call2 = await processStreamChunk(
+      chunk('tool-call', { toolCallId: 'tc-imm-2', toolName: 'sandbox_bash', args: { command: 'bad' } }),
+      createInitialState(),
+      callbacks
+    )
+    const errPartBefore = call2.state.contentParts[0]
+    const errRes = await processStreamChunk(
+      chunk('tool-error', { toolCallId: 'tc-imm-2', error: new Error('boom'), input: {}, toolName: 'sandbox_bash' }),
+      call2.state,
+      callbacks
+    )
+    expect(errRes.state.contentParts[0]).not.toBe(errPartBefore)
+    expect(errPartBefore).toMatchObject({ state: 'call' })
+    expect(errRes.state.contentParts[0]).toMatchObject({ state: 'error' })
+
+    // consecutive reasoning-delta & reasoning -> text duration finalization must be immutable
+    const r1 = await processStreamChunk(chunk('reasoning-delta', { text: 'step 1' }), createInitialState(), callbacks)
+    const reasoningBefore = r1.state.contentParts[0]
+    const r2 = await processStreamChunk(chunk('reasoning-delta', { text: ' step 2' }), r1.state, callbacks)
+    expect(r2.state.contentParts[0]).not.toBe(reasoningBefore)
+    expect(reasoningBefore).toMatchObject({ text: 'step 1' })
+    const reasoningBeforeText = r2.state.contentParts[0]
+    const t1 = await processStreamChunk(chunk('text-delta', { text: 'Answer' }), r2.state, callbacks)
+    expect(t1.state.contentParts[0]).not.toBe(reasoningBeforeText)
+    expect(t1.state.contentParts[0]).toMatchObject({ type: 'reasoning', duration: expect.any(Number) })
+
+    // consecutive text-delta must replace the text part object reference
+    const textBefore = t1.state.contentParts[1]
+    const t2 = await processStreamChunk(chunk('text-delta', { text: ' complete' }), t1.state, callbacks)
+    expect(t2.state.contentParts[1]).not.toBe(textBefore)
+    expect(textBefore).toEqual({ type: 'text', text: 'Answer' })
+    expect(t2.state.contentParts[1]).toEqual({ type: 'text', text: 'Answer complete' })
+  })
 })

@@ -139,12 +139,15 @@ const MessageEditModal = ({
     void modifyMessage(sessionId, msg, true)
     onClose()
   }
-  const onSaveAndReply = () => {
+  const onSaveAndReply = async () => {
     if (!msg) {
       return
     }
-    onSave()
-    void generateMoreInNewFork(sessionId, msg.id)
+    setShowConfirmDiscard(false)
+    const snapshot = msg
+    onClose()
+    await modifyMessage(sessionId, snapshot, true)
+    void generateMoreInNewFork(sessionId, snapshot.id)
   }
 
   const onContentPartInput = (index: number, text: string) => {
@@ -221,7 +224,7 @@ const MessageEditModal = ({
     // ctrl + shift + enter 保存并生成 (skip if hideSaveAndResend is true)
     if (event.key === 'Enter' && ctrlOrCmd && shift && !hideSaveAndResend) {
       event.preventDefault()
-      onSaveAndReply()
+      void onSaveAndReply()
       return
     }
     // ctrl + enter 保存
@@ -291,8 +294,17 @@ const MessageEditModal = ({
             value=""
             onChange={(e) => {
               if (e.target.value) {
+                const nextIndex = msg.contentParts.length
                 setMsg({
-                  contentParts: [{ type: 'text', text: e.target.value }],
+                  contentParts: [...msg.contentParts, { type: 'text', text: e.target.value }],
+                })
+                requestAnimationFrame(() => {
+                  const nextEl = document.getElementById(`${msg.id}-input-${nextIndex}`) as HTMLTextAreaElement | null
+                  if (nextEl) {
+                    nextEl.focus()
+                    const end = nextEl.value.length
+                    nextEl.setSelectionRange(end, end)
+                  }
                 })
               }
             }}
@@ -353,7 +365,7 @@ const MessageEditModal = ({
         <AdaptiveModal.Actions>
           <AdaptiveModal.CloseButton onClick={handleClose} />
           {!hideSaveAndResend && (
-            <Button onClick={onSaveAndReply} variant="light">
+            <Button onClick={() => void onSaveAndReply()} variant="light">
               {t('Save & Resend')}
             </Button>
           )}

@@ -198,6 +198,12 @@ export async function updateTaskSession(
 }
 
 export async function deleteTaskSession(id: string): Promise<void> {
+  // Abort any in-flight generation for this task before deleting its persisted record so
+  // background tool execution and late stream flushes cannot keep running after deletion.
+  await import('./taskSessionActions')
+    .then((m) => m.cancelTaskGeneration(id))
+    .catch(() => undefined)
+
   const store = taskSessionStore.getState()
   if (!store.initialized) {
     await initializeStore()

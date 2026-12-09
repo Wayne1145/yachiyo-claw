@@ -50,6 +50,7 @@ import DirectoryMenu from '@/components/task/DirectoryMenu'
 import { useInAndroidAppShell } from '@/components/yachiyo/AndroidAppShellContext'
 import { attachAppleRubberBand } from '@/components/yachiyo/useAppleRubberBand'
 import { YachiyoChatLanding } from '@/components/yachiyo/YachiyoChatLanding'
+import { getActiveAgentSession } from '@/mobile/agent-approval'
 import { getAgentSessionConfig } from '@/mobile/agent-session-config'
 import { triggerHaptic } from '@/mobile/haptics'
 import useNeedRoomForWinControls from '@/hooks/useNeedRoomForWinControls'
@@ -71,7 +72,7 @@ import {
   hasVisibleTextAfterLastWorkTool,
   isAgentTerminalTool,
 } from '@/stores/session/stream-chunk-processor'
-import { cancelTaskGeneration, isTaskGenerating, submitTaskMessage } from '@/stores/taskSessionActions'
+import { cancelTaskGeneration, isTaskGenerating, isTaskIdGenerating, submitTaskMessage } from '@/stores/taskSessionActions'
 import { scheduleGenerateTaskName } from '@/stores/taskSessionNaming'
 import {
   TASK_SESSION_QUERY_KEY,
@@ -132,7 +133,7 @@ function TaskSessionRoute() {
     )
   }
 
-  return <TaskChat session={session} />
+  return <TaskChat key={session.id} session={session} />
 }
 
 interface ToolCallInfo {
@@ -801,7 +802,9 @@ function TaskChat({ session }: { session: NonNullable<ReturnType<typeof useTaskS
   }, [inAndroidAppShell, isSmallScreen])
 
   useEffect(() => {
-    if (!isTaskGenerating() && session.messages.some((m) => m.generating)) {
+    const thisTaskActive =
+      isTaskIdGenerating(session.id) || (isTaskGenerating() && getActiveAgentSession() === session.id)
+    if (!thisTaskActive && session.messages.some((m) => m.generating)) {
       void cancelTaskGeneration(session.id)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -812,10 +815,18 @@ function TaskChat({ session }: { session: NonNullable<ReturnType<typeof useTaskS
       '[data-radix-scroll-area-viewport], .mantine-ScrollArea-viewport'
     )
     if (!viewport) return
+    let lastScrollTop: number | null = viewport.scrollTop
     const syncScrollState = () => {
-      const distanceFromBottom = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight
+      const scrollTop = viewport.scrollTop
+      const distanceFromBottom = viewport.scrollHeight - scrollTop - viewport.clientHeight
+      const scrolledUp = lastScrollTop !== null && scrollTop < lastScrollTop - 2
+      lastScrollTop = scrollTop
+      if (scrolledUp) {
+        shouldAutoScrollRef.current = false
+      } else if (!isUserTouchingRef.current && distanceFromBottom < 16) {
+        shouldAutoScrollRef.current = true
+      }
       const nearBottom = distanceFromBottom < 80
-      shouldAutoScrollRef.current = nearBottom && !isUserTouchingRef.current
       setAtBottom((prev) => (prev === nearBottom ? prev : nearBottom))
     }
     const onTouchStart = () => {
@@ -824,7 +835,12 @@ function TaskChat({ session }: { session: NonNullable<ReturnType<typeof useTaskS
     }
     const onTouchEnd = () => {
       isUserTouchingRef.current = false
-      syncScrollState()
+      const distanceFromBottom = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight
+      if (distanceFromBottom < 16) {
+        shouldAutoScrollRef.current = true
+      }
+      const nearBottom = distanceFromBottom < 80
+      setAtBottom((prev) => (prev === nearBottom ? prev : nearBottom))
     }
     viewport.addEventListener('scroll', syncScrollState, { passive: true })
     viewport.addEventListener('touchstart', onTouchStart, { passive: true })
@@ -1117,6 +1133,7 @@ function TaskChat({ session }: { session: NonNullable<ReturnType<typeof useTaskS
         <Box maw={inAndroidAppShell ? undefined : 800} mx="auto">
           <Stack gap={4} className={inAndroidAppShell ? undefined : 'yachiyo-task-composer-panel'}>
             <InputBox
+              key={session.id}
               ref={inputBoxRef}
               sessionType="chat"
               sessionId={session.linkedSessionId || session.id}

@@ -2,9 +2,9 @@ import {
   type ComboboxData,
   type ComboboxItem,
   Input,
+  type SelectProps as MantineSelectProps,
   Popover,
   type PopoverProps,
-  type SelectProps as MantineSelectProps,
   Text,
 } from '@mantine/core'
 import { IconCheck, IconChevronDown, IconSearch, IconX } from '@tabler/icons-react'
@@ -13,6 +13,7 @@ import { type KeyboardEvent, useEffect, useId, useMemo, useRef, useState } from 
 import { useTranslation } from 'react-i18next'
 import { useAndroidPagerGestureLock } from '@/components/yachiyo/android-pager-gesture-lock'
 import { resolveMobileTransition, SPRING_SNAPPY } from '@/components/yachiyo/mobile-motion'
+import { attachAppleRubberBand } from '@/components/yachiyo/useAppleRubberBand'
 import { triggerHaptic } from '@/mobile/haptics'
 
 export interface AdaptiveSelectProps extends Omit<MantineSelectProps, 'onChange'> {
@@ -146,6 +147,8 @@ export function AdaptiveSelect({
   const [highlightedIndex, setHighlightedIndex] = useState(-1)
   const searchInputRef = useRef<HTMLInputElement | null>(null)
   const triggerRef = useRef<HTMLButtonElement | null>(null)
+  const optionsScrollerRef = useRef<HTMLDivElement | null>(null)
+  const optionsInnerRef = useRef<HTMLDivElement | null>(null)
 
   useAndroidPagerGestureLock(opened)
 
@@ -298,6 +301,13 @@ export function AdaptiveSelect({
   const popoverWidth = comboboxProps?.width ?? 'target'
 
   const isOpened = opened && !disabled
+  useEffect(() => {
+    if (!isOpened) return
+    const scroller = optionsScrollerRef.current
+    const inner = optionsInnerRef.current
+    if (!scroller || !inner) return
+    return attachAppleRubberBand(scroller, inner, { allowTop: true, allowBottom: true })
+  }, [isOpened])
   const isTopPlacement = resolvedPosition.startsWith('top')
   const verticalOffset = isTopPlacement ? 6 : -6
   const panelTransformOrigin = resolvedPosition.startsWith('left')
@@ -445,50 +455,52 @@ export function AdaptiveSelect({
               </div>
             )}
 
-            <div id={listboxId} role="listbox" className="yachiyo-select-options">
-              {filteredGroups.length === 0 ? (
-                <div className="yachiyo-select-empty">
-                  <Text size="xs" c="dimmed">
-                    {nothingFoundMessage ?? t('没有匹配的选项')}
-                  </Text>
-                </div>
-              ) : (
-                filteredGroups.map((group, groupIdx) => (
-                  <div key={group.group ?? `group-${groupIdx}`} className="yachiyo-select-group">
-                    {group.group && <div className="yachiyo-select-group-label">{group.group}</div>}
-                    {group.items.map((option) => {
-                      flatCursor += 1
-                      const optionIndex = flatCursor
-                      const isSelected = option.value === currentValue
-                      const isHighlighted = optionIndex === highlightedIndex
-                      return (
-                        <button
-                          key={option.value}
-                          type="button"
-                          role="option"
-                          aria-selected={isSelected}
-                          disabled={option.disabled}
-                          className="yachiyo-select-option"
-                          data-selected={isSelected ? 'true' : 'false'}
-                          data-highlighted={isHighlighted ? 'true' : 'false'}
-                          onMouseEnter={() => setHighlightedIndex(optionIndex)}
-                          onClick={() => handleSelectOption(option)}
-                        >
-                          <span className="yachiyo-select-option-label">{option.label}</span>
-                          {isSelected && (
-                            <IconCheck
-                              size={16}
-                              stroke={2.2}
-                              className="yachiyo-select-option-check"
-                              aria-hidden="true"
-                            />
-                          )}
-                        </button>
-                      )
-                    })}
+            <div ref={optionsScrollerRef} id={listboxId} role="listbox" className="yachiyo-select-options">
+              <div ref={optionsInnerRef} className="yachiyo-select-options-inner">
+                {filteredGroups.length === 0 ? (
+                  <div className="yachiyo-select-empty">
+                    <Text size="xs" c="dimmed">
+                      {nothingFoundMessage ?? t('没有匹配的选项')}
+                    </Text>
                   </div>
-                ))
-              )}
+                ) : (
+                  filteredGroups.map((group, groupIdx) => (
+                    <div key={group.group ?? `group-${groupIdx}`} className="yachiyo-select-group">
+                      {group.group && <div className="yachiyo-select-group-label">{group.group}</div>}
+                      {group.items.map((option) => {
+                        flatCursor += 1
+                        const optionIndex = flatCursor
+                        const isSelected = option.value === currentValue
+                        const isHighlighted = optionIndex === highlightedIndex
+                        return (
+                          <button
+                            key={option.value}
+                            type="button"
+                            role="option"
+                            aria-selected={isSelected}
+                            disabled={option.disabled}
+                            className="yachiyo-select-option"
+                            data-selected={isSelected ? 'true' : 'false'}
+                            data-highlighted={isHighlighted ? 'true' : 'false'}
+                            onMouseEnter={() => setHighlightedIndex(optionIndex)}
+                            onClick={() => handleSelectOption(option)}
+                          >
+                            <span className="yachiyo-select-option-label">{option.label}</span>
+                            {isSelected && (
+                              <IconCheck
+                                size={16}
+                                stroke={2.2}
+                                className="yachiyo-select-option-check"
+                                aria-hidden="true"
+                              />
+                            )}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  ))
+                )}
+              </div>
             </div>
           </motion.div>
         </Popover.Dropdown>

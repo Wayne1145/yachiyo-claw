@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { highlightCodeLine, highlightCodeLines } from './highlightCodeLine'
+import { highlightCodeLine, highlightCodeLines, highlightCodeLinesSlice } from './highlightCodeLine'
 
 describe('highlightCodeLine zero-dependency tokenizer', () => {
   it('tokenizes TypeScript keywords, types, functions, strings, numbers, and comments', () => {
@@ -82,5 +82,22 @@ describe('highlightCodeLine zero-dependency tokenizer', () => {
     expect(slashStarSlash[1]).toEqual([{ kind: 'comment', text: 'still inside comment' }])
     expect(slashStarSlash[2][0]).toEqual({ kind: 'comment', text: '*/' })
     expect(slashStarSlash[2].some((tok) => tok.kind === 'keyword' && tok.text === 'const')).toBe(true)
+  })
+
+  it('propagates multi-line block comment state accurately into windowed highlightCodeLinesSlice', () => {
+    const lines = [
+      'const before = 1',
+      '/* open comment before window',
+      '   still inside block comment',
+      '   line inside window still commented',
+      '   end */ const after = 2',
+      'export function run() { return after }',
+    ]
+    const full = highlightCodeLines(lines, 'TS')
+    const slice = highlightCodeLinesSlice(lines, 3, 6, 'TS')
+    expect(slice).toEqual(full.slice(3, 6))
+    expect(slice[0]).toEqual([{ kind: 'comment', text: '   line inside window still commented' }])
+    expect(slice[1][0]).toEqual({ kind: 'comment', text: '   end */' })
+    expect(slice[1].some((tok) => tok.kind === 'keyword' && tok.text === 'const')).toBe(true)
   })
 })

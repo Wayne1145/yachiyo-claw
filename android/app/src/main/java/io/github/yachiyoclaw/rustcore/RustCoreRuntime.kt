@@ -3,7 +3,9 @@ package io.github.yachiyoclaw.rustcore
 import android.content.Context
 import io.github.yachiyoclaw.diagnostics.Diagnostics
 import java.io.File
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 fun interface RustCoreDiagnosticSink {
     fun record(event: String, level: String)
@@ -29,6 +31,7 @@ class RustCoreRuntime internal constructor(
     private val diagnosticSink: RustCoreDiagnosticSink,
 ) {
     private val initLock = Any()
+    private val inFlightInit = AtomicReference<CompletableFuture<Boolean>?>(null)
 
     @Volatile
     private var initialized: Boolean = false
@@ -77,33 +80,71 @@ class RustCoreRuntime internal constructor(
     }
 
     /**
-     * Idempotently attaches [AndroidRustCoreHostBridge] and initializes the embedded SQLite store
-     * with the active Android system proxy. Safe to call from any thread.
+     * Single-flight idempotent initialization: attaches [AndroidRustCoreHostBridge] and opens
+     * the embedded SQLite store with the active Android system proxy. Concurrent callers (such as
+     * `warmUpAsync`, `YachiyoRustCorePlugin`, and early JS calls) join the single in-flight
+     * initialization future instead of contending on duplicate init work.
      */
     fun ensureInitialized(): Boolean {
-        if (!backend.isAvailable()) {
-            recordUnavailableOnce()
-            return false
-        }
-        if (initialized) return true
-        synchronized(initLock) {
+        while (true) {
             if (!backend.isAvailable()) {
                 recordUnavailableOnce()
                 return false
             }
             if (initialized) return true
-            ensureDatabaseDirectoryExists(dbPath)
-            val bridgeResult = parseAndRecord(backend.attachHost(hostBridge))
-            if (!bridgeResult.ok) {
-                return false
+
+            val existing = inFlightInit.get()
+            if (existing != null) {
+                return awaitInitFuture(existing)
             }
-            val proxyUrl = hostBridge.systemProxyUrl()
-            val initResult = parseAndRecord(backend.init(dbPath, proxyUrl))
-            if (!initResult.ok) {
-                return false
+
+            val fresh = CompletableFuture<Boolean>()
+            if (inFlightInit.compareAndSet(null, fresh)) {
+                var outcome = false
+                try {
+                    synchronized(initLock) {
+                        if (!backend.isAvailable()) {
+                            recordUnavailableOnce()
+                            outcome = false
+                        } else if (initialized) {
+                            outcome = true
+                        } else {
+                            ensureDatabaseDirectoryExists(dbPath)
+                            val bridgeResult = parseAndRecord(backend.attachHost(hostBridge))
+                            if (!bridgeResult.ok) {
+                                outcome = false
+                            } else {
+                                val proxyUrl = hostBridge.systemProxyUrl()
+                                val initResult = parseAndRecord(backend.init(dbPath, proxyUrl))
+                                if (!initResult.ok) {
+                                    outcome = false
+                                } else {
+                                    initialized = true
+                                    outcome = true
+                                }
+                            }
+                        }
+                    }
+                    fresh.complete(outcome)
+                    return outcome
+                } catch (t: Throwable) {
+                    fresh.complete(false)
+                    throw t
+                } finally {
+                    inFlightInit.compareAndSet(fresh, null)
+                }
             }
-            initialized = true
-            return true
+        }
+    }
+
+    private fun awaitInitFuture(future: CompletableFuture<Boolean>): Boolean {
+        return try {
+            future.get()
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            initialized
+        } catch (_: Throwable) {
+            initialized
         }
     }
 
@@ -507,14 +548,16 @@ class RustCoreRuntime internal constructor(
         fun resolveDatabasePath(filesDir: File): String = File(filesDir, DEFAULT_DB_FILENAME).absolutePath
 
         /**
-         * Asynchronously warms up the process-wide [RustCoreRuntime] on a low-priority daemon
-         * thread at application startup. Never blocks the main thread and cleanly swallows/records
-         * any native library absence or initialization failure.
+         * Asynchronously warms up the process-wide [RustCoreRuntime] on a single-flight daemon
+         * thread at application startup. Never blocks the main thread, avoids priority inversion
+         * against foreground callers, and cleanly swallows/records any native library absence or
+         * initialization failure.
          */
         @JvmStatic
         fun warmUpAsync(context: Context) {
+            if (instance?.isInitialized() == true) return
             if (!warmUpScheduled.compareAndSet(false, true)) return
-            val appContext = context.applicationContext
+            val appContext = context.applicationContext ?: context
             val worker = Thread({
                 try {
                     val runtime = getInstance(appContext)
@@ -528,7 +571,7 @@ class RustCoreRuntime internal constructor(
                 }
             }, "yachiyo-rust-core-warmup")
             worker.isDaemon = true
-            worker.priority = Thread.MIN_PRIORITY
+            worker.priority = (Thread.NORM_PRIORITY - 1).coerceAtLeast(Thread.MIN_PRIORITY)
             try {
                 worker.start()
             } catch (_: Throwable) {
@@ -547,10 +590,10 @@ class RustCoreRuntime internal constructor(
         @JvmStatic
         fun getInstance(context: Context): RustCoreRuntime {
             instance?.let { return it }
+            val appContext = context.applicationContext ?: context
+            val dbPath = resolveDatabasePath(appContext.filesDir)
             synchronized(singletonLock) {
                 instance?.let { return it }
-                val appContext = context.applicationContext
-                val dbPath = resolveDatabasePath(appContext.filesDir)
                 val hostBridge = AndroidRustCoreHostBridge.create(appContext)
                 val sink = RustCoreDiagnosticSink { event, level ->
                     Diagnostics.record(appContext, event, level)

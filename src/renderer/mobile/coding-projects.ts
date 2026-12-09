@@ -59,11 +59,14 @@ export function codingErrorMessagePayload(reason: unknown): CodingErrorMessagePa
   if (code === 'coding_android_toolchain_not_ready') return { key: 'Android SDK 工具链尚未就绪，请先前往开发环境安装。' }
   if (code === 'coding_storage_insufficient') return { key: '设备可用空间不足，无法创建此目标项目。' }
   if (code === 'coding_build_already_running') return { key: '当前已有正在运行的任务，请等待完成或先停止后再试。' }
-  if (code === 'coding_background_rejected') return { key: '已取消命令执行。' }
+  if (code === 'coding_background_rejected' || code === 'sandbox_background_approval_denied') {
+    return { key: '已取消命令执行。' }
+  }
   if (code === 'coding_background_unavailable') return { key: '当前平台不支持后台命令执行。' }
   if (code === 'coding_project_name_required') return { key: '请输入项目名称。' }
   if (code === 'coding_sandbox_unavailable') return { key: '无法初始化沙箱工作区，请检查开发环境状态。' }
   if (code === 'sandbox_binary_file') return { key: '二进制文件无法作为文本编辑。' }
+  if (code === 'sandbox_file_already_exists') return { key: '文件已存在，请使用其他路径或直接打开编辑。' }
   if (code === 'workspace_grant_mismatch') return { key: '该项目的外部目录授权已失效，请重新导入目录后再写回。' }
   if (code === 'preview_process_exited') return { key: '预览服务启动后异常退出，请查看下方日志。' }
   if (code === 'preview_timeout') return { key: '本地预览服务启动超时，请查看下方日志后重试。' }
@@ -218,8 +221,12 @@ export async function createCodingProject(input: {
       } catch (buildError) {
         const message = buildError instanceof Error ? buildError.message : String(buildError)
         // Files were written cleanly; if the user declined the initial build approval or background jobs are unavailable,
-        // keep the project ready so they can enter the IDE immediately instead of stranding a failed record.
-        if (message === 'coding_background_rejected' || message === 'coding_background_unavailable') {
+        // keep the project ready so they can enter the IDE immediately instead of rolling back and destroying it.
+        if (
+          message === 'coding_background_rejected' ||
+          message === 'sandbox_background_approval_denied' ||
+          message === 'coding_background_unavailable'
+        ) {
           const ready = { ...project, status: 'ready' as const, updatedAt: Date.now() }
           await codingProjectStorage.put('projects', ready)
           notifyCodingProjectDataChanged(projectId)

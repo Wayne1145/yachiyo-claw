@@ -155,11 +155,11 @@ public final class LocalInferenceService extends Service {
             }
             if ("llama.cpp".equals(activeRuntime) && matchesActive) {
                 final long generationToCancel = activeGenerationId.get();
-                GgufRunner.cancel(normalizedCancelId);
+                if (ggufBridgeReady) GgufRunner.cancel(normalizedCancelId);
                 scheduleStuckCancelWatchdog(generationToCancel);
                 return START_NOT_STICKY;
             }
-            if (matchesActive) {
+            if (matchesActive && ggufBridgeReady) {
                 GgufRunner.cancel(normalizedCancelId);
             }
             if (activeRuntime.isEmpty() && loadedModelPath.isEmpty() && pendingRequests.isEmpty()) stopWhenIdle(startId);
@@ -171,9 +171,9 @@ public final class LocalInferenceService extends Service {
                 LiteRtLmRunner.cancel("");
                 scheduleStuckCancelWatchdog(generationToCancel);
             } else if ("llama.cpp".equals(activeRuntime)) {
-                GgufRunner.cancel("");
+                if (ggufBridgeReady) GgufRunner.cancel("");
                 scheduleStuckCancelWatchdog(generationToCancel);
-            } else {
+            } else if (ggufBridgeReady) {
                 GgufRunner.cancel("");
             }
             executor.execute(() -> {
@@ -267,6 +267,7 @@ public final class LocalInferenceService extends Service {
                 if (intent == null || !LiveIslandNotificationEnhancer.ACTION_PREFERENCES_CHANGED.equals(intent.getAction())) {
                     return;
                 }
+                LiveIslandNotificationEnhancer.onPreferencesChangedBroadcast(intent);
                 if (serviceStopped.get() || activeIslandNotificationSnapshot == null || activeRuntime.isEmpty()) {
                     if (!LiveIslandNotificationEnhancer.isEnabled(LocalInferenceService.this)) {
                         LiveIslandNotificationEnhancer.markDismissed(LIVE_ISLAND_ID);
@@ -392,7 +393,9 @@ public final class LocalInferenceService extends Service {
     }
 
     private void unloadAllModels() {
-        try { GgufRunner.unload(); } catch (Throwable ignored) {}
+        if (ggufBridgeReady) {
+            try { GgufRunner.unload(); } catch (Throwable ignored) {}
+        }
         try { LiteRtLmRunner.unload(); } catch (Throwable ignored) {}
         try { MediaPipeTextEmbeddingRunner.unload(); } catch (Throwable ignored) {}
         clearLoadedState();
@@ -428,7 +431,7 @@ public final class LocalInferenceService extends Service {
         LiveIslandNotificationEnhancer.markDismissed(LIVE_ISLAND_ID);
         if ("litert-lm".equals(activeRuntime)) {
             LiteRtLmRunner.cancel("");
-        } else if ("llama.cpp".equals(activeRuntime)) {
+        } else if ("llama.cpp".equals(activeRuntime) && ggufBridgeReady) {
             GgufRunner.cancel("");
         }
         try {
@@ -445,9 +448,19 @@ public final class LocalInferenceService extends Service {
         LiveIslandNotificationEnhancer.markDismissed(LIVE_ISLAND_ID);
         pendingRequests.clear();
         cancelledRequestIds.clear();
+        // Cancel active inference before tearing down so unloadAllModels() cannot block behind
+        // an in-flight infer() lock, and run model teardown off the main thread to prevent ANR.
+        if ("litert-lm".equals(activeRuntime) || "litert-lm".equals(loadedRuntime)) {
+            try { LiteRtLmRunner.cancel(""); } catch (Throwable ignored) {}
+        }
+        if (ggufBridgeReady) {
+            try { GgufRunner.cancel(""); } catch (Throwable ignored) {}
+        }
         monitorExecutor.shutdownNow();
         executor.shutdownNow();
-        unloadAllModels();
+        Thread unloadThread = new Thread(this::unloadAllModels, "local-model-unload");
+        unloadThread.setDaemon(true);
+        unloadThread.start();
         super.onDestroy();
     }
 

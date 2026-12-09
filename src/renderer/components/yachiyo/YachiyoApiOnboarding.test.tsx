@@ -52,7 +52,7 @@ describe('YachiyoApiOnboarding', () => {
     expect(screen.getByText('保存后自动获取模型列表')).toBeTruthy()
     expect(screen.queryByText('gpt-5.6')).toBeNull()
     expect(screen.queryByText(/Chatbox/i)).toBeNull()
-    expect(screen.getByLabelText('API Key').getAttribute('type')).toBe('password')
+    expect(screen.getByLabelText(/API (?:Key|密钥)/).getAttribute('type')).toBe('password')
   })
 
   it('validates and submits the key without placing it in visible text', async () => {
@@ -62,7 +62,7 @@ describe('YachiyoApiOnboarding', () => {
     fireEvent.click(screen.getByRole('button', { name: '保存并开始' }))
     expect(screen.getByText('请输入 API Key')).toBeTruthy()
 
-    const input = screen.getByLabelText('API Key')
+    const input = screen.getByLabelText(/API (?:Key|密钥)/)
     fireEvent.change(input, { target: { value: 'sk-private-test' } })
     fireEvent.click(screen.getByRole('button', { name: '保存并开始' }))
 
@@ -76,7 +76,7 @@ describe('YachiyoApiOnboarding', () => {
     async (failure, message) => {
       const onSubmit = vi.fn().mockRejectedValue(failure)
       renderOnboarding(onSubmit)
-      const input = screen.getByLabelText('API Key')
+      const input = screen.getByLabelText(/API (?:Key|密钥)/)
 
       fireEvent.change(input, { target: { value: 'sk-retry-me' } })
       fireEvent.click(screen.getByRole('button', { name: '保存并开始' }))
@@ -97,7 +97,7 @@ describe('YachiyoApiOnboarding', () => {
   it('opens the fixed registration URL and preserves the unsaved key', () => {
     const openLink = vi.spyOn(platform, 'openLink').mockResolvedValue(undefined)
     const { onSubmit } = renderOnboarding()
-    const input = screen.getByLabelText('API Key') as HTMLInputElement
+    const input = screen.getByLabelText(/API (?:Key|密钥)/) as HTMLInputElement
     fireEvent.change(input, { target: { value: 'sk-keep-this' } })
     fireEvent.click(screen.getByRole('button', { name: '注册账号领取免费额度' }))
     expect(openLink).toHaveBeenCalledWith('https://api.yachiyo8000.cn/register')

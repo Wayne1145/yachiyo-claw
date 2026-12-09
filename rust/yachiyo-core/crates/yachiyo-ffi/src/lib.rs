@@ -272,4 +272,21 @@ mod tests {
         assert_eq!(searched["ok"], true);
         assert_eq!(searched["data"].as_array().unwrap().len(), 1);
     }
+
+    #[test]
+    fn ffi_panic_boundary_converts_unwind_to_error_envelope_and_try_create_is_fallible() {
+        let rt = CoreRuntime::try_create().expect("fallible runtime init succeeds");
+        assert!(rt.status().engines.net);
+
+        let panicked: Value = serde_json::from_str(&jni_bridge::catch_panic_to_json(|| {
+            panic!("synthetic_ffi_boundary_panic")
+        }))
+        .expect("panic envelope must be valid JSON");
+        assert_eq!(panicked["ok"], false);
+        assert_eq!(panicked["error"]["code"], "internal_error");
+        assert!(panicked["error"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("rust_ffi_panic: synthetic_ffi_boundary_panic"));
+    }
 }

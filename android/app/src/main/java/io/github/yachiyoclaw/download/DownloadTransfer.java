@@ -181,6 +181,26 @@ public final class DownloadTransfer {
         ProgressListener progress,
         StopSignal stop
     ) throws Exception {
+        download(target, expectedSize, expectedSha256, maxThreads, maxRetries, chunkSize, rangeSupportKnown, responses, progress, stop, null);
+    }
+
+    /**
+     * Chunked transfer overload with an {@code onAbort} hook invoked immediately when any worker
+     * records a fatal error or exits early, so active OkHttp sockets cancel without waiting for read timeouts.
+     */
+    public static void download(
+        File target,
+        long expectedSize,
+        String expectedSha256,
+        int maxThreads,
+        int maxRetries,
+        long chunkSize,
+        Boolean rangeSupportKnown,
+        ResponseFactory responses,
+        ProgressListener progress,
+        StopSignal stop,
+        Runnable onAbort
+    ) throws Exception {
         String targetKey = target.getCanonicalPath();
         ReentrantLock targetLock = TARGET_LOCKS.computeIfAbsent(targetKey, ignored -> new ReentrantLock(true));
         targetLock.lockInterruptibly();
@@ -195,7 +215,8 @@ public final class DownloadTransfer {
                 rangeSupportKnown,
                 responses,
                 progress,
-                stop
+                stop,
+                onAbort
             );
         } finally {
             targetLock.unlock();
@@ -226,7 +247,8 @@ public final class DownloadTransfer {
             rangeSupportKnown,
             adapted,
             progress,
-            stop
+            stop,
+            null
         );
     }
 
@@ -240,7 +262,8 @@ public final class DownloadTransfer {
         Boolean rangeSupportKnown,
         ResponseFactory responses,
         ProgressListener progress,
-        StopSignal stop
+        StopSignal stop,
+        Runnable onAbort
     ) throws Exception {
         if (expectedSize <= 0) throw new IllegalArgumentException("download_size_required");
         if (stop != null && stop.stopped()) throw new InterruptedException("download_paused");
@@ -260,7 +283,8 @@ public final class DownloadTransfer {
         boolean supportsRange;
         if (rangeSupportKnown != null) {
             supportsRange = rangeSupportKnown;
-        } else if (threads > 1 && expectedSize > chunkSize) {
+        } else if (expectedSize > chunkSize) {
+            // Preserve chunked Range resume even when maxThreads == 1.
             supportsRange = supportsRanges(responses, expectedSize, retries, stop);
         } else {
             supportsRange = false;
@@ -342,7 +366,9 @@ public final class DownloadTransfer {
                                         writeChunkPlan(segmentDirectory, expectedSize, chunkSize, completed);
                                     }
                                 } catch (Exception failure) {
-                                    fatalError.compareAndSet(null, failure);
+                                    if (fatalError.compareAndSet(null, failure) && onAbort != null) {
+                                        onAbort.run();
+                                    }
                                     throw failure;
                                 }
                             }
@@ -357,10 +383,16 @@ public final class DownloadTransfer {
                         }
                     }
                     if (fatalError.get() != null) throw fatalError.get();
+                    // Signal 100% network transfer completion BEFORE slow eMMC fsync + SHA-256 verification
+                    // so transfer stall watchdogs shut down cleanly and never kill verification.
+                    reportProgress(progress, expectedSize, expectedSize, 0);
                     channel.force(false);
                 } finally {
                     synchronized (planLock) {
                         planClosed.set(true);
+                    }
+                    if (fatalError.get() != null && onAbort != null) {
+                        onAbort.run();
                     }
                     for (Future<Void> future : futures) if (!future.isDone()) future.cancel(true);
                     executor.shutdownNow();
@@ -371,6 +403,8 @@ public final class DownloadTransfer {
                     }
                 }
             }
+        } else {
+            reportProgress(progress, expectedSize, expectedSize, 0);
         }
 
         if (fatalError.get() != null) throw fatalError.get();
@@ -510,6 +544,9 @@ public final class DownloadTransfer {
                     } else {
                         throw new IllegalStateException("download_http_" + status);
                     }
+                    // Confirmed single-stream fallback: drop any stale chunk plan right before truncating data.part.
+                    new File(segmentDirectory, CHUNK_PLAN_FILE).delete();
+                    new File(segmentDirectory, CHUNK_PLAN_TEMP_FILE).delete();
                     long written = 0L;
                     long lastBytes = 0L;
                     long lastAt = System.currentTimeMillis();
@@ -536,6 +573,8 @@ public final class DownloadTransfer {
                         if (written != expectedSize) {
                             throw new IllegalStateException("download_size_mismatch");
                         }
+                        // Signal 100% network bytes complete before fsync + SHA-256 verification.
+                        reportProgress(progress, expectedSize, expectedSize, 0L);
                         output.getFD().sync();
                     }
                 } finally {
@@ -864,8 +903,12 @@ public final class DownloadTransfer {
         }
     }
 
-    private static boolean isRetryable(Exception error, int attempt, int maxRetries, StopSignal stop) {
-        if (attempt >= maxRetries || (stop != null && stop.stopped()) || error instanceof InterruptedException || error instanceof SecurityException) {
+    static boolean isRetryable(Exception error, int attempt, int maxRetries, StopSignal stop) {
+        if (attempt >= maxRetries
+            || (stop != null && stop.stopped())
+            || error instanceof InterruptedException
+            || error instanceof SecurityException
+            || error instanceof IllegalArgumentException) {
             return false;
         }
         String message = error.getMessage();
@@ -1112,11 +1155,24 @@ public final class DownloadTransfer {
         return normalizedThreads <= 1 ? 0L : artifactSize / normalizedThreads;
     }
 
-    /** Removes a published file and every resumable fragment for an explicit user cancellation. */
+    /** Removes a published file and every resumable fragment, serialized via {@link #TARGET_LOCKS}. */
     public static void discard(File target) {
-        deleteRecursively(new File(target.getPath() + ".segments"));
-        deleteRecursively(new File(target.getPath() + ".part"));
-        deleteRecursively(target);
+        if (target == null) return;
+        String targetKey;
+        try {
+            targetKey = target.getCanonicalPath();
+        } catch (Exception ignored) {
+            targetKey = target.getAbsolutePath();
+        }
+        ReentrantLock targetLock = TARGET_LOCKS.computeIfAbsent(targetKey, ignored -> new ReentrantLock(true));
+        targetLock.lock();
+        try {
+            deleteRecursively(new File(target.getPath() + ".segments"));
+            deleteRecursively(new File(target.getPath() + ".part"));
+            deleteRecursively(target);
+        } finally {
+            targetLock.unlock();
+        }
     }
 
     public static boolean verify(File file, String expected) throws Exception {

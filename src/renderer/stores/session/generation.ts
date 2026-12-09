@@ -4,7 +4,7 @@ import { type CompactionPoint, createMessage, type Message, type SessionSettings
 import * as chatStore from '../chatStore'
 import { createAttachmentResolver } from './attachment-resolver'
 import { createNewFork, findMessageLocation } from './forks'
-import { insertMessageAfter } from './messages'
+import { insertMessageAfter } from './message-store'
 import { orchestrateGeneration } from './orchestration'
 import { orchestratePictureGeneration } from './pictures'
 

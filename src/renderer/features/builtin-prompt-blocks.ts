@@ -1,5 +1,6 @@
 import type { PromptBlock, PromptContext } from './prompt-contract'
 import { hasPromptBlock, registerPromptBlock } from './prompt-registry'
+import { getDevEnvironmentMode } from '@/mobile/dev-environment-mode'
 import { buildLive2DActionPrompt, type Live2DAction } from '@/mobile/live2d-models'
 
 function option(context: PromptContext, featureId: string, name: string): unknown {
@@ -35,6 +36,30 @@ const BUILTIN_PROMPT_BLOCKS: readonly PromptBlock[] = [
     order: 200,
     render: (context) => {
       const workingDirectory = String(option(context, 'sandbox', 'workingDirectory') ?? '.')
+      const devMode = getDevEnvironmentMode()
+      if (devMode === 'ubuntu') {
+        return [
+          '<local_linux_sandbox>',
+          'Development environment mode is set to Ubuntu 24.04 only.',
+          'The built-in lightweight Alpine Linux sandbox (sandbox_* tools) is disabled in this mode; use the preinstalled Ubuntu 24.04 plugin tools (ubuntu-runtime_*) instead.',
+          `Selected working directory: ${workingDirectory}`,
+          'Always call ubuntu-runtime_status before assuming Ubuntu 24.04 is downloaded and ready.',
+          'If Ubuntu 24.04 has not been manually downloaded yet, explain that the user can download it in Settings -> Developer Environment or switch the development environment mode to Alpine or Both.',
+          'Never access credential directories, private keys, authentication stores, or unrelated application data.',
+          'A failed Ubuntu tool call means that call failed; diagnose the actual error before concluding the environment is unavailable.',
+          '</local_linux_sandbox>',
+        ].join('\n')
+      }
+      const modeLines =
+        devMode === 'alpine'
+          ? [
+              'Development environment mode is set to Alpine Linux only. Tools whose names start with ubuntu-runtime_ are intentionally disabled unless the user switches to Ubuntu or Both in Settings -> Developer Environment.',
+              'Never claim Ubuntu is installed from Alpine status alone.',
+            ]
+          : [
+              'Development environment mode is set to Dual (Alpine + Ubuntu 24.04): both this built-in Alpine sandbox (sandbox_* tools) and the preinstalled Ubuntu 24.04 plugin (ubuntu-runtime_* tools) can be used together or switched per task.',
+              'Prefer Alpine for ordinary HTML, JavaScript, Python, Node, Git, and preview-server work. Use ubuntu-runtime_* tools when those tools are present and the task needs apt/deb, glibc, or full Ubuntu compatibility; always call ubuntu-runtime_status first and never claim Ubuntu is installed from Alpine status alone. If Ubuntu is not downloaded yet, inform the user they can manually download it in Settings -> Developer Environment.',
+            ]
       return [
         '<local_linux_sandbox>',
         'A local Linux development sandbox is available directly inside Yachiyo Claw.',
@@ -48,8 +73,7 @@ const BUILTIN_PROMPT_BLOCKS: readonly PromptBlock[] = [
         'Never access credential directories, private keys, authentication stores, or unrelated application data.',
         'Use /tmp inside the sandbox for temporary artifacts.',
         'A failed sandbox call means that call failed; it does not prove the entire sandbox is unavailable. Diagnose the result before concluding.',
-        'This built-in Alpine sandbox is separate from the optional Ubuntu 24.04 plugin. Prefer Alpine for ordinary HTML, JavaScript, Python, Node, Git, and preview-server work.',
-        'Only use tools whose names start with ubuntu-runtime_ when those tools are actually present and the task specifically needs apt/deb, glibc, or Ubuntu compatibility. Never claim Ubuntu is installed from Alpine status alone.',
+        ...modeLines,
         '</local_linux_sandbox>',
       ].join('\n')
     },

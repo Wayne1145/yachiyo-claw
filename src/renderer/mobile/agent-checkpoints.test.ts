@@ -140,4 +140,44 @@ describe('AgentCheckpointStore', () => {
     await expect(store.list('remove-me')).resolves.toEqual([])
     await expect(store.list('keep-me')).resolves.toHaveLength(1)
   })
+
+  it('prunes legacy android-agent applied records and caps manual-* history while preserving unknown checkpoints', async () => {
+    const now = 10_000_000
+    const store = new AgentCheckpointStore({ storage: new MemoryStorage(), now: () => now })
+
+    await store.put({
+      ...base,
+      taskId: 'android-agent',
+      callId: 'legacy-applied',
+      sideEffectState: 'applied',
+      recordedAt: now - 1_000,
+    })
+    await store.put({
+      ...base,
+      taskId: 'android-agent',
+      callId: 'legacy-unknown',
+      sideEffectState: 'unknown',
+      recordedAt: now - 1_000,
+    })
+
+    for (let index = 0; index < 80; index += 1) {
+      await store.put({
+        ...base,
+        taskId: `manual-${index}`,
+        stepId: `step-${index}`,
+        callId: `call-${index}`,
+        sideEffectState: 'applied',
+        recordedAt: now - (80 - index) * 10,
+      })
+    }
+
+    await expect(store.get('android-agent', base.stepId, 'legacy-applied')).resolves.toBeNull()
+    await expect(store.get('android-agent', base.stepId, 'legacy-unknown')).resolves.toMatchObject({
+      sideEffectState: 'unknown',
+    })
+    const remainingManual = (await store.list()).filter((record) => record.taskId.startsWith('manual-'))
+    expect(remainingManual).toHaveLength(64)
+    expect(remainingManual[0]?.taskId).toBe('manual-16')
+    expect(remainingManual[63]?.taskId).toBe('manual-79')
+  })
 })

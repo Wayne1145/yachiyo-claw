@@ -1,7 +1,13 @@
 // @vitest-environment jsdom
 
 import 'fake-indexeddb/auto'
-import { describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+const cancelTaskGenerationMock = vi.hoisted(() => vi.fn())
+vi.mock('./taskSessionActions', () => ({
+  cancelTaskGeneration: cancelTaskGenerationMock,
+}))
+
 import { queryClient } from './queryClient'
 import {
   createTaskSession,
@@ -12,6 +18,10 @@ import {
 } from './taskSessionStore'
 
 describe('task session creation', () => {
+  beforeEach(() => {
+    cancelTaskGenerationMock.mockClear()
+  })
+
   it('publishes a persisted task to the route cache before returning', async () => {
     const session = await createTaskSession({
       name: 'New Task',
@@ -48,6 +58,7 @@ describe('task session creation', () => {
 
     expect(queryClient.getQueryData([TASK_SESSION_QUERY_KEY, session.id])).toEqual(session)
     await deleteTaskSession(session.id)
+    expect(cancelTaskGenerationMock).toHaveBeenCalledWith(session.id)
     expect(queryClient.getQueryData([TASK_SESSION_QUERY_KEY, session.id])).toBeUndefined()
     await expect(getTaskSession(session.id)).resolves.toBeNull()
   })

@@ -1,4 +1,5 @@
 import * as Sentry from '@sentry/react'
+import { IconAlertTriangle } from '@tabler/icons-react'
 import React from 'react'
 import { getLogger } from '../../lib/utils'
 import { router } from '../../router'
@@ -69,9 +70,11 @@ function DefaultErrorFallback({ error, retry }: DefaultErrorFallbackProps) {
   const [showDetails, setShowDetails] = React.useState(false)
 
   return (
-    <div className="min-h-screen flex flex-col items-center justify-center p-4 bg-chatbox-background-secondary">
-      <div className="max-w-md w-full bg-chatbox-background-primary border border-solid border-chatbox-border-primary rounded-lg shadow-lg p-6 text-center">
-        <div className="text-chatbox-tint-error text-6xl mb-4">⚠️</div>
+    <div className="yachiyo-viewport-min-screen flex flex-col items-center justify-center p-4 bg-chatbox-background-secondary">
+      <div className="max-w-md w-full bg-chatbox-background-primary border border-solid border-chatbox-border-primary rounded-2xl shadow-lg p-6 text-center">
+        <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-full bg-chatbox-background-error-secondary text-chatbox-tint-error">
+          <IconAlertTriangle size={28} stroke={1.9} aria-hidden="true" />
+        </div>
         <h1 className="text-2xl font-bold text-chatbox-tint-primary mb-2">Something went wrong!</h1>
         <p className="text-chatbox-tint-secondary mb-6">
           The application encountered an unexpected error. This error has been automatically reported.
@@ -81,7 +84,7 @@ function DefaultErrorFallback({ error, retry }: DefaultErrorFallbackProps) {
           <button
             type="button"
             onClick={retry}
-            className="w-full min-h-[44px] bg-chatbox-background-brand-primary hover:bg-chatbox-background-brand-primary-hover text-chatbox-tint-white px-4 py-2 rounded-full transition-colors"
+            className="w-full min-h-[44px] border-0 cursor-pointer bg-chatbox-background-brand-primary hover:bg-chatbox-background-brand-primary-hover text-chatbox-tint-white px-4 py-2 rounded-full transition-colors"
           >
             Try Again
           </button>
@@ -92,7 +95,7 @@ function DefaultErrorFallback({ error, retry }: DefaultErrorFallbackProps) {
               retry()
               router.navigate({ to: '/', replace: true })
             }}
-            className="w-full min-h-[44px] bg-chatbox-background-gray-primary hover:bg-chatbox-background-gray-primary-hover text-chatbox-tint-white px-4 py-2 rounded-full transition-colors"
+            className="w-full min-h-[44px] border-0 cursor-pointer bg-chatbox-background-gray-secondary hover:bg-chatbox-background-gray-secondary-hover text-chatbox-tint-primary px-4 py-2 rounded-full transition-colors"
           >
             Reload App
           </button>
@@ -100,14 +103,14 @@ function DefaultErrorFallback({ error, retry }: DefaultErrorFallbackProps) {
           <button
             type="button"
             onClick={() => setShowDetails(!showDetails)}
-            className="w-full min-h-[44px] text-chatbox-tint-secondary hover:text-chatbox-tint-primary px-4 py-2 rounded-full transition-colors text-sm"
+            className="w-full min-h-[44px] border-0 cursor-pointer bg-transparent text-chatbox-tint-secondary hover:text-chatbox-tint-primary px-4 py-2 rounded-full transition-colors text-sm"
           >
             {showDetails ? 'Hide Error' : 'Show Error'}
           </button>
         </div>
 
         {showDetails && (
-          <div className="mt-4 p-3 bg-chatbox-background-secondary rounded-md text-left">
+          <div className="mt-4 p-3 bg-chatbox-background-secondary rounded-xl text-left">
             <div className="text-sm text-chatbox-tint-secondary space-y-2">
               {error && (
                 <div>

@@ -102,6 +102,8 @@ export interface ScheduledAgentTask {
   nativeStatus?: ScheduleStatus
   currentExecutionId?: string
   needsForeground?: boolean
+  /** Present on Android native mutations so forms can await durable Room persistence before closing. */
+  nativeSync?: Promise<void>
 }
 
 export interface CreateScheduledAgentTaskInput {
@@ -213,12 +215,16 @@ export function parseNativeScheduleResultMeta(raw?: string): NativeScheduleResul
 }
 
 export function projectNativeSchedule(
-  record: ScheduleRecord,
+  record: ScheduleRecord & { lastRunAt?: number },
   previousOverride?: ScheduledAgentTask
 ): ScheduledAgentTask {
   const previous = previousOverride ?? cachedTasks.find((task) => task.id === record.id)
   const interrupted = record.status === 'running' && !isTaskGenerating()
   const meta = parseNativeScheduleResultMeta(record.lastResult)
+  const recordLastRunAt =
+    typeof record.lastRunAt === 'number' && Number.isFinite(record.lastRunAt) && record.lastRunAt > 0
+      ? record.lastRunAt
+      : undefined
   const hasTerminalOrPausedRun =
     record.status === 'succeeded' ||
     record.status === 'paused' ||
@@ -228,7 +234,7 @@ export function projectNativeSchedule(
     hasTerminalOrPausedRun && typeof record.updatedAt === 'number' && Number.isFinite(record.updatedAt) && record.updatedAt > 0
       ? record.updatedAt
       : undefined
-  const nativeLastRunAt = meta.completedAt ?? meta.runAt ?? fallbackUpdatedAt
+  const nativeLastRunAt = recordLastRunAt ?? meta.completedAt ?? meta.runAt ?? fallbackUpdatedAt
   const manual = readManualRunOverlays()[record.id]
   const manualIsNewer =
     Boolean(manual && Number.isFinite(manual.lastRunAt)) &&
@@ -251,8 +257,12 @@ export function projectNativeSchedule(
       ? undefined
       : (record.lastError ||
         (interrupted ? '上次前台执行未完成，已停止自动重放；请检查对应会话后手动继续。' : undefined))
-  const resolvedStatus =
-    manualIsNewer && manual.status && record.status !== 'running' ? manual.status : statusFromNative(record.status)
+  // An orphaned foreground `running` state after process death must map to `'failed'` so all 4 task actions unlock.
+  const resolvedStatus: ScheduledTaskStatus = interrupted
+    ? 'failed'
+    : manualIsNewer && manual.status && record.status !== 'running'
+      ? manual.status
+      : statusFromNative(record.status)
 
   return {
     id: record.id,
@@ -319,6 +329,19 @@ export type HeadlessBackgroundAvailability =
   | 'missing-credentials'
   | 'insecure-host'
 
+function isAllowedHeadlessHttpsHost(apiHost: string): boolean {
+  if (!apiHost.startsWith('https://')) return false
+  try {
+    const parsed = new URL(apiHost)
+    if (parsed.protocol !== 'https:' || !parsed.hostname) return false
+    if (parsed.username || parsed.password) return false
+    if (parsed.port && parsed.port !== '443') return false
+    return true
+  } catch {
+    return false
+  }
+}
+
 export function getHeadlessBackgroundAvailability(): HeadlessBackgroundAvailability {
   const settings = settingsStore.getState()
   const selected = settings.defaultChatModel ?? {
@@ -337,7 +360,7 @@ export function getHeadlessBackgroundAvailability(): HeadlessBackgroundAvailabil
       ? YACHIYO_API_HOST
       : provider?.apiHost || definition?.defaultSettings?.apiHost || custom?.defaultSettings?.apiHost || ''
   ).replace(/\/+$/, '')
-  if (!apiHost.startsWith('https://')) return 'insecure-host'
+  if (!isAllowedHeadlessHttpsHost(apiHost)) return 'insecure-host'
   return 'supported'
 }
 
@@ -359,7 +382,7 @@ export function buildHeadlessRuntimeSnapshot(taskId: string): HeadlessRuntimeSna
       ? YACHIYO_API_HOST
       : provider?.apiHost || definition?.defaultSettings?.apiHost || custom?.defaultSettings?.apiHost || ''
   ).replace(/\/+$/, '')
-  if (!apiHost.startsWith('https://')) return undefined
+  if (!isAllowedHeadlessHttpsHost(apiHost)) return undefined
   const apiPath = provider?.apiPath || definition?.defaultSettings?.apiPath || custom?.defaultSettings?.apiPath || ''
   const normalized = normalizeOpenAIApiHostAndPath({ apiHost, apiPath })
   const endpointHost = /chat\/completions$/i.test(normalized.apiHost)
@@ -407,9 +430,16 @@ export function createScheduledAgentTask(input: CreateScheduledAgentTaskInput): 
   }
   publish([...getScheduledAgentTasks(), task])
   if (usesNativeScheduler()) {
-    void upsertNativeSchedule(nativeScheduleInput(task))
+    const nativeSync = upsertNativeSchedule(nativeScheduleInput(task))
       .then(() => refreshNativeSchedules())
-      .catch((error) => recordNativeMutationFailure(task.id, error))
+      .catch((error) => {
+        // Roll back the optimistic unpersisted task on native failure and propagate to awaiting forms.
+        publish(cachedTasks.filter((item) => item.id !== task.id))
+        throw error
+      })
+    // Register a silent fallback handler so non-awaiting callers never trigger unhandledRejection.
+    nativeSync.catch(() => undefined)
+    Object.defineProperty(task, 'nativeSync', { value: nativeSync, enumerable: false, configurable: true })
   }
   return task
 }
@@ -419,9 +449,11 @@ export function updateScheduledAgentTask(
   patch: Partial<Omit<ScheduledAgentTask, 'id' | 'createdAt'>>,
   options: { persistNative?: boolean } = {}
 ): ScheduledAgentTask | null {
+  let previousTask: ScheduledAgentTask | null = null
   let updated: ScheduledAgentTask | null = null
   const tasks = getScheduledAgentTasks().map((task) => {
     if (task.id !== id) return task
+    previousTask = task
     updated = { ...task, ...patch }
     return updated
   })
@@ -430,9 +462,19 @@ export function updateScheduledAgentTask(
     const changesSchedule =
       options.persistNative ?? ['title', 'prompt', 'runAt', 'repeat', 'enabled'].some((key) => key in patch)
     if (usesNativeScheduler() && changesSchedule) {
-      void upsertNativeSchedule(nativeScheduleInput(updated))
+      const snapshotBefore = previousTask
+      const nativeSync = upsertNativeSchedule(nativeScheduleInput(updated))
         .then(() => refreshNativeSchedules())
-        .catch((error) => recordNativeMutationFailure(id, error))
+        .catch((error) => {
+          if (snapshotBefore) {
+            publish(cachedTasks.map((item) => (item.id === id ? snapshotBefore : item)))
+          } else {
+            recordNativeMutationFailure(id, error)
+          }
+          throw error
+        })
+      nativeSync.catch(() => undefined)
+      Object.defineProperty(updated, 'nativeSync', { value: nativeSync, enumerable: false, configurable: true })
     }
   }
   return updated
@@ -539,6 +581,7 @@ async function handleNativeScheduleEvent(event: ScheduleOutboxEvent): Promise<vo
   const startedAt = Date.now()
   let sessionId: string | undefined
   let handoffStarted = false
+  let leaseHeartbeatTimer: number | undefined
   try {
     // Persist the conversation before committing the delivery handoff. The native
     // checkpoint then prevents an uncertain device action from being replayed.
@@ -551,6 +594,17 @@ async function handleNativeScheduleEvent(event: ScheduleOutboxEvent): Promise<vo
       checkpoint: executionCheckpoint(event, sessionId, 'running'),
     })
     handoffStarted = true
+    const activeSessionId = sessionId
+    // Renew the finite foreground execution lease while the renderer runner is actively streaming.
+    leaseHeartbeatTimer = window.setInterval(() => {
+      void beginNativeScheduleForeground({
+        deliveryId: event.deliveryId,
+        deliveryToken: event.deliveryToken,
+        scheduleId: event.scheduleId,
+        executionId: event.executionId,
+        checkpoint: executionCheckpoint(event, activeSessionId, 'running'),
+      }).catch(() => undefined)
+    }, 60_000)
     await submitTaskMessage(sessionId, event.prompt)
     const session = queryClient.getQueryData<any>([TASK_SESSION_QUERY_KEY, sessionId])
     const lastMessage = session?.messages?.[session.messages.length - 1]
@@ -611,6 +665,10 @@ async function handleNativeScheduleEvent(event: ScheduleOutboxEvent): Promise<vo
             : item
         )
       )
+    }
+  } finally {
+    if (leaseHeartbeatTimer !== undefined) {
+      window.clearInterval(leaseHeartbeatTimer)
     }
   }
   await refreshNativeSchedules()

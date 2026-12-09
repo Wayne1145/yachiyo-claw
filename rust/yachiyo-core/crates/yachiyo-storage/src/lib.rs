@@ -1243,7 +1243,8 @@ mod tests {
     fn wal_read_pool_serves_concurrent_reads_while_writer_locked_and_survives_vacuum() {
         let temp_db = TempDbPath::new("wal-pool-concurrency");
         let engine = Arc::new(StorageEngine::open(temp_db.as_str()).expect("open wal db"));
-        assert_eq!(engine.read_pool_size(), 3);
+        // Cold start opens only the 1 writer connection (0 eager WAL readers until contention).
+        assert_eq!(engine.read_pool_size(), 0);
         assert_eq!(StorageEngine::open_in_memory().unwrap().read_pool_size(), 0);
 
         engine
@@ -1305,6 +1306,8 @@ mod tests {
                 h.join().expect("reader thread joined cleanly");
             }
         }
+        // Contended reads lazily initialized the bounded 2-reader WAL pool.
+        assert_eq!(engine.read_pool_size(), 2);
 
         // Now hammer concurrent readers + concurrent writers + VACUUM (via attach_keystore
         // upgrading the legacy plaintext row) to verify zero SQLITE_BUSY/LOCKED or deadlocks.
@@ -1325,7 +1328,7 @@ mod tests {
         engine
             .attach_keystore(keystore.clone())
             .expect("attach_keystore + VACUUM succeeds under concurrent readers");
-        assert_eq!(engine.read_pool_size(), 3);
+        assert_eq!(engine.read_pool_size(), 2);
 
         for i in 0..12 {
             engine

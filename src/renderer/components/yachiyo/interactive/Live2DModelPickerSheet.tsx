@@ -4,6 +4,7 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AdaptiveSelect } from '@/components/AdaptiveSelect'
 import { AdaptiveModal } from '@/components/common/AdaptiveModal'
+import { triggerHaptic } from '@/mobile/haptics'
 import type { Live2DUserError } from '@/mobile/live2d-errors'
 import {
   clearInteractiveBackground,
@@ -94,7 +95,8 @@ export function Live2DModelPickerSheet({
                 onClick={() => {
                   const target = deleteTarget
                   setDeleteTarget(null)
-                  void onDeleteModel(target)
+                  triggerHaptic('confirm')
+                  void onDeleteModel(target).catch(() => undefined)
                 }}
               >
                 {t('删除')}
@@ -148,7 +150,10 @@ export function Live2DModelPickerSheet({
               <button
                 type="button"
                 className="yachiyo-live2d-model-select"
-                onClick={() => onChooseModel(model)}
+                onClick={() => {
+                  triggerHaptic('selection')
+                  onChooseModel(model)
+                }}
               >
                 {model.avatar ? (
                   <img src={model.avatar} alt="" />

@@ -6,7 +6,7 @@ import { fireEvent, render, waitFor } from '@testing-library/react'
 import { createRef } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Live2DModelDescriptor } from '@/mobile/live2d-models'
-import { Live2DStage, type Live2DStageHandle } from './Live2DStage'
+import { computeNextMouthOpen, Live2DStage, type Live2DStageHandle } from './Live2DStage'
 
 const mocks = vi.hoisted(() => ({
   applications: [] as Array<{
@@ -874,5 +874,20 @@ describe('Live2DStage lifecycle', () => {
     expect(css).not.toMatch(/(^|[;{\s])inset\s*:/m)
     expect(css).not.toMatch(/:(?:is|where)\(/)
     expect(css).not.toMatch(/rgba\(\s*0,\s*122,\s*255/)
+  })
+
+  it('normalizes lip-sync decay and attack across 15fps lowPower and 60fps frames via deltaMS', () => {
+    // 1 frame at 15fps (66.68ms) should decay equivalently to 4 frames at 60fps (16.67ms each).
+    let mouth60 = 0.8
+    for (let i = 0; i < 4; i += 1) {
+      mouth60 = computeNextMouthOpen(1000 + i * 16.67, false, undefined, mouth60, 16.67)
+    }
+    const mouth15 = computeNextMouthOpen(1000, false, undefined, 0.8, 66.68)
+    expect(mouth15).toBeCloseTo(mouth60, 4)
+
+    // Opening toward a real RMS audio level should also respond significantly faster per frame at 15fps than an unscaled 60fps constant.
+    const attack60 = computeNextMouthOpen(1000, true, 0.9, 0.1, 16.67)
+    const attack15 = computeNextMouthOpen(1000, true, 0.9, 0.1, 66.68)
+    expect(attack15).toBeGreaterThan(attack60)
   })
 })

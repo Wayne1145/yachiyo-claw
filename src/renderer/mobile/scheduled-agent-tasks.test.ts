@@ -246,4 +246,78 @@ describe('scheduled agent tasks', () => {
     const fpC = getHeadlessRuntimeFingerprint()
     expect(fpC).not.toBe(fpB)
   })
+
+  it('maps orphaned running native schedules to failed so task controls unlock after process kill', () => {
+    const projected = projectNativeSchedule({
+      id: 'orphaned-fg',
+      schemaVersion: 1,
+      title: 'Orphaned task',
+      prompt: 'Check status',
+      runAt: 1_900_000_000_000,
+      nextRunAt: 1_900_086_400_000,
+      repeat: 'daily',
+      enabled: true,
+      exact: false,
+      requiresNetwork: true,
+      timezone: 'Asia/Shanghai',
+      status: 'running',
+      currentExecutionId: 'exec-dead',
+      createdAt: 1_899_000_000_000,
+      updatedAt: 1_900_000_010_000,
+    })
+    expect(projected.status).toBe('failed')
+    expect(projected.lastError).toContain('手动继续')
+  })
+
+  it('uses native lastRunAt from recurring scheduled records to supersede stale manual run overlays', () => {
+    localStorage.setItem(
+      'yachiyo-scheduled-manual-runs-v1',
+      JSON.stringify({
+        'daily-override': {
+          lastRunAt: 1_900_050_000_000,
+          lastResult: JSON.stringify({ text: 'Old manual run' }),
+          status: 'scheduled',
+        },
+      })
+    )
+    const projected = projectNativeSchedule({
+      id: 'daily-override',
+      schemaVersion: 1,
+      title: 'Daily digest',
+      prompt: 'Summarize',
+      runAt: 1_900_172_800_000,
+      nextRunAt: 1_900_172_800_000,
+      repeat: 'daily',
+      enabled: true,
+      exact: false,
+      requiresNetwork: true,
+      timezone: 'Asia/Shanghai',
+      status: 'scheduled',
+      currentExecutionId: 'exec-next',
+      createdAt: 1_899_000_000_000,
+      updatedAt: 1_900_086_420_000,
+      lastRunAt: 1_900_086_415_000,
+      lastResult: JSON.stringify({ text: 'Fresh headless run' }),
+    })
+    expect(projected.lastRunAt).toBe(1_900_086_415_000)
+    expect(projected.lastResult).toContain('Fresh headless run')
+    localStorage.clear()
+  })
+
+  it('rejects non-443 HTTPS ports in headless availability parity with HeadlessAgentRuntime', () => {
+    settingsStore.setState({
+      defaultChatModel: { provider: 'custom-port', model: 'm1' },
+      providers: { 'custom-port': { apiKey: 'sk-test', apiHost: 'https://api.example.com:8443/v1' } },
+      customProviders: [
+        {
+          id: 'custom-port',
+          name: 'Custom Port',
+          type: 'openai',
+          defaultSettings: { apiHost: 'https://api.example.com:8443/v1', apiPath: '/chat/completions' },
+        } as never,
+      ],
+    })
+    expect(getHeadlessBackgroundAvailability()).toBe('insecure-host')
+    expect(buildHeadlessRuntimeSnapshot('task-port')).toBeUndefined()
+  })
 })

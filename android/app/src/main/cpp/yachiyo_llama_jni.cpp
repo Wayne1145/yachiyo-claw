@@ -21,6 +21,7 @@ namespace {
 
 std::mutex g_model_mutex;
 std::mutex g_request_mutex;
+std::mutex g_metrics_mutex;
 std::atomic<bool> g_cancelled{false};
 std::atomic<float> g_load_progress{0.0F};
 llama_model * g_model = nullptr;
@@ -49,6 +50,12 @@ std::string g_request_id;
 std::vector<std::string> g_recent_cancelled_ids;
 std::atomic<uint64_t> g_seed_counter{1};
 std::once_flag g_backend_once;
+std::once_flag g_gpu_probe_once;
+std::atomic<bool> g_gpu_available_cached{false};
+std::string g_metrics_json_snapshot;
+
+std::string runtime_metrics_json();
+void publish_runtime_metrics_locked();
 
 struct SamplerDeleter {
     void operator()(llama_sampler * value) const { llama_sampler_free(value); }
@@ -202,8 +209,12 @@ std::vector<std::string> from_jstring_array(JNIEnv * env, jobjectArray values) {
 }
 
 void throw_java(JNIEnv * env, const char * code) {
+    if (env == nullptr || env->ExceptionCheck()) return;
     jclass exception = env->FindClass("java/lang/IllegalStateException");
-    if (exception != nullptr) env->ThrowNew(exception, code);
+    if (exception != nullptr) {
+        env->ThrowNew(exception, code);
+        env->DeleteLocalRef(exception);
+    }
 }
 
 bool abort_requested(void *) {
@@ -284,6 +295,28 @@ void refresh_gpu_info() {
     }
 }
 
+bool probe_gpu_available_nonblocking() {
+    std::call_once(g_gpu_probe_once, [] {
+        ensure_backend();
+        bool found_gpu = false;
+        if (llama_supports_gpu_offload()) {
+            for (size_t index = 0; index < ggml_backend_dev_count(); ++index) {
+                ggml_backend_dev_t device = ggml_backend_dev_get(index);
+                const auto type = ggml_backend_dev_type(device);
+                if (type == GGML_BACKEND_DEVICE_TYPE_GPU || type == GGML_BACKEND_DEVICE_TYPE_IGPU) {
+                    const char * description = ggml_backend_dev_description(device);
+                    if (description != nullptr && description[0] != '\0') {
+                        found_gpu = true;
+                        break;
+                    }
+                }
+            }
+        }
+        g_gpu_available_cached.store(found_gpu, std::memory_order_release);
+    });
+    return g_gpu_available_cached.load(std::memory_order_acquire);
+}
+
 void ensure_model(const std::string & path, bool eager, int32_t requested_gpu_layers, int32_t cpu_threads) {
     // An eager instance satisfies ordinary inference too. A mmap instance must be reloaded when
     // the user explicitly requests that all model weights be read into process memory.
@@ -361,6 +394,7 @@ void ensure_model(const std::string & path, bool eager, int32_t requested_gpu_la
         : "CPU";
     g_model_eager = eager;
     g_load_progress.store(1.0F, std::memory_order_relaxed);
+    publish_runtime_metrics_locked();
 }
 
 std::string model_metadata(const char * key) {
@@ -1080,8 +1114,10 @@ std::string generate(
         } else {
             g_cached_tokens = std::move(decoded_tokens);
         }
+        publish_runtime_metrics_locked();
         return response;
     } catch (...) {
+        publish_runtime_metrics_locked();
         if (use_isolated_ephemeral_seq) {
             if (memory != nullptr) llama_memory_seq_rm(memory, active_seq_id, -1, -1);
         } else {
@@ -1118,6 +1154,22 @@ std::string runtime_metrics_json() {
         + ",\"gpuMemoryBytes\":" + std::to_string(g_gpu_free_bytes)
         + ",\"gpuFreeBytes\":" + std::to_string(g_gpu_free_bytes)
         + ",\"gpuTotalBytes\":" + std::to_string(g_gpu_total_bytes) + "}";
+}
+
+void publish_runtime_metrics_locked() {
+    std::string snapshot = runtime_metrics_json();
+    std::lock_guard<std::mutex> metrics_lock(g_metrics_mutex);
+    g_metrics_json_snapshot = std::move(snapshot);
+}
+
+std::string read_runtime_metrics_snapshot() {
+    std::lock_guard<std::mutex> metrics_lock(g_metrics_mutex);
+    if (!g_metrics_json_snapshot.empty()) return g_metrics_json_snapshot;
+    return "{\"activeBackend\":\"\",\"fallbackReason\":\"\",\"gpuDevice\":\"\",\"offloadedLayers\":0,"
+        "\"cpuThreads\":0,\"firstTokenMs\":0.000000,\"firstTextMs\":0.000000,"
+        "\"prefillTokensPerSecond\":0.000000,\"decodeTokensPerSecond\":0.000000,"
+        "\"inputTokens\":0,\"outputTokens\":0,\"reusedConversation\":false,"
+        "\"gpuMemoryBytes\":0,\"gpuFreeBytes\":0,\"gpuTotalBytes\":0}";
 }
 
 }  // namespace
@@ -1170,17 +1222,13 @@ Java_io_github_yachiyoclaw_model_GgufRunner_nativeLayerCount(JNIEnv * env, jclas
 
 extern "C" JNIEXPORT jboolean JNICALL
 Java_io_github_yachiyoclaw_model_GgufRunner_nativeGpuAvailable(JNIEnv *, jclass) {
-    std::lock_guard<std::mutex> model_lock(g_model_mutex);
-    ensure_backend();
-    refresh_gpu_info();
-    return llama_supports_gpu_offload() && !g_gpu_device.empty() ? JNI_TRUE : JNI_FALSE;
+    return probe_gpu_available_nonblocking() ? JNI_TRUE : JNI_FALSE;
 }
 
 extern "C" JNIEXPORT jstring JNICALL
 Java_io_github_yachiyoclaw_model_GgufRunner_nativeRuntimeMetrics(JNIEnv * env, jclass) {
     try {
-        std::lock_guard<std::mutex> model_lock(g_model_mutex);
-        return to_jstring(env, runtime_metrics_json());
+        return to_jstring(env, read_runtime_metrics_snapshot());
     } catch (const std::exception & error) {
         throw_java(env, error.what());
         return nullptr;
@@ -1281,5 +1329,8 @@ Java_io_github_yachiyoclaw_model_GgufRunner_nativeUnload(JNIEnv *, jclass) {
     g_last_input_tokens = 0;
     g_last_output_tokens = 0;
     g_reused_conversation = false;
+    g_gpu_free_bytes = 0;
+    g_gpu_total_bytes = 0;
     g_load_progress.store(0.0F, std::memory_order_relaxed);
+    publish_runtime_metrics_locked();
 }

@@ -1,7 +1,11 @@
 package io.github.yachiyoclaw.media;
 
 import android.Manifest;
+import android.content.Context;
 import android.content.Intent;
+import android.media.AudioAttributes;
+import android.media.AudioFocusRequest;
+import android.media.AudioManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -46,6 +50,9 @@ public class YachiyoVoicePlugin extends Plugin {
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final ExecutorService offlineAsrExecutor = Executors.newSingleThreadExecutor();
     private final Map<String, PluginCall> pendingSpeakCalls = new ConcurrentHashMap<>();
+    private AudioManager voiceAudioManager;
+    private AudioFocusRequest recognitionFocusRequest;
+    private AudioFocusRequest ttsFocusRequest;
 
     private static final class PendingTtsRequest {
         private final PluginCall call;
@@ -210,6 +217,7 @@ public class YachiyoVoicePlugin extends Plugin {
             intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3);
             intent.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, preferOnDevice);
             try {
+                requestRecognitionAudioFocus();
                 notifyRecognitionState(recognition, "starting");
                 recognizer.startListening(intent);
             } catch (RuntimeException error) {
@@ -229,6 +237,7 @@ public class YachiyoVoicePlugin extends Plugin {
             return;
         }
         cancelActiveRecognition("已开始新的语音识别。", "speech_recognition_replaced");
+        requestRecognitionAudioFocus();
         ActiveRecognition recognition = new ActiveRecognition(nextRecognitionId++, call, null, true);
         activeRecognition = recognition;
         recognition.offlineSession = offlineAsr.start(new YachiyoOfflineAsrEngine.Listener() {
@@ -407,7 +416,10 @@ public class YachiyoVoicePlugin extends Plugin {
     }
 
     private void disposeRecognition(ActiveRecognition recognition) {
-        if (activeRecognition == recognition) activeRecognition = null;
+        if (activeRecognition == recognition) {
+            activeRecognition = null;
+            abandonRecognitionAudioFocus();
+        }
         if (recognition.offline) {
             if (recognition.offlineSession != null) recognition.offlineSession.cancel();
             recognition.offlineSession = null;
@@ -612,6 +624,7 @@ public class YachiyoVoicePlugin extends Plugin {
 
     private void speakNow(PluginCall call, String text, String language, String utteranceId) {
         applyTtsLanguage(language);
+        requestTtsAudioFocus();
         pendingSpeakCalls.put(utteranceId, call);
         int result = tts.speak(text, TextToSpeech.QUEUE_ADD, null, utteranceId);
         if (result == TextToSpeech.ERROR) finishSpeaking(utteranceId, "tts_enqueue_failed");
@@ -623,10 +636,98 @@ public class YachiyoVoicePlugin extends Plugin {
             if (error == null) pendingCall.resolve();
             else pendingCall.reject(error);
         }
+        if (pendingSpeakCalls.isEmpty() && pendingTtsInitQueue.isEmpty()) {
+            abandonTtsAudioFocus();
+        }
         JSObject state = new JSObject();
         state.put("active", false);
         state.put("utteranceId", utteranceId);
         notifyListeners("ttsStateChanged", state);
+    }
+
+    private AudioManager resolveAudioManager() {
+        if (voiceAudioManager == null && getContext() != null) {
+            voiceAudioManager = (AudioManager) getContext().getSystemService(Context.AUDIO_SERVICE);
+        }
+        return voiceAudioManager;
+    }
+
+    private void requestRecognitionAudioFocus() {
+        AudioManager manager = resolveAudioManager();
+        if (manager == null) return;
+        abandonRecognitionAudioFocus();
+        try {
+            AudioAttributes attrs = new AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build();
+            AudioFocusRequest request = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+                .setAudioAttributes(attrs)
+                .setOnAudioFocusChangeListener(focusChange -> {
+                    if (focusChange == AudioManager.AUDIOFOCUS_LOSS
+                        || focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+                        cancelActiveRecognition("语音识别被其他音频中断。", "speech_audio_focus_lost");
+                    }
+                }, mainHandler)
+                .build();
+            int granted = manager.requestAudioFocus(request);
+            if (granted == AudioManager.AUDIOFOCUS_REQUEST_GRANTED || granted == AudioManager.AUDIOFOCUS_REQUEST_DELAYED) {
+                recognitionFocusRequest = request;
+            }
+        } catch (RuntimeException ignored) {
+            // AudioFocus is best-effort on restricted OEM builds.
+        }
+    }
+
+    private void abandonRecognitionAudioFocus() {
+        AudioManager manager = voiceAudioManager;
+        AudioFocusRequest request = recognitionFocusRequest;
+        recognitionFocusRequest = null;
+        if (manager != null && request != null) {
+            try { manager.abandonAudioFocusRequest(request); } catch (RuntimeException ignored) {}
+        }
+    }
+
+    private void requestTtsAudioFocus() {
+        AudioManager manager = resolveAudioManager();
+        if (manager == null || ttsFocusRequest != null) return;
+        try {
+            AudioAttributes attrs = new AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build();
+            AudioFocusRequest request = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                .setAudioAttributes(attrs)
+                .setOnAudioFocusChangeListener(focusChange -> {
+                    if (focusChange == AudioManager.AUDIOFOCUS_LOSS
+                        || focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+                        if (tts != null && ttsReady) {
+                            try { tts.stop(); } catch (RuntimeException ignored) {}
+                        }
+                        resolvePendingSpeech();
+                        abandonTtsAudioFocus();
+                        JSObject state = new JSObject();
+                        state.put("active", false);
+                        notifyListeners("ttsStateChanged", state);
+                    }
+                }, mainHandler)
+                .build();
+            int granted = manager.requestAudioFocus(request);
+            if (granted == AudioManager.AUDIOFOCUS_REQUEST_GRANTED || granted == AudioManager.AUDIOFOCUS_REQUEST_DELAYED) {
+                ttsFocusRequest = request;
+            }
+        } catch (RuntimeException ignored) {
+            // Best-effort AudioFocus acquisition.
+        }
+    }
+
+    private void abandonTtsAudioFocus() {
+        AudioManager manager = voiceAudioManager;
+        AudioFocusRequest request = ttsFocusRequest;
+        ttsFocusRequest = null;
+        if (manager != null && request != null) {
+            try { manager.abandonAudioFocusRequest(request); } catch (RuntimeException ignored) {}
+        }
     }
 
     private void resolvePendingSpeech() {
@@ -644,6 +745,7 @@ public class YachiyoVoicePlugin extends Plugin {
         mainHandler.post(() -> {
             if (tts != null && ttsReady) tts.stop();
             resolvePendingSpeech();
+            abandonTtsAudioFocus();
             JSObject state = new JSObject();
             state.put("active", false);
             notifyListeners("ttsStateChanged", state);
@@ -652,11 +754,14 @@ public class YachiyoVoicePlugin extends Plugin {
     }
     @Override protected void handleOnDestroy() {
         cancelActiveRecognition("语音识别已停止。", "speech_recognition_cancelled");
+        abandonRecognitionAudioFocus();
+        abandonTtsAudioFocus();
         offlineAsrExecutor.shutdownNow();
         if (offlineAsr != null) { offlineAsr.close(); offlineAsr = null; }
         resolvePendingSpeech();
         ttsReady = false;
         ttsInitializing = false;
         if (tts != null) { tts.stop(); tts.shutdown(); tts = null; }
+        super.handleOnDestroy();
     }
 }

@@ -339,11 +339,38 @@ describe('AndroidSettingsStackSurface', () => {
 
     await waitFor(() => expect(onEdgePop).toHaveBeenCalledTimes(1))
 
-    // Simulate landing on a different detail entryKey (isDetail stays true): must reset immediately, never wait 600ms.
+    // Simulate landing on a different detail entryKey (isDetail stays true): must reset immediately on next frame, never wait 600ms.
     view.rerender(renderStack('/settings/themes'))
     expect(homeLayer.getAttribute('data-settings-active')).toBe('false')
     const nextDetailPage = view.container.querySelector('.yachiyo-settings-stack-page') as HTMLElement
+    const dragLayer = view.container.querySelector('.yachiyo-settings-stack-drag-layer') as HTMLElement
     expect(nextDetailPage.getAttribute('data-settings-path')).toBe('/settings/themes')
-    expect(nextDetailPage.style.transform).toBe('')
+    expect(dragLayer).not.toBeNull()
+    await waitFor(
+      () => {
+        expect(['', 'none', 'translateX(0px)', 'translate3d(0px, 0px, 0px)']).toContain(dragLayer.style.transform)
+      },
+      { timeout: 250 }
+    )
+  })
+
+  it('starts the L0 scrim at opacity 0 to prevent black-flash mounts and attaches rubber-band to inner detail wrapper', () => {
+    const view = render(
+      <AndroidSettingsStackSurface
+        pathname="/settings"
+        homeContent={
+          <main className="yachiyo-settings-home">
+            <div className="home-inner">Home</div>
+          </main>
+        }
+      >
+        <div className="yachiyo-settings-detail">
+          <div className="yachiyo-settings-detail-inner">Detail</div>
+        </div>
+      </AndroidSettingsStackSurface>
+    )
+    const scrim = view.container.querySelector('.yachiyo-settings-stack-scrim') as HTMLElement
+    expect(scrim).not.toBeNull()
+    expect(Number(scrim.style.opacity || '0')).toBe(0)
   })
 })

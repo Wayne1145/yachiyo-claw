@@ -12,7 +12,7 @@ import {
   IconX,
 } from '@tabler/icons-react'
 import { AnimatePresence, LayoutGroup, motion, type Transition } from 'framer-motion'
-import type { RefObject } from 'react'
+import { type RefObject, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { triggerHaptic } from '@/mobile/haptics'
 import { formatLive2DScalePercent, type Live2DFramingPresetId, type Live2DTransform } from '@/mobile/live2d-transform'
@@ -90,7 +90,9 @@ export function InteractiveStageOverlays({
   sheetTransition,
 }: InteractiveStageOverlaysProps) {
   const { t } = useTranslation()
-  const subtitleBounceRef = useAppleRubberBand<HTMLDivElement>({ alwaysBounce: false })
+  const subtitleScrollerRef = useRef<HTMLDivElement>(null)
+  const subtitleContentRef = useRef<HTMLDivElement>(null)
+  useAppleRubberBand(subtitleScrollerRef, subtitleContentRef, { alwaysBounce: false })
   const exitTransition: Transition = reducedMotion
     ? { duration: 0 }
     : { duration: 0.16, ease: [0.22, 1, 0.36, 1] }
@@ -140,7 +142,7 @@ export function InteractiveStageOverlays({
                     >
                       {active && (
                         <motion.span
-                          layoutId="interactive-framing-pill"
+                          layoutId={reducedMotion ? undefined : 'interactive-framing-pill'}
                           className="yachiyo-live2d-preset-indicator"
                           transition={springTransition}
                           aria-hidden="true"
@@ -272,14 +274,16 @@ export function InteractiveStageOverlays({
               {bubbleVisible && (
                 <motion.div
                   key="interactive-response-text"
-                  ref={subtitleBounceRef}
+                  ref={subtitleScrollerRef}
                   id="interactive-latest-response"
                   className="yachiyo-interactive-response-text"
                   initial={reducedMotion ? false : { opacity: 0, height: 0 }}
                   animate={{ opacity: 1, height: 'auto', transition: sheetTransition }}
                   exit={reducedMotion ? { opacity: 0, transition: { duration: 0 } } : { opacity: 0, height: 0, transition: exitTransition }}
                 >
-                  {bubbleText}
+                  <div ref={subtitleContentRef} className="yachiyo-interactive-response-content">
+                    {bubbleText}
+                  </div>
                 </motion.div>
               )}
             </AnimatePresence>
@@ -294,9 +298,10 @@ export function InteractiveStageOverlays({
             className="yachiyo-live-transcript"
             data-glass="chrome"
             aria-live="polite"
-            initial={reducedMotion ? false : { opacity: 0, y: 10 }}
-            animate={{ opacity: 1, y: 0, transition: sheetTransition }}
-            exit={reducedMotion ? { opacity: 0, transition: { duration: 0 } } : { opacity: 0, y: 8, transition: exitTransition }}
+            style={{ animation: 'none' }}
+            initial={reducedMotion ? false : { opacity: 0, x: '-50%', y: 10 }}
+            animate={{ opacity: 1, x: '-50%', y: 0, transition: sheetTransition }}
+            exit={reducedMotion ? { opacity: 0, x: '-50%', transition: { duration: 0 } } : { opacity: 0, x: '-50%', y: 8, transition: exitTransition }}
           >
             {voiceTranscript}
           </motion.div>
@@ -311,9 +316,9 @@ export function InteractiveStageOverlays({
             className="yachiyo-interactive-notice"
             data-glass="chrome"
             onClick={onDismissNotice}
-            initial={reducedMotion ? false : { opacity: 0, y: -12, scale: 0.96 }}
-            animate={{ opacity: 1, y: 0, scale: 1, transition: sheetTransition }}
-            exit={reducedMotion ? { opacity: 0, transition: { duration: 0 } } : { opacity: 0, y: -10, scale: 0.96, transition: exitTransition }}
+            initial={reducedMotion ? false : { opacity: 0, x: '-50%', y: -12, scale: 0.96 }}
+            animate={{ opacity: 1, x: '-50%', y: 0, scale: 1, transition: sheetTransition }}
+            exit={reducedMotion ? { opacity: 0, x: '-50%', transition: { duration: 0 } } : { opacity: 0, x: '-50%', y: -10, scale: 0.96, transition: exitTransition }}
           >
             <span>{notice}</span>
             <IconX size={14} aria-hidden="true" />

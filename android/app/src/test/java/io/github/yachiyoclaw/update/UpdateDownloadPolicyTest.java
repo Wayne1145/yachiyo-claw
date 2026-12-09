@@ -145,8 +145,8 @@ public class UpdateDownloadPolicyTest {
 
     @Test
     public void allowsClashFakeIpForAllowlistedDomainsWhileBlockingRealPrivateNetworks() throws Exception {
-        // Standard Fake-IP pools (198.18.0.0/15, fc00::/18, 2001:2::/48) allowed for domain names
-        // even without TRANSPORT_VPN (OpenClash router / KernelSU TProxy compatibility).
+        // Standard Fake-IP pools (198.18.0.0/15, fc00::/18, 2001:2::/48, and Clash default IPv6
+        // fdfe:dcba:9876::/64) allowed for domain names even without TRANSPORT_VPN (OpenClash/TProxy/Box4).
         UpdateDownloadPolicy.requireAllowedAddresses(
             "github.com",
             new InetAddress[] {
@@ -154,7 +154,8 @@ public class UpdateDownloadPolicyTest {
                 InetAddress.getByName("198.19.255.254"),
                 InetAddress.getByName("fc00::1"),
                 InetAddress.getByName("fc00:3fff::1"),
-                InetAddress.getByName("2001:2::1")
+                InetAddress.getByName("2001:2::1"),
+                InetAddress.getByName("fdfe:dcba:9876::1")
             },
             false
         );
@@ -272,10 +273,47 @@ public class UpdateDownloadPolicyTest {
     }
 
     @Test
+    public void filtersDualStackAdGuardZeroedAaaaAddressesWithoutFailingValidHost() throws Exception {
+        List<InetAddress> dualStack = UpdateDownloadPolicy.requireAllowedAddresses(
+            "github.com",
+            new InetAddress[] {
+                InetAddress.getByName("140.82.121.4"),
+                InetAddress.getByName("::"),
+                InetAddress.getByName("::1")
+            },
+            false
+        );
+        assertEquals(1, dualStack.size());
+        assertEquals("140.82.121.4", dualStack.get(0).getHostAddress());
+
+        List<InetAddress> fakeIpDualStack = UpdateDownloadPolicy.requireAllowedAddresses(
+            "github.com",
+            new InetAddress[] {
+                InetAddress.getByName("198.18.0.1"),
+                InetAddress.getByName("fdfe:dcba:9876::1"),
+                InetAddress.getByName("::")
+            },
+            false
+        );
+        assertEquals(2, fakeIpDualStack.size());
+
+        assertThrows(IllegalArgumentException.class, () -> UpdateDownloadPolicy.requireAllowedAddresses(
+            "github.com",
+            new InetAddress[] {
+                InetAddress.getByName("127.0.0.1"),
+                InetAddress.getByName("::1"),
+                InetAddress.getByName("::")
+            },
+            true
+        ));
+    }
+
+    @Test
     public void accountsForSingleSegmentMergePeakEvenWhenRemainingBytesIsZero() {
         long headroom = 64L * 1024L * 1024L;
-        assertEquals(10_000_000L + headroom, YachiyoUpdateWorker.requiredFreeBytes(0L, 80_000_000L, 8));
-        assertEquals(30_000_000L + 10_000_000L + headroom, YachiyoUpdateWorker.requiredFreeBytes(30_000_000L, 80_000_000L, 8));
+        // Chunked FileChannel writes in-place and renames atomically (0 extra merge peak).
+        assertEquals(headroom, YachiyoUpdateWorker.requiredFreeBytes(0L, 80_000_000L, 8));
+        assertEquals(30_000_000L + headroom, YachiyoUpdateWorker.requiredFreeBytes(30_000_000L, 80_000_000L, 8));
         assertEquals(headroom, YachiyoUpdateWorker.requiredFreeBytes(0L, 80_000_000L, 1));
     }
 
@@ -471,24 +509,48 @@ public class UpdateDownloadPolicyTest {
     }
 
     @Test
-    public void resolvesDefaultPortsForHttpAndHttpsUpdateProxies() {
+    public void resolvesHttpAndSocks5UpdateProxiesAsUnresolvedAndRejectsHttpsProxy() {
         assertEquals(Proxy.NO_PROXY, YachiyoUpdateWorker.resolveProxy(""));
-        Proxy httpsProxy = YachiyoUpdateWorker.resolveProxy("https://proxy.example.com");
-        assertEquals(Proxy.Type.HTTP, httpsProxy.type());
-        assertEquals(443, ((InetSocketAddress) httpsProxy.address()).getPort());
+        // https:// proxies are rejected because Proxy.Type.HTTP speaks plaintext CONNECT rather than TLS-to-proxy.
+        assertEquals(Proxy.NO_PROXY, YachiyoUpdateWorker.resolveProxy("https://proxy.example.com"));
+        assertEquals(Proxy.NO_PROXY, YachiyoUpdateWorker.resolveProxy("https://proxy.example.com:8443"));
 
         Proxy httpProxy = YachiyoUpdateWorker.resolveProxy("http://proxy.example.com");
+        assertEquals(Proxy.Type.HTTP, httpProxy.type());
         assertEquals(80, ((InetSocketAddress) httpProxy.address()).getPort());
+        assertTrue(((InetSocketAddress) httpProxy.address()).isUnresolved());
 
-        Proxy customPort = YachiyoUpdateWorker.resolveProxy("https://proxy.example.com:8443");
-        assertEquals(8443, ((InetSocketAddress) customPort.address()).getPort());
+        Proxy httpCustomPort = YachiyoUpdateWorker.resolveProxy("http://proxy.example.com:8080");
+        assertEquals(Proxy.Type.HTTP, httpCustomPort.type());
+        assertEquals(8080, ((InetSocketAddress) httpCustomPort.address()).getPort());
+        assertTrue(((InetSocketAddress) httpCustomPort.address()).isUnresolved());
 
         Proxy socks5Proxy = YachiyoUpdateWorker.resolveProxy("socks5://127.0.0.1:7891");
         assertEquals(Proxy.Type.SOCKS, socks5Proxy.type());
         assertEquals(7891, ((InetSocketAddress) socks5Proxy.address()).getPort());
+        assertTrue(((InetSocketAddress) socks5Proxy.address()).isUnresolved());
 
         Proxy socks5DefaultPort = YachiyoUpdateWorker.resolveProxy("socks5://127.0.0.1");
         assertEquals(Proxy.Type.SOCKS, socks5DefaultPort.type());
         assertEquals(1080, ((InetSocketAddress) socks5DefaultPort.address()).getPort());
+        assertTrue(((InetSocketAddress) socks5DefaultPort.address()).isUnresolved());
+    }
+
+    @Test
+    public void enforcesTaskAndGlobalWifiOnlyConstraintsAndCachesVerifiedApkSnapshot() {
+        assertFalse(YachiyoUpdatePlugin.requiresUnmeteredNetwork(false, false));
+        assertTrue(YachiyoUpdatePlugin.requiresUnmeteredNetwork(true, false));
+        assertTrue(YachiyoUpdatePlugin.requiresUnmeteredNetwork(false, true));
+        assertTrue(YachiyoUpdatePlugin.requiresUnmeteredNetwork(true, true));
+
+        String digest = "a".repeat(64);
+        YachiyoUpdatePlugin.VerifiedApkSnapshot snapshot =
+            new YachiyoUpdatePlugin.VerifiedApkSnapshot("/data/app/update-0.0.34.apk", 50_000_000L, 1_700_000_000L, digest, 33L);
+        assertTrue(snapshot.matches("/data/app/update-0.0.34.apk", 50_000_000L, 1_700_000_000L, digest.toUpperCase(Locale.ROOT), 33L));
+        assertFalse(snapshot.matches("/data/app/update-0.0.34.apk", 50_000_001L, 1_700_000_000L, digest, 33L));
+        assertFalse(snapshot.matches("/data/app/update-0.0.34.apk", 50_000_000L, 1_700_000_001L, digest, 33L));
+        assertFalse(snapshot.matches("/data/app/update-0.0.34.apk", 50_000_000L, 1_700_000_000L, "b".repeat(64), 33L));
+        assertFalse(snapshot.matches("/data/app/update-0.0.34.apk", 50_000_000L, 1_700_000_000L, digest, 34L));
+        assertFalse(snapshot.matches("/data/app/other.apk", 50_000_000L, 1_700_000_000L, digest, 33L));
     }
 }

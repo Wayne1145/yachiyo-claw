@@ -11,7 +11,7 @@ import { speakText } from '@/mobile/speech-runtime'
 import { getContextMessageIds } from '@/packages/context-management/context-builder'
 import { useContextTokens } from '@/packages/context-management/context-tokens'
 import { getSessionQueryOptions, useSession } from '@/stores/chatStore'
-import { useTaskSessionRecord } from '@/stores/taskSessionStore'
+import { getTaskSession, TASK_SESSION_QUERY_KEY, useTaskSessionRecord } from '@/stores/taskSessionStore'
 import { CompressionModal } from '../common/CompressionModal'
 import { ScalableIcon } from '../common/ScalableIcon'
 import { MobileTokenUsageSection } from './MobileToolsSheetSections'
@@ -19,7 +19,7 @@ import TokenCountMenu from './TokenCountMenu'
 
 const EMPTY_MESSAGES: Message[] = []
 
-function selectLatestFinishedAssistant(session: Session | null): string | null {
+function selectLatestFinishedAssistant(session: { messages?: Message[] } | null | undefined): string | null {
   if (!session?.messages?.length) return null
   for (let i = session.messages.length - 1; i >= 0; i -= 1) {
     const message = session.messages[i]
@@ -32,29 +32,12 @@ function selectLatestFinishedAssistant(session: Session | null): string | null {
   return null
 }
 
-/**
- * Isolated subscriber for auto-speaking completed assistant replies.
- * Uses TanStack Query `select` returning a primitive string so 30–80 tok/s
- * streaming updates never trigger re-renders in InputBox or this subscriber.
- */
-export const AutoSpeakSubscriber = memo(function AutoSpeakSubscriber({
-  sessionId,
-  enabled,
-}: {
-  sessionId?: string
-  enabled: boolean
-}) {
-  const effectiveSessionId = enabled && sessionId && sessionId !== 'new' ? sessionId : null
-  const { data: latestFinished, isSuccess } = useQuery({
-    ...getSessionQueryOptions(effectiveSessionId ?? ''),
-    enabled: Boolean(effectiveSessionId),
-    select: selectLatestFinishedAssistant,
-  })
+function useAutoSpeakEffect(effectiveId: string | null, isSuccess: boolean, latestFinished: string | null | undefined) {
   const initializedSessionRef = useRef<string | null>(null)
   const spokenIdRef = useRef<string | undefined>(undefined)
 
   useEffect(() => {
-    if (!effectiveSessionId) {
+    if (!effectiveId) {
       initializedSessionRef.current = null
       spokenIdRef.current = undefined
       return
@@ -65,8 +48,8 @@ export const AutoSpeakSubscriber = memo(function AutoSpeakSubscriber({
     if (!isSuccess) {
       return
     }
-    if (initializedSessionRef.current !== effectiveSessionId) {
-      initializedSessionRef.current = effectiveSessionId
+    if (initializedSessionRef.current !== effectiveId) {
+      initializedSessionRef.current = effectiveId
       // Never auto-read historical messages when opening a session or enabling auto-speak.
       spokenIdRef.current = latestFinished ? latestFinished.slice(0, latestFinished.indexOf('\0')) : undefined
       return
@@ -79,9 +62,64 @@ export const AutoSpeakSubscriber = memo(function AutoSpeakSubscriber({
     if (assistantId === spokenIdRef.current) return
     spokenIdRef.current = assistantId
     if (text) void speakText(text)
-  }, [effectiveSessionId, isSuccess, latestFinished])
+  }, [effectiveId, isSuccess, latestFinished])
+}
 
+const TaskAutoSpeakSubscriber = memo(function TaskAutoSpeakSubscriber({
+  taskId,
+  enabled,
+}: {
+  taskId: string
+  enabled: boolean
+}) {
+  const effectiveTaskId = enabled && taskId ? taskId : null
+  const { data: latestFinished, isSuccess } = useQuery({
+    queryKey: [TASK_SESSION_QUERY_KEY, effectiveTaskId],
+    queryFn: () => (effectiveTaskId ? getTaskSession(effectiveTaskId) : Promise.resolve(null)),
+    enabled: Boolean(effectiveTaskId),
+    staleTime: 1000 * 60 * 5,
+    networkMode: 'always',
+    select: selectLatestFinishedAssistant,
+  })
+  useAutoSpeakEffect(effectiveTaskId, isSuccess, latestFinished)
   return null
+})
+
+const SessionAutoSpeakSubscriber = memo(function SessionAutoSpeakSubscriber({
+  sessionId,
+  enabled,
+}: {
+  sessionId?: string
+  enabled: boolean
+}) {
+  const effectiveSessionId = enabled && sessionId && sessionId !== 'new' ? sessionId : null
+  const { data: latestFinished, isSuccess } = useQuery({
+    ...getSessionQueryOptions(effectiveSessionId ?? ''),
+    enabled: Boolean(effectiveSessionId),
+    select: selectLatestFinishedAssistant,
+  })
+  useAutoSpeakEffect(effectiveSessionId, isSuccess, latestFinished)
+  return null
+})
+
+/**
+ * Isolated subscriber for auto-speaking completed assistant replies (Chat & Agent Task).
+ * Uses TanStack Query `select` returning a primitive string so 30–80 tok/s
+ * streaming updates never trigger re-renders in InputBox or this subscriber.
+ */
+export const AutoSpeakSubscriber = memo(function AutoSpeakSubscriber({
+  sessionId,
+  taskId,
+  enabled,
+}: {
+  sessionId?: string
+  taskId?: string
+  enabled: boolean
+}) {
+  if (taskId) {
+    return <TaskAutoSpeakSubscriber taskId={taskId} enabled={enabled} />
+  }
+  return <SessionAutoSpeakSubscriber sessionId={sessionId} enabled={enabled} />
 })
 
 type ComposerTokenProps = {

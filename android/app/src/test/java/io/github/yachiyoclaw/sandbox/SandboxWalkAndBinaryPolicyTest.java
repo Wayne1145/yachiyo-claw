@@ -131,4 +131,32 @@ public class SandboxWalkAndBinaryPolicyTest {
             Files.deleteIfExists(largeBin.toPath());
         }
     }
+
+    @Test
+    public void writeFileAtomicallyCreateOnlyRejectsExistingFileWithoutTruncating() throws Exception {
+        File dir = Files.createTempDirectory("yachiyo-create-only").toFile();
+        File existing = new File(dir, "App.tsx");
+        File brandNew = new File(dir, "NewFile.tsx");
+        try {
+            byte[] original = "export const App = () => 1\n".getBytes(StandardCharsets.UTF_8);
+            YachiyoSandboxPlugin.writeFileAtomically(existing, original, true);
+            assertEquals("export const App = () => 1\n", new String(Files.readAllBytes(existing.toPath()), StandardCharsets.UTF_8));
+
+            boolean threw = false;
+            try {
+                YachiyoSandboxPlugin.writeFileAtomically(existing, new byte[0], true);
+            } catch (java.io.IOException error) {
+                threw = "sandbox_file_already_exists".equals(error.getMessage());
+            }
+            assertTrue("Expected sandbox_file_already_exists", threw);
+            assertEquals("export const App = () => 1\n", new String(Files.readAllBytes(existing.toPath()), StandardCharsets.UTF_8));
+
+            YachiyoSandboxPlugin.writeFileAtomically(brandNew, "ok".getBytes(StandardCharsets.UTF_8), true);
+            assertEquals("ok", new String(Files.readAllBytes(brandNew.toPath()), StandardCharsets.UTF_8));
+        } finally {
+            Files.deleteIfExists(existing.toPath());
+            Files.deleteIfExists(brandNew.toPath());
+            Files.deleteIfExists(dir.toPath());
+        }
+    }
 }

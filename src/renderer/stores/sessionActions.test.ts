@@ -390,6 +390,97 @@ describe('fork actions', () => {
     expect(updated!.messageForksHash).toBeUndefined()
   })
 
+  test('createNewFork, switchFork, and deleteFork cancel active streams and sanitize archived/discarded branches', async () => {
+    uuidQueue.push('fork-a', 'fork-b', 'fork-c')
+    const pivot = makeMessage('pivot', 'user')
+    const cancelCreate = vi.fn()
+    const generatingMsg: Message = {
+      id: 'gen-1',
+      role: 'assistant',
+      generating: true,
+      cancel: cancelCreate,
+      contentParts: [{ type: 'tool-call', state: 'call', toolCallId: 'tc-1', toolName: 'sandbox_bash', args: {} }],
+    }
+    const session: Session = {
+      id: 'session-stream-fork',
+      name: 'Test',
+      messages: [pivot, generatingMsg],
+    }
+
+    let updated: Session | undefined
+    updateSessionWithMessages.mockImplementation(async (_, updater) => {
+      const result = updater(session)
+      updated = result as Session
+      return result
+    })
+
+    await sessionActions.createNewFork(session.id, pivot.id)
+    expect(cancelCreate).toHaveBeenCalledTimes(1)
+    const archivedAfterCreate = updated!.messageForksHash?.[pivot.id]?.lists[0]?.messages[0]
+    expect(archivedAfterCreate?.generating).toBe(false)
+    expect(archivedAfterCreate?.cancel).toBeUndefined()
+    expect(archivedAfterCreate?.contentParts[0]).toMatchObject({ type: 'tool-call', state: 'error' })
+
+    // switchFork cancels active stream on the current branch before archiving it
+    const cancelSwitch = vi.fn()
+    const activeOnBranch: Message = {
+      id: 'gen-2',
+      role: 'assistant',
+      generating: true,
+      cancel: cancelSwitch,
+      contentParts: [{ type: 'tool-call', state: 'call', toolCallId: 'tc-2', toolName: 'web_search', args: {} }],
+    }
+    const switchSession: Session = {
+      id: 'session-stream-switch',
+      name: 'Test',
+      messages: [pivot, activeOnBranch],
+      messageForksHash: {
+        [pivot.id]: {
+          position: 0,
+          lists: [
+            { id: 'l0', messages: [] },
+            { id: 'l1', messages: [makeMessage('alt', 'assistant')] },
+          ],
+          createdAt: 1,
+        },
+      },
+    }
+    updateSessionWithMessages.mockImplementation(async (_, updater) => {
+      const result = updater(switchSession)
+      updated = result as Session
+      return result
+    })
+    await sessionActions.switchFork(switchSession.id, pivot.id, 'next')
+    expect(cancelSwitch).toHaveBeenCalledTimes(1)
+    expect(updated!.messageForksHash?.[pivot.id]?.lists[0]?.messages[0]?.generating).toBe(false)
+    expect(updated!.messageForksHash?.[pivot.id]?.lists[0]?.messages[0]?.contentParts[0]).toMatchObject({
+      state: 'error',
+    })
+
+    // deleteFork cancels active stream on the branch being discarded
+    const cancelDelete = vi.fn()
+    const deleteSession: Session = {
+      id: 'session-stream-delete',
+      name: 'Test',
+      messages: [pivot, { id: 'gen-3', role: 'assistant', generating: true, cancel: cancelDelete, contentParts: [] }],
+      messageForksHash: {
+        [pivot.id]: {
+          position: 0,
+          lists: [{ id: 'l0', messages: [] }],
+          createdAt: 1,
+        },
+      },
+    }
+    updateSessionWithMessages.mockImplementation(async (_, updater) => {
+      const result = updater(deleteSession)
+      updated = result as Session
+      return result
+    })
+    await sessionActions.deleteFork(deleteSession.id, pivot.id)
+    expect(cancelDelete).toHaveBeenCalledTimes(1)
+    expect(updated!.messages).toEqual([pivot])
+  })
+
   test('expandFork appends all stored branches and clears fork data', async () => {
     const pivot = makeMessage('pivot', 'user')
     const current = makeMessage('current', 'assistant')

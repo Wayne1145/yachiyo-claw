@@ -1,7 +1,7 @@
 import { type PluginListenerHandle, registerPlugin } from '@capacitor/core'
 import { createFeatureGatedPlugin } from './feature-gated-plugin'
 
-export type UpdateSourceMode = 'mirror' | 'direct'
+export type UpdateSourceMode = 'auto' | 'mirror' | 'direct'
 
 export interface NativeUpdateProgressEvent {
   percent: number
@@ -68,6 +68,7 @@ interface YachiyoUpdatePlugin {
     sha256?: string
     sha256SidecarUrl?: string
     sourceMode?: UpdateSourceMode
+    wifiOnly?: boolean
   }): Promise<{
     accepted?: boolean
     version: string

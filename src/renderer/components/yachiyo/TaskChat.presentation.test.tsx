@@ -19,6 +19,9 @@ const mocks = vi.hoisted(() => ({
   updateTask: vi.fn(),
   submitTask: vi.fn(),
   cancelTask: vi.fn(),
+  isTaskGenerating: vi.fn(() => false),
+  isTaskIdGenerating: vi.fn((_id: string) => false),
+  activeAgentSession: null as string | null,
   setQueryData: vi.fn(),
   setCurrentTaskId: vi.fn(),
 }))
@@ -180,6 +183,9 @@ vi.mock('@/components/yachiyo/YachiyoChatLanding', () => ({
     )
   },
 }))
+vi.mock('@/mobile/agent-approval', () => ({
+  getActiveAgentSession: () => mocks.activeAgentSession,
+}))
 vi.mock('@/mobile/agent-session-config', () => ({ getAgentSessionConfig: () => ({}) }))
 vi.mock('@/hooks/useNeedRoomForWinControls', () => ({ default: () => ({ needRoomForMacWindowControls: false }) }))
 vi.mock('@/hooks/useProviders', () => ({ useProviders: () => ({ providers: [] }) }))
@@ -202,7 +208,8 @@ vi.mock('@/stores/settingsStore', () => ({ useSettingsStore: (selector: (state: 
 vi.mock('@/stores/taskSessionActions', () => ({
   submitTaskMessage: mocks.submitTask,
   cancelTaskGeneration: mocks.cancelTask,
-  isTaskGenerating: () => false,
+  isTaskGenerating: () => mocks.isTaskGenerating(),
+  isTaskIdGenerating: (id: string) => mocks.isTaskIdGenerating(id),
 }))
 vi.mock('@/stores/taskSessionNaming', () => ({ scheduleGenerateTaskName: vi.fn() }))
 vi.mock('@/stores/taskSessionStore', () => ({
@@ -219,6 +226,9 @@ describe('Android task conversation presentation', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mocks.inAndroidAppShell = true
+    mocks.isTaskGenerating.mockReturnValue(false)
+    mocks.isTaskIdGenerating.mockReturnValue(false)
+    mocks.activeAgentSession = null
     mocks.session = {
       id: 'task-1',
       name: 'Test task',
@@ -478,5 +488,41 @@ describe('Android task conversation presentation', () => {
       })
     )
     expect(mocks.inputProps.mock.calls[0][0].reasoningSettings.reasoningStrength).toBe('low')
+  })
+
+  it('Round-7: isolates TaskChat state across task switches and cleans stale generating state per taskId', async () => {
+    // Open a middle-retry confirmation modal on task-1
+    if (mocks.session) {
+      mocks.session.messages = [
+        { id: 'u-1', role: 'user', contentParts: [{ type: 'text', text: 'First prompt' }] },
+        { id: 'a-1', role: 'assistant', error: 'API Error: 502', contentParts: [] },
+        { id: 'u-2', role: 'user', contentParts: [{ type: 'text', text: 'Follow up' }] },
+      ]
+    }
+    const { rerender } = render(<TaskRoute />)
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(screen.getByText('Retrying this message will remove {{count}} subsequent message(s). Continue?')).toBeTruthy()
+
+    // Switch to task-2 while task-1 is actively generating globally; task-2 has stale generating: true
+    mocks.isTaskGenerating.mockReturnValue(true)
+    mocks.isTaskIdGenerating.mockImplementation((id: string) => id === 'task-1')
+    mocks.activeAgentSession = 'task-1'
+    mocks.session = {
+      id: 'task-2',
+      name: 'Second task',
+      workingDirectory: '/workspace-2',
+      settings: { provider: 'yachiyo', modelId: 'gpt-5.6-terra' },
+      messages: [
+        { id: 'u-other', role: 'user', contentParts: [{ type: 'text', text: 'Hello task 2' }] },
+        { id: 'a-stale', role: 'assistant', generating: true, contentParts: [{ type: 'text', text: 'Interrupted' }] },
+      ],
+    } as TaskSession
+
+    rerender(<TaskRoute />)
+
+    // pendingRetry modal from task-1 must NOT leak into task-2
+    expect(screen.queryByText('Retrying this message will remove {{count}} subsequent message(s). Continue?')).toBeNull()
+    // task-2's stale generating state must be cleaned without requiring global isTaskGenerating() to be false
+    await waitFor(() => expect(mocks.cancelTask).toHaveBeenCalledWith('task-2'))
   })
 })
